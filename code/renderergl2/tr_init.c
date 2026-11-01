@@ -1037,6 +1037,19 @@ void R_ScreenShot_f (void) {
 	}
 } 
 
+/*
+HZM coop [film room] demothumb <demo name>: the next frame as demos/<name>.jpg, the Film Room's picture
+*/
+void R_DemoThumb_f( void ) {
+	char name[MAX_OSPATH];
+
+	if ( ri.Cmd_Argc() < 2 ) {
+		return;
+	}
+	Com_sprintf( name, sizeof( name ), "demos/%s.jpg", ri.Cmd_Argv( 1 ) );
+	R_TakeScreenshot( 0, 0, glConfig.vidWidth, glConfig.vidHeight, name, qtrue );
+}
+
 void R_ScreenShotJPEG_f (void) {
 	char		checkname[MAX_OSPATH];
 	static	int	lastNumber = -1;
@@ -2021,7 +2034,7 @@ void R_Register( void )
 	r_lodbias = ri.Cvar_Get( "r_lodbias", "0", CVAR_ARCHIVE );
 	r_flares = ri.Cvar_Get ("r_flares", "0", CVAR_ARCHIVE );
 	r_znear = ri.Cvar_Get( "r_znear", "4", CVAR_CHEAT );
-	ri.Cvar_CheckRange( r_znear, 0.001f, 200, qfalse );
+	ri.Cvar_CheckRange( r_znear, 0.001f, 8000, qfalse ); // HZM coop [film room] the demo editor's tactical view clips roofs
 	r_zproj = ri.Cvar_Get( "r_zproj", "64", CVAR_ARCHIVE );
 	r_stereoSeparation = ri.Cvar_Get( "r_stereoSeparation", "64", CVAR_ARCHIVE );
 	r_ignoreGLErrors = ri.Cvar_Get( "r_ignoreGLErrors", "1", CVAR_ARCHIVE );
@@ -2137,6 +2150,7 @@ void R_Register( void )
 	ri.Cmd_AddCommand( "modelist", R_ModeList_f );
 	ri.Cmd_AddCommand( "screenshot", R_ScreenShot_f );
 	ri.Cmd_AddCommand( "screenshotJPEG", R_ScreenShotJPEG_f );
+	ri.Cmd_AddCommand( "demothumb", R_DemoThumb_f ); // HZM coop [film room]
 	ri.Cmd_AddCommand( "gfxinfo", GfxInfo_f );
 	ri.Cmd_AddCommand( "minimize", GLimp_Minimize );
 	ri.Cmd_AddCommand( "gfxmeminfo", GfxMemInfo_f );
@@ -2536,6 +2550,7 @@ void RE_Shutdown( qboolean destroyWindow ) {
 	ri.Cmd_RemoveCommand( "modelist" );
 	ri.Cmd_RemoveCommand( "screenshot" );
 	ri.Cmd_RemoveCommand( "screenshotJPEG" );
+	ri.Cmd_RemoveCommand( "demothumb" );
 	ri.Cmd_RemoveCommand( "gfxinfo" );
 	ri.Cmd_RemoveCommand( "minimize" );
 	ri.Cmd_RemoveCommand( "gfxmeminfo" );

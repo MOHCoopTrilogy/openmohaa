@@ -361,6 +361,7 @@ void CL_StopRecord_f( void ) {
 	clc.demorecording = qfalse;
 	clc.spDemoRecording = qfalse;
 	Com_Printf ("Stopped demo.\n");
+	CL_FR_RecordStopped(); // HZM coop [film room] demos/<name>.dmi
 }
 
 /*
@@ -434,9 +435,20 @@ void CL_Record_f( void ) {
 	// Ahead of the client's own "Already recording" check: the two recorders are independent.
 	if ( CL_RecordIsHost() ) {
 		char cmd[MAX_STRING_CHARS];
+		char hostName[MAX_QPATH];
+		qtime_t t;
 
-		Com_sprintf( cmd, sizeof( cmd ), "sv_record %s\n", Cmd_Argc() == 2 ? Cmd_Argv( 1 ) : "" );
+		// name it here so the Film Room picture (demothumb) matches the file
+		if ( Cmd_Argc() == 2 ) {
+			Q_strncpyz( hostName, Cmd_Argv( 1 ), sizeof( hostName ) );
+		} else {
+			Com_RealTime( &t );
+			Com_sprintf( hostName, sizeof( hostName ), "server_%04d-%02d-%02d_%02d-%02d-%02d", t.tm_year + 1900,
+				t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec );
+		}
+		Com_sprintf( cmd, sizeof( cmd ), "sv_record \"%s\"\n", hostName );
 		Cbuf_ExecuteText( EXEC_NOW, cmd );
+		CL_FR_RecordStarted( hostName, qtrue );
 		return;
 	}
 
@@ -483,6 +495,7 @@ void CL_Record_f( void ) {
 		return;
 	}
 	clc.demorecording = qtrue;
+	CL_FR_RecordStarted( demoName, qfalse ); // HZM coop [film room] picture + info
 	if (Cvar_VariableValue("ui_recordSPDemo")) {
 	  clc.spDemoRecording = qtrue;
 	} else {
@@ -812,6 +825,7 @@ void CL_PlayDemo_f( void ) {
 	}
 	Q_strncpyz( clc.demoName, Cmd_Argv(1), sizeof( clc.demoName ) );
 	CL_DemoEd_SetFile( name ); // HZM coop - demo editor timeline: scans this file for its length and markers
+	CL_FR_DemoStarted( name ); // HZM coop [film room] other players' views, clips
 
     UI_CloseConsole();
 
@@ -1152,6 +1166,8 @@ void CL_Disconnect() {
 	}
 
 	CL_DemoEd_Reset(); // HZM coop - demo editor state is per demo
+	CL_FR_DemoStopped(); // HZM coop [film room]
+	CL_FR_Disconnected();
 
 	// HZM coop [SEC2] leaving a server other than our own listen server: drop every command-buffer byte it
 	// queued (a wait-deferred stufftext remainder), keeping local bytes in order, so none of it can run
@@ -2754,6 +2770,7 @@ void CL_PacketEvent( netadr_t from, msg_t *msg ) {
 
 	clc.lastPacketTime = cls.realtime;
 	CL_ParseServerMessage( msg );
+	CL_FR_NoteMessage( msg, headerBytes ); // HZM coop [film room] the client's instant-replay ring
 
 	//
 	// we don't know if it is ok to save a demo message until
@@ -2920,6 +2937,7 @@ void CL_Frame ( int msec ) {
 	if ( !com_cl_running->integer ) {
 		return;
 	}
+	CL_FR_Frame(); // HZM coop [film room]
 
 	/* HZM coop [bug-3484]: the recommended graphics preset for this PC (cl_hzm_recommend.cpp). Returns at once
 	   except once a second, and does real work only when the video-memory reading changes. */
@@ -4541,6 +4559,7 @@ void CL_Init( void ) {
 	Cmd_AddCommand ("record", CL_Record_f);
 	Cmd_AddCommand ("demo", CL_PlayDemo_f);
 	CL_DemoEd_Init(); // HZM coop - demo editor commands + cvars
+	CL_FR_Init(); // HZM coop [film room] savereplay, demo_pov, clips
 	Cmd_AddCommand ("cinematic", CL_PlayCinematic_f);
 	Cmd_AddCommand ("stoprecord", CL_StopRecord_f);
 	Cmd_AddCommand ("connect", CL_Connect_f);

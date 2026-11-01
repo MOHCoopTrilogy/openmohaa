@@ -203,6 +203,7 @@ qboolean	CL_GetSnapshot( int snapshotNumber, snapshot_t *snapshot ) {
 	snapshot->serverTime = clSnap->serverTime;
 	Com_Memcpy( snapshot->areamask, clSnap->areamask, sizeof( snapshot->areamask ) );
 	snapshot->ps = clSnap->ps;
+	CL_FR_PovSnapshot( snapshotNumber, &snapshot->ps ); // HZM coop [film room] demo_pov: another player's eyes
 
 	// wombat: sounds
 	count = clSnap->number_of_sounds;

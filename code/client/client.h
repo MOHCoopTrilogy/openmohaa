@@ -811,3 +811,23 @@ void CL_InitConsoleCommands( void );
 #ifdef __cplusplus
 }
 #endif
+
+//
+// cl_filmroom.cpp - HZM coop Film Room: instant replay, demo info, any player's view, clips
+//
+void CL_FR_Init( void );
+void CL_FR_Frame( void );
+void CL_FR_NoteGamestate( void );
+void CL_FR_NoteMessage( msg_t *msg, int headerBytes );
+void CL_FR_Disconnected( void );
+void CL_FR_RecordStarted( const char *name, qboolean whole );
+void CL_FR_RecordStopped( void );
+void CL_FR_DemoStarted( const char *path );
+void CL_FR_DemoStopped( void );
+void CL_FR_ParseExtension( msg_t *msg );
+void CL_FR_InvalidateExtension( void );
+void CL_FR_PovSnapshot( int snapshotNumber, playerState_t *ps );
+int  CL_FR_PovClient( void );
+void CL_FR_ClipRange( int *inMs, int *outMs );
+void CL_FR_WriteInfo( const char *demoPath, const char *kind, const char *maps, int startReal, int playMs,
+	const char *players, const char *pov );

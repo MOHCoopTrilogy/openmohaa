@@ -587,6 +587,8 @@ void CL_ParseGamestate( msg_t *msg ) {
 	// wipe local client state
 	CL_ClearState();
 
+	CL_FR_NoteGamestate(); // HZM coop [film room] the replay ring keeps level starts
+
 	// a gamestate always marks a server command sequence
 	clc.serverCommandSequence = MSG_ReadLong( msg );
 
@@ -1126,6 +1128,7 @@ void CL_ParseServerMessage( msg_t *msg ) {
 	//	Com_Printf( "CL_ParseServerMessage: cmd %i\n", cmd );
 		if ( cmd == svc_EOF) {
 			SHOWNET( msg, "END OF MESSAGE" );
+			CL_FR_ParseExtension( msg ); // HZM coop [film room] the other players' views, past svc_EOF
 			break;
 		}
 

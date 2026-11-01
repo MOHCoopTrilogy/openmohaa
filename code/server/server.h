@@ -575,6 +575,7 @@ void SV_WriteCGMToClient (client_t *client, msg_t *msg);
 //
 #define SVR_CGM_SLOT	MAX_CLIENTS	// its own cgame-message slot, one past the clients
 void		SV_WriteCGMSlot( int slot, msg_t *msg );
+void		SV_CopyCGMSlot( int slot, msg_t *msg );
 void		SV_InitCGMessage( int iClient );
 qboolean	g_CGMessagesReady( int slot );
 void		SV_ResetCGMSlot( int slot );

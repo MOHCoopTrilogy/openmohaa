@@ -1,6 +1,6 @@
 /*
 ===========================================================================
-HZM coop - server-side demo recorder ("record everything").
+HZM coop - server-side demo recorder ("record everything") and instant replay.
 
 A client demo only holds what the server sent that client: the entities in its PVS / area, the
 sounds and effects near it. Anything out of view was never written, so the demo editor's free
@@ -15,20 +15,36 @@ back unchanged. It is not a client: it takes no slot in svs.clients, has no gent
 scoreboard line, and the AI can never see it. It only reads server state - it never sets
 SVF_SENT, lastNetTime or snapshotCounter, so the game behaves exactly as if it were not there.
 
-The stored point of view is the listen-server host, else the first active player. The free
-camera does not care; it only decides what plain `demo` playback shows.
+TWO STREAMS share one frame of input (entities, commands, sounds, effects, prints):
+  - the FILE stream: sv_record / F9 on a listen host / sv_autoRecord on dedicated servers
+  - the REPLAY stream: a ring in memory on a listen server (sv_replay seconds, default 120).
+    `sv_savereplay` (F8, or the client's `savereplay`) writes the last sv_replay seconds to a
+    demo. The ring gets a keyframe (a gamestate + a full snapshot) every SVR_KEY_MS, and drops
+    everything before the newest keyframe that is older than the window; a saved replay starts
+    at that keyframe and leaves out the later keyframe gamestates (the configstring commands in
+    between already carry the state), so it plays as one continuous stretch.
 
-Prior art: ioq3 forks / OpenJK / ET:Legacy have server demos, but those are their own record
-formats replayed by the server. Writing the client format instead means no new playback code.
+EXTENSION BLOCK: after svc_EOF every message carries the OTHER players' playerStates (delta
+coded per player, a full one every SVR_XPS_FULL frames). Any client stops reading at svc_EOF, so
+old builds play the files unchanged; the demo editor reads it to watch any player first-person
+(cl_parse.cpp CL_ParseDemoExtension, `demo_pov`).
+
+INFO FILE: next to every demo it writes, demos/<name>.dmi - an info string the Film Room browser
+reads (kind, maps, date, length, players, point of view).
+
+The stored point of view is the listen-server host, else the first active player.
 
 Commands (server owners only - players never need them):
   sv_record [name]     start (continuous across map changes)
   sv_stoprecord        stop
   sv_recordstatus      frames, cost, size
+  sv_savereplay [name] save the instant replay
+  sv_recordents [d]    entities d+ units from the point of view (for checking a recording)
 Cvars:
   sv_autoRecord        1 = dedicated servers record every map automatically (2 = listen servers too)
   sv_autoRecordMax     keep at most this many auto demos (oldest deleted)
   sv_autoRecordMaxMB   ... and at most this many MB of them
+  sv_replay            seconds of instant replay kept on a listen server (0 = off)
 The client's `record` on a listen-server host (F9) is routed here - see CL_Record_f.
 ===========================================================================
 */
@@ -36,27 +52,45 @@ The client's `record` on a listen-server host (F9) is routed here - see CL_Recor
 #include "server.h"
 #include "../qcommon/bg_compat.h"
 #include "../qcommon/hzm_diag.h"
+#include <time.h>
 
 #define SVR_MAX_PENDING		512
 #define SVR_AUTO_PREFIX		"auto_"
+#define SVR_KEY_MS			30000		// replay keyframe interval
+#define SVR_XPS_FULL		40			// a full extra playerState every N frames per player
+#define SVR_EXT_MAGIC		0x48		// 'H' - the extension block after svc_EOF
+#define SVR_EXT_VERSION		1
+
+enum { SVR_FILE, SVR_RING };
 
 typedef struct {
+	int		seq;
+	int		len;
+	int		time;		// svs.time
+	int		skipGS;		// a replay keyframe gamestate: written only as the first message of a save
+	char	map[64];	// gamestates: the map
+	byte	*data;
+} svrRingMsg_t;
+
+typedef struct {
+	int				kind;
 	qboolean		active;
+
+	// file
 	qboolean		autoMode;		// started by sv_autoRecord: one file per map, rotated
 	fileHandle_t	file;
 	char			path[MAX_OSPATH];
+	int				fileServerId;	// map the file was opened on: auto mode starts a new file per map
+
+	// ring
+	svrRingMsg_t	*ring;
+	int				ringStart, ringCount, ringCap;
+	int				ringBytes;
+	int				lastKeyTime;
 
 	int				serverId;		// map the current gamestate was written for (-1 = none yet)
-	int				fileServerId;	// map the file was opened on: auto mode starts a new file per map
-	int				povNum;			// stored point of view (client index), -1 = none
 	int				messageSequence;
 	int				reliableSequence;
-	int				lastTime;		// svs.time of the last snapshot written
-
-	// reliable commands queued since the last message
-	char			*pending;		// SVR_MAX_PENDING * MAX_STRING_CHARS
-	int				numPending;
-	int				droppedCmds;
 
 	// previous snapshot, for delta compression
 	playerState_t	ps;
@@ -65,12 +99,16 @@ typedef struct {
 	int				cur;
 	qboolean		deltaValid;
 
-	server_sound_t	sounds[MAX_SERVER_SOUNDS];
-	int				numSounds;
+	// the other players' playerStates (extension block)
+	playerState_t	xps[MAX_CLIENTS];
+	int				xage[MAX_CLIENTS];	// frames since the last full one, -1 = none sent yet
 
-	char			print[MAX_STRING_CHARS];
-	qboolean		locprint;
-	int				printX, printY;
+	// info
+	int				startReal;		// Com_RealTime seconds
+	int				playMs;			// game time covered
+	char			maps[256];
+	char			players[512];
+	char			povName[MAX_NAME_LENGTH];
 
 	// stats
 	int				frames;
@@ -80,39 +118,158 @@ typedef struct {
 	int				bytes;
 	int				maxMsg;
 	int				gamestates;
-} svrec_t;
+} svrStream_t;
 
-static svrec_t	svr;
+static svrStream_t	svf;	// the file
+static svrStream_t	svp;	// the replay ring
+static svrStream_t	*streams[2] = { &svf, &svp };
+
+// shared per-frame input
+static struct {
+	int				povNum;			// stored point of view (client index), -1 = none
+	int				lastTime;		// svs.time of the last frame written
+
+	char			*pending;		// SVR_MAX_PENDING * MAX_STRING_CHARS
+	int				numPending;
+	int				droppedCmds;
+
+	server_sound_t	sounds[MAX_SERVER_SOUNDS];
+	int				numSounds;
+
+	char			print[MAX_STRING_CHARS];
+	qboolean		locprint;
+	int				printX, printY;
+
+	entityState_t	*frameEnts;		// this frame's entities, built once for both streams
+	int				numFrameEnts;
+} svr;
 
 cvar_t	*sv_autoRecord;
 cvar_t	*sv_autoRecordMax;
 cvar_t	*sv_autoRecordMaxMB;
+cvar_t	*sv_replay;
 
-static void SVR_Close( void );
+static void SVR_Close( svrStream_t *s );
 
 /*
 ===============
-SVR_IsRecording
+SVR_IsRecording - any stream (the CGM slot and the sound hooks only collect while one runs)
 ===============
 */
 qboolean SVR_IsRecording( void ) {
-	return svr.active;
+	return svf.active || svp.active;
 }
 
 int SVR_PovClient( void ) {
-	return svr.active ? svr.povNum : -1;
+	return SVR_IsRecording() ? svr.povNum : -1;
+}
+
+static qboolean SVR_StreamReady( svrStream_t *s ) {
+	return s->active && s->serverId == sv.serverId && ( s->kind == SVR_RING || s->file );
 }
 
 /*
 ===============
 SVR_Ready
 
-True once a gamestate for the running map is in the file - only then are commands, sounds and
+True once any stream has a gamestate for the running map - only then are commands, sounds and
 effects collected (before it, the gamestate itself carries the state).
 ===============
 */
 static qboolean SVR_Ready( void ) {
-	return svr.active && svr.file && svr.serverId == sv.serverId;
+	return SVR_StreamReady( &svf ) || SVR_StreamReady( &svp );
+}
+
+static void SVR_Alloc( svrStream_t *s ) {
+	if ( !svr.pending ) {
+		svr.pending = (char *)Z_Malloc( SVR_MAX_PENDING * MAX_STRING_CHARS );
+		svr.frameEnts = (entityState_t *)Z_Malloc( MAX_GENTITIES * sizeof( entityState_t ) );
+	}
+	if ( !s->ents[0] ) {
+		s->ents[0] = (entityState_t *)Z_Malloc( MAX_GENTITIES * sizeof( entityState_t ) );
+		s->ents[1] = (entityState_t *)Z_Malloc( MAX_GENTITIES * sizeof( entityState_t ) );
+	}
+}
+
+/*
+===============
+Ring storage
+===============
+*/
+static void SVR_RingFreeFirst( svrStream_t *s ) {
+	svrRingMsg_t *m = &s->ring[s->ringStart];
+
+	s->ringBytes -= m->len;
+	Z_Free( m->data );
+	m->data = NULL;
+	s->ringStart++;
+	s->ringCount--;
+}
+
+static void SVR_RingClear( svrStream_t *s ) {
+	while ( s->ringCount > 0 ) {
+		SVR_RingFreeFirst( s );
+	}
+	s->ringStart = 0;
+}
+
+static void SVR_RingPush( svrStream_t *s, msg_t *msg, qboolean skipGS, qboolean isGS ) {
+	svrRingMsg_t	*m;
+
+	if ( s->ringStart + s->ringCount >= s->ringCap ) {
+		if ( s->ringStart > 0 ) {
+			memmove( s->ring, s->ring + s->ringStart, s->ringCount * sizeof( svrRingMsg_t ) );
+			s->ringStart = 0;
+		}
+		if ( s->ringCount >= s->ringCap ) {
+			int				cap = s->ringCap ? s->ringCap * 2 : 4096;
+			svrRingMsg_t	*n = (svrRingMsg_t *)Z_Malloc( cap * sizeof( svrRingMsg_t ) );
+
+			if ( s->ring ) {
+				Com_Memcpy( n, s->ring, s->ringCount * sizeof( svrRingMsg_t ) );
+				Z_Free( s->ring );
+			}
+			s->ring = n;
+			s->ringCap = cap;
+		}
+	}
+	m = &s->ring[s->ringStart + s->ringCount++];
+	m->seq = s->messageSequence;
+	m->len = msg->cursize;
+	m->time = svs.time;
+	m->skipGS = skipGS;
+	m->map[0] = 0;
+	if ( isGS ) {
+		Q_strncpyz( m->map, sv_mapname->string, sizeof( m->map ) );
+	}
+	m->data = (byte *)Z_Malloc( msg->cursize );
+	Com_Memcpy( m->data, msg->data, msg->cursize );
+	s->ringBytes += msg->cursize;
+}
+
+/*
+===============
+SVR_RingPrune
+
+Keep everything from the newest gamestate (keyframe or level start) that is at least the window old.
+===============
+*/
+static void SVR_RingPrune( svrStream_t *s ) {
+	int		i, keep = -1, window = sv_replay->integer * 1000;
+
+	for ( i = 0; i < s->ringCount; i++ ) {
+		svrRingMsg_t *m = &s->ring[s->ringStart + i];
+
+		if ( m->time > svs.time - window ) {
+			break;
+		}
+		if ( m->map[0] ) {
+			keep = i;
+		}
+	}
+	while ( keep-- > 0 ) {
+		SVR_RingFreeFirst( s );
+	}
 }
 
 /*
@@ -120,18 +277,22 @@ static qboolean SVR_Ready( void ) {
 SVR_WriteMessage
 ===============
 */
-static void SVR_WriteMessage( msg_t *msg ) {
+static void SVR_WriteMessage( svrStream_t *s, msg_t *msg, qboolean isGS, qboolean skipGS ) {
 	int		len;
 
-	len = LittleLong( svr.messageSequence );
-	FS_Write( &len, 4, svr.file );
-	len = LittleLong( msg->cursize );
-	FS_Write( &len, 4, svr.file );
-	FS_Write( msg->data, msg->cursize, svr.file );
-	svr.messageSequence++;
-	svr.bytes += msg->cursize + 8;
-	if ( msg->cursize > svr.maxMsg ) {
-		svr.maxMsg = msg->cursize;
+	if ( s->kind == SVR_FILE ) {
+		len = LittleLong( s->messageSequence );
+		FS_Write( &len, 4, s->file );
+		len = LittleLong( msg->cursize );
+		FS_Write( &len, 4, s->file );
+		FS_Write( msg->data, msg->cursize, s->file );
+	} else {
+		SVR_RingPush( s, msg, skipGS, isGS );
+	}
+	s->messageSequence++;
+	s->bytes += msg->cursize + 8;
+	if ( msg->cursize > s->maxMsg ) {
+		s->maxMsg = msg->cursize;
 	}
 }
 
@@ -301,14 +462,119 @@ static int SVR_PickPov( void ) {
 	return first;
 }
 
+static qboolean SVR_HasLocalClient( void ) {
+	int i;
+
+	for ( i = 0; i < svs.iNumClients; i++ ) {
+		if ( svs.clients[i].state == CS_ACTIVE && svs.clients[i].netchan.remoteAddress.type == NA_LOOPBACK ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+/*
+===============
+Info (the .dmi next to each demo)
+===============
+*/
+static void SVR_NoteMap( svrStream_t *s ) {
+	const char *m = sv_mapname->string;
+	const char *last = strrchr( s->maps, ' ' );
+
+	last = last ? last + 1 : s->maps;
+	if ( !Q_stricmp( last, m ) ) {
+		return;
+	}
+	if ( s->maps[0] ) {
+		Q_strcat( s->maps, sizeof( s->maps ), " " );
+	}
+	Q_strcat( s->maps, sizeof( s->maps ), m );
+}
+
+static void SVR_NotePlayers( svrStream_t *s ) {
+	int		i;
+	char	clean[MAX_NAME_LENGTH];
+
+	for ( i = 0; i < svs.iNumClients; i++ ) {
+		client_t *cl = &svs.clients[i];
+		char	 *p;
+		size_t	  n;
+
+		if ( cl->state != CS_ACTIVE || !cl->name[0] ) {
+			continue;
+		}
+		Q_strncpyz( clean, cl->name, sizeof( clean ) );
+		Q_CleanStr( clean );
+		for ( p = clean; *p; p++ ) {
+			if ( *p == '\\' || *p == ';' || *p == '"' || *p == ',' ) {
+				*p = '_';
+			}
+		}
+		if ( !clean[0] ) {
+			continue;
+		}
+		// already listed?
+		n = strlen( clean );
+		for ( p = s->players; ( p = strstr( p, clean ) ) != NULL; p += n ) {
+			if ( ( p == s->players || p[-1] == ',' ) && ( p[n] == ',' || !p[n] ) ) {
+				break;
+			}
+		}
+		if ( p ) {
+			continue;
+		}
+		if ( s->players[0] ) {
+			Q_strcat( s->players, sizeof( s->players ), "," );
+		}
+		Q_strcat( s->players, sizeof( s->players ), clean );
+		if ( i == svr.povNum && !s->povName[0] ) {
+			Q_strncpyz( s->povName, clean, sizeof( s->povName ) );
+		}
+	}
+}
+
+void SVR_WriteInfo( const char *demoPath, const char *kind, const char *maps, int startReal, int playMs,
+	const char *players, const char *pov ) {
+	char	info[1024];
+	char	path[MAX_OSPATH];
+	char	*dot;
+	qtime_t	t;
+	time_t	tt = (time_t)startReal;
+	struct tm *lt = localtime( &tt );
+
+	(void)t;
+	info[0] = 0;
+	Info_SetValueForKey( info, "kind", kind );
+	Info_SetValueForKey( info, "maps", maps );
+	Info_SetValueForKey( info, "time", va( "%d", startReal ) );
+	if ( lt ) {
+		Info_SetValueForKey( info, "date", va( "%04d-%02d-%02d %02d:%02d", lt->tm_year + 1900, lt->tm_mon + 1,
+			lt->tm_mday, lt->tm_hour, lt->tm_min ) );
+	}
+	Info_SetValueForKey( info, "length", va( "%d", playMs / 1000 ) );
+	Info_SetValueForKey( info, "players", players );
+	Info_SetValueForKey( info, "pov", pov );
+	Info_SetValueForKey( info, "host", sv_hostname ? sv_hostname->string : "" );
+
+	Q_strncpyz( path, demoPath, sizeof( path ) );
+	dot = strrchr( path, '.' );
+	if ( dot ) {
+		*dot = 0;
+	}
+	Q_strcat( path, sizeof( path ), ".dmi" );
+	FS_WriteFile( path, info, (int)strlen( info ) );
+}
+
 /*
 ===============
 SVR_WriteGamestate
 
 The same message SV_SendClientGameState builds, written for the stored point of view.
+`skip` marks a replay keyframe gamestate (left out of a save after its first message).
 ===============
 */
-static void SVR_WriteGamestate( void ) {
+static void SVR_WriteGamestate( svrStream_t *s, qboolean skip ) {
 	static byte		buf[MAX_MSGLEN];
 	msg_t			msg;
 	int				i;
@@ -319,7 +585,7 @@ static void SVR_WriteGamestate( void ) {
 	MSG_WriteLong( &msg, 0 );		// reliable acknowledge
 
 	MSG_WriteSVC( &msg, svc_gamestate );
-	MSG_WriteLong( &msg, svr.reliableSequence );
+	MSG_WriteLong( &msg, s->reliableSequence );
 
 	for ( i = 0; i < MAX_CONFIGSTRINGS; i++ ) {
 		if ( sv.configstrings[i][0] ) {
@@ -347,22 +613,28 @@ static void SVR_WriteGamestate( void ) {
 
 	if ( msg.overflowed ) {
 		Com_Printf( "^1sv_record: gamestate overflowed - recording stopped\n" );
-		SVR_Close();
+		SVR_Close( s );
+		s->active = qfalse;
 		return;
 	}
 
-	SVR_WriteMessage( &msg );
+	SVR_WriteMessage( s, &msg, qtrue, skip );
 
-	svr.serverId = sv.serverId;
-	Com_Printf( "^~^~^ SVREC gamestate file=%s map=%s pov=%d\n", svr.path, sv_mapname->string, svr.povNum );
-	svr.deltaValid = qfalse;
-	svr.numPending = 0;
-	svr.numSounds = 0;
-	svr.print[0] = 0;
-	svr.gamestates++;
-
-	// effects queued before the gamestate belong to the previous map
-	SV_ResetCGMSlot( SVR_CGM_SLOT );
+	if ( s->kind == SVR_FILE || !skip ) {
+		Com_Printf( "^~^~^ SVREC gamestate stream=%s map=%s pov=%d\n", s->kind == SVR_FILE ? s->path : "replay",
+			sv_mapname->string, svr.povNum );
+	}
+	s->serverId = sv.serverId;
+	s->deltaValid = qfalse;
+	s->lastKeyTime = svs.time;
+	for ( i = 0; i < MAX_CLIENTS; i++ ) {
+		s->xage[i] = -1;
+	}
+	if ( !skip ) {
+		s->gamestates++;
+	}
+	SVR_NoteMap( s );
+	SVR_NotePlayers( s );
 }
 
 /*
@@ -452,7 +724,7 @@ static int SVR_BuildEntities( entityState_t *out ) {
 ===============
 SVR_EmitEntities
 
-SV_EmitPacketEntities over the recorder's own two frames.
+SV_EmitPacketEntities over a stream's own two frames.
 ===============
 */
 static void SVR_EmitEntities( entityState_t *from, int numFrom, entityState_t *to, int numTo, msg_t *msg ) {
@@ -478,31 +750,67 @@ static void SVR_EmitEntities( entityState_t *from, int numFrom, entityState_t *t
 	MSG_WriteEntityNum( msg, MAX_GENTITIES - 1 );
 }
 
+static void SVR_ClientPs( int clientNum, playerState_t *out ) {
+	playerState_t *gps = SV_GameClientNum( clientNum );
+
+	*out = *gps;
+	out->net_pm_flags = CPT_DenormalizePlayerStateFlags( gps->pm_flags );
+	out->iNetViewModelAnim = CPT_DenormalizeViewModelAnim( gps->iViewModelAnim );
+	out->radarInfo = svs.clients[clientNum].radarInfo;
+}
+
 /*
 ===============
-SVR_WriteSnapshot
+SVR_WriteExtension
+
+After svc_EOF: every other player's playerState, so the demo editor can watch any of them first-person.
+  byte magic, byte version, byte count, then per player: byte client, bit full, delta playerState
 ===============
 */
-static void SVR_WriteSnapshot( void ) {
+static void SVR_WriteExtension( svrStream_t *s, msg_t *msg ) {
+	int			i, n = 0;
+	int			list[MAX_CLIENTS];
+	playerState_t ps;
+
+	for ( i = 0; i < svs.iNumClients && i < MAX_CLIENTS; i++ ) {
+		if ( i == svr.povNum || svs.clients[i].state != CS_ACTIVE || !svs.clients[i].gentity ) {
+			s->xage[i] = -1;
+			continue;
+		}
+		list[n++] = i;
+	}
+	MSG_WriteByte( msg, SVR_EXT_MAGIC );
+	MSG_WriteByte( msg, SVR_EXT_VERSION );
+	MSG_WriteByte( msg, n );
+	for ( i = 0; i < n; i++ ) {
+		int			c = list[i];
+		qboolean	full = s->xage[c] < 0 || s->xage[c] >= SVR_XPS_FULL;
+
+		SVR_ClientPs( c, &ps );
+		MSG_WriteByte( msg, c );
+		MSG_WriteBits( msg, full ? 1 : 0, 1 );
+		MSG_WriteDeltaPlayerstate( msg, full ? NULL : &s->xps[c], &ps, sv.frameTime );
+		s->xps[c] = ps;
+		s->xage[c] = full ? 1 : s->xage[c] + 1;
+	}
+}
+
+/*
+===============
+SVR_WriteSnapshot - one stream's message for this frame (entities already built into svr.frameEnts)
+===============
+*/
+static void SVR_WriteSnapshot( svrStream_t *s, playerState_t *ps ) {
 	static byte		buf[MAX_MSGLEN];
 	msg_t			msg;
-	playerState_t	ps, *gps;
-	client_t		*pov;
 	int				i, next, areabytes;
 	byte			areabits[MAX_MAP_AREA_BYTES];
-	char			*cmd;
 
-	pov = &svs.clients[svr.povNum];
-	gps = SV_GameClientNum( svr.povNum );
-	ps = *gps;
-	ps.net_pm_flags = CPT_DenormalizePlayerStateFlags( gps->pm_flags );
-	ps.iNetViewModelAnim = CPT_DenormalizeViewModelAnim( gps->iViewModelAnim );
-	ps.radarInfo = pov->radarInfo;
-
-	next = svr.cur ^ 1;
-	svr.numEnts[next] = SVR_BuildEntities( svr.ents[next] );
-	if ( svr.numEnts[next] > svr.maxEnts ) {
-		svr.maxEnts = svr.numEnts[next];
+	next = s->cur ^ 1;
+	Com_Memcpy( s->ents[next], svr.frameEnts, svr.numFrameEnts * sizeof( entityState_t ) );
+	s->numEnts[next] = svr.numFrameEnts;
+	if ( svr.numFrameEnts > s->maxEnts ) {
+		s->maxEnts = svr.numFrameEnts;
 	}
 
 	MSG_Init( &msg, buf, sizeof( buf ) );
@@ -510,18 +818,16 @@ static void SVR_WriteSnapshot( void ) {
 
 	// reliable commands, numbered on from the gamestate's sequence
 	for ( i = 0; i < svr.numPending; i++ ) {
-		cmd = svr.pending + i * MAX_STRING_CHARS;
-		svr.reliableSequence++;
+		s->reliableSequence++;
 		MSG_WriteSVC( &msg, svc_serverCommand );
-		MSG_WriteLong( &msg, svr.reliableSequence );
-		MSG_WriteScrambledString( &msg, cmd );
+		MSG_WriteLong( &msg, s->reliableSequence );
+		MSG_WriteScrambledString( &msg, svr.pending + i * MAX_STRING_CHARS );
 	}
-	svr.numPending = 0;
 
 	MSG_WriteSVC( &msg, svc_snapshot );
 	MSG_WriteLong( &msg, svs.time );
 	MSG_WriteByte( &msg, sv.timeResidual > 254 ? 255 : sv.timeResidual );
-	MSG_WriteByte( &msg, svr.deltaValid ? 1 : 0 );	// delta from the previous message
+	MSG_WriteByte( &msg, s->deltaValid ? 1 : 0 );	// delta from the previous message
 	MSG_WriteByte( &msg, svs.snapFlagServerBit );
 
 	// every area visible: an all-zero mask (the mask marks areas that are NOT seen)
@@ -533,16 +839,15 @@ static void SVR_WriteSnapshot( void ) {
 	MSG_WriteByte( &msg, areabytes );
 	MSG_WriteData( &msg, areabits, areabytes );
 
-	if ( svr.deltaValid ) {
-		MSG_WriteDeltaPlayerstate( &msg, &svr.ps, &ps, sv.frameTime );
-		SVR_EmitEntities( svr.ents[svr.cur], svr.numEnts[svr.cur], svr.ents[next], svr.numEnts[next], &msg );
+	if ( s->deltaValid ) {
+		MSG_WriteDeltaPlayerstate( &msg, &s->ps, ps, sv.frameTime );
+		SVR_EmitEntities( s->ents[s->cur], s->numEnts[s->cur], s->ents[next], s->numEnts[next], &msg );
 	} else {
-		MSG_WriteDeltaPlayerstate( &msg, NULL, &ps, sv.frameTime );
-		SVR_EmitEntities( NULL, 0, svr.ents[next], svr.numEnts[next], &msg );
+		MSG_WriteDeltaPlayerstate( &msg, NULL, ps, sv.frameTime );
+		SVR_EmitEntities( NULL, 0, s->ents[next], s->numEnts[next], &msg );
 	}
 
 	MSG_WriteSounds( &msg, svr.sounds, svr.numSounds );
-	svr.numSounds = 0;
 
 	if ( svr.print[0] ) {
 		if ( svr.locprint ) {
@@ -554,25 +859,25 @@ static void SVR_WriteSnapshot( void ) {
 			MSG_WriteSVC( &msg, svc_centerprint );
 			MSG_WriteScrambledString( &msg, svr.print );
 		}
-		svr.print[0] = 0;
 	}
 
-	SV_WriteCGMSlot( SVR_CGM_SLOT, &msg );
+	SV_CopyCGMSlot( SVR_CGM_SLOT, &msg );
 
 	MSG_WriteByte( &msg, svc_EOF );
+	SVR_WriteExtension( s, &msg );
 
 	if ( msg.overflowed ) {
 		// cannot happen with MAX_MSGLEN at 256 KB; if it ever does, resync with a full snapshot
 		Com_Printf( "^3sv_record: snapshot overflowed - skipped\n" );
-		svr.deltaValid = qfalse;
+		s->deltaValid = qfalse;
 		return;
 	}
 
-	SVR_WriteMessage( &msg );
-	svr.ps = ps;
-	svr.cur = next;
-	svr.deltaValid = qtrue;
-	svr.frames++;
+	SVR_WriteMessage( s, &msg, qfalse, qfalse );
+	s->ps = *ps;
+	s->cur = next;
+	s->deltaValid = qtrue;
+	s->frames++;
 }
 
 /*
@@ -580,17 +885,30 @@ static void SVR_WriteSnapshot( void ) {
 SVR_Rotate
 
 Keep the auto demos under sv_autoRecordMax files and sv_autoRecordMaxMB megabytes: oldest go first.
-Names start with the date, so name order is age order.
+Names start with the date, so name order is age order. The .dmi and .jpg beside a demo go with it.
 ===============
 */
 static int QDECL SVR_StrCmp( const void *a, const void *b ) {
 	return strcmp( *(const char **)a, *(const char **)b );
 }
 
+static void SVR_RemoveDemo( const char *path ) {
+	char	base[MAX_OSPATH];
+	char	*dot;
+
+	FS_HomeRemove( path );
+	Q_strncpyz( base, path, sizeof( base ) );
+	dot = strrchr( base, '.' );
+	if ( dot ) {
+		*dot = 0;
+	}
+	FS_HomeRemove( va( "%s.dmi", base ) );
+	FS_HomeRemove( va( "%s.jpg", base ) );
+}
+
 static void SVR_Rotate( void ) {
 	char	**list;
 	char	*names[1024];
-	long	sizes[1024];
 	int		num, n = 0, i;
 	char	ext[16];
 	char	path[MAX_OSPATH];
@@ -601,23 +919,20 @@ static void SVR_Rotate( void ) {
 	Com_sprintf( ext, sizeof( ext ), ".dm_%d", com_protocol->integer );
 	list = FS_ListFiles( "demos", ext, qfalse, &num );
 	for ( i = 0; i < num && n < 1024; i++ ) {
+		long sz;
+
 		if ( Q_stricmpn( list[i], SVR_AUTO_PREFIX, strlen( SVR_AUTO_PREFIX ) ) ) {
 			continue;
 		}
 		Com_sprintf( path, sizeof( path ), "demos/%s", list[i] );
-		if ( !Q_stricmp( path, svr.path ) ) {
+		if ( !Q_stricmp( path, svf.path ) ) {
 			continue;	// the one being written
 		}
-		names[n] = list[i];
-		sizes[n] = FS_ReadFileEx( path, NULL, qtrue );
-		if ( sizes[n] < 0 ) {
-			sizes[n] = 0;
-		}
-		total += sizes[n];
-		n++;
+		names[n++] = list[i];
+		sz = FS_ReadFileEx( path, NULL, qtrue );
+		total += sz > 0 ? sz : 0;
 	}
 	qsort( names, n, sizeof( names[0] ), SVR_StrCmp );
-	// re-read sizes in sorted order is unnecessary: recompute per name below
 	for ( i = 0; i < n; i++ ) {
 		long sz;
 
@@ -627,11 +942,32 @@ static void SVR_Rotate( void ) {
 		}
 		Com_sprintf( path, sizeof( path ), "demos/%s", names[i] );
 		sz = FS_ReadFileEx( path, NULL, qtrue );
-		FS_HomeRemove( path );
+		SVR_RemoveDemo( path );
 		Com_Printf( "sv_record: rotated out %s\n", path );
 		total -= sz > 0 ? sz : 0;
 	}
 	FS_FreeFileList( list );
+}
+
+static void SVR_ResetStream( svrStream_t *s ) {
+	qtime_t t;
+
+	s->serverId = -1;
+	s->messageSequence = 1;
+	s->reliableSequence = 0;
+	s->deltaValid = qfalse;
+	s->frames = 0;
+	s->maxEnts = 0;
+	s->totalUsec = 0;
+	s->maxUsec = 0;
+	s->bytes = 0;
+	s->maxMsg = 0;
+	s->gamestates = 0;
+	s->playMs = 0;
+	s->maps[0] = 0;
+	s->players[0] = 0;
+	s->povName[0] = 0;
+	s->startReal = Com_RealTime( &t );
 }
 
 /*
@@ -640,26 +976,16 @@ SVR_Open
 ===============
 */
 static qboolean SVR_Open( const char *name ) {
-	Com_sprintf( svr.path, sizeof( svr.path ), "demos/%s.dm_%d", name, com_protocol->integer );
-	svr.file = FS_FOpenFileWrite( svr.path );
-	if ( !svr.file ) {
-		Com_Printf( "^1sv_record: couldn't open %s\n", svr.path );
-		svr.path[0] = 0;
+	Com_sprintf( svf.path, sizeof( svf.path ), "demos/%s.dm_%d", name, com_protocol->integer );
+	svf.file = FS_FOpenFileWrite( svf.path );
+	if ( !svf.file ) {
+		Com_Printf( "^1sv_record: couldn't open %s\n", svf.path );
+		svf.path[0] = 0;
 		return qfalse;
 	}
-	Com_Printf( "^2sv_record: recording everything on the map to %s\n", svr.path );
-	svr.serverId = -1;
-	svr.fileServerId = sv.serverId;
-	svr.messageSequence = 1;
-	svr.reliableSequence = 0;
-	svr.deltaValid = qfalse;
-	svr.frames = 0;
-	svr.maxEnts = 0;
-	svr.totalUsec = 0;
-	svr.maxUsec = 0;
-	svr.bytes = 0;
-	svr.maxMsg = 0;
-	svr.gamestates = 0;
+	Com_Printf( "^2sv_record: recording everything on the map to %s\n", svf.path );
+	SVR_ResetStream( &svf );
+	svf.fileServerId = sv.serverId;
 	svr.droppedCmds = 0;
 	return qtrue;
 }
@@ -669,32 +995,39 @@ static qboolean SVR_Open( const char *name ) {
 SVR_Close
 ===============
 */
-static void SVR_Close( void ) {
+static void SVR_Close( svrStream_t *s ) {
 	int		len = -1;
 
-	if ( svr.file ) {
-		FS_Write( &len, 4, svr.file );
-		FS_Write( &len, 4, svr.file );
-		FS_FCloseFile( svr.file );
-		svr.file = 0;
-		if ( !svr.gamestates ) {
-			FS_HomeRemove( svr.path );
-			Com_Printf( "sv_record: nobody entered the map - removed the empty %s\n", svr.path );
-			svr.serverId = -1;
+	if ( s->kind == SVR_RING ) {
+		SVR_RingClear( s );
+		s->serverId = -1;
+		return;
+	}
+	if ( s->file ) {
+		FS_Write( &len, 4, s->file );
+		FS_Write( &len, 4, s->file );
+		FS_FCloseFile( s->file );
+		s->file = 0;
+		if ( !s->gamestates ) {
+			SVR_RemoveDemo( s->path );
+			Com_Printf( "sv_record: nobody entered the map - removed the empty %s\n", s->path );
+			s->serverId = -1;
 			return;
 		}
+		SVR_WriteInfo( s->path, s->autoMode ? "auto" : "full", s->maps, s->startReal, s->playMs, s->players,
+			s->povName );
 		Com_Printf( "sv_record: stopped %s - %d snapshots, %d map(s), %.1f MB, avg %.3f ms max %.3f ms per frame, peak %d entities\n",
-			svr.path, svr.frames, svr.gamestates, svr.bytes / ( 1024.0 * 1024.0 ),
-			svr.frames ? ( svr.totalUsec / (double)svr.frames ) / 1000.0 : 0.0,
-			svr.maxUsec / 1000.0, svr.maxEnts );
+			s->path, s->frames, s->gamestates, s->bytes / ( 1024.0 * 1024.0 ),
+			s->frames ? ( s->totalUsec / (double)s->frames ) / 1000.0 : 0.0,
+			s->maxUsec / 1000.0, s->maxEnts );
 		Com_Printf( "^~^~^ SVREC stop file=%s frames=%d maps=%d bytes=%d avg_us=%d max_us=%d peak_ents=%d max_msg=%d dropped_cmds=%d\n",
-			svr.path, svr.frames, svr.gamestates, svr.bytes,
-			svr.frames ? (int)( svr.totalUsec / svr.frames ) : 0, (int)svr.maxUsec, svr.maxEnts, svr.maxMsg, svr.droppedCmds );
+			s->path, s->frames, s->gamestates, s->bytes,
+			s->frames ? (int)( s->totalUsec / s->frames ) : 0, (int)s->maxUsec, s->maxEnts, s->maxMsg, svr.droppedCmds );
 	}
-	svr.serverId = -1;
+	s->serverId = -1;
 }
 
-static void SVR_AutoName( char *out, int size ) {
+static void SVR_AutoName( const char *prefix, char *out, int size ) {
 	qtime_t	t;
 	char	map[MAX_QPATH];
 	char	*s;
@@ -706,7 +1039,7 @@ static void SVR_AutoName( char *out, int size ) {
 			*s = '_';
 		}
 	}
-	Com_sprintf( out, size, SVR_AUTO_PREFIX "%04d-%02d-%02d_%02d-%02d-%02d_%s",
+	Com_sprintf( out, size, "%s%04d-%02d-%02d_%02d-%02d-%02d_%s", prefix,
 		t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, map );
 }
 
@@ -716,24 +1049,22 @@ SVR_Start
 ===============
 */
 static qboolean SVR_Start( const char *name, qboolean autoMode ) {
-	if ( svr.active ) {
-		SVR_Close();
-		svr.active = qfalse;
+	if ( svf.active ) {
+		SVR_Close( &svf );
+		svf.active = qfalse;
 	}
-	if ( !svr.pending ) {
-		svr.pending = (char *)Z_Malloc( SVR_MAX_PENDING * MAX_STRING_CHARS );
-		svr.ents[0] = (entityState_t *)Z_Malloc( MAX_GENTITIES * sizeof( entityState_t ) );
-		svr.ents[1] = (entityState_t *)Z_Malloc( MAX_GENTITIES * sizeof( entityState_t ) );
-	}
+	SVR_Alloc( &svf );
 	if ( !SVR_Open( name ) ) {
 		return qfalse;
 	}
-	svr.active = qtrue;
-	svr.autoMode = autoMode;
-	svr.povNum = -1;
-	svr.numPending = 0;
-	svr.numSounds = 0;
-	svr.print[0] = 0;
+	svf.active = qtrue;
+	svf.autoMode = autoMode;
+	if ( !svp.active ) {
+		svr.povNum = -1;
+		svr.numPending = 0;
+		svr.numSounds = 0;
+		svr.print[0] = 0;
+	}
 	if ( autoMode ) {
 		SVR_Rotate();
 	}
@@ -746,13 +1077,43 @@ SVR_Stop
 ===============
 */
 void SVR_Stop( void ) {
-	if ( !svr.active ) {
+	if ( !svf.active ) {
 		return;
 	}
-	SVR_Close();
-	svr.active = qfalse;
-	svr.povNum = -1;
-	SV_ResetCGMSlot( SVR_CGM_SLOT );
+	SVR_Close( &svf );
+	svf.active = qfalse;
+	if ( !svp.active ) {
+		svr.povNum = -1;
+		SV_ResetCGMSlot( SVR_CGM_SLOT );
+	}
+}
+
+/*
+===============
+SVR_ReplayUpdate - start / stop the ring with sv_replay and the local player
+===============
+*/
+static void SVR_ReplayUpdate( void ) {
+	qboolean want = sv_replay->integer > 0 && !com_dedicated->integer && SVR_HasLocalClient();
+
+	if ( want && !svp.active ) {
+		SVR_Alloc( &svp );
+		SVR_ResetStream( &svp );
+		svp.active = qtrue;
+		if ( !svf.active ) {
+			svr.povNum = -1;
+			svr.numPending = 0;
+			svr.numSounds = 0;
+			svr.print[0] = 0;
+		}
+	} else if ( !want && svp.active ) {
+		SVR_Close( &svp );
+		svp.active = qfalse;
+		if ( !svf.active ) {
+			svr.povNum = -1;
+			SV_ResetCGMSlot( SVR_CGM_SLOT );
+		}
+	}
 }
 
 /*
@@ -764,22 +1125,26 @@ After SV_SendClientMessages, once per server frame that ran the game.
 */
 void SVR_Frame( void ) {
 	unsigned long long	t0, dt;
-	int					pov;
+	int					pov, i, gap;
+	qboolean			newPov;
+	playerState_t		ps;
+
 	if ( sv.state != SS_GAME ) {
 		return;
 	}
 
 	// dedicated servers record every map on their own
-	if ( !svr.active && sv_autoRecord->integer
+	if ( !svf.active && sv_autoRecord->integer
 		&& ( com_dedicated->integer || sv_autoRecord->integer >= 2 )
 		&& SVR_PickPov() >= 0 ) {
 		char name[MAX_QPATH];
 
-		SVR_AutoName( name, sizeof( name ) );
+		SVR_AutoName( SVR_AUTO_PREFIX, name, sizeof( name ) );
 		SVR_Start( name, qtrue );
 	}
+	SVR_ReplayUpdate();
 
-	if ( !svr.active ) {
+	if ( !SVR_IsRecording() ) {
 		return;
 	}
 	if ( svs.time == svr.lastTime && SVR_Ready() ) {
@@ -789,16 +1154,16 @@ void SVR_Frame( void ) {
 	t0 = HzmDiag_Micros();
 
 	// a new map: auto mode starts a new file, a manual recording carries on in the same file
-	if ( svr.autoMode && svr.fileServerId != sv.serverId ) {
+	if ( svf.active && svf.autoMode && svf.fileServerId != sv.serverId ) {
 		char name[MAX_QPATH];
 
-		SVR_Close();
-		SVR_AutoName( name, sizeof( name ) );
+		SVR_Close( &svf );
+		SVR_AutoName( SVR_AUTO_PREFIX, name, sizeof( name ) );
 		if ( !SVR_Open( name ) ) {
-			svr.active = qfalse;
-			return;
+			svf.active = qfalse;
+		} else {
+			SVR_Rotate();
 		}
-		SVR_Rotate();
 	}
 
 	pov = svr.povNum;
@@ -808,28 +1173,126 @@ void SVR_Frame( void ) {
 			return;		// nobody in the game yet: nothing to frame the snapshot on
 		}
 	}
-
-	if ( pov != svr.povNum || svr.serverId != sv.serverId ) {
-		// a new point of view needs a gamestate naming it (clientNum is in the gamestate)
-		svr.povNum = pov;
-		SVR_WriteGamestate();
-		if ( !svr.active || !svr.file ) {
-			return;
-		}
-	}
+	newPov = pov != svr.povNum;
+	svr.povNum = pov;
 
 	if ( !g_CGMessagesReady( SVR_CGM_SLOT ) ) {
 		SV_InitCGMessage( SVR_CGM_SLOT );
 	}
 
-	SVR_WriteSnapshot();
+	svr.numFrameEnts = SVR_BuildEntities( svr.frameEnts );
+	SVR_ClientPs( pov, &ps );
+	gap = svs.time - svr.lastTime;
+
+	for ( i = 0; i < 2; i++ ) {
+		svrStream_t *s = streams[i];
+
+		if ( !s->active || ( s->kind == SVR_FILE && !s->file ) ) {
+			continue;
+		}
+		// a new point of view needs a gamestate naming it (clientNum is in the gamestate)
+		if ( newPov || s->serverId != sv.serverId ) {
+			SVR_WriteGamestate( s, qfalse );
+		} else if ( s->kind == SVR_RING && svs.time - s->lastKeyTime >= SVR_KEY_MS ) {
+			SVR_WriteGamestate( s, qtrue );		// replay keyframe
+		}
+		if ( !s->active ) {
+			continue;
+		}
+		if ( s->deltaValid && gap > 0 && gap < 1000 ) {
+			s->playMs += gap;
+		}
+		SVR_WriteSnapshot( s, &ps );
+		if ( s->kind == SVR_RING ) {
+			SVR_RingPrune( s );
+			if ( ( s->frames % 200 ) == 0 ) {
+				SVR_NotePlayers( s );
+			}
+		} else if ( ( s->frames % 200 ) == 0 ) {
+			SVR_NotePlayers( s );
+		}
+	}
+
+	// this frame's input went to every stream
+	svr.numPending = 0;
+	svr.numSounds = 0;
+	svr.print[0] = 0;
+	SV_ResetCGMSlot( SVR_CGM_SLOT );
 	svr.lastTime = svs.time;
 
 	dt = HzmDiag_Micros() - t0;
-	svr.totalUsec += dt;
-	if ( dt > svr.maxUsec ) {
-		svr.maxUsec = dt;
+	for ( i = 0; i < 2; i++ ) {
+		if ( streams[i]->active ) {
+			streams[i]->totalUsec += dt;
+			if ( dt > streams[i]->maxUsec ) {
+				streams[i]->maxUsec = dt;
+			}
+		}
 	}
+}
+
+/*
+===============
+SVR_SaveReplay
+
+Writes the ring as a demo: from its first message (always a gamestate), leaving out the later
+keyframe gamestates. Returns the path written, or NULL.
+===============
+*/
+static const char *SVR_SaveReplay( const char *name ) {
+	static char		path[MAX_OSPATH];
+	fileHandle_t	f;
+	int				i, len, first, last, msgs = 0, playMs = 0, prevTime = 0;
+	char			maps[256];
+	qtime_t			t;
+
+	if ( !svp.active || svp.ringCount <= 0 ) {
+		Com_Printf( "sv_savereplay: no replay yet (sv_replay %d)\n", sv_replay->integer );
+		return NULL;
+	}
+	Com_sprintf( path, sizeof( path ), "demos/%s.dm_%d", name, com_protocol->integer );
+	f = FS_FOpenFileWrite( path );
+	if ( !f ) {
+		Com_Printf( "^1sv_savereplay: couldn't open %s\n", path );
+		return NULL;
+	}
+	first = svp.ringStart;
+	last = svp.ringStart + svp.ringCount;
+	maps[0] = 0;
+	for ( i = first; i < last; i++ ) {
+		svrRingMsg_t *m = &svp.ring[i];
+
+		if ( m->skipGS && i != first ) {
+			continue;
+		}
+		if ( m->map[0] && ( !maps[0] || Q_stricmp( strrchr( maps, ' ' ) ? strrchr( maps, ' ' ) + 1 : maps, m->map ) ) ) {
+			if ( maps[0] ) {
+				Q_strcat( maps, sizeof( maps ), " " );
+			}
+			Q_strcat( maps, sizeof( maps ), m->map );
+		}
+		if ( prevTime && !m->map[0] && m->time - prevTime > 0 && m->time - prevTime < 1000 ) {
+			playMs += m->time - prevTime;
+		}
+		if ( !m->map[0] ) {
+			prevTime = m->time;
+		}
+		len = LittleLong( m->seq );
+		FS_Write( &len, 4, f );
+		len = LittleLong( m->len );
+		FS_Write( &len, 4, f );
+		FS_Write( m->data, m->len, f );
+		msgs++;
+	}
+	len = -1;
+	FS_Write( &len, 4, f );
+	FS_Write( &len, 4, f );
+	FS_FCloseFile( f );
+	SVR_NotePlayers( &svp );
+	SVR_WriteInfo( path, "replay", maps, Com_RealTime( &t ) - playMs / 1000, playMs, svp.players, svp.povName );
+	Com_Printf( "^~^~^ SVREC replay file=%s msgs=%d seconds=%d ring_kb=%d\n", path, msgs, playMs / 1000,
+		svp.ringBytes / 1024 );
+	return path;
 }
 
 /*
@@ -841,6 +1304,11 @@ Server going down (quit, disconnect, error): finish the file so it plays.
 */
 void SVR_Shutdown( void ) {
 	SVR_Stop();
+	if ( svp.active ) {
+		SVR_Close( &svp );
+		svp.active = qfalse;
+	}
+	svr.povNum = -1;
 }
 
 /*
@@ -858,35 +1326,56 @@ static void SVR_Record_f( void ) {
 	if ( Cmd_Argc() > 1 ) {
 		Q_strncpyz( name, Cmd_Argv( 1 ), sizeof( name ) );
 	} else {
-		qtime_t t;
-
-		Com_RealTime( &t );
-		Com_sprintf( name, sizeof( name ), "server_%04d-%02d-%02d_%02d-%02d-%02d",
-			t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec );
+		SVR_AutoName( "server_", name, sizeof( name ) );
 	}
 	SVR_Start( name, qfalse );
 }
 
 static void SVR_StopRecord_f( void ) {
-	if ( !svr.active ) {
+	if ( !svf.active ) {
 		Com_Printf( "sv_record: not recording\n" );
 		return;
 	}
 	SVR_Stop();
 }
 
+static void SVR_SaveReplay_f( void ) {
+	char		name[MAX_QPATH];
+	const char	*p;
+
+	if ( !com_sv_running->integer || sv.state != SS_GAME ) {
+		Com_Printf( "sv_savereplay: no map running\n" );
+		return;
+	}
+	if ( Cmd_Argc() > 1 ) {
+		Q_strncpyz( name, Cmd_Argv( 1 ), sizeof( name ) );
+	} else {
+		SVR_AutoName( "replay_", name, sizeof( name ) );
+	}
+	p = SVR_SaveReplay( name );
+	if ( p ) {
+		Com_Printf( "^2[REPLAY] saved the last %d seconds -> %s\n", sv_replay->integer, p );
+	}
+}
+
 static void SVR_Status_f( void ) {
-	if ( !svr.active ) {
+	if ( svp.active ) {
+		Com_Printf( "sv_replay: %d s ring, %d messages, %d KB, avg %.3f ms per frame\n", sv_replay->integer,
+			svp.ringCount, svp.ringBytes / 1024, svp.frames ? ( svp.totalUsec / (double)svp.frames ) / 1000.0 : 0.0 );
+		Com_Printf( "^~^~^ SVREC ring msgs=%d kb=%d frames=%d avg_us=%d max_us=%d\n", svp.ringCount,
+			svp.ringBytes / 1024, svp.frames, svp.frames ? (int)( svp.totalUsec / svp.frames ) : 0, (int)svp.maxUsec );
+	}
+	if ( !svf.active ) {
 		Com_Printf( "sv_record: not recording (sv_autoRecord %d)\n", sv_autoRecord->integer );
 		return;
 	}
 	Com_Printf( "sv_record: %s%s - %d snapshots, %.1f MB, avg %.3f ms max %.3f ms, peak %d entities, pov client %d\n",
-		svr.path, svr.autoMode ? " (auto)" : "", svr.frames, svr.bytes / ( 1024.0 * 1024.0 ),
-		svr.frames ? ( svr.totalUsec / (double)svr.frames ) / 1000.0 : 0.0, svr.maxUsec / 1000.0,
-		svr.maxEnts, svr.povNum );
+		svf.path, svf.autoMode ? " (auto)" : "", svf.frames, svf.bytes / ( 1024.0 * 1024.0 ),
+		svf.frames ? ( svf.totalUsec / (double)svf.frames ) / 1000.0 : 0.0, svf.maxUsec / 1000.0,
+		svf.maxEnts, svr.povNum );
 	Com_Printf( "^~^~^ SVREC status file=%s frames=%d bytes=%d avg_us=%d max_us=%d peak_ents=%d max_msg=%d pov=%d\n",
-		svr.path, svr.frames, svr.bytes, svr.frames ? (int)( svr.totalUsec / svr.frames ) : 0,
-		(int)svr.maxUsec, svr.maxEnts, svr.maxMsg, svr.povNum );
+		svf.path, svf.frames, svf.bytes, svf.frames ? (int)( svf.totalUsec / svf.frames ) : 0,
+		(int)svf.maxUsec, svf.maxEnts, svf.maxMsg, svr.povNum );
 }
 
 /*
@@ -931,13 +1420,18 @@ static void SVR_Ents_f( void ) {
 }
 
 void SVR_Init( void ) {
-	Cmd_AddCommand( "sv_recordents", SVR_Ents_f );
+	svf.kind = SVR_FILE;
+	svp.kind = SVR_RING;
 	sv_autoRecord = Cvar_Get( "sv_autoRecord", "1", CVAR_ARCHIVE );
 	sv_autoRecordMax = Cvar_Get( "sv_autoRecordMax", "30", CVAR_ARCHIVE );
 	sv_autoRecordMaxMB = Cvar_Get( "sv_autoRecordMaxMB", "2048", CVAR_ARCHIVE );
+	sv_replay = Cvar_Get( "sv_replay", "120", CVAR_ARCHIVE );
 	Cmd_AddCommand( "sv_record", SVR_Record_f );
 	Cmd_AddCommand( "sv_stoprecord", SVR_StopRecord_f );
 	Cmd_AddCommand( "sv_recordstatus", SVR_Status_f );
-	svr.serverId = -1;
+	Cmd_AddCommand( "sv_savereplay", SVR_SaveReplay_f );
+	Cmd_AddCommand( "sv_recordents", SVR_Ents_f );
+	svf.serverId = -1;
+	svp.serverId = -1;
 	svr.povNum = -1;
 }

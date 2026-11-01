@@ -1,0 +1,840 @@
+/*
+===========================================================================
+HZM coop - the Film Room, client side.
+
+  INSTANT REPLAY  `savereplay [name]` (F8) saves the last cl_replay seconds as a demo. Hosting, the
+                  server keeps a whole-map ring (sv_demo.c, sv_savereplay); on someone else's server
+                  the client keeps a ring of the messages it received. Every FR_KEY_MS it adds a
+                  keyframe: a gamestate built from the current state (as CL_Record_f does) and the
+                  newest snapshot re-encoded without delta, in place of that message. The ring drops
+                  everything before the newest keyframe that is older than the window; a save writes
+                  from that keyframe and leaves out the later keyframe gamestates.
+  INFO + PICTURE  every demo this client makes gets demos/<name>.dmi (an info string: kind, maps,
+                  date, length, players, point of view) and demos/<name>.jpg (renderer `demothumb`).
+                  The browser (cl_uifilmroom.cpp) lists them.
+  ANY PLAYER      whole-map demos carry the other players' playerStates after svc_EOF
+                  (sv_demo.c SVR_WriteExtension). CL_FR_ParseExtension keeps them per snapshot;
+                  `demo_pov <slot|off>` hands the cgame that player's playerState instead, so it
+                  draws that player's own first-person view, gun and HUD.
+  CLIPS           `demo_markin`, `demo_markout`, `demo_export [name]` (keys [ ] and \ in a demo): a
+                  keyframe built at the in point, then the demo's own messages up to the out point.
+===========================================================================
+*/
+
+#include "client.h"
+#include "../qcommon/bg_compat.h"
+#include <time.h>
+
+#define FR_KEY_MS		30000
+#define FR_EXT_MAGIC	0x48
+#define FR_EXT_VERSION	1
+#define FR_MAX_XPS		16
+
+qboolean CL_RecordIsHost( void );
+
+static cvar_t *cl_replay;
+static char    frDemoPath[MAX_OSPATH];	// the demo playing (CL_PlayDemo_f's path)
+
+/*
+=================================================================
+helpers
+=================================================================
+*/
+static const char *FR_CS( int index )
+{
+	int ofs = cl.gameState.stringOffsets[index];
+	return ofs ? cl.gameState.stringData + ofs : "";
+}
+
+static const char *FR_MapName( void )
+{
+	static char map[MAX_QPATH];
+	const char  *m = Info_ValueForKey( FR_CS( CS_SERVERINFO ), "mapname" );
+	char        *p;
+
+	Q_strncpyz( map, m, sizeof( map ) );
+	for ( p = map; *p; p++ ) {
+		if ( *p == '/' || *p == '\\' || *p == ':' || *p == '$' || *p == ' ' ) {
+			*p = '_';
+		}
+	}
+	return map;
+}
+
+static void FR_AutoName( const char *prefix, char *out, int size )
+{
+	qtime_t t;
+
+	Com_RealTime( &t );
+	Com_sprintf( out, size, "%s%04d-%02d-%02d_%02d-%02d-%02d_%s", prefix, t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+		t.tm_hour, t.tm_min, t.tm_sec, FR_MapName() );
+}
+
+static void FR_CleanName( const char *in, char *out, int size )
+{
+	char *p;
+
+	Q_strncpyz( out, in, size );
+	Q_CleanStr( out );
+	for ( p = out; *p; p++ ) {
+		if ( *p == '\\' || *p == ';' || *p == '"' || *p == ',' ) {
+			*p = '_';
+		}
+	}
+}
+
+// every player named in the configstrings, comma separated
+static void FR_Players( char *out, int size )
+{
+	int i;
+
+	out[0] = 0;
+	for ( i = 0; i < MAX_CLIENTS; i++ ) {
+		const char *cs = FR_CS( CS_PLAYERS + i );
+		char        name[MAX_NAME_LENGTH];
+
+		if ( !cs[0] ) {
+			continue;
+		}
+		FR_CleanName( Info_ValueForKey( cs, "name" ), name, sizeof( name ) );
+		if ( !name[0] ) {
+			continue;
+		}
+		if ( out[0] ) {
+			Q_strcat( out, size, "," );
+		}
+		Q_strcat( out, size, name );
+	}
+}
+
+void CL_FR_WriteInfo( const char *demoPath, const char *kind, const char *maps, int startReal, int playMs,
+	const char *players, const char *pov )
+{
+	char       info[1024];
+	char       path[MAX_OSPATH];
+	char      *dot;
+	time_t     tt = (time_t)startReal;
+	struct tm *lt = localtime( &tt );
+
+	info[0] = 0;
+	Info_SetValueForKey( info, "kind", kind );
+	Info_SetValueForKey( info, "maps", maps );
+	Info_SetValueForKey( info, "time", va( "%d", startReal ) );
+	if ( lt ) {
+		Info_SetValueForKey( info, "date", va( "%04d-%02d-%02d %02d:%02d", lt->tm_year + 1900, lt->tm_mon + 1,
+			lt->tm_mday, lt->tm_hour, lt->tm_min ) );
+	}
+	Info_SetValueForKey( info, "length", va( "%d", playMs / 1000 ) );
+	Info_SetValueForKey( info, "players", players );
+	Info_SetValueForKey( info, "pov", pov );
+	Info_SetValueForKey( info, "host", Info_ValueForKey( FR_CS( CS_SERVERINFO ), "sv_hostname" ) );
+
+	Q_strncpyz( path, demoPath, sizeof( path ) );
+	dot = strrchr( path, '.' );
+	if ( dot ) {
+		*dot = 0;
+	}
+	Q_strcat( path, sizeof( path ), ".dmi" );
+	FS_WriteFile( path, info, (int)strlen( info ) );
+}
+
+// demos/<name>.jpg - the Film Room's picture, from the next rendered frame
+static void FR_Thumb( const char *name )
+{
+	if ( clc.state == CA_ACTIVE && !com_dedicated->integer ) {
+		Cbuf_ExecuteText( EXEC_APPEND, va( "demothumb \"%s\"\n", name ) );
+	}
+}
+
+/*
+=================================================================
+messages the client builds itself: a gamestate and a full snapshot
+=================================================================
+*/
+static void FR_BuildGamestate( msg_t *buf, int clientNum )
+{
+	int            i;
+	entityState_t *ent;
+	entityState_t  nullstate;
+	char          *s;
+
+	MSG_Bitstream( buf );
+	MSG_WriteLong( buf, clc.reliableSequence );
+	MSG_WriteByte( buf, svc_gamestate );
+	MSG_WriteLong( buf, clc.serverCommandSequence );
+	for ( i = 0; i < MAX_CONFIGSTRINGS; i++ ) {
+		if ( !cl.gameState.stringOffsets[i] ) {
+			continue;
+		}
+		s = cl.gameState.stringData + cl.gameState.stringOffsets[i];
+		MSG_WriteByte( buf, svc_configstring );
+		MSG_WriteShort( buf, (int)CPT_DenormalizeConfigstring( i ) );
+		MSG_WriteScrambledBigString( buf, s );
+	}
+	MSG_GetNullEntityState( &nullstate );
+	for ( i = 0; i < MAX_GENTITIES; i++ ) {
+		ent = &cl.entityBaselines[i];
+		if ( !ent->number ) {
+			continue;
+		}
+		MSG_WriteByte( buf, svc_baseline );
+		MSG_WriteDeltaEntity( buf, &nullstate, ent, qtrue, cls.serverFrameTime );
+	}
+	MSG_WriteByte( buf, svc_EOF );
+	MSG_WriteLong( buf, clientNum );
+	MSG_WriteLong( buf, clc.checksumFeed );
+	MSG_WriteServerFrameTime( buf, cls.serverFrameTime );
+	MSG_WriteByte( buf, svc_EOF );
+}
+
+static void FR_BuildFullSnapshot( msg_t *buf, const clSnapshot_t *sn )
+{
+	int           i;
+	playerState_t ps = sn->ps;
+
+	MSG_Bitstream( buf );
+	MSG_WriteLong( buf, clc.reliableSequence );
+	MSG_WriteByte( buf, svc_snapshot );
+	MSG_WriteLong( buf, sn->serverTime );
+	MSG_WriteByte( buf, sn->serverTimeResidual );
+	MSG_WriteByte( buf, 0 );	// not a delta
+	MSG_WriteByte( buf, sn->snapFlags );
+	MSG_WriteByte( buf, MAX_MAP_AREA_BYTES );
+	MSG_WriteData( buf, sn->areamask, MAX_MAP_AREA_BYTES );
+	MSG_WriteDeltaPlayerstate( buf, NULL, &ps, cls.serverFrameTime );
+	for ( i = 0; i < sn->numEntities; i++ ) {
+		entityState_t *es = &cl.parseEntities[( sn->parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
+		MSG_WriteDeltaEntity( buf, &cl.entityBaselines[es->number], es, qtrue, cls.serverFrameTime );
+	}
+	MSG_WriteEntityNum( buf, MAX_GENTITIES - 1 );
+	MSG_WriteSounds( buf, NULL, 0 );
+	MSG_WriteByte( buf, svc_EOF );
+}
+
+/*
+=================================================================
+the client replay ring
+=================================================================
+*/
+typedef struct {
+	int   seq, len, time;
+	int   skipGS;
+	char  map[64];
+	byte *data;
+} frMsg_t;
+
+static struct {
+	frMsg_t *m;
+	int      start, count, cap, bytes;
+	int      lastKey;
+	qboolean sawGamestate;
+} ring;
+
+static void FR_RingFreeFirst( void )
+{
+	frMsg_t *m = &ring.m[ring.start];
+
+	ring.bytes -= m->len;
+	Z_Free( m->data );
+	m->data = NULL;
+	ring.start++;
+	ring.count--;
+}
+
+static void FR_RingClear( void )
+{
+	while ( ring.count > 0 ) {
+		FR_RingFreeFirst();
+	}
+	ring.start = 0;
+}
+
+static void FR_RingPush( const byte *data, int len, int seq, qboolean isGS, qboolean skipGS )
+{
+	frMsg_t *m;
+
+	if ( ring.start + ring.count >= ring.cap ) {
+		if ( ring.start > 0 ) {
+			memmove( ring.m, ring.m + ring.start, ring.count * sizeof( frMsg_t ) );
+			ring.start = 0;
+		}
+		if ( ring.count >= ring.cap ) {
+			int      cap = ring.cap ? ring.cap * 2 : 4096;
+			frMsg_t *n   = (frMsg_t *)Z_Malloc( cap * sizeof( frMsg_t ) );
+
+			if ( ring.m ) {
+				Com_Memcpy( n, ring.m, ring.count * sizeof( frMsg_t ) );
+				Z_Free( ring.m );
+			}
+			ring.m   = n;
+			ring.cap = cap;
+		}
+	}
+	m         = &ring.m[ring.start + ring.count++];
+	m->seq    = seq;
+	m->len    = len;
+	m->time   = cls.realtime;
+	m->skipGS = skipGS;
+	m->map[0] = 0;
+	if ( isGS ) {
+		Q_strncpyz( m->map, FR_MapName(), sizeof( m->map ) );
+	}
+	m->data = (byte *)Z_Malloc( len );
+	Com_Memcpy( m->data, data, len );
+	ring.bytes += len;
+}
+
+static void FR_RingPrune( void )
+{
+	int i, keep = -1, window = cl_replay->integer * 1000;
+
+	for ( i = 0; i < ring.count; i++ ) {
+		frMsg_t *m = &ring.m[ring.start + i];
+		if ( m->time > cls.realtime - window ) {
+			break;
+		}
+		if ( m->map[0] ) {
+			keep = i;
+		}
+	}
+	while ( keep-- > 0 ) {
+		FR_RingFreeFirst();
+	}
+}
+
+static qboolean FR_RingWanted( void )
+{
+	return cl_replay && cl_replay->integer > 0 && !clc.demoplaying && clc.state == CA_ACTIVE && !CL_RecordIsHost();
+}
+
+/*
+CL_FR_NoteGamestate - from CL_ParseGamestate: the message being parsed starts a level
+*/
+void CL_FR_NoteGamestate( void )
+{
+	ring.sawGamestate = qtrue;
+}
+
+/*
+CL_FR_NoteMessage - from CL_PacketEvent, after the message is parsed (the bytes a client demo would write)
+*/
+void CL_FR_NoteMessage( msg_t *msg, int headerBytes )
+{
+	static byte buf[MAX_MSGLEN];
+	msg_t       m;
+	qboolean    isGS = ring.sawGamestate;
+
+	ring.sawGamestate = qfalse;
+	if ( !FR_RingWanted() ) {
+		if ( ring.count ) {
+			FR_RingClear();
+		}
+		return;
+	}
+	if ( isGS ) {
+		FR_RingPush( msg->data + headerBytes, msg->cursize - headerBytes, clc.serverMessageSequence, qtrue, qfalse );
+		ring.lastKey = cls.realtime;
+		FR_RingPrune();
+		return;
+	}
+	if ( !ring.count || cls.realtime - ring.lastKey >= FR_KEY_MS ) {
+		if ( cl.snap.valid && cl.snap.messageNum == clc.serverMessageSequence ) {
+			// a keyframe in place of this message
+			MSG_Init( &m, buf, sizeof( buf ) );
+			FR_BuildGamestate( &m, clc.clientNum );
+			if ( !m.overflowed ) {
+				FR_RingPush( m.data, m.cursize, clc.serverMessageSequence - 1, qtrue, ring.count > 0 );
+				MSG_Init( &m, buf, sizeof( buf ) );
+				FR_BuildFullSnapshot( &m, &cl.snap );
+				if ( !m.overflowed ) {
+					FR_RingPush( m.data, m.cursize, clc.serverMessageSequence, qfalse, qfalse );
+					ring.lastKey = cls.realtime;
+					FR_RingPrune();
+					return;
+				}
+			}
+		}
+		if ( !ring.count ) {
+			return;	// wait for a snapshot to start on
+		}
+	}
+	FR_RingPush( msg->data + headerBytes, msg->cursize - headerBytes, clc.serverMessageSequence, qfalse, qfalse );
+	FR_RingPrune();
+}
+
+void CL_FR_Disconnected( void )
+{
+	FR_RingClear();
+	ring.sawGamestate = qfalse;
+}
+
+static qboolean FR_SaveClientRing( const char *name )
+{
+	char         path[MAX_OSPATH];
+	char         maps[256];
+	char         players[512];
+	char         pov[MAX_NAME_LENGTH];
+	fileHandle_t f;
+	int          i, len, first, last, playMs = 0, prev = 0;
+	qtime_t      t;
+
+	if ( ring.count <= 0 ) {
+		Com_Printf( "savereplay: nothing kept yet (cl_replay %d)\n", cl_replay->integer );
+		return qfalse;
+	}
+	Com_sprintf( path, sizeof( path ), "demos/%s.dm_%d", name, com_protocol->integer );
+	f = FS_FOpenFileWrite( path );
+	if ( !f ) {
+		Com_Printf( "^1savereplay: couldn't open %s\n", path );
+		return qfalse;
+	}
+	first   = ring.start;
+	last    = ring.start + ring.count;
+	maps[0] = 0;
+	for ( i = first; i < last; i++ ) {
+		frMsg_t *m = &ring.m[i];
+
+		if ( m->skipGS && i != first ) {
+			continue;
+		}
+		if ( m->map[0] ) {
+			const char *lastMap = strrchr( maps, ' ' ) ? strrchr( maps, ' ' ) + 1 : maps;
+			if ( Q_stricmp( lastMap, m->map ) ) {
+				if ( maps[0] ) {
+					Q_strcat( maps, sizeof( maps ), " " );
+				}
+				Q_strcat( maps, sizeof( maps ), m->map );
+			}
+		} else {
+			if ( prev && m->time - prev > 0 && m->time - prev < 1000 ) {
+				playMs += m->time - prev;
+			}
+			prev = m->time;
+		}
+		len = LittleLong( m->seq );
+		FS_Write( &len, 4, f );
+		len = LittleLong( m->len );
+		FS_Write( &len, 4, f );
+		FS_Write( m->data, m->len, f );
+	}
+	len = -1;
+	FS_Write( &len, 4, f );
+	FS_Write( &len, 4, f );
+	FS_FCloseFile( f );
+
+	FR_Players( players, sizeof( players ) );
+	FR_CleanName( Cvar_VariableString( "name" ), pov, sizeof( pov ) );
+	CL_FR_WriteInfo( path, "replay", maps, Com_RealTime( &t ) - playMs / 1000, playMs, players, pov );
+	Com_Printf( "^~^~^ FRREPLAY client file=%s seconds=%d ring_kb=%d\n", path, playMs / 1000, ring.bytes / 1024 );
+	return qtrue;
+}
+
+/*
+savereplay [name] - F8
+*/
+static void FR_SaveReplay_f( void )
+{
+	char name[MAX_QPATH];
+
+	if ( clc.state != CA_ACTIVE || clc.demoplaying ) {
+		Com_Printf( "savereplay: only while playing\n" );
+		return;
+	}
+	if ( Cmd_Argc() > 1 ) {
+		Q_strncpyz( name, Cmd_Argv( 1 ), sizeof( name ) );
+	} else {
+		FR_AutoName( "replay_", name, sizeof( name ) );
+	}
+	if ( CL_RecordIsHost() ) {
+		Cbuf_ExecuteText( EXEC_NOW, va( "sv_savereplay \"%s\"\n", name ) );
+	} else if ( !FR_SaveClientRing( name ) ) {
+		return;
+	} else {
+		Com_Printf( "^2[REPLAY] saved the last %d seconds -> demos/%s\n", cl_replay->integer, name );
+	}
+	FR_Thumb( name );
+}
+
+/*
+=================================================================
+info for the client's own demos (CL_Record_f / CL_StopRecord_f)
+=================================================================
+*/
+static struct {
+	qboolean active;
+	char     name[MAX_QPATH];
+	char     maps[256];
+	int      startReal;
+	int      playMs, lastServerTime;
+} rec;
+
+void CL_FR_RecordStarted( const char *name, qboolean whole )
+{
+	qtime_t t;
+
+	FR_Thumb( name );
+	if ( whole ) {
+		return;	// the server writes the info of a whole-map demo
+	}
+	rec.active = qtrue;
+	Q_strncpyz( rec.name, name, sizeof( rec.name ) );
+	Q_strncpyz( rec.maps, FR_MapName(), sizeof( rec.maps ) );
+	rec.startReal      = Com_RealTime( &t );
+	rec.playMs         = 0;
+	rec.lastServerTime = 0;
+}
+
+static void FR_RecordFrame( void )
+{
+	const char *m;
+	const char *lastMap;
+
+	if ( !rec.active || !cl.snap.valid ) {
+		return;
+	}
+	if ( rec.lastServerTime && cl.snap.serverTime - rec.lastServerTime > 0 && cl.snap.serverTime - rec.lastServerTime < 1000 ) {
+		rec.playMs += cl.snap.serverTime - rec.lastServerTime;
+	}
+	rec.lastServerTime = cl.snap.serverTime;
+	m       = FR_MapName();
+	lastMap = strrchr( rec.maps, ' ' ) ? strrchr( rec.maps, ' ' ) + 1 : rec.maps;
+	if ( m[0] && Q_stricmp( lastMap, m ) ) {
+		Q_strcat( rec.maps, sizeof( rec.maps ), " " );
+		Q_strcat( rec.maps, sizeof( rec.maps ), m );
+	}
+}
+
+void CL_FR_RecordStopped( void )
+{
+	char players[512], pov[MAX_NAME_LENGTH], path[MAX_OSPATH];
+
+	if ( !rec.active ) {
+		return;
+	}
+	rec.active = qfalse;
+	FR_Players( players, sizeof( players ) );
+	FR_CleanName( Cvar_VariableString( "name" ), pov, sizeof( pov ) );
+	Com_sprintf( path, sizeof( path ), "demos/%s.dm_%d", rec.name, com_protocol->integer );
+	CL_FR_WriteInfo( path, "client", rec.maps, rec.startReal, rec.playMs, players, pov );
+}
+
+/*
+=================================================================
+other players' playerStates (whole-map demos)
+=================================================================
+*/
+typedef struct {
+	int           messageNum;
+	int           count;
+	int           client[FR_MAX_XPS];
+	playerState_t ps[FR_MAX_XPS];
+} frSnapX_t;
+
+static struct {
+	playerState_t prev[MAX_CLIENTS];
+	qboolean      valid[MAX_CLIENTS];
+	frSnapX_t     snap[PACKET_BACKUP];
+	int           pov;			// demo_pov, -1 = the recorded player
+	qboolean      seen;			// this demo carries the block
+} xps;
+
+void CL_FR_InvalidateExtension( void )
+{
+	int i;
+
+	for ( i = 0; i < MAX_CLIENTS; i++ ) {
+		xps.valid[i] = qfalse;
+	}
+	for ( i = 0; i < PACKET_BACKUP; i++ ) {
+		xps.snap[i].messageNum = -1;
+	}
+}
+
+void CL_FR_DemoStarted( const char *path )
+{
+	Q_strncpyz( frDemoPath, path, sizeof( frDemoPath ) );
+	CL_FR_InvalidateExtension();
+	xps.pov  = -1;
+	xps.seen = qfalse;
+}
+
+/*
+CL_FR_ParseExtension - from CL_ParseServerMessage after svc_EOF, while a demo plays
+*/
+void CL_FR_ParseExtension( msg_t *msg )
+{
+	int           i, n;
+	frSnapX_t    *sx;
+	playerState_t tmp;
+
+	if ( !clc.demoplaying || msg->readcount >= msg->cursize ) {
+		return;
+	}
+	if ( MSG_ReadByte( msg ) != FR_EXT_MAGIC ) {
+		return;
+	}
+	if ( MSG_ReadByte( msg ) != FR_EXT_VERSION ) {
+		return;
+	}
+	n = MSG_ReadByte( msg );
+	if ( n < 0 || n > MAX_CLIENTS ) {
+		return;
+	}
+	xps.seen = qtrue;
+	sx       = NULL;
+	if ( cl.snap.valid && cl.snap.messageNum == clc.serverMessageSequence ) {
+		sx             = &xps.snap[cl.snap.messageNum & PACKET_MASK];
+		sx->messageNum = cl.snap.messageNum;
+		sx->count      = 0;
+	}
+	for ( i = 0; i < n; i++ ) {
+		int      c    = MSG_ReadByte( msg );
+		qboolean full = MSG_ReadBits( msg, 1 ) ? qtrue : qfalse;
+
+		if ( c < 0 || c >= MAX_CLIENTS ) {
+			return;
+		}
+		// the bits a delta takes do not depend on its base, so an unknown base still reads cleanly
+		MSG_ReadDeltaPlayerstate( msg, full ? NULL : &xps.prev[c], &tmp, cls.serverFrameTime );
+		xps.prev[c] = tmp;
+		if ( full ) {
+			xps.valid[c] = qtrue;
+		}
+		if ( sx && xps.valid[c] && sx->count < FR_MAX_XPS ) {
+			sx->client[sx->count] = c;
+			sx->ps[sx->count]     = tmp;
+			sx->count++;
+		}
+	}
+}
+
+/*
+CL_FR_PovSnapshot - from CL_GetSnapshot: watching another player hands the cgame that player's playerState
+*/
+void CL_FR_PovSnapshot( int snapshotNumber, playerState_t *ps )
+{
+	frSnapX_t *sx;
+	int        i;
+
+	if ( !clc.demoplaying || xps.pov < 0 || xps.pov == ps->clientNum ) {
+		return;
+	}
+	sx = &xps.snap[snapshotNumber & PACKET_MASK];
+	if ( sx->messageNum != snapshotNumber ) {
+		return;
+	}
+	for ( i = 0; i < sx->count; i++ ) {
+		if ( sx->client[i] == xps.pov ) {
+			*ps = sx->ps[i];
+			return;
+		}
+	}
+}
+
+int CL_FR_PovClient( void )
+{
+	return clc.demoplaying ? xps.pov : -1;
+}
+
+static void FR_Pov_f( void )
+{
+	const char *a;
+
+	if ( !clc.demoplaying ) {
+		Com_Printf( "demo_pov: only while a demo plays\n" );
+		return;
+	}
+	if ( Cmd_Argc() < 2 ) {
+		Com_Printf( "demo_pov <slot | next | off> - watch another player through his own eyes (whole-map demos)\n" );
+		return;
+	}
+	a = Cmd_Argv( 1 );
+	if ( !Q_stricmp( a, "off" ) || !Q_stricmp( a, "-1" ) ) {
+		xps.pov = -1;
+	} else if ( !Q_stricmp( a, "next" ) ) {
+		frSnapX_t *sx = &xps.snap[cl.snap.messageNum & PACKET_MASK];
+		int        i, best = -1;
+
+		if ( sx->messageNum == cl.snap.messageNum ) {
+			for ( i = 0; i < sx->count; i++ ) {
+				if ( sx->client[i] > xps.pov && ( best < 0 || sx->client[i] < best ) ) {
+					best = sx->client[i];
+				}
+			}
+		}
+		xps.pov = best;	// past the last one: back to the recorded player
+	} else {
+		xps.pov = atoi( a );
+	}
+	if ( xps.pov >= 0 && !xps.seen ) {
+		Com_Printf( "demo_pov: this demo has only the recording player's own view (record it as host for all of them)\n" );
+		xps.pov = -1;
+	}
+	Com_Printf( "^~^~^ FRPOV slot=%d\n", xps.pov );
+}
+
+/*
+=================================================================
+clips
+=================================================================
+*/
+static struct {
+	qboolean in, out;
+	int      inOffset, outOffset;
+	int      inMs, outMs;
+	byte    *key;		// gamestate + full snapshot at the in point, as file records
+	int      keyLen;
+	char     file[MAX_OSPATH];
+} clip;
+
+static void FR_ClipClear( void )
+{
+	if ( clip.key ) {
+		Z_Free( clip.key );
+	}
+	Com_Memset( &clip, 0, sizeof( clip ) );
+}
+
+static int FR_AppendRecord( byte *out, int seq, const msg_t *m )
+{
+	int v = LittleLong( seq );
+	Com_Memcpy( out, &v, 4 );
+	v = LittleLong( m->cursize );
+	Com_Memcpy( out + 4, &v, 4 );
+	Com_Memcpy( out + 8, m->data, m->cursize );
+	return 8 + m->cursize;
+}
+
+static void FR_MarkIn_f( void )
+{
+	static byte gs[MAX_MSGLEN], sn[MAX_MSGLEN];
+	msg_t       mg, ms;
+
+	if ( !clc.demoplaying || !clc.demofile || !cl.snap.valid ) {
+		Com_Printf( "demo_markin: only while a demo plays\n" );
+		return;
+	}
+	FR_ClipClear();
+	MSG_Init( &mg, gs, sizeof( gs ) );
+	FR_BuildGamestate( &mg, clc.clientNum );
+	MSG_Init( &ms, sn, sizeof( sn ) );
+	FR_BuildFullSnapshot( &ms, &cl.snap );
+	if ( mg.overflowed || ms.overflowed ) {
+		Com_Printf( "^1demo_markin: could not build the clip's first frame\n" );
+		return;
+	}
+	clip.key    = (byte *)Z_Malloc( mg.cursize + ms.cursize + 16 );
+	clip.keyLen = FR_AppendRecord( clip.key, cl.snap.messageNum - 1, &mg );
+	clip.keyLen += FR_AppendRecord( clip.key + clip.keyLen, cl.snap.messageNum, &ms );
+	clip.inOffset = FS_FTell( clc.demofile );
+	clip.inMs     = cl.snap.serverTime;
+	Q_strncpyz( clip.file, frDemoPath, sizeof( clip.file ) );
+	clip.in = qtrue;
+	Com_Printf( "Film Room: clip starts here - [ ] mark the end, \\ saves it\n" );
+}
+
+static void FR_MarkOut_f( void )
+{
+	if ( !clip.in ) {
+		Com_Printf( "demo_markout: mark the start first ( [ )\n" );
+		return;
+	}
+	if ( FS_FTell( clc.demofile ) <= clip.inOffset ) {
+		Com_Printf( "demo_markout: the end must come after the start\n" );
+		return;
+	}
+	clip.outOffset = FS_FTell( clc.demofile );
+	clip.outMs     = cl.snap.serverTime;
+	clip.out       = qtrue;
+	Com_Printf( "Film Room: clip ends here (%.1f s) - \\ saves it\n", ( clip.outMs - clip.inMs ) / 1000.0f );
+}
+
+static void FR_Export_f( void )
+{
+	char         name[MAX_QPATH], path[MAX_OSPATH], src[MAX_OSPATH];
+	fileHandle_t in, out;
+	int          len, left, n, end = -1;
+	byte         chunk[16384];
+	char         players[512], pov[MAX_NAME_LENGTH];
+	qtime_t      t;
+
+	if ( !clip.in || !clip.out ) {
+		Com_Printf( "demo_export: mark the start ( [ ) and the end ( ] ) first\n" );
+		return;
+	}
+	if ( Cmd_Argc() > 1 ) {
+		Q_strncpyz( name, Cmd_Argv( 1 ), sizeof( name ) );
+	} else {
+		FR_AutoName( "clip_", name, sizeof( name ) );
+	}
+	Com_sprintf( path, sizeof( path ), "demos/%s.dm_%d", name, com_protocol->integer );
+	Q_strncpyz( src, clip.file, sizeof( src ) );
+	if ( !Q_stricmp( src, path ) ) {
+		Com_Printf( "demo_export: pick another name than the demo playing\n" );
+		return;
+	}
+	if ( FS_FOpenFileRead( src, &in, qtrue, qtrue ) <= 0 || !in ) {
+		Com_Printf( "^1demo_export: couldn't read %s\n", src );
+		return;
+	}
+	out = FS_FOpenFileWrite( path );
+	if ( !out ) {
+		FS_FCloseFile( in );
+		Com_Printf( "^1demo_export: couldn't open %s\n", path );
+		return;
+	}
+	FS_Write( clip.key, clip.keyLen, out );
+	FS_Seek( in, clip.inOffset, FS_SEEK_SET );
+	for ( left = clip.outOffset - clip.inOffset; left > 0; left -= n ) {
+		n = left < (int)sizeof( chunk ) ? left : (int)sizeof( chunk );
+		n = FS_Read( chunk, n, in );
+		if ( n <= 0 ) {
+			break;
+		}
+		FS_Write( chunk, n, out );
+	}
+	FS_FCloseFile( in );
+	FS_Write( &end, 4, out );
+	FS_Write( &end, 4, out );
+	FS_FCloseFile( out );
+
+	FR_Players( players, sizeof( players ) );
+	FR_CleanName( Info_ValueForKey( FR_CS( CS_PLAYERS + clc.clientNum ), "name" ), pov, sizeof( pov ) );
+	len = clip.outMs - clip.inMs;
+	CL_FR_WriteInfo( path, "clip", FR_MapName(), Com_RealTime( &t ), len > 0 ? len : 0, players, pov );
+	FR_Thumb( name );
+	Com_Printf( "^2Film Room: saved the clip (%.1f s) -> %s\n", len / 1000.0f, path );
+	Com_Printf( "^~^~^ FRCLIP file=%s ms=%d bytes=%d\n", path, len, clip.keyLen + clip.outOffset - clip.inOffset );
+}
+
+void CL_FR_ClipRange( int *inMs, int *outMs )
+{
+	*inMs  = clip.in ? clip.inMs : -1;
+	*outMs = clip.out ? clip.outMs : -1;
+}
+
+/*
+=================================================================
+frame + init
+=================================================================
+*/
+void CL_FR_Frame( void )
+{
+	FR_RecordFrame();
+}
+
+void CL_FR_DemoStopped( void )
+{
+	FR_ClipClear();
+	xps.pov = -1;
+}
+
+void CL_FR_Init( void )
+{
+	cl_replay = Cvar_Get( "cl_replay", "120", CVAR_ARCHIVE );
+	Cmd_AddCommand( "savereplay", FR_SaveReplay_f );
+	Cmd_AddCommand( "demo_pov", FR_Pov_f );
+	Cmd_AddCommand( "demo_markin", FR_MarkIn_f );
+	Cmd_AddCommand( "demo_markout", FR_MarkOut_f );
+	Cmd_AddCommand( "demo_export", FR_Export_f );
+}
