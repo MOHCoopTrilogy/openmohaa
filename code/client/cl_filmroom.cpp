@@ -2,7 +2,7 @@
 ===========================================================================
 HZM coop - the Film Room, client side.
 
-  INSTANT REPLAY  `savereplay [name]` (F8) saves the last cl_replay seconds as a demo. Hosting, the
+  INSTANT REPLAY  `savereplay [name]` (HOME) saves the last cl_replay seconds as a demo. Hosting, the
                   server keeps a whole-map ring (sv_demo.c, sv_savereplay); on someone else's server
                   the client keeps a ring of the messages it received. Every FR_KEY_MS it adds a
                   keyframe: a gamestate built from the current state (as CL_Record_f does) and the
@@ -31,6 +31,7 @@ HZM coop - the Film Room, client side.
 #define FR_MAX_XPS		16
 
 qboolean CL_RecordIsHost( void );
+void     CL_BeginDownload( const char *localName, const char *remoteName ); // cl_main.cpp
 
 static cvar_t *cl_replay;
 static char    frDemoPath[MAX_OSPATH];	// the demo playing (CL_PlayDemo_f's path)
@@ -430,7 +431,7 @@ static qboolean FR_SaveClientRing( const char *name )
 }
 
 /*
-savereplay [name] - F8
+savereplay [name] - HOME
 */
 static void FR_SaveReplay_f( void )
 {
@@ -581,6 +582,9 @@ void CL_FR_ParseExtension( msg_t *msg )
 		return;
 	}
 	xps.seen = qtrue;
+	if ( Cvar_VariableIntegerValue( "demo_frDebug" ) ) {
+		Com_Printf( "^~^~^ FREXT msg=%d snap=%d valid=%d n=%d\n", clc.serverMessageSequence, cl.snap.messageNum, cl.snap.valid, n );
+	}
 	sx       = NULL;
 	if ( cl.snap.valid && cl.snap.messageNum == clc.serverMessageSequence ) {
 		sx             = &xps.snap[cl.snap.messageNum & PACKET_MASK];
@@ -620,6 +624,9 @@ void CL_FR_PovSnapshot( int snapshotNumber, playerState_t *ps )
 		return;
 	}
 	sx = &xps.snap[snapshotNumber & PACKET_MASK];
+	if ( Cvar_VariableIntegerValue( "demo_frDebug" ) ) {
+		Com_Printf( "^~^~^ FRPOVDBG snap=%d sx=%d count=%d first=%d\n", snapshotNumber, sx->messageNum, sx->count, sx->count ? sx->client[0] : -1 );
+	}
 	if ( sx->messageNum != snapshotNumber ) {
 		return;
 	}
@@ -815,12 +822,154 @@ void CL_FR_ClipRange( int *inMs, int *outMs )
 
 /*
 =================================================================
+server demos: getdemo [last | name] (the Film Room's GET button while on a server)
+
+The stock in-game download channel (CL_BeginDownload / svc_download), asked for "<gamedir>/demos/<name>.dmi"
+then the demo itself; the server answers "@last" with its newest finished demo (sv_demo.c
+SVR_ResolveDemoDownload). Saved as demos/srv_<server>_<demo>.*. While it downloads the server sends no
+snapshots, so the game holds still for those seconds - the button says so.
+=================================================================
+*/
+static struct {
+	qboolean active;
+	int      step;        // 0 = the .dmi, 1 = the demo
+	char     remote[MAX_QPATH];
+	char     local[MAX_QPATH];
+	char     host[32];       // the server name part of local
+} dl;
+
+static void FR_DlStart( void )
+{
+	char ext[16], local[MAX_OSPATH], remote[MAX_OSPATH];
+
+	// own buffers: va() rotates a few static ones and three in one call overwrite each other
+	if ( dl.step == 0 ) {
+		Q_strncpyz( ext, "dmi", sizeof( ext ) );
+	} else {
+		Com_sprintf( ext, sizeof( ext ), "dm_%d", com_protocol->integer );
+	}
+	Com_sprintf( local, sizeof( local ), "%s/demos/%s.%s", FS_GetCurrentGameDir(), dl.local, ext );
+	Com_sprintf( remote, sizeof( remote ), "%s/demos/%s.%s", FS_GetCurrentGameDir(), dl.remote, ext );
+	CL_BeginDownload( local, remote );
+}
+
+static void FR_GetDemo_f( void )
+{
+	char host[64], *p;
+
+	if ( clc.state != CA_ACTIVE || clc.demoplaying || CL_RecordIsHost() ) {
+		Com_Printf( "getdemo: only while you are on someone else's server\n" );
+		return;
+	}
+	if ( dl.active || *clc.downloadTempName ) {
+		Com_Printf( "getdemo: a download is already running\n" );
+		return;
+	}
+	Q_strncpyz( dl.remote, Cmd_Argc() > 1 ? Cmd_Argv( 1 ) : "@last", sizeof( dl.remote ) );
+	if ( !Q_stricmp( dl.remote, "last" ) ) {
+		Q_strncpyz( dl.remote, "@last", sizeof( dl.remote ) );
+	}
+	Q_strncpyz( host, Info_ValueForKey( FR_CS( CS_SERVERINFO ), "sv_hostname" ), sizeof( host ) );
+	Q_CleanStr( host );
+	for ( p = host; *p; p++ ) {
+		if ( !isalnum( (unsigned char)*p ) ) {
+			*p = '_';
+		}
+	}
+	host[24] = 0;
+	{
+		char name[MAX_QPATH];
+		FR_AutoName( "srv_", name, sizeof( name ) );
+		Com_sprintf( dl.local, sizeof( dl.local ), "%s_%s", host[0] ? host : "server", name + 4 );
+		Q_strncpyz( dl.host, host[0] ? host : "server", sizeof( dl.host ) );
+	}
+	dl.active = qtrue;
+	dl.step   = 0;
+	Com_Printf( "^2Film Room: fetching the server's %s demo - the game holds still until it is in\n",
+		!Q_stricmp( dl.remote, "@last" ) ? "latest" : dl.remote );
+	FR_DlStart();
+}
+
+static void FR_DemoList_f( void )
+{
+	if ( clc.state != CA_ACTIVE || clc.demoplaying ) {
+		Com_Printf( "demolist: only while you are on a server\n" );
+		return;
+	}
+	CL_AddReliableCommand( "demolist", qfalse );
+}
+
+qboolean CL_FR_DownloadDone( void )
+{
+	if ( !dl.active ) {
+		return qfalse;
+	}
+	if ( dl.step == 0 ) {
+		dl.step = 1;
+		FR_DlStart();
+		return qtrue;
+	}
+	dl.active = qfalse;
+	{
+		char *buf = NULL;
+		long  len = FS_ReadFileEx( va( "demos/%s.dm_%d", dl.local, com_protocol->integer ), NULL, qtrue );
+		(void)buf;
+		if ( len > 0 ) {
+			// name it after what it holds (its .dmi), not after the map the server is on now
+			char *ib = NULL, info[1024], nb[MAX_QPATH], map[64], date[32], *q;
+
+			info[0] = 0;
+			if ( FS_ReadFileEx( va( "demos/%s.dmi", dl.local ), (void **)&ib, qtrue ) > 0 && ib ) {
+				Q_strncpyz( info, ib, sizeof( info ) );
+				FS_FreeFile( ib );
+			}
+			Q_strncpyz( map, Info_ValueForKey( info, "maps" ), sizeof( map ) );
+			if ( ( q = strchr( map, ' ' ) ) != NULL ) {
+				*q = 0;
+			}
+			Q_strncpyz( date, Info_ValueForKey( info, "date" ), sizeof( date ) );
+			for ( q = date; *q; q++ ) {
+				if ( *q == ' ' ) {
+					*q = '_';
+				} else if ( *q == ':' ) {
+					*q = '-';
+				}
+			}
+			if ( map[0] && date[0] ) {
+				Q_strncpyz( nb, dl.host, sizeof( nb ) );
+				Q_strcat( nb, sizeof( nb ), va( "_%s_%s", date, map ) );
+				FS_Rename( va( "demos/%s.dm_%d", dl.local, com_protocol->integer ), va( "demos/%s.dm_%d", nb, com_protocol->integer ) );
+				FS_Rename( va( "demos/%s.dmi", dl.local ), va( "demos/%s.dmi", nb ) );
+				Q_strncpyz( dl.local, nb, sizeof( dl.local ) );
+			}
+			Com_Printf( "^2Film Room: saved the server's demo -> demos/%s (%.1f MB) - it is under SERVER in the Film Room\n",
+				dl.local, len / ( 1024.0 * 1024.0 ) );
+		} else {
+			Com_Printf( "^1Film Room: the server did not send a demo (it may have none, or sv_allowDemoDownload 0)\n" );
+		}
+		Com_Printf( "^~^~^ FRDL done file=demos/%s bytes=%ld\n", dl.local, len );
+	}
+	return qtrue;
+}
+
+/*
+=================================================================
 frame + init
 =================================================================
 */
 void CL_FR_Frame( void )
 {
+	static int last = -1;
+	int        onServer = clc.state == CA_ACTIVE && !clc.demoplaying && !CL_RecordIsHost() ? 1 : 0;
+
 	FR_RecordFrame();
+	if ( onServer != last ) {
+		last = onServer;
+		Cvar_Set( "ui_frOnServer", onServer ? "1" : "0" );	// the Film Room shows GET THIS SERVER'S LAST MATCH
+	}
+	if ( dl.active && clc.state != CA_ACTIVE ) {
+		dl.active = qfalse;
+	}
 }
 
 void CL_FR_DemoStopped( void )
@@ -837,4 +986,6 @@ void CL_FR_Init( void )
 	Cmd_AddCommand( "demo_markin", FR_MarkIn_f );
 	Cmd_AddCommand( "demo_markout", FR_MarkOut_f );
 	Cmd_AddCommand( "demo_export", FR_Export_f );
+	Cmd_AddCommand( "getdemo", FR_GetDemo_f );
+	Cmd_AddCommand( "demolist", FR_DemoList_f );
 }

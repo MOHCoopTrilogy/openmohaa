@@ -18,7 +18,7 @@ SVF_SENT, lastNetTime or snapshotCounter, so the game behaves exactly as if it w
 TWO STREAMS share one frame of input (entities, commands, sounds, effects, prints):
   - the FILE stream: sv_record / F9 on a listen host / sv_autoRecord on dedicated servers
   - the REPLAY stream: a ring in memory on a listen server (sv_replay seconds, default 120).
-    `sv_savereplay` (F8, or the client's `savereplay`) writes the last sv_replay seconds to a
+    `sv_savereplay` (HOME, or the client's `savereplay`) writes the last sv_replay seconds to a
     demo. The ring gets a keyframe (a gamestate + a full snapshot) every SVR_KEY_MS, and drops
     everything before the newest keyframe that is older than the window; a saved replay starts
     at that keyframe and leaves out the later keyframe gamestates (the configstring commands in
@@ -1431,7 +1431,150 @@ void SVR_Init( void ) {
 	Cmd_AddCommand( "sv_recordstatus", SVR_Status_f );
 	Cmd_AddCommand( "sv_savereplay", SVR_SaveReplay_f );
 	Cmd_AddCommand( "sv_recordents", SVR_Ents_f );
+	SVR_InitDownloads();
 	svf.serverId = -1;
 	svp.serverId = -1;
 	svr.povNum = -1;
+}
+
+/*
+===============
+Demo downloads (the Film Room's "get this server's last match")
+
+A client asks for "<gamedir>/demos/<name>.<dm_N|dmi|jpg>" over the stock in-game download channel
+(sv_client.c SV_WriteDownloadToClient). <name> "@last" is this server's newest FINISHED demo (never
+the one being written). Only files straight inside demos/ with those three extensions; nothing else
+the download channel could reach is opened up. sv_allowDemoDownload 0 turns it off.
+===============
+*/
+cvar_t *sv_allowDemoDownload;
+
+static int QDECL SVR_StrCmpRev( const void *a, const void *b ) {
+	return strcmp( *(const char **)b, *(const char **)a );
+}
+
+/*
+SVR_ResolveDemoDownload - rewrites "@last" in place; returns qtrue when the name is a demo download
+this server allows.
+*/
+qboolean SVR_ResolveDemoDownload( char *name, int size ) {
+	char		prefix[MAX_QPATH], base[MAX_QPATH], ext[16];
+	const char	*file, *dot;
+	const char	*p;
+
+	if ( !sv_allowDemoDownload || !sv_allowDemoDownload->integer ) {
+		return qfalse;
+	}
+	Com_sprintf( prefix, sizeof( prefix ), "%s/demos/", FS_GetCurrentGameDir() );
+	if ( Q_stricmpn( name, prefix, (int)strlen( prefix ) ) ) {
+		return qfalse;
+	}
+	file = name + strlen( prefix );
+	for ( p = file; *p; p++ ) {
+		if ( *p == '/' || *p == '\\' || *p == ':' || ( p[0] == '.' && p[1] == '.' ) ) {
+			return qfalse;
+		}
+	}
+	dot = strrchr( file, '.' );
+	if ( !dot ) {
+		return qfalse;
+	}
+	Q_strncpyz( ext, dot + 1, sizeof( ext ) );
+	if ( Q_stricmp( ext, va( "dm_%d", com_protocol->integer ) ) && Q_stricmp( ext, "dmi" ) && Q_stricmp( ext, "jpg" ) ) {
+		return qfalse;
+	}
+	Q_strncpyz( base, file, (int)( dot - file ) + 1 < (int)sizeof( base ) ? (int)( dot - file ) + 1 : (int)sizeof( base ) );
+	if ( !Q_stricmp( base, "@last" ) ) {
+		char	**list;
+		char	*names[1024];
+		char	demoext[16], self[MAX_OSPATH];
+		int		num, n = 0, i;
+
+		Com_sprintf( demoext, sizeof( demoext ), ".dm_%d", com_protocol->integer );
+		list = FS_ListFiles( "demos", demoext, qfalse, &num );
+		for ( i = 0; i < num && n < 1024; i++ ) {
+			Com_sprintf( self, sizeof( self ), "demos/%s", list[i] );
+			if ( svf.active && !Q_stricmp( self, svf.path ) ) {
+				continue;	// still being written
+			}
+			names[n++] = list[i];
+		}
+		if ( !n ) {
+			FS_FreeFileList( list );
+			return qfalse;
+		}
+		// auto_ / replay_ / server_ names start with the date after their prefix: newest by the file's own time
+		{
+			int best = 0;
+			long bestT = -1;
+			for ( i = 0; i < n; i++ ) {
+				char  info[1024], *buf = NULL, b[MAX_QPATH], *d;
+				long  t = 0;
+				Q_strncpyz( b, names[i], sizeof( b ) );
+				d = strrchr( b, '.' );
+				if ( d ) {
+					*d = 0;
+				}
+				if ( FS_ReadFileEx( va( "demos/%s.dmi", b ), (void **)&buf, qtrue ) > 0 && buf ) {
+					Q_strncpyz( info, buf, sizeof( info ) );
+					FS_FreeFile( buf );
+					t = atol( Info_ValueForKey( info, "time" ) ) + atol( Info_ValueForKey( info, "length" ) );
+				}
+				if ( t > bestT ) {
+					bestT = t;
+					best = i;
+				}
+			}
+			Q_strncpyz( base, names[best], sizeof( base ) );
+			if ( strrchr( base, '.' ) ) {
+				*strrchr( base, '.' ) = 0;
+			}
+		}
+		FS_FreeFileList( list );
+		Com_sprintf( name, size, "%s%s.%s", prefix, base, ext );
+	}
+	return qtrue;
+}
+
+/*
+demolist (client command): the server's newest demos, as "frdemo <name> <map> <seconds> <time>" prints
+*/
+void SVR_DemoList( client_t *cl ) {
+	char	**list;
+	char	demoext[16];
+	int		num, i, sent = 0;
+	char	*names[1024];
+
+	if ( !sv_allowDemoDownload->integer ) {
+		SV_SendServerCommand( cl, "print \"This server does not share its demos (sv_allowDemoDownload 0).\n\"" );
+		return;
+	}
+	Com_sprintf( demoext, sizeof( demoext ), ".dm_%d", com_protocol->integer );
+	list = FS_ListFiles( "demos", demoext, qfalse, &num );
+	for ( i = 0; i < num && i < 1024; i++ ) {
+		names[i] = list[i];
+	}
+	qsort( names, num < 1024 ? num : 1024, sizeof( names[0] ), SVR_StrCmpRev );
+	for ( i = 0; i < num && i < 1024 && sent < 12; i++ ) {
+		char  info[1024], *buf = NULL, b[MAX_QPATH];
+		Q_strncpyz( b, names[i], sizeof( b ) );
+		if ( strrchr( b, '.' ) ) {
+			*strrchr( b, '.' ) = 0;
+		}
+		info[0] = 0;
+		if ( FS_ReadFileEx( va( "demos/%s.dmi", b ), (void **)&buf, qtrue ) > 0 && buf ) {
+			Q_strncpyz( info, buf, sizeof( info ) );
+			FS_FreeFile( buf );
+		}
+		SV_SendServerCommand( cl, "print \"%s  %s  %ss\n\"", b, Info_ValueForKey( info, "maps" ), Info_ValueForKey( info, "length" ) );
+		sent++;
+	}
+	FS_FreeFileList( list );
+	if ( !sent ) {
+		SV_SendServerCommand( cl, "print \"This server has no demos yet.\n\"" );
+	}
+}
+
+void SVR_InitDownloads( void ) {
+	sv_allowDemoDownload = Cvar_Get( "sv_allowDemoDownload", "1", CVAR_ARCHIVE );
 }

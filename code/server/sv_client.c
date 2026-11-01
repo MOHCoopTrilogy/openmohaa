@@ -1053,6 +1053,7 @@ static void SV_BeginDownload_f( client_t *cl ) {
 	// cl->downloadName is non-zero now, SV_WriteDownloadToClient will see this and open
 	// the file itself
 	Q_strncpyz( cl->downloadName, Cmd_Argv(1), sizeof(cl->downloadName) );
+	SVR_ResolveDemoDownload( cl->downloadName, sizeof( cl->downloadName ) ); // HZM coop [film room] "@last" -> the newest demo
 }
 
 /*
@@ -1067,6 +1068,7 @@ int SV_WriteDownloadToClient(client_t *cl, msg_t *msg)
 {
 	int curindex;
 	int unreferenced = 1;
+	qboolean demoOk;
 	char errorMessage[1024];
 	char pakbuf[MAX_QPATH], *pakptr;
 	int numRefPaks;
@@ -1121,9 +1123,16 @@ int SV_WriteDownloadToClient(client_t *cl, msg_t *msg)
 
 		cl->download = 0;
 
+		// HZM coop [film room] a demo of this server's own (demos/*.dm_N / .dmi / .jpg) is allowed on its own switch,
+		// sv_allowDemoDownload - the pk3 rules and sv_allowDownload stay as they were for everything else
+		demoOk = SVR_ResolveDemoDownload( cl->downloadName, sizeof( cl->downloadName ) );
+		if ( demoOk ) {
+			unreferenced = 0;
+		}
+
 		// We open the file here
-		if ( !(sv_allowDownload->integer & DLF_ENABLE) ||
-			(sv_allowDownload->integer & DLF_NO_UDP) ||
+		if ( ( !demoOk && ( !(sv_allowDownload->integer & DLF_ENABLE) ||
+			(sv_allowDownload->integer & DLF_NO_UDP) ) ) ||
 			idPack || unreferenced ||
 			( cl->downloadSize = FS_SV_FOpenFileRead( cl->downloadName, &cl->download ) ) < 0 ) {
 			// cannot auto-download file
@@ -1735,6 +1744,7 @@ static ucmd_t ucmds[] = {
 	{"stopdl", SV_StopDownload_f},
 	{"donedl", SV_DoneDownload_f},
 	{"hzmdiag", SV_HzmDiag_f}, // HZM coop [bug-3486] a joiner's bug report asks for the mission state (rate-limited, a few KB)
+	{"demolist", SVR_DemoList}, // HZM coop [film room] the server's newest demos
 
 #ifdef USE_VOIP
 	{"voip", SV_Voip_f},

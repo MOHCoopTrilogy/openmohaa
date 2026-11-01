@@ -845,6 +845,11 @@ void CL_ParseDownload ( msg_t *msg ) {
 		CL_WritePacket();
 		CL_WritePacket();
 
+		// HZM coop [film room] a demo fetched in the middle of a game does not go through the connect-time list
+		if ( CL_FR_DownloadDone() ) {
+			return;
+		}
+
 		// get another file if needed
 		CL_NextDownload ();
 	}

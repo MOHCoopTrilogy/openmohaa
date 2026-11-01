@@ -591,6 +591,9 @@ void		SVR_Configstring( int index );
 void		SVR_Sound( vec3_t *org, int entnum, int channel, int sound_index, float volume, float mindist, float pitch, float maxdist, qboolean streamed );
 void		SVR_StopSound( int entnum, int channel );
 void		SVR_CenterPrint( int clientNum, const char *msg, qboolean locprint, int x, int y );
+qboolean	SVR_ResolveDemoDownload( char *name, int size );
+void		SVR_DemoList( client_t *cl );
+void		SVR_InitDownloads( void );
 void SV_InitAllCGMessages ();
 
 //
