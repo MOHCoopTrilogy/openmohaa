@@ -108,6 +108,10 @@ static void DE_LoadCam(void);
 static void TL_Frame(void);
 static void DE_CpLevelStart(qboolean firstOfDemo);
 static qboolean TL_MouseKey(int key, qboolean down);
+static qboolean TL_HoldKey(int key, qboolean down);
+static qboolean TL_HoldReleased(int key);
+static const char *TL_HoldLabel(void);
+static int TL_ClampEarlier(int ms);
 static void TL_ResetInput(void);
 static void DE_SaveNames(void);
 static void DE_LoadNames(void);
@@ -869,7 +873,7 @@ static void DE_SeekDisplay(int ms)
         ms = 0;
     }
     if (ms < de.segBase) {
-        DE_Pend(ms, qtrue);
+        DE_Pend(TL_ClampEarlier(ms), qtrue);
         return;
     }
     DE_SeekTo(de.firstSnapTime + (ms - de.segBase));
@@ -1322,7 +1326,8 @@ static void DE_Publish(void)
 
     DE_FmtTime(DE_Clock(), tb, sizeof(tb));
     Com_sprintf(
-        buf, sizeof(buf), "%s  %s%gx%s%s  wp %d%s", tb, de.atEnd ? "END  " : (de.paused ? "PAUSED  " : ""), de.speed,
+        buf, sizeof(buf), "%s  %s%s%s%s  wp %d%s", tb, TL_HoldLabel()[0] ? "" : (de.atEnd ? "END  " : (de.paused ? "PAUSED  " : "")),
+        TL_HoldLabel()[0] ? TL_HoldLabel() : va("%gx", de.speed),
         de.freecam ? "  FREECAM" : "", de.pathPlaying ? "  PATH" : "", de.numWp,
         de.pathRealtime && de.numWp > 1 ? " (timed)" : ""
     );
@@ -1607,6 +1612,9 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     if (key == K_MOUSE2 && !down) {
         TL_MouseKey(key, down); // a release always clears the hold, whatever is up now
     }
+    if (!down && TL_HoldReleased(key)) {
+        return qtrue; // KP4 / KP6 let go: the scrub stops, even mid level load
+    }
     if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started || Key_GetCatcher() != 0) {
         return qfalse;
     }
@@ -1642,10 +1650,8 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
         DE_ToggleFreecam();
         break;
     case K_KP_LEFTARROW:
-        DE_SeekDisplay((int)DE_DisplayMs() - DE_SEEK_STEP_MS);
-        break;
     case K_KP_RIGHTARROW:
-        DE_SeekDisplay((int)DE_DisplayMs() + DE_SEEK_STEP_MS);
+        TL_HoldKey(key, qtrue); // a tap jumps 5 s; held, it scrubs faster and faster
         break;
     case K_KP_5:
         DE_Step(1);
@@ -2708,7 +2714,7 @@ static void TL_Layout(tlLayout_t *L)
     L->bx = L->px + 10.0f * L->s;
     L->bw = 18.0f * L->s;
     L->speedX = L->bx + L->bw + 10.0f * L->s;
-    sw     = TL_TextW("0.25x", L->s * 0.8f);
+    sw     = TL_TextW(">> 32x", L->s * 0.8f); // the speed, or a held KP4 / KP6's scrub rate
     L->tx0   = L->speedX + sw + 14.0f * L->s;
     L->timeX = L->px + L->pw - 12.0f * L->s - TL_TextW("00:00.0 / 00:00.0+", L->s * 0.8f);
     L->tx1   = L->timeX - 14.0f * L->s;
@@ -2878,6 +2884,173 @@ static void TL_EndDrag(void)
     }
 }
 
+/*
+KP4 / KP6 held, as in a video player: the press is today's 5 s jump; held past TL_HOLD_START_MS the picture
+scrubs that way at 2x, doubling every TL_HOLD_STEP_MS up to 32x, until the key comes up. Each step is an
+ordinary seek (back ones start from a rewind checkpoint), throttled like a mouse scrub. It runs on across
+levels: the hold lives outside de, and while a level loads it just waits.
+*/
+#define TL_HOLD_START_MS 300
+#define TL_HOLD_STEP_MS  750
+#define TL_HOLD_MAX_RATE 32
+
+static struct {
+    int      key; // 0 = none
+    int      dir; // -1 back, +1 forward
+    int      downAt, lastAt; // Sys_Milliseconds
+    qboolean scrub;
+    qboolean wasPaused;
+    double   target; // display ms
+    int      rate;
+} s_hold;
+
+static int TL_HoldRate(int heldMs)
+{
+    int rate = 2, n = (heldMs - TL_HOLD_START_MS) / TL_HOLD_STEP_MS;
+    while (n-- > 0 && rate < TL_HOLD_MAX_RATE) {
+        rate *= 2;
+    }
+    return rate;
+}
+
+static qboolean TL_HoldCanSeek(void)
+{
+    return (CL_DemoEd_Enabled() && clc.state == CA_ACTIVE && de.started && !s_pend.active) ? qtrue : qfalse;
+}
+
+static void TL_HoldStop(void)
+{
+    if (!s_hold.key) {
+        return;
+    }
+    if (s_hold.scrub) {
+        if (TL_HoldCanSeek() && (int)s_hold.target != tlc.lastSeekMs) {
+            TL_Seek((int)s_hold.target, "hold end"); // land where the scrub had got to
+        }
+        // play / pause as before the hold (a level that is still loading takes it from the waiting seek)
+        if (s_pend.active) {
+            s_pend.paused = s_hold.wasPaused;
+        } else {
+            de.paused = s_hold.wasPaused;
+        }
+        if (developer && developer->integer) {
+            Com_Printf("^~^~^ DEMOED hold end %.2f s (shown %.2f s, %s)\n", s_hold.target / 1000.0,
+                       DE_DisplayMs() / 1000.0, s_hold.wasPaused ? "paused" : "playing");
+        }
+    }
+    Com_Memset(&s_hold, 0, sizeof(s_hold));
+}
+
+// the rate on the status line while a hold scrubs ("" otherwise)
+static const char *TL_HoldLabel(void)
+{
+    static char lb[16];
+    if (!s_hold.scrub || !s_hold.rate) {
+        return "";
+    }
+    Com_sprintf(lb, sizeof(lb), "%s %dx", s_hold.dir < 0 ? "<<" : ">>", s_hold.rate);
+    return lb;
+}
+
+// a seek back into an earlier level: stop short of that level's last snapshots. A seek reads to the snapshot
+// AFTER its target, and from there it would run into the next level's gamestate and load it straight back
+// (a 5 s tap or a scrub that just crossed the split landed in the last 50 ms and bounced)
+static int TL_ClampEarlier(int ms)
+{
+    int seg, end;
+    for (seg = tl.numSeg - 1; seg > 0 && ms < tl.segStart[seg]; seg--) {
+    }
+    if (seg < 0 || seg > de.segIndex || seg >= tl.numSeg - 1) { // the loaded level or a later one, or the last
+        return ms;
+    }
+    end = TL_SegEndMs(seg) - 2 * DE_SegStartGap();
+    if (ms > end) {
+        ms = end > tl.segStart[seg] ? end : tl.segStart[seg];
+    }
+    return ms;
+}
+
+static qboolean TL_HoldReleased(int key)
+{
+    if (!s_hold.key || key != s_hold.key) {
+        return qfalse;
+    }
+    TL_HoldStop();
+    return qtrue;
+}
+
+static qboolean TL_HoldKey(int key, qboolean down)
+{
+    int dir = key == K_KP_LEFTARROW ? -1 : 1;
+    if (!down) {
+        return TL_HoldReleased(key);
+    }
+    if (s_hold.key == key) {
+        return qtrue; // already held
+    }
+    TL_HoldStop(); // the other arrow was still down
+    TL_Seek((int)DE_DisplayMs() + dir * DE_SEEK_STEP_MS, dir < 0 ? "tap back" : "tap forward");
+    s_hold.key    = key;
+    s_hold.dir    = dir;
+    s_hold.downAt = s_hold.lastAt = Sys_Milliseconds();
+    return qtrue;
+}
+
+// per frame: move the scrub on
+static void TL_HoldFrame(void)
+{
+    int    now = Sys_Milliseconds(), dt, rate;
+    double lo = 0, hi;
+    if (!s_hold.key) {
+        return;
+    }
+    if (!keys[s_hold.key].down || Key_GetCatcher() != 0) {
+        TL_HoldStop(); // the up event went elsewhere (console opened, focus lost)
+        return;
+    }
+    dt            = now - s_hold.lastAt;
+    s_hold.lastAt = now;
+    if (dt > 500 && s_hold.scrub) {
+        // back from a level load: ramp up from 2x again, not straight on at 32x
+        s_hold.downAt = now - TL_HOLD_START_MS;
+        dt            = 0;
+    }
+    if (!TL_HoldCanSeek() || now - s_hold.downAt < TL_HOLD_START_MS) {
+        return; // a level is loading (the time it takes is not scrubbed through), or still a tap
+    }
+    if (dt > 100) {
+        dt = 100;
+    }
+    if (!s_hold.scrub) {
+        s_hold.scrub     = qtrue;
+        s_hold.wasPaused = de.paused;
+        s_hold.target    = DE_DisplayMs();
+        dt               = 0;
+    }
+    de.paused = qtrue; // the scrub moves the picture, not playback
+    rate = TL_HoldRate(now - s_hold.downAt);
+    if (rate != s_hold.rate) {
+        s_hold.rate = rate;
+        if (developer && developer->integer) {
+            Com_Printf("^~^~^ DEMOED hold %s %dx at %.2f s\n", s_hold.dir < 0 ? "back" : "forward", rate,
+                       DE_DisplayMs() / 1000.0);
+        }
+    }
+    s_hold.target += (double)s_hold.dir * rate * dt;
+    hi = tl.done ? TL_TotalMs() - 2 * DE_SegStartGap() : 1e12;
+    if (s_hold.dir < 0) {
+        s_hold.target = TL_ClampEarlier((int)s_hold.target); // never into a level's last snapshots going back
+    }
+    if (s_hold.target < lo) {
+        s_hold.target = lo;
+    } else if (s_hold.target > hi) {
+        s_hold.target = hi;
+    }
+    if ((int)s_hold.target != tlc.lastSeekMs && Sys_Milliseconds() >= tlc.nextSeekAt) {
+        TL_Seek((int)s_hold.target, s_hold.dir < 0 ? "hold back" : "hold forward");
+    }
+}
+
 // mouse buttons and wheel: qtrue when used
 static qboolean TL_MouseKey(int key, qboolean down)
 {
@@ -2944,6 +3117,7 @@ static qboolean TL_MouseKey(int key, qboolean down)
 static void TL_Frame(void)
 {
     TL_ScanStep();
+    TL_HoldFrame();
     if (!tlc.drag) {
         return;
     }
@@ -3041,8 +3215,13 @@ void CL_DemoEd_DrawTimeline(void)
         }
     }
     // speed
-    Com_sprintf(buf, sizeof(buf), "%gx", de.speed);
-    TL_Text(buf, L.speedX, L.ty - 8.0f * s, s * 0.8f, de.speed != 1.0f ? gold : dim);
+    if (s_hold.scrub && s_hold.rate) {
+        Com_sprintf(buf, sizeof(buf), "%s %dx", s_hold.dir < 0 ? "<<" : ">>", s_hold.rate);
+        TL_Text(buf, L.speedX, L.ty - 8.0f * s, s * 0.8f, gold);
+    } else {
+        Com_sprintf(buf, sizeof(buf), "%gx", de.speed);
+        TL_Text(buf, L.speedX, L.ty - 8.0f * s, s * 0.8f, de.speed != 1.0f ? gold : dim);
+    }
     // time
     TL_TimeText(buf, sizeof(buf));
     TL_Text(buf, L.timeX, L.ty - 8.0f * s, s * 0.8f, dim);
