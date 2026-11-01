@@ -2283,7 +2283,64 @@ static void CG_DrawMGHeat(void)
         return;
     }
     if (!(cg.snap->ps.pm_flags & PMF_TURRET)) {
-        return; // only while mounted on a turret
+        // [v1.10.54] user 2026-11-01: "you need the red meter for mg42/30 cal overheating". The CARRIED MG42 / .30 cal
+        // cook off in game.dll (Weapon::CoopHandHeatGun, v1.10.51) but STAT_MGHEAT is the sprint pool off a turret, so
+        // the heat cannot be sent. The cgame runs the SAME model from the rounds it sees leave the magazine: +50 x fire
+        // delay a round (125 x while cooked), cooling 8/s (25/s once cooked) - the server's numbers - and draws the
+        // turret's bar. A round = one step down of STAT_CLIPAMMO; a reload (the clip going UP) is not a shot.
+        static int   s_iLastClip = -1, s_iLastWpn = -1, s_iLastT = 0;
+        static float s_fHeat     = 0.0f;
+        static int   s_bHot      = 0;
+        const char  *wn;
+        float        fd = 0.0f, dt;
+        int          wi = cg.snap->ps.activeItems[1], clip = cg.snap->ps.stats[STAT_CLIPAMMO];
+
+        wn = (wi >= 0) ? CG_ConfigString(CS_WEAPONS + wi) : NULL;
+        if (wn && !Q_stricmp(wn, "MG42")) {
+            fd = 0.07f;
+        } else if (wn && !Q_stricmp(wn, "M1919 30cal")) {
+            fd = 0.09f;
+        }
+        dt       = (s_iLastT && cg.time > s_iLastT) ? (cg.time - s_iLastT) / 1000.0f : 0.0f;
+        s_iLastT = cg.time;
+        if (dt > 0.5f) { dt = 0.5f; }
+        s_fHeat -= (s_bHot ? 25.0f : 8.0f) * dt;
+        if (s_fHeat <= 0.0f) { s_fHeat = 0.0f; s_bHot = 0; }
+        if (fd <= 0.0f || wi != s_iLastWpn) {
+            s_iLastWpn  = wi;
+            s_iLastClip = clip;
+            if (fd <= 0.0f) { return; }
+        }
+        if (clip < s_iLastClip && s_iLastClip - clip <= 6) {
+            s_fHeat += (float)(s_iLastClip - clip) * (s_bHot ? 125.0f : 50.0f) * fd;
+            if (s_fHeat >= 100.0f) { s_fHeat = 100.0f; s_bHot = 1; }
+        }
+        s_iLastClip = clip;
+        {
+            static int s_iNextDbg = 0;
+            if (cg.time >= s_iNextDbg && cgi.Cvar_Get("coop_fireDebug", "0", 0)->integer && s_fHeat > 0.5f) {
+                s_iNextDbg = cg.time + 400;
+                cgi.Printf("^~^~^ HANDHEATHUD heat %.1f hot %d clip %d\n", s_fHeat, s_bHot, clip);
+            }
+        }
+        if (s_fHeat <= 0.5f) {
+            return;
+        }
+        heat = (int)s_fHeat;
+        bw = 70.0f * cgs.uiHiResScale[0];
+        bh = 5.0f * cgs.uiHiResScale[1];
+        bx = cg.refdef.width - bw - 18.0f * cgs.uiHiResScale[0];
+        by = cg.refdef.height - bh - 18.0f * cgs.uiHiResScale[1];
+        cgi.R_SetColor(cBg);
+        cgi.R_DrawBox(bx - 1.0f, by - 1.0f, bw + 2.0f, bh + 2.0f);
+        fillw = bw * ((float)heat / 100.0f);
+        if (fillw > 0.0f) {
+            if (s_bHot) { cFill[1] = 0.02f; cFill[2] = 0.02f; cFill[3] = 0.6f + 0.4f * (float)fabs(sin(cg.time * 0.012)); }
+            cgi.R_SetColor(cFill);
+            cgi.R_DrawBox(bx, by, fillw, bh);
+        }
+        cgi.R_SetColor(NULL);
+        return;
     }
 
     // [user 2026-08-17] STAT_MGHEAT is PACKED - see fgame/weapturret.cpp. There was no free stat
