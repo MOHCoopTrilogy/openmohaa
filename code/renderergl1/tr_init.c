@@ -949,6 +949,19 @@ void R_ScreenShot_f(void) {
 RB_TakeScreenshot
 ==================
 */
+/*
+HZM coop [film room] demothumb <demo name>: the next frame as demos/<name>.jpg, the Film Room's picture
+*/
+void R_DemoThumb_f( void ) {
+	char name[MAX_OSPATH];
+
+	if ( ri.Cmd_Argc() < 2 ) {
+		return;
+	}
+	Com_sprintf( name, sizeof( name ), "demos/%s.jpg", ri.Cmd_Argv( 1 ) );
+	R_TakeScreenshot( 0, 0, glConfig.vidWidth, glConfig.vidHeight, name, qtrue );
+}
+
 void R_ScreenShotJPEG_f (void) {
 	char		checkname[MAX_OSPATH];
 	static	int	lastNumber = -1;
@@ -1727,6 +1740,7 @@ void R_Register( void )
 	ri.Cmd_AddCommand( "modelist", R_ModeList_f );
 	ri.Cmd_AddCommand( "screenshot", R_ScreenShot_f );
 	ri.Cmd_AddCommand( "screenshotJPEG", R_ScreenShotJPEG_f );
+	ri.Cmd_AddCommand( "demothumb", R_DemoThumb_f ); // HZM coop [film room]
 	ri.Cmd_AddCommand( "gfxinfo", GfxInfo_f );
 	ri.Cmd_AddCommand( "farplane_info", FarPlaneInfo_f );
 	ri.Cmd_AddCommand( "r_infostaticmodels", R_InfoStaticModels_f );
@@ -1890,6 +1904,7 @@ void RE_Shutdown( qboolean destroyWindow ) {
 
 	ri.Cmd_RemoveCommand ("modellist");
 	ri.Cmd_RemoveCommand ("screenshotJPEG");
+	ri.Cmd_RemoveCommand ("demothumb");
 	ri.Cmd_RemoveCommand ("screenshot");
 	ri.Cmd_RemoveCommand ("imagelist");
 	ri.Cmd_RemoveCommand ("shaderlist");

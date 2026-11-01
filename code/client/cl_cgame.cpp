@@ -203,6 +203,7 @@ qboolean	CL_GetSnapshot( int snapshotNumber, snapshot_t *snapshot ) {
 	snapshot->serverTime = clSnap->serverTime;
 	Com_Memcpy( snapshot->areamask, clSnap->areamask, sizeof( snapshot->areamask ) );
 	snapshot->ps = clSnap->ps;
+	CL_FR_PovSnapshot( snapshotNumber, &snapshot->ps ); // HZM coop [film room] demo_pov: another player's eyes
 
 	// wombat: sounds
 	count = clSnap->number_of_sounds;
@@ -1112,6 +1113,14 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
 	if( cl.oldServerTime < cl.serverStartTime ) {
 		cl.serverTime = cl.serverStartTime;
 		cl.oldServerTime = cl.serverStartTime;
+	}
+	// HZM coop [film room 2026-11-01] the demo editor holds the last frame 1 ms before the last snapshot
+	// (CL_DemoEd_HoldAtEnd) while the time reset keeps putting oldServerTime back on the snapshot: cgame got
+	// frametime -1 on every held frame, and every "x -= frametime * k" fade ran backwards - the retail scope
+	// overlay faded IN and the ADS / scope-raise eases climbed (a ghost scope and a raised gun on a player who
+	// never aimed). A still frame has no elapsed time; it never has negative time.
+	if( clc.demoplaying && cl.oldServerTime > cl.serverTime ) {
+		cl.oldServerTime = cl.serverTime;
 	}
 
 	cge->CG_DrawActiveFrame( cl.serverTime, cl.serverTime - cl.oldServerTime, stereo, clc.demoplaying );

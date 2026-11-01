@@ -1425,6 +1425,9 @@ void UIScene3D::Draw(void)
         Project(h->pos, rd.vieworg, rd.viewaxis, W, H, fovx, fovy, &sx, &sy, &depth);
         const bool  stopOk = h->stop < 0 || Cvar_VariableIntegerValue("ui_atcStop") == h->stop;
         const float rpx = depth > 1.0f ? h->radius / depth * (H * 0.5f) / tan(fovy * M_PI / 360.0) : 0.0f;
+        if (Cvar_VariableIntegerValue("ui_scene_hotdump")) { // [film room] where each hotspot projects (one frame)
+            Com_Printf("^~^~^ SCENEHOT %s sx=%.0f sy=%.0f r=%.0f depth=%.0f W=%.0f H=%.0f w=%s\n", h->name.c_str(), sx, sy, rpx, depth, W, H, h->widget.c_str());
+        }
         if (h->widget.length()) {
             if (!h->w && m_parent) {
                 h->w = m_parent->FindWidgetByName(h->widget.c_str());

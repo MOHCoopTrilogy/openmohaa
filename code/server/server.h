@@ -575,6 +575,7 @@ void SV_WriteCGMToClient (client_t *client, msg_t *msg);
 //
 #define SVR_CGM_SLOT	MAX_CLIENTS	// its own cgame-message slot, one past the clients
 void		SV_WriteCGMSlot( int slot, msg_t *msg );
+void		SV_CopyCGMSlot( int slot, msg_t *msg );
 void		SV_InitCGMessage( int iClient );
 qboolean	g_CGMessagesReady( int slot );
 void		SV_ResetCGMSlot( int slot );
@@ -590,6 +591,9 @@ void		SVR_Configstring( int index );
 void		SVR_Sound( vec3_t *org, int entnum, int channel, int sound_index, float volume, float mindist, float pitch, float maxdist, qboolean streamed );
 void		SVR_StopSound( int entnum, int channel );
 void		SVR_CenterPrint( int clientNum, const char *msg, qboolean locprint, int x, int y );
+qboolean	SVR_ResolveDemoDownload( char *name, int size );
+void		SVR_DemoList( client_t *cl );
+void		SVR_InitDownloads( void );
 void SV_InitAllCGMessages ();
 
 //

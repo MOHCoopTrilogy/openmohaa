@@ -1,0 +1,590 @@
+/*
+===========================================================================
+HZM coop - the Film Room's demo list (ui/filmroom.urc: `resource HZMDemoList`, name "FilmList").
+
+Every demos/*.dm_<protocol>, with what its .dmi says (cl_filmroom.cpp / sv_demo.c write one beside every
+demo they make; an older demo shows its file name and size only). Selecting a row puts its picture on the
+"FilmShot" label (demos/<name>.jpg, else the map's loading art) and fills ui_frTitle / ui_frLine1..4.
+
+widgetcommand FilmList <cmd>:
+  playdemo, renderdemo (F10's recipe: plays it straight into an AVI), removedemo (asks first),
+  renamedemo (to ui_frNewName), refresh, filter <0 all | 1 recordings | 2 replays | 3 clips | 4 server>,
+  replaylength <+1 | -1> (sv_replay / cl_replay: off, 30 s, 1, 2, 5 minutes - shown in ui_frReplayText)
+===========================================================================
+*/
+
+#include "cl_ui.h"
+#include "cl_uifilmroom.h"
+#include "../qcommon/localization.h"
+
+enum { FRC_TITLE, FRC_KIND, FRC_MAP, FRC_LENGTH, FRC_DATE, FRC_FILE, FRC_NUM };
+
+class HZMDemoItem : public UIListCtrlItem
+{
+public:
+    str strings[FRC_NUM];
+    int kindGroup;
+
+    int            getListItemValue(int which) const override { return atoi(strings[which]); }
+    griditemtype_t getListItemType(int which) const override { return griditemtype_t::TYPE_STRING; }
+    str            getListItemString(int which) const override;
+    void           DrawListItem(int iColumn, const UIRect2D& drawRect, bool bSelected, UIFont *pFont) override {}
+    qboolean       IsHeaderEntry() const override { return qfalse; }
+};
+
+str HZMDemoItem::getListItemString(int which) const
+{
+    char buf[64];
+
+    switch (which) {
+    case FRC_LENGTH:
+        {
+            int s = atoi(strings[FRC_LENGTH]);
+            if (s <= 0) {
+                return "-";
+            }
+            Com_sprintf(buf, sizeof(buf), "%d:%02d", s / 60, s % 60);
+            return buf;
+        }
+    case FRC_DATE:
+        {
+            time_t     t  = (time_t)atol(strings[FRC_DATE]);
+            struct tm *lt = t > 0 ? localtime(&t) : NULL;
+            if (!lt) {
+                return "-";
+            }
+            strftime(buf, sizeof(buf), "%d %b  %H:%M", lt);
+            return buf;
+        }
+    default:
+        return strings[which];
+    }
+}
+
+Event EV_HZMDemoList_Play("playdemo", EV_DEFAULT, NULL, NULL, "Play the selected demo");
+Event EV_HZMDemoList_Render("renderdemo", EV_DEFAULT, NULL, NULL, "Render the selected demo to a video");
+Event EV_HZMDemoList_Remove("removedemo", EV_DEFAULT, NULL, NULL, "Delete the selected demo (asks first)");
+Event EV_HZMDemoList_Delete("deletedemo", EV_DEFAULT, NULL, NULL, "Delete the selected demo... for real");
+Event EV_HZMDemoList_NoDelete("nodeletedemo", EV_DEFAULT, NULL, NULL, "Keep the selected demo");
+Event EV_HZMDemoList_Rename("renamedemo", EV_DEFAULT, NULL, NULL, "Rename the selected demo to ui_frNewName");
+Event EV_HZMDemoList_Refresh("refresh", EV_DEFAULT, NULL, NULL, "List the demos again");
+Event EV_HZMDemoList_Filter("filter", EV_DEFAULT, "i", "kind", "0 all, 1 recordings, 2 replays, 3 clips, 4 server");
+Event EV_HZMDemoList_Replay("replaylength", EV_DEFAULT, "i", "step", "+1 / -1 through off, 30 s, 1, 2, 5 minutes");
+
+CLASS_DECLARATION(UIListCtrl, UIHZMDemoList, NULL) {
+    {&EV_UIListBase_ItemSelected,      &UIHZMDemoList::SelectDemo  },
+    {&EV_UIListBase_ItemDoubleClicked, &UIHZMDemoList::PlayDemo    },
+    {&EV_HZMDemoList_Play,             &UIHZMDemoList::PlayDemo    },
+    {&EV_HZMDemoList_Render,           &UIHZMDemoList::RenderDemo  },
+    {&EV_HZMDemoList_Remove,           &UIHZMDemoList::RemoveDemo  },
+    {&EV_HZMDemoList_Delete,           &UIHZMDemoList::DeleteDemo  },
+    {&EV_HZMDemoList_NoDelete,         &UIHZMDemoList::NoDeleteDemo},
+    {&EV_HZMDemoList_Rename,           &UIHZMDemoList::RenameDemo  },
+    {&EV_HZMDemoList_Refresh,          &UIHZMDemoList::Refresh     },
+    {&EV_HZMDemoList_Filter,           &UIHZMDemoList::Filter      },
+    {&EV_HZMDemoList_Replay,           &UIHZMDemoList::ReplayLength},
+    {NULL,                             NULL                        }
+};
+
+static const int s_replaySteps[] = {0, 30, 60, 120, 300};
+
+static void FR_ReplayText(void)
+{
+    int s = Cvar_VariableIntegerValue("cl_replay");
+    if (s <= 0) {
+        Cvar_Set("ui_frReplayText", "OFF");
+    } else if (s < 60) {
+        Cvar_Set("ui_frReplayText", va("%d SEC", s));
+    } else {
+        Cvar_Set("ui_frReplayText", va("%d MIN", s / 60));
+    }
+}
+
+UIHZMDemoList::UIHZMDemoList()
+{
+    Connect(this, EV_UIListBase_ItemDoubleClicked, EV_UIListBase_ItemDoubleClicked);
+    Connect(this, EV_UIListBase_ItemSelected, EV_UIListBase_ItemSelected);
+    AllowActivate(true);
+    m_bRemovePending = false;
+    setHeaderFont("verdana-12");
+}
+
+UIHZMDemoList::~UIHZMDemoList() {}
+
+void UIHZMDemoList::UpdateUIElement(void)
+{
+    float width;
+
+    setFont("verdana-12"); // the urc's font line is not applied to list rows
+    RemoveAllColumns();
+    width = getClientFrame().size.width;
+    width -= 16.0f; // the scrollbar
+    AddColumn("FILM", FRC_TITLE, width * 0.29f, false, false);
+    AddColumn("TYPE", FRC_KIND, width * 0.18f, false, false);
+    AddColumn("MAP", FRC_MAP, width * 0.16f, false, false);
+    AddColumn("TIME", FRC_LENGTH, width * 0.10f, true, true);
+    AddColumn("DATE", FRC_DATE, width * 0.27f, true, true);
+    uWinMan.ActivateControl(this);
+    FR_ReplayText();
+    SetupFiles();
+}
+
+static const char *FR_KindLabel(const char *kind, int *group)
+{
+    if (!Q_stricmp(kind, "full")) {
+        *group = 1;
+        return "WHOLE MAP";
+    }
+    if (!Q_stricmp(kind, "client")) {
+        *group = 1;
+        return "MY VIEW";
+    }
+    if (!Q_stricmp(kind, "replay")) {
+        *group = 2;
+        return "REPLAY";
+    }
+    if (!Q_stricmp(kind, "clip")) {
+        *group = 3;
+        return "CLIP";
+    }
+    if (!Q_stricmp(kind, "auto") || !Q_stricmp(kind, "server")) {
+        *group = 4;
+        return "SERVER";
+    }
+    *group = 1;
+    return "DEMO";
+}
+
+void UIHZMDemoList::SetupFiles(void)
+{
+    char      **list;
+    int         num, i, shown = 0, filter = Cvar_VariableIntegerValue("ui_frFilter");
+    char        ext[16];
+    long        totalBytes = 0;
+
+    DeleteAllItems();
+    Com_sprintf(ext, sizeof(ext), ".dm_%d", com_protocol->integer);
+    list = FS_ListFiles("demos", ext, qfalse, &num);
+    for (i = 0; i < num; i++) {
+        HZMDemoItem *it = new HZMDemoItem;
+        char         base[MAX_QPATH], path[MAX_OSPATH], info[1024];
+        char        *dot, *buf = NULL;
+        long         len;
+        const char  *maps;
+
+        Q_strncpyz(base, list[i], sizeof(base));
+        dot = strrchr(base, '.');
+        if (dot) {
+            *dot = 0;
+        }
+        Com_sprintf(path, sizeof(path), "demos/%s", list[i]);
+        len = FS_ReadFileEx(path, NULL, qtrue);
+        totalBytes += len > 0 ? len : 0;
+
+        info[0] = 0;
+        if (FS_ReadFileEx(va("demos/%s.dmi", base), (void **)&buf, qtrue) > 0 && buf) {
+            Q_strncpyz(info, buf, sizeof(info));
+            FS_FreeFile(buf);
+        }
+        it->strings[FRC_TITLE]  = base;
+        it->strings[FRC_KIND]   = FR_KindLabel(Info_ValueForKey(info, "kind"), &it->kindGroup);
+        maps                    = Info_ValueForKey(info, "maps");
+        {
+            char first[64];
+            const char *sp = strchr(maps, ' ');
+            Q_strncpyz(first, maps, sp ? (int)(sp - maps) + 1 : (int)sizeof(first));
+            it->strings[FRC_MAP] = sp ? va("%s +", first) : first;
+        }
+        it->strings[FRC_LENGTH] = info[0] ? Info_ValueForKey(info, "length") : "0";
+        it->strings[FRC_DATE]   = info[0] ? Info_ValueForKey(info, "time") : "0";
+        it->strings[FRC_FILE]   = base;
+        if (filter > 0 && it->kindGroup != filter) {
+            delete it;
+            continue;
+        }
+        AddItem(it);
+        shown++;
+    }
+    FS_FreeFileList(list);
+
+    Cvar_Set(
+        "ui_frCount",
+        va("%d %s  /  %.0f MB on disk", num, num == 1 ? "FILM" : "FILMS", totalBytes / (1024.0 * 1024.0))
+    );
+    SortByColumn(FRC_DATE);
+    if (shown) {
+        TrySelectItem(1);
+        SelectDemo(NULL);
+    } else {
+        ShowNothing();
+    }
+}
+
+void UIHZMDemoList::ShowNothing(void)
+{
+    UIWidget *wid = findSibling("FilmShot");
+
+    Cvar_Set("ui_frSel", "");
+    Cvar_Set("ui_frTitle", "NO FILMS HERE YET");
+    Cvar_Set("ui_frLine1", "F9 records while you play - hosting, it records the whole map.");
+    Cvar_Set("ui_frLine2", "F8 saves what just happened (instant replay).");
+    Cvar_Set("ui_frLine3", "Dedicated servers record every map on their own.");
+    Cvar_Set("ui_frLine4", "");
+    if (wid) {
+        wid->setMaterial(uWinMan.RegisterShader("textures/mohmenu/filmroom/fr_nofilm.tga"));
+    }
+}
+
+str UIHZMDemoList::SelectedFile(void)
+{
+    if (getCurrentItem() <= 0 || getCurrentItem() > getNumItems()) {
+        return "";
+    }
+    return GetItem(getCurrentItem())->getListItemString(FRC_FILE);
+}
+
+static qboolean FR_Exists(const char *path)
+{
+    return FS_ReadFileEx(path, NULL, qtrue) > 0 ? qtrue : qfalse;
+}
+
+void UIHZMDemoList::SelectDemo(Event *ev)
+{
+    UIWidget   *wid;
+    str         name = SelectedFile();
+    char        info[1024], firstMap[64], players[256], mapsBuf[256], kind[32], date[32], pov[64];
+    char       *buf = NULL;
+    const char *shot;
+    const char *maps, *sp;
+    long        bytes;
+    int         len;
+
+    if (!name.length()) {
+        ShowNothing();
+        return;
+    }
+    info[0] = 0;
+    if (FS_ReadFileEx(va("demos/%s.dmi", name.c_str()), (void **)&buf, qtrue) > 0 && buf) {
+        Q_strncpyz(info, buf, sizeof(info));
+        FS_FreeFile(buf);
+    }
+    Q_strncpyz(mapsBuf, Info_ValueForKey(info, "maps"), sizeof(mapsBuf));
+    maps = mapsBuf;
+    sp   = strchr(maps, ' ');
+    Q_strncpyz(firstMap, maps, sp ? (int)(sp - maps) + 1 : (int)sizeof(firstMap));
+
+    // the picture: its own, else the map's loading art, else the film leader
+    if (FR_Exists(va("demos/%s.jpg", name.c_str()))) {
+        shot = va("demos/%s.jpg", name.c_str());
+    } else if (firstMap[0] && FR_Exists(va("textures/mohmenu/dmloading/%s.jpg", firstMap))) {
+        shot = va("textures/mohmenu/dmloading/%s.jpg", firstMap);
+    } else if (firstMap[0] && FR_Exists(va("ui/coop_tiles/%s.jpg", firstMap))) {
+        shot = va("ui/coop_tiles/%s.jpg", firstMap);
+    } else {
+        shot = "textures/mohmenu/filmroom/fr_nofilm.tga";
+    }
+    wid = findSibling("FilmShot");
+    if (wid) {
+        wid->setMaterial(uWinMan.RegisterShader(shot)); // RefreshShader on an image already up released it: a black screen on the 2nd pick
+    }
+
+    bytes = FS_ReadFileEx(va("demos/%s.dm_%d", name.c_str(), com_protocol->integer), NULL, qtrue);
+    len   = atoi(Info_ValueForKey(info, "length"));
+    Q_strncpyz(players, Info_ValueForKey(info, "players"), sizeof(players));
+    {
+        char *p;
+        for (p = players; *p; p++) {
+            if (*p == ',') {
+                *p = '/';
+            }
+        }
+    }
+    Q_strncpyz(kind, Info_ValueForKey(info, "kind"), sizeof(kind));
+    Q_strncpyz(date, Info_ValueForKey(info, "date"), sizeof(date));
+    Q_strncpyz(pov, Info_ValueForKey(info, "pov"), sizeof(pov));
+    Cvar_Set("ui_frSel", name.c_str());
+    Cvar_Set("ui_frNewName", name.c_str());
+    Cvar_Set("ui_frTitle", name.c_str());
+    if (info[0]) {
+        int g;
+        Cvar_Set("ui_frLine1", va("%s   %d:%02d   %s", FR_KindLabel(kind, &g), len / 60, len % 60, date));
+        Cvar_Set("ui_frLine2", va("MAPS  %s", maps[0] ? maps : "-"));
+        Cvar_Set("ui_frLine3", va("PLAYERS  %s", players[0] ? players : "-"));
+        Cvar_Set("ui_frLine4", va("%s%s   %.1f MB", pov[0] ? "FILMED BY  " : "", pov, bytes / (1024.0 * 1024.0)));
+    } else {
+        Cvar_Set("ui_frLine1", "DEMO");
+        Cvar_Set("ui_frLine2", "Recorded before the Film Room - no details kept.");
+        Cvar_Set("ui_frLine3", "");
+        Cvar_Set("ui_frLine4", va("%.1f MB", bytes / (1024.0 * 1024.0)));
+    }
+}
+
+void UIHZMDemoList::PlayDemo(Event *ev)
+{
+    str name = SelectedFile();
+    if (!name.length()) {
+        return;
+    }
+    Cbuf_AddText(va("demo \"%s\"\n", name.c_str()));
+}
+
+void UIHZMDemoList::RenderDemo(Event *ev)
+{
+    str name = SelectedFile();
+    if (!name.length()) {
+        return;
+    }
+    // F10's recipe (coop_mod/cfg/clip_f10_go.cfg): the AVI starts on the demo's first frame, F11 ends it
+    Cbuf_AddText(va(
+        "set clip_f11 \"exec coop_mod/cfg/clip_f11_go.cfg\"; set activeAction video; demo \"%s\"\n", name.c_str()
+    ));
+}
+
+void UIHZMDemoList::RemoveDemo(Event *ev)
+{
+    if (m_bRemovePending || !SelectedFile().length()) {
+        return;
+    }
+    Cbuf_ExecuteText(
+        EXEC_NOW,
+        "dialog \"\" \"\" \"widgetcommand FilmList deletedemo\" \"widgetcommand FilmList nodeletedemo\" 256 64 "
+        "confirm_delete menu_button_trans menu_button_trans\n"
+    );
+    m_bRemovePending = true;
+}
+
+void UIHZMDemoList::NoDeleteDemo(Event *ev)
+{
+    m_bRemovePending = false;
+}
+
+static void FR_ForEachFile(const char *base, const char *newBase)
+{
+    const char *exts[] = {"dm_%d", "dmi", "jpg"};
+    int         i;
+    char        ext[16];
+
+    for (i = 0; i < 3; i++) {
+        Com_sprintf(ext, sizeof(ext), exts[i], com_protocol->integer);
+        if (newBase) {
+            if (FR_Exists(va("demos/%s.%s", base, ext))) {
+                FS_Rename(va("demos/%s.%s", base, ext), va("demos/%s.%s", newBase, ext));
+            }
+        } else {
+            FS_HomeRemove(va("demos/%s.%s", base, ext));
+        }
+    }
+    // the demo editor's camera path and player names for it
+    if (newBase) {
+        if (FR_Exists(va("demos/cameras/%s.cam", base))) {
+            FS_Rename(va("demos/cameras/%s.cam", base), va("demos/cameras/%s.cam", newBase));
+        }
+        if (FR_Exists(va("demos/cameras/%s.names", base))) {
+            FS_Rename(va("demos/cameras/%s.names", base), va("demos/cameras/%s.names", newBase));
+        }
+    } else {
+        FS_HomeRemove(va("demos/cameras/%s.cam", base));
+        FS_HomeRemove(va("demos/cameras/%s.names", base));
+    }
+}
+
+void UIHZMDemoList::DeleteDemo(Event *ev)
+{
+    str name = SelectedFile();
+
+    m_bRemovePending = false;
+    if (!name.length()) {
+        return;
+    }
+    FR_ForEachFile(name.c_str(), NULL);
+    SetupFiles();
+}
+
+void UIHZMDemoList::RenameDemo(Event *ev)
+{
+    str         name = SelectedFile();
+    char        clean[MAX_QPATH];
+    const char *in = Cvar_VariableString("ui_frNewName");
+    int         i, o = 0;
+
+    if (!name.length()) {
+        return;
+    }
+    // a file name: letters, digits, - and _ only (spaces become _)
+    for (i = 0; in[i] && o < (int)sizeof(clean) - 1; i++) {
+        char c = in[i];
+        if (isalnum((unsigned char)c) || c == '-' || c == '_') {
+            clean[o++] = c;
+        } else if (c == ' ') {
+            clean[o++] = '_';
+        }
+    }
+    clean[o] = 0;
+    if (!clean[0] || !Q_stricmp(clean, name.c_str())) {
+        return;
+    }
+    if (FR_Exists(va("demos/%s.dm_%d", clean, com_protocol->integer))) {
+        Cvar_Set("ui_frLine4", va("^1A film called %s already exists", clean));
+        return;
+    }
+    FR_ForEachFile(name.c_str(), clean);
+    SetupFiles();
+}
+
+void UIHZMDemoList::Refresh(Event *ev)
+{
+    SetupFiles();
+}
+
+void UIHZMDemoList::Filter(Event *ev)
+{
+    Cvar_Set("ui_frFilter", va("%d", ev->NumArgs() > 0 ? ev->GetInteger(1) : 0));
+    SetupFiles();
+}
+
+void UIHZMDemoList::ReplayLength(Event *ev)
+{
+    int cur = Cvar_VariableIntegerValue("cl_replay"), step = ev->NumArgs() > 0 ? ev->GetInteger(1) : 1;
+    int i, at = 0, n = (int)(sizeof(s_replaySteps) / sizeof(s_replaySteps[0]));
+
+    for (i = 0; i < n; i++) {
+        if (s_replaySteps[i] <= cur) {
+            at = i;
+        }
+    }
+    at += step > 0 ? 1 : -1;
+    if (at < 0) {
+        at = 0;
+    }
+    if (at >= n) {
+        at = n - 1;
+    }
+    Cvar_Set("cl_replay", va("%d", s_replaySteps[at]));
+    Cvar_Set("sv_replay", va("%d", s_replaySteps[at]));
+    FR_ReplayText();
+}
+
+/*
+Draw - the room's look on the base list's geometry (the rows stay where UIListBase hit-tests them): no boxes,
+an amber column line, transparent rows with a faint stripe, the selection an amber band with a bright left edge,
+the type coloured by kind, text trimmed to its column.
+*/
+static void FR_PrintFit(UIFont *f, float x, float y, float w, const char *s, const float *vs)
+{
+    char buf[128];
+    int  n;
+
+    Q_strncpyz(buf, s, sizeof(buf));
+    n = (int)strlen(buf);
+    while (n > 1 && f->getWidth(buf, -1) * vs[0] > w) {
+        buf[--n] = 0;
+        if (n > 2) {
+            buf[n - 1] = '.';
+        }
+    }
+    f->Print(x / vs[0], y / vs[1], buf, -1, vs);
+}
+
+void UIHZMDemoList::Draw(void)
+{
+    const float *vs     = getVirtualScale();
+    int          height = m_font->getHeight(vs);
+    int          top, item, i;
+    float        atleft, rowW;
+    UIFont      *hf = m_headerfont ? m_headerfont : m_font;
+    UColor       amber(0.91f, 0.72f, 0.38f, 1.0f);
+
+    if (m_vertscroll) {
+        m_vertscroll->setBackgroundColor(UColor(0.07f, 0.06f, 0.045f, 1.0f), false);
+        m_vertscroll->setThumbColor(UColor(0.36f, 0.29f, 0.17f, 1.0f));
+        m_vertscroll->setSolidBorderColor(UColor(0.22f, 0.18f, 0.11f, 1.0f));
+        m_vertscroll->setForegroundColor(amber);
+    }
+    rowW = m_frame.size.width - 16.0f * vs[0];
+
+    if (m_bDrawHeader) {
+        int hh = getHeaderHeight();
+        hf->setColor(UColor(0.91f, 0.72f, 0.38f, 0.85f * m_local_alpha));
+        atleft = 0;
+        for (i = 1; i <= m_columnlist.NumObjects(); i++) {
+            const columndef_t& c = m_columnlist.ObjectAt(i);
+            FR_PrintFit(hf, atleft + 4.0f * vs[0], 2.0f * vs[1], c.width - 6.0f * vs[0], c.title.c_str(), vs);
+            atleft += c.width;
+        }
+        DrawBox(UIRect2D(0, hh - 2.0f * vs[1], rowW, 1.0f * vs[1]), UColor(0.91f, 0.72f, 0.38f, 0.45f), m_local_alpha);
+    }
+
+    top  = getHeaderHeight();
+    item = m_vertscroll ? m_vertscroll->getTopItem() + 1 : 1;
+    for (; item <= m_itemlist.NumObjects(); item++) {
+        HZMDemoItem *it  = (HZMDemoItem *)m_itemlist.ObjectAt(item);
+        bool         sel = item == m_currentItem;
+
+        if (sel) {
+            DrawBox(UIRect2D(0, top, rowW, height), UColor(0.91f, 0.72f, 0.38f, 0.18f), m_local_alpha);
+            DrawBox(UIRect2D(0, top, 3.0f * vs[0], height), amber, m_local_alpha);
+        } else if (item & 1) {
+            DrawBox(UIRect2D(0, top, rowW, height), UColor(1.0f, 0.9f, 0.7f, 0.035f), m_local_alpha);
+        }
+        atleft = 0;
+        for (i = 1; i <= m_columnlist.NumObjects(); i++) {
+            const columndef_t& c = m_columnlist.ObjectAt(i);
+            UColor             col(0.94f, 0.89f, 0.80f, 1.0f);
+
+            if (c.name == FRC_KIND) {
+                static const float kc[5][3] = {
+                    {0.94f, 0.89f, 0.80f}, {0.91f, 0.72f, 0.38f}, {0.55f, 0.78f, 0.66f}, {0.62f, 0.72f, 0.92f}, {0.86f, 0.62f, 0.52f}
+                };
+                int g = it->kindGroup >= 0 && it->kindGroup < 5 ? it->kindGroup : 0;
+                col   = UColor(kc[g][0], kc[g][1], kc[g][2], 1.0f);
+            } else if (c.name == FRC_DATE || c.name == FRC_LENGTH || c.name == FRC_MAP) {
+                col.a = 0.7f;
+            }
+            if (sel && c.name == FRC_TITLE) {
+                col = UColor(1.0f, 0.96f, 0.88f, 1.0f);
+            }
+            col.a *= m_local_alpha;
+            m_font->setColor(col);
+            if (c.name == FRC_TITLE) {
+                FR_PrintFit(m_font, atleft + 4.0f * vs[0], top, c.width - 5.0f * vs[0], it->getListItemString(c.name).c_str(), vs);
+            } else {
+                m_font->Print((atleft + 4.0f * vs[0]) / vs[0], top / vs[1], it->getListItemString(c.name).c_str(), -1, vs);
+            }
+            atleft += c.width;
+        }
+        top += height;
+        if (height + top > m_frame.size.height) {
+            break;
+        }
+    }
+}
+
+qboolean UIHZMDemoList::KeyEvent(int key, unsigned int time)
+{
+    switch (key) {
+    case K_DEL:
+        RemoveDemo(NULL);
+        return qtrue;
+    case K_ENTER:
+    case K_KP_ENTER:
+        PlayDemo(NULL);
+        return qtrue;
+    case K_UPARROW:
+        if (getCurrentItem() > 1) {
+            TrySelectItem(getCurrentItem() - 1);
+            SelectDemo(NULL);
+            return qtrue;
+        }
+        break;
+    case K_DOWNARROW:
+        if (getCurrentItem() < getNumItems()) {
+            TrySelectItem(getCurrentItem() + 1);
+            SelectDemo(NULL);
+            return qtrue;
+        }
+        break;
+    default:
+        return UIListCtrl::KeyEvent(key, time);
+    }
+    return qfalse;
+}

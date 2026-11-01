@@ -104,6 +104,8 @@ static int s_hudMode;
 static cvar_t *demo_status;
 
 static void DE_SaveCam(void);
+static void DE_TacticalOff(void);      // HZM coop [film room]
+static void DE_ToggleTactical(void);
 static void DE_LoadCam(void);
 static void TL_Frame(void);
 static void DE_CpLevelStart(qboolean firstOfDemo);
@@ -594,6 +596,7 @@ static void DE_StuffForget(void);
 
 void CL_DemoEd_Reset(void)
 {
+    DE_TacticalOff();   // HZM coop [film room] give the near clip plane back
     DE_StuffResetAll(); // give back what the demo's stufftexts changed
     // keep the rewind buffers allocated, drop everything per-demo
     memset(&de, 0, sizeof(de));
@@ -1154,6 +1157,7 @@ static void DE_LevelStartRewind(void)
 static void DE_SeekTo(int target)
 {
     static gameState_t before;
+    CL_FR_InvalidateExtension(); // HZM coop [film room] the other players' delta chains restart at a full one
     int                applied, i, badSnaps = 0;
     int                rewound = 0; // 1 from the level start, 2 from a checkpoint
     deCheckpoint_t    *cp      = NULL;
@@ -1262,6 +1266,69 @@ static void DE_SeekTo(int target)
 per frame: the clock, the camera, the published state
 ==================
 */
+/*
+HZM coop [film room] TACTICAL VIEW (T / demo_tactical): the free camera straight down from high above,
+panning flat with W A S D (Space / Ctrl = higher / lower), the mouse turning it. On gl2 the near clip
+plane is pushed down to just above the floor the view started on, so roofs and ceilings drop away and a
+whole-map demo shows every soldier in the buildings below.
+*/
+static qboolean s_tactical;
+static float    s_tactBaseZ;
+static char     s_tactZnear[32];
+
+static void DE_TactZnear(void)
+{
+    float h = de.camOrg[2] - s_tactBaseZ - 220.0f;
+    Cvar_Set2("r_znear", va("%.0f", h < 4.0f ? 4.0f : h), qtrue);
+}
+
+static void DE_TacticalOff(void)
+{
+    if (!s_tactical) {
+        return;
+    }
+    s_tactical = qfalse;
+    Cvar_Set2("r_znear", s_tactZnear[0] ? s_tactZnear : "4", qtrue);
+    if (de.freecam) {
+        de.camAng[PITCH] = 35.0f;
+    }
+}
+
+static void DE_ToggleTactical(void)
+{
+    vec3_t eye, ang;
+
+    if (s_tactical) {
+        DE_TacticalOff();
+        Com_Printf("Demo editor: tactical view OFF\n");
+        return;
+    }
+    DE_PlayerEye(eye, ang);
+    if (de.freecam) {
+        VectorCopy(de.camOrg, eye);
+        eye[2] -= 60.0f;
+        ang[YAW] = de.camAng[YAW];
+    }
+    s_tactBaseZ = eye[2];
+    VectorCopy(eye, de.camOrg);
+    de.camOrg[2] += 1600.0f;
+    VectorSet(de.camAng, 89.0f, ang[YAW], 0);
+    de.freecam     = qtrue;
+    de.pathPlaying = qfalse;
+    Q_strncpyz(s_tactZnear, Cvar_VariableString("r_znear"), sizeof(s_tactZnear));
+    s_tactical = qtrue;
+    DE_TactZnear();
+    Com_Printf("Demo editor: tactical view ON - W A S D pan, Space / Ctrl height, T again leaves it\n");
+}
+
+static void DE_Tactical_f(void)
+{
+    if (!DE_Ready()) {
+        return;
+    }
+    DE_ToggleTactical();
+}
+
 static void DE_MoveFreecam(float dtSec)
 {
     vec3_t f, r;
@@ -1294,6 +1361,25 @@ static void DE_MoveFreecam(float dtSec)
     }
     if (keys[K_ALT].down) {
         spd *= 0.25f;
+    }
+    if (s_tactical) {
+        // flat pan along the camera's heading, faster the higher it is; height clamps the roof clip
+        float yaw = DEG2RAD(de.camAng[YAW]);
+        float k   = (de.camOrg[2] - s_tactBaseZ) / 800.0f;
+        VectorSet(f, cos(yaw), sin(yaw), 0);
+        VectorSet(r, sin(yaw), -cos(yaw), 0);
+        spd *= k < 1.0f ? 1.0f : k;
+        VectorMA(de.camOrg, fm * spd * dtSec, f, de.camOrg);
+        VectorMA(de.camOrg, rm * spd * dtSec, r, de.camOrg);
+        de.camOrg[2] += um * spd * dtSec;
+        if (de.camOrg[2] < s_tactBaseZ + 400.0f) {
+            de.camOrg[2] = s_tactBaseZ + 400.0f;
+        }
+        if (um != 0) {
+            DE_TactZnear();
+        }
+        de.camAng[PITCH] = 89.0f;
+        return;
     }
     AngleVectors(de.camAng, f, r, NULL);
     VectorMA(de.camOrg, fm * spd * dtSec, f, de.camOrg);
@@ -1456,6 +1542,11 @@ qboolean CL_DemoEd_MouseLook(float mx, float my)
     }
     de.camAng[YAW] -= m_yaw->value * mx;
     de.camAng[YAW] = AngleNormalize180(de.camAng[YAW]);
+    if (s_tactical) {
+        de.camAng[PITCH] = 89.0f; // straight down: the mouse only turns it
+        de.camAng[ROLL]  = 0;
+        return qtrue;
+    }
     de.camAng[PITCH] += m_pitch->value * my;
     if (de.camAng[PITCH] > 89.0f) {
         de.camAng[PITCH] = 89.0f;
@@ -1468,6 +1559,7 @@ qboolean CL_DemoEd_MouseLook(float mx, float my)
 
 static void DE_ToggleFreecam(void)
 {
+    DE_TacticalOff();
     if (!de.freecam) {
         DE_PlayerEye(de.camOrg, de.camAng);
         de.camAng[ROLL] = 0;
@@ -1612,6 +1704,23 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     }
     if (key == K_MOUSE1 || key == K_MOUSE2 || key == K_MWHEELUP || key == K_MWHEELDOWN) {
         return TL_MouseKey(key, down); // the timeline
+    }
+    // HZM coop [film room] [ ] \ = clip start / end / save, P = the next player's own eyes, T = tactical view
+    if (key == '[' || key == ']' || key == '\\' || key == 'p' || key == 'P' || key == 't' || key == 'T') {
+        if (down) {
+            if (key == '[') {
+                Cbuf_ExecuteText(EXEC_NOW, "demo_markin\n");
+            } else if (key == ']') {
+                Cbuf_ExecuteText(EXEC_NOW, "demo_markout\n");
+            } else if (key == '\\') {
+                Cbuf_ExecuteText(EXEC_NOW, "demo_export\n");
+            } else if (key == 'p' || key == 'P') {
+                Cbuf_ExecuteText(EXEC_NOW, "demo_pov next\n");
+            } else {
+                DE_ToggleTactical();
+            }
+        }
+        return qtrue;
     }
     switch (key) {
     case K_KP_INS:
@@ -3214,6 +3323,7 @@ void CL_DemoEd_Init(void)
     Cmd_AddCommand("demo_setname", DE_SetName_f);
     Cmd_AddCommand("cleanhud", DE_CleanHud_f);
     Cmd_AddCommand("filter", DE_Filter_f);
+    Cmd_AddCommand("demo_tactical", DE_Tactical_f); // HZM coop [film room]
     Cmd_AddCommand("demo_tlcursor", TL_Cursor_f);
 
     CL_DemoEd_Reset();

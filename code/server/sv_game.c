@@ -557,6 +557,36 @@ void SV_WriteCGMToClient (client_t *client, msg_t *msg)
 	SV_WriteCGMSlot( clientNum, msg );
 }
 
+/*
+HZM coop [server recorder] the slot's effects into a message WITHOUT consuming them: the file and
+the replay streams each copy the same frame, then SV_ResetCGMSlot clears it.
+*/
+void SV_CopyCGMSlot (int slot, msg_t *msg)
+{
+	cgm_t	*pCGMMsg = &g_CGMessages[slot];
+	byte	*data;
+	int		i;
+
+	if ( !pCGMMsg->data || pCGMMsg->cursize <= 0 ) {
+		return;
+	}
+	data = pCGMMsg->data;
+	for ( i = 0; i < pCGMMsg->dtindex; i++ ) {
+		int bits = pCGMMsg->datatypes[i];
+		if ( bits <= 8 ) {
+			MSG_WriteBits( msg, *data, bits );
+			data++;
+		} else if ( bits <= 16 ) {
+			MSG_WriteBits( msg, *(short *)data, bits );
+			data += 2;
+		} else {
+			MSG_WriteBits( msg, *(int *)data, bits );
+			data += 4;
+		}
+	}
+	MSG_WriteBits( msg, 0, 1 );	// end of the block
+}
+
 void SV_WriteCGMSlot (int clientNum, msg_t *msg)
 {
 	cgm_t *pCGMMsg;

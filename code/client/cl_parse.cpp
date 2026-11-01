@@ -587,6 +587,8 @@ void CL_ParseGamestate( msg_t *msg ) {
 	// wipe local client state
 	CL_ClearState();
 
+	CL_FR_NoteGamestate(); // HZM coop [film room] the replay ring keeps level starts
+
 	// a gamestate always marks a server command sequence
 	clc.serverCommandSequence = MSG_ReadLong( msg );
 
@@ -842,6 +844,11 @@ void CL_ParseDownload ( msg_t *msg ) {
 		// Write it twice to help make sure we acknowledge the download
 		CL_WritePacket();
 		CL_WritePacket();
+
+		// HZM coop [film room] a demo fetched in the middle of a game does not go through the connect-time list
+		if ( CL_FR_DownloadDone() ) {
+			return;
+		}
 
 		// get another file if needed
 		CL_NextDownload ();
@@ -1126,6 +1133,7 @@ void CL_ParseServerMessage( msg_t *msg ) {
 	//	Com_Printf( "CL_ParseServerMessage: cmd %i\n", cmd );
 		if ( cmd == svc_EOF) {
 			SHOWNET( msg, "END OF MESSAGE" );
+			CL_FR_ParseExtension( msg ); // HZM coop [film room] the other players' views, past svc_EOF
 			break;
 		}
 
