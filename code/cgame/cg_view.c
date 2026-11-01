@@ -6307,6 +6307,13 @@ qboolean CG_AimingDownSights(void)
     if (cg.snap->ps.pm_flags & PMF_CAMERA_VIEW) {
         return qfalse;
     }
+    // HZM coop [film room 2026-11-01] a demo shows the RECORDED player: iron-sight ADS is not in the playerState (it is
+    // the local player's own button), so in playback it would come from whoever is WATCHING - the demo editor's
+    // right-button timeline drag, a held key, a pad - and raise the sights (ADS vignette, the gun at the eye) on a
+    // player who never aimed. The recorded scope zoom (STAT_INZOOM, above) still shows.
+    if (cg.demoPlayback) {
+        return qfalse;
+    }
 
     // [user 2026-08-27] MOUNTING FORCES ADS - "we hit Use to mount when we see the icon, that forces
     // you in very smooth ads". Returning true here routes the mount through the WHOLE existing ADS
@@ -9988,7 +9995,12 @@ void CG_AdsFactorAdvance(void)
     }
     s_adsFactorTime = cg.time;
     if (cg.frametime <= 0) {
-        return; // skip, never snap
+        // HZM coop [film room 2026-11-01] a demo the editor holds still (pause, the held last frame) gives no clock to
+        // ease on: land on the recorded state rather than freeze a half-done ease (sights half raised on a still)
+        if (cg.demoPlayback && cg.snap) {
+            s_adsFactorCur = (CG_AimingDownSights() && !(cg.snap->ps.pm_flags & PMF_TURRET)) ? 1.0f : 0.0f;
+        }
+        return; // live play: skip, never snap
     }
     dt = (float)cg.frametime / 1000.0f;
 

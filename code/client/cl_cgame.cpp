@@ -1114,6 +1114,14 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
 		cl.serverTime = cl.serverStartTime;
 		cl.oldServerTime = cl.serverStartTime;
 	}
+	// HZM coop [film room 2026-11-01] the demo editor holds the last frame 1 ms before the last snapshot
+	// (CL_DemoEd_HoldAtEnd) while the time reset keeps putting oldServerTime back on the snapshot: cgame got
+	// frametime -1 on every held frame, and every "x -= frametime * k" fade ran backwards - the retail scope
+	// overlay faded IN and the ADS / scope-raise eases climbed (a ghost scope and a raised gun on a player who
+	// never aimed). A still frame has no elapsed time; it never has negative time.
+	if( clc.demoplaying && cl.oldServerTime > cl.serverTime ) {
+		cl.oldServerTime = cl.serverTime;
+	}
 
 	cge->CG_DrawActiveFrame( cl.serverTime, cl.serverTime - cl.oldServerTime, stereo, clc.demoplaying );
 
