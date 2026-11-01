@@ -2965,6 +2965,116 @@ qboolean CG_CoopMuzzleHazePoint(float *u, float *v, float *r)
     return qtrue;
 }
 
+
+/*
+ * [v1.10.53] user 2026-11-01: braced guns rest "flush by their bipod" on the surface. The first-person gun is drawn with
+ * its own projection (r_weaponfovx), so a world-space match would not line up on screen: this measures, on SCREEN, how far
+ * the bipod foot of the rendered view-weapon is above the support's top edge (coop_braceTop from the server, at the brace
+ * rest distance) and hands cg_view.c the EYE drop that puts the top edge on the foot (the ADS solve keeps the gun on the
+ * eye, so the eye settles to the cover, as a soldier does). Feedback, one frame late, eased there. The foot is a point in the weapon's frame, measured from each model's own vertices (lowest front point:
+ * MG42 folded bipod, BAR bipod, .30 cal jacket), as an offset from tag_barrel along the weapon axes.
+ */
+static float s_fBpErr;
+static int   s_iBpTime = -100000;
+
+qboolean CG_CoopBipodErr(float *err)
+{
+    if (cg.time - s_iBpTime > 150 || cg.time < s_iBpTime) {
+        return qfalse;
+    }
+    *err = s_fBpErr;
+    return qtrue;
+}
+
+static void CG_CoopBipodProbe(const refEntity_t *model)
+{
+    extern float   CG_CoopBrace(void);
+    static cvar_t *pTop = NULL, *pRest = NULL, *pWFov = NULL, *pOn = NULL;
+    static void   *s_pTiki = NULL;
+    static int     s_iTag  = -1;
+    static float   s_fDx = 0.0f, s_fDz = 0.0f;
+    refEntity_t   *pm = (refEntity_t *)model;
+    vec3_t         vFoot, vTop, vD, vFlat;
+    float          fF, fU, fF2, fU2, tyW, tyG, fWant;
+    const char    *mdl;
+    int            j;
+
+    if (!pTop) {
+        pTop  = cgi.Cvar_Get("coop_braceTop", "0", 0);
+        pRest = cgi.Cvar_Get("coop_braceRest", "0", 0);
+        pWFov = cgi.Cvar_Get("r_weaponfovx", "0", 0);
+        pOn   = cgi.Cvar_Get("coop_braceFlush", "1", 0);
+    }
+    if (!pOn->integer || CG_CoopBrace() <= 0.0f || pTop->integer <= 0 || cg.renderingThirdPerson
+        || cg.snap->ps.stats[STAT_INZOOM] || cg.refdef.width <= 0) {
+        return;
+    }
+    if (model->tiki != s_pTiki) {
+        s_pTiki = model->tiki;
+        s_iTag  = cgi.Tag_NumForName(model->tiki, "tag_barrel");
+        mdl     = cgi.TIKI_Name(model->tiki);
+        // measured offsets, tag_barrel -> lowest front point, in scaled model units (gen: scratchpad bipod scan)
+        s_fDx = 0.0f; s_fDz = 0.0f;
+        if (mdl && strstr(mdl, "mg42portable"))      { s_fDx = -11.1f; s_fDz = -4.5f; }
+        else if (mdl && strstr(mdl, "30calportable")) { s_fDx = -2.7f;  s_fDz = -1.3f; }
+        else if (mdl && strstr(mdl, "bar"))           { s_fDx = -9.1f;  s_fDz = -1.5f; }
+        else if (mdl && (strstr(mdl, "breda") || strstr(mdl, "bren") || strstr(mdl, "fg42") || strstr(mdl, "mg34"))) {
+            s_fDx = -10.0f; s_fDz = -3.0f;
+        }
+    }
+    if (s_iTag < 0 || (s_fDx == 0.0f && s_fDz == 0.0f)) {
+        return; // no bipod to rest on
+    }
+    {
+        orientation_t o = cgi.TIKI_Orientation(pm, s_iTag);
+        VectorCopy(model->origin, vFoot);
+        for (j = 0; j < 3; j++) {
+            VectorMA(vFoot, o.origin[j], model->axis[j], vFoot);
+        }
+        VectorMA(vFoot, s_fDx, model->axis[0], vFoot);
+        VectorMA(vFoot, s_fDz, model->axis[2], vFoot);
+    }
+    // the support's top edge, straight ahead (flat yaw) at the rest distance, at the published height
+    VectorSet(vFlat, cg.refdef.viewaxis[0][0], cg.refdef.viewaxis[0][1], 0.0f);
+    VectorNormalize(vFlat);
+    VectorCopy(cg.predicted_player_state.origin, vTop);
+    VectorMA(vTop, (float)pRest->integer + 4.0f, vFlat, vTop);
+    vTop[2] = cg.predicted_player_state.origin[2] + (float)pTop->integer;
+
+    VectorSubtract(vFoot, cg.refdef.vieworg, vD);
+    fF = DotProduct(vD, cg.refdef.viewaxis[0]);
+    fU = DotProduct(vD, cg.refdef.viewaxis[2]);
+    VectorSubtract(vTop, cg.refdef.vieworg, vD);
+    fF2 = DotProduct(vD, cg.refdef.viewaxis[0]);
+    fU2 = DotProduct(vD, cg.refdef.viewaxis[2]);
+    if (fF < 2.0f || fF2 < 2.0f) {
+        return;
+    }
+    tyW = (float)tan(DEG2RAD(cg.refdef.fov_y * 0.5f));
+    tyG = tyW;
+    if (pWFov->value > 1.0f && fabs(pWFov->value - cg.refdef.fov_x) > 0.05f) {
+        float tw = (float)tan(DEG2RAD(cg.refdef.fov_x * 0.5f));
+        float tx = (float)tan(DEG2RAD(pWFov->value * 0.5f));
+        tyG      = (tw != 0.0f) ? tx * (tyW / tw) : tyW;
+    }
+    // The ADS sight solve pins the gun to the eye, so it is the EYE that moves (as a soldier settles to his cover):
+    // the eye drop that puts the top edge on the foot's screen height. Foot: screen y = (fU/fF)/tyG. Top after the
+    // eye drops by d: ((fU2 + d)/fF2)/tyW. Equal when d = fU * (fF2/fF) * (tyW/tyG) - fU2.
+    fWant    = fU * (fF2 / fF) * (tyW / tyG);
+    s_fBpErr = fWant - fU2;
+    s_iBpTime = cg.time;
+    {
+        static cvar_t *pDbg = NULL;
+        static int     s_iNextDbg = 0;
+        if (!pDbg) { pDbg = cgi.Cvar_Get("coop_braceFlushDbg", "0", 0); }
+        if (pDbg->integer && cg.time >= s_iNextDbg) {
+            s_iNextDbg = cg.time + 250;
+            cgi.Printf("^~^~^ BIPOD err %.2f foot f %.1f u %.2f top f %.1f u %.1f rest %d top %d\n", s_fBpErr, fF, fU, fF2,
+                       fU2, pRest->integer, pTop->integer);
+        }
+    }
+}
+
 static void CG_CoopMuzzleHazeProbe(const refEntity_t *model)
 {
     static cvar_t *pWFov = NULL, *pDbg = NULL;
@@ -5058,6 +5168,7 @@ coopOthersDone:;
         CG_HZM_AircraftView(cent, &model); // HZM coop [aircraft 2026-10-05] fog see-through, debug log
         if (cg.snap && s1->parent == cg.snap->ps.clientNum && (model.renderfx & RF_FIRST_PERSON) && model.tiki) {
             CG_CoopMuzzleHazeProbe(&model); // HZM coop [haze-muzzle 2026-10-25] where the barrel is on screen
+            CG_CoopBipodProbe(&model);      // [v1.10.53] bipod foot vs the support's top (braced)
             if (bCoopHandGun) {
                 CG_HzmScopeEyeHide(&model);  // [scopehold] the ZF4 eyecup that covers the glass at the eye (G43 Sniper, StG44 Scoped)
                 CG_ScopeOcularGun(&model);   // [scopehold] the lens centre from the RIFLE as drawn (it rides the left hand through a bolt / reload)

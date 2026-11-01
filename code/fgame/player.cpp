@@ -2410,6 +2410,8 @@ Player::Player()
     m_fCoopRecoilRecenter = 0.0f;
     m_fCoopBraceRest     = 0.0f;
     m_iCoopBraceRestSent = -1;
+    m_fCoopBraceTop      = 0.0f;
+    m_iCoopBraceTopSent  = -1;
     m_fCoopSupineRefYaw = 0.0f;
     m_fCoopBrace          = 0.0f;
     m_fCoopBraceDwell     = 0.0f;
@@ -16902,6 +16904,9 @@ void Player::TickCoopBrace()
         pDbg   = gi.Cvar_Get("coop_braceDebug", "0", 0);
     }
 
+    // [v1.10.53] every brace trace below adds CONTENTS_BBOX: a placed prop (script_model / script_object: build-mode sandbags,
+    // crates, the MG-nest clip boxes) is CONTENTS_BBOX, not CONTENTS_SOLID, so MASK_SOLID never saw one and only map brushes
+    // could be braced on (user 2026-11-01: "needs to work on any waist high cover you might mount to").
     // --- gates: integer compares only, before any trace ---------------------------------------
     // [user 2026-08-28] PRONE CAN NOW BRACE. It was excluded because it 'already owns the tightest
     // spread lane in the game, and stacking brace on top would collapse the stance ladder it earns' -
@@ -16962,7 +16967,7 @@ void Player::TickCoopBrace()
             if (!bGeom && (client->ps.fLeanAngle > 12.0f || client->ps.fLeanAngle < -12.0f)) {
                 Vector vSide = (client->ps.fLeanAngle > 0.0f) ? vRight : (vRight * -1.0f);
                 vStart = origin + Vector(0.0f, 0.0f, (float)viewheight);
-                tr = G_Trace(vStart, vec_zero, vec_zero, vStart + vSide * 48.0f, this, MASK_SOLID,
+                tr = G_Trace(vStart, vec_zero, vec_zero, vStart + vSide * 48.0f, this, (MASK_SOLID | CONTENTS_BBOX),
                              false, "Player::TickCoopBrace lean-confirm");
                 if (!tr.startsolid && tr.fraction < 1.0f && tr.plane.normal[2] < 0.7f
                     && tr.plane.normal[2] > -0.7f
@@ -16989,7 +16994,7 @@ void Player::TickCoopBrace()
 
                 for (k = 0; k < 3 && !bGeom; k++) {
                     vStart = origin + Vector(0.0f, 0.0f, pBand[k]);
-                    tr = G_Trace(vStart, vec_zero, vec_zero, vStart + vFwd * fDist, this, MASK_SOLID,
+                    tr = G_Trace(vStart, vec_zero, vec_zero, vStart + vFwd * fDist, this, (MASK_SOLID | CONTENTS_BBOX),
                                  false, "Player::TickCoopBrace support");
                     if (tr.startsolid || tr.fraction >= 1.0f || tr.plane.normal[2] >= 0.7f
                         || tr.plane.normal[2] <= -0.7f || DotProduct(tr.plane.normal, vFwd) >= -0.5f
@@ -17000,12 +17005,26 @@ void Player::TickCoopBrace()
                     // the surface must be something we can shoot OVER, not something we face
                     vStart = origin + Vector(0.0f, 0.0f, fEye);
                     tr = G_Trace(vStart, vec_zero, vec_zero, vStart + vFwd * (fDist + 8.0f), this,
-                                 MASK_SOLID, false, "Player::TickCoopBrace eye-clear");
+                                 (MASK_SOLID | CONTENTS_BBOX), false, "Player::TickCoopBrace eye-clear");
                     if (tr.fraction >= 1.0f) {
                         bGeom = qtrue;
                         // [user 2026-08-27] remember HOW FAR the support actually is, so the weapon
                         // can be rested against the real surface instead of a guessed offset.
                         m_fCoopBraceRest = fDist * fSupFrac;
+                        // [v1.10.53] user 2026-11-01: "make the bipods and guns that get mounted actually appear flush with
+                        // whatever object the player is mounting them on" - "flush by their bipod". Find the support's TOP:
+                        // a down-trace just past its face, from the eye line to below the band that hit. The cgame rests the
+                        // gun's bipod foot on it (cg_modelanim.c CG_CoopBipodProbe).
+                        {
+                            Vector  vTopS = origin + vFwd * (m_fCoopBraceRest + 4.0f) + Vector(0.0f, 0.0f, fEye);
+                            Vector  vTopE = vTopS - Vector(0.0f, 0.0f, fEye - pBand[k] + 24.0f);
+                            trace_t trTop = G_Trace(vTopS, vec_zero, vec_zero, vTopE, this, (MASK_SOLID | CONTENTS_BBOX), false,
+                                                    "Player::TickCoopBrace top");
+                            m_fCoopBraceTop = 0.0f;
+                            if (!trTop.startsolid && trTop.fraction < 1.0f && trTop.plane.normal[2] > 0.7f) {
+                                m_fCoopBraceTop = trTop.endpos[2] - origin[2];
+                            }
+                        }
                     }
                 }
             }
@@ -17041,13 +17060,14 @@ void Player::TickCoopBrace()
                   Vector vS = (iSide == 0) ? vRight : (vRight * -1.0f);
                   for (iSh = 0; iSh < 3 && !bGeom; iSh++) {
                     vStart = origin + Vector(0.0f, 0.0f, kSideZ[iSh]);
-                    tr = G_Trace(vStart, vec_zero, vec_zero, vStart + vS * fSideLen, this, MASK_SOLID,
+                    tr = G_Trace(vStart, vec_zero, vec_zero, vStart + vS * fSideLen, this, (MASK_SOLID | CONTENTS_BBOX),
                                  false, "Player::TickCoopBrace side");
                     if (!tr.startsolid && tr.fraction < 1.0f && tr.plane.normal[2] < 0.7f
                         && tr.plane.normal[2] > -0.7f
                         && !(tr.ent && tr.ent->entity && tr.ent->entity->IsSubclassOfSentient())) {
                         bGeom = qtrue;
                         m_fCoopBraceRest = fSideLen * tr.fraction;
+                        m_fCoopBraceTop  = 0.0f; // a jamb at the shoulder: nothing under the gun to rest the bipod on
                     }
                   }
                 }
@@ -17221,6 +17241,13 @@ void Player::TickCoopBrace()
             m_iCoopBraceAvailSent = iAvail;
             gi.SendServerCommand(edict - g_entities, "stufftext \"set coop_braceAvail %d\"",
                                  iAvail);
+        }
+        {
+            int iTop = (int)(m_fCoopBraceTop + 0.5f);
+            if (m_bCoopBraceMounted && iTop != m_iCoopBraceTopSent) {
+                m_iCoopBraceTopSent = iTop;
+                gi.SendServerCommand(edict - g_entities, "stufftext \"set coop_braceTop %d\"", iTop);
+            }
         }
         {
             int iRest = (int)m_fCoopBraceRest;

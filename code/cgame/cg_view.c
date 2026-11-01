@@ -2909,6 +2909,7 @@ static void CG_StanceEyeProbe(float fTarg, float fPrev)
     );
 }
 
+static float CG_CoopBipodEyeDrop(void);
 void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
 {
     // HZM coop [user 2026-08-02] bug-1291 - eased 0..1 low-health limp envelope, driven by the
@@ -2997,6 +2998,9 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
         cgi.DPrintf("CG_OffsetFirstPersonView warning: Couldn't find 'eyes bone' for player\n");
     }
 
+    // [v1.10.53] braced with a bipod: the eye settles to the cover so the bipod rests flush on it (camera and gun move
+    // together, so the sights stay aligned) - CG_CoopBipodEyeDrop
+    origin[2] -= CG_CoopBipodEyeDrop();
     VectorCopy(origin, vOldOrigin);
 
     if (!cg.predicted_player_state.walking || (!(cg.predicted_player_state.pm_flags & PMF_FROZEN) && !(cg.predicted_player_state.pm_flags & PMF_NO_MOVE))) {
@@ -8684,6 +8688,47 @@ CG_CalcViewValues
 Sets cg.refdef view values
 ===============
 */
+// [v1.10.53] BIPOD FLUSH (user 2026-11-01: braced guns rest "flush by their bipod" on any waist-high cover). While a
+// brace with a support top is mounted, the eye settles DOWN (or up) toward the cover until the bipod foot of the drawn
+// gun sits on the support's top edge on screen - cg_modelanim.c CG_CoopBipodProbe measures the remaining drop each
+// frame; this integrates it, eased and capped (coop_braceFlushMax), and lets it go when the brace ends. Camera only:
+// the aim direction is unchanged, so a few units of eye height never moves a shot.
+static float CG_CoopBipodEyeDrop(void)
+{
+    extern float    CG_CoopBrace(void);
+    extern qboolean CG_CoopBipodErr(float *err);
+    static float    s_fDrop = 0.0f;
+    static int      s_iLast = 0;
+    static cvar_t  *pMax = NULL, *pRate = NULL;
+    float           fErr, fDt;
+
+    if (!pMax) {
+        pMax  = cgi.Cvar_Get("coop_braceFlushMax", "8", 0);
+        pRate = cgi.Cvar_Get("coop_braceFlushRate", "8", 0);
+    }
+    fDt     = (s_iLast && cg.time > s_iLast) ? (cg.time - s_iLast) / 1000.0f : 0.0f;
+    s_iLast = cg.time;
+    if (fDt > 0.1f) { fDt = 0.1f; }
+    if (CG_CoopBrace() > 0.0f && CG_CoopBipodErr(&fErr)) {
+        s_fDrop += (fErr - s_fDrop) * (1.0f - (float)exp(-pRate->value * fDt)); // the probe measures before this frame's drop: fErr IS the whole drop
+        if (s_fDrop >  pMax->value) { s_fDrop =  pMax->value; }
+        if (s_fDrop < -pMax->value) { s_fDrop = -pMax->value; }
+    } else {
+        s_fDrop *= (float)exp(-pRate->value * fDt);
+        if (s_fDrop < 0.01f && s_fDrop > -0.01f) { s_fDrop = 0.0f; }
+    }
+    {
+        static cvar_t *pDbg = NULL;
+        static int     s_iNext = 0;
+        if (!pDbg) { pDbg = cgi.Cvar_Get("coop_braceFlushDbg", "0", 0); }
+        if (pDbg->integer && cg.time >= s_iNext) {
+            s_iNext = cg.time + 250;
+            cgi.Printf("^~^~^ BIPODEYE drop %.2f brace %.2f\n", s_fDrop, CG_CoopBrace());
+        }
+    }
+    return s_fDrop * CG_CoopBrace();
+}
+
 static int CG_CalcViewValues(void)
 {
     playerState_t *ps;

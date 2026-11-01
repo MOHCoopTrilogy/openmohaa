@@ -496,6 +496,8 @@ public:
     float  m_fCoopRecoilMaxDecay;// and its ceiling, 25 deg/s
     float m_fCoopBraceRest;      // distance to the support surface - where the weapon rests
     int   m_iCoopBraceRestSent;  // change-only publish of the above
+    float m_fCoopBraceTop;       // [v1.10.53] height of the support's top above the feet (0 = no top: side / lean brace)
+    int   m_iCoopBraceTopSent;   // change-only publish of the above
     float m_fCoopBraceYaw;       // aim yaw latched at mount - the centre of the pivot arc
     int   m_iCoopBraceYawSent;   // last published arc centre, change-only
     bool  m_bCoopSupineArmsOn;  // ARMS/PELVIS controllers currently re-pointed at the clavicles
