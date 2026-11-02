@@ -169,6 +169,11 @@ qboolean    CL_DemoEd_Enabled(void);
 void        CL_DemoEd_SetTime(void);
 qboolean    CL_DemoEd_KeyEvent(int key, qboolean down);
 qboolean    CL_DemoEd_FreecamActive(void);
+qboolean    CL_DemoEd_FocusPoint(vec3_t out);         // HZM coop [demo-fx] the path's followed player / look-at point
+void        CL_DemoFx_Init(void);                     // HZM coop [demo-fx] cl_demofx.cpp: depth of field, motion blur, outlines
+void        CL_DemoFx_Frame(void);
+void        CL_DemoFx_Key(int key, qboolean shift);
+qboolean    CL_DemoFx_AviStep(int *msec);
 qboolean    CL_DemoEd_MouseLook(float mx, float my);
 const char *CL_DemoEd_FilterConfigstring(int index, const char *s);
 void        CL_DemoEd_NoteStuff(const char *text);

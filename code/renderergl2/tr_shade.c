@@ -3288,6 +3288,13 @@ void RB_StageIteratorGeneric( void )
 		backEnd.pc.c_staticVaoDraws++;
 	}
 
+	// HZM coop [demo-fx] the outline mask view: one flat draw in the team colour, nothing else (no stages, lights, fog)
+	if (backEnd.viewParms.flags & VPF_HZMXRAY)
+	{
+		RB_HzmXrayDrawTess(input);
+		return;
+	}
+
 	//
 	// log this call
 	//

@@ -1388,6 +1388,7 @@ typedef enum {
 	// clip at the waterline (portalPlane), the water-pass shaders themselves are not drawn in it.
 	VPF_HZMPLANAR       = 0x800,
 	VPF_HZMPIP          = 0x2000,   // HZM coop [demo-pip] the demo picture-in-picture view (tr_hzm_demopip.c)
+	VPF_HZMXRAY         = 0x4000,   // HZM coop [demo-fx] the demo outline mask view: outlined entities only, flat team colour (tr_hzm_demofx.c)
 	VPF_ONLYVIEWMODEL   = 0x1000    // HZM coop [scopes1025] the scope PiP's rifle layer: only RF_FIRST_PERSON entities, no world, no sprites (was 0x800; bit moved because VPF_HZMPLANAR owns it)
 } viewParmFlags_t;
 
@@ -1438,6 +1439,9 @@ typedef struct {
     qboolean	renderTerrain; // added in 2.0
 } viewParms_t;
 void     R_HzmPipRenderView(const viewParms_t *mainParms);   // HZM coop [demo-pip] (tr_hzm_demopip.c)
+void     R_HzmDemoFxFrame(const viewParms_t *mainParms);     // HZM coop [demo-fx] demo_fx + the outline mask view (tr_hzm_demofx.c)
+int      R_HzmXrayTeam(const trRefEntity_t *ent, const trRefEntity_t *ents, int num);
+float    R_HzmXrayZFar(void);
 qboolean R_HzmPipSkipEntity(const trRefEntity_t *ent);
 void R_HzmLensRenderView(viewParms_t *mainParms);      // HZM coop [scopes1025] the picture-in-picture lens scene (tr_hzm_lens.c)
 
@@ -2751,6 +2755,10 @@ typedef struct {
 	FBO_t          *hzmPipFbo;          // HZM coop [demo-pip] the corner view's target (tr_hzm_demopip.c), lazily created
 	image_t        *hzmPipColor, *hzmPipDepth;
 	int             hzmPipCapW, hzmPipCapH;
+	FBO_t          *hzmXrayFbo;         // HZM coop [demo-fx] the outline mask view's target, lazily created
+	image_t        *hzmXrayColor, *hzmXrayDepth;
+	FBO_t          *hzmAccumFbo;        // HZM coop [demo-fx] F10 motion-blur sub-frame average
+	image_t        *hzmAccumImage;
 	FBO_t          *hzmLensFbo;         // lens scene target (N x N, HDR), lazily created
 	image_t        *hzmLensColor;
 	image_t        *hzmLensDepth;
@@ -2774,6 +2782,7 @@ typedef struct {
 	shaderProgram_t bloodSpatterShader; // HZM NEW [bug-2360]: blood on the lens (r_ppBloodFx)
 	shaderProgram_t chromabShader;      // HZM NEW: chromatic aberration (r_ppChromaticAberration)
 	shaderProgram_t motionBlurShader;   // HZM NEW: camera motion blur (r_ppMotionBlur)
+	shaderProgram_t hzmDemoDofShader, hzmDemoBlurShader, hzmDemoOutlineShader, hzmDemoAccumShader;   // HZM coop [demo-fx] (tr_hzm_demofx.c)
 	shaderProgram_t hzmFilterShader;    // HZM coop - visual filters (r_ppFilter)
 	shaderProgram_t filmgrainShader;    // HZM NEW: film grain (r_ppFilmGrain)
 	shaderProgram_t frostShader;        // HZM NEW: frost/ice crystals while it snows (r_ppFrost)
@@ -3988,6 +3997,7 @@ void RB_CheckOverflow( int verts, int indexes );
 
 void R_DrawElements( int numIndexes, int firstIndex );
 void RB_StageIteratorGeneric( void );
+void RB_HzmXrayDrawTess( shaderCommands_t *input );   // HZM coop [demo-fx] tr_hzm_demofx.c
 void RB_StageIteratorSky( void );
 void RB_StageIteratorVertexLitTexture( void );
 void RB_StageIteratorLightmappedMultitexture( void );

@@ -5183,6 +5183,7 @@ coopOthersDone:;
                 CG_ScopeOcularGun(&model);   // [scopehold] the lens centre from the RIFLE as drawn (it rides the left hand through a bolt / reload)
             }
         }
+        CG_DemoFxOutline(cent, &model); // HZM coop [demo-fx] demo outlines (B): after the corner view's body copy, so that stays plain
         cgi.R_AddRefEntityToScene(&model, s1->parent);
 
         // HZM coop [bug-2569] THE BODY COPIES GO IN AFTER THE RIG, AND ONLY WITH IT. RE_GetRenderEntity returns the FIRST

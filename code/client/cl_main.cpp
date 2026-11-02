@@ -3046,7 +3046,9 @@ void CL_Frame ( int msec ) {
 	// if recording an avi, lock to a fixed fps
 	if ( CL_VideoRecording( ) && cl_aviFrameRate->integer && msec) {
 		// save the current screen
-		if ( clc.state == CA_ACTIVE || cl_forceavidemo->integer) {
+		if ( clc.state == CA_ACTIVE && CL_DemoFx_AviStep( &msec ) ) {
+			// HZM coop [demo-fx] F10 render with motion blur: sub-frames, every last one captured (cl_demofx.cpp)
+		} else if ( clc.state == CA_ACTIVE || cl_forceavidemo->integer) {
 			CL_TakeVideoFrame( );
 
 			// fixed time for next frame'
@@ -4597,6 +4599,7 @@ void CL_Init( void ) {
 	Cmd_AddCommand ("demo", CL_PlayDemo_f);
 	CL_DemoEd_Init(); // HZM coop - demo editor commands + cvars
 	CL_FR_Init(); // HZM coop [film room] savereplay, demo_pov, clips
+	CL_DemoFx_Init(); // HZM coop [demo-fx] demo depth of field, motion blur, outlines
 	Cmd_AddCommand ("cinematic", CL_PlayCinematic_f);
 	Cmd_AddCommand ("stoprecord", CL_StopRecord_f);
 	Cmd_AddCommand ("connect", CL_Connect_f);

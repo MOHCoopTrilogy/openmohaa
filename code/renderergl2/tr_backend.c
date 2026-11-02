@@ -460,6 +460,11 @@ void RB_BeginDrawingView (void) {
 		clearBits |= GL_COLOR_BUFFER_BIT;   // debug: a magenta lens clear shows which pixels the lens view never drew
 		qglClearColor( 1.0f, 0.0f, 1.0f, 1.0f );
 	}
+	if ( backEnd.viewParms.flags & VPF_HZMXRAY )
+	{
+		clearBits |= GL_COLOR_BUFFER_BIT;   // HZM coop [demo-fx] the outline mask: alpha 0 = nobody there
+		qglClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	}
 	if ( backEnd.viewParms.flags & VPF_ONLYVIEWMODEL )
 	{
 		clearBits &= ~GL_COLOR_BUFFER_BIT;   // the late view weapon draws onto the composited scene
@@ -2576,6 +2581,7 @@ const void *RB_PostProcess(const void *data)
 		{
 			// gl1 order is SSAO -> DoF -> bloom -> god rays -> grade, so DoF leads
 			RB_HZMDof(srcFbo, srcBox);
+			RB_HzmDemoFxHdr(srcFbo, srcBox);   // HZM coop [demo-fx] the demo's own depth of field / motion blur (own cvars, never the player's lens)
 			RB_HZMBloom(srcFbo, srcBox);
 		}
 
@@ -2640,8 +2646,12 @@ const void *RB_PostProcess(const void *data)
 	else
 		RB_GaussianBlur(srcFbo, srcFbo, backEnd.refdef.blurFactor);
 
+	RB_HzmDemoFxLdr(srcFbo, srcBox);   // HZM coop [demo-fx] outlines through walls (after the filter: true team colours)
+
 	// HZM coop [demo-pip] the corner view: after every main-view pass, so no lens / scope / injury effect of the main view reaches it
 	RB_HzmPipComposite(srcFbo, qtrue);
+
+	RB_HzmDemoFxAccum(srcFbo, srcBox);   // HZM coop [demo-fx] F10 motion-blur sub-frames: the running average
 
 	// HZM render scale: bring the fully post-processed scene (srcFbo @S) to the display FBO (@D)
 	// via FSR 1 EASU / SSAA tent / bilinear, then optional RCAS. At scale 1.0 renderScaleActive is

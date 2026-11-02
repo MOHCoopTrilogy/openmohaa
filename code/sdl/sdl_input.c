@@ -846,6 +846,9 @@ static void IN_PadTestLoad( void )
 		} else if ( !strncmp( line, "@mbtn", 5 ) ) {
 			st->kind = 7;      // test only: a mouse button event (1 left, 2 right), down 1 / up 0, queued as SDL's are
 			if ( sscanf( line + 5, "%d %d %d", &st->t, &st->ax[0], &st->ax[1] ) == 3 ) padNumSteps++;
+		} else if ( !strncmp( line, "@key", 4 ) ) {
+			st->kind = 8;      // test only: a keyboard key event (key number, down 1 / up 0), queued as SDL's are (HZM coop [demo-fx])
+			if ( sscanf( line + 4, "%d %d %d", &st->t, &st->ax[0], &st->ax[1] ) == 3 ) padNumSteps++;
 		} else if ( !strncmp( line, "@kbm", 4 ) ) {
 			st->kind = 5;      // test only: act as if the keyboard / mouse was just used (key prompts switch to key names)
 			if ( sscanf( line + 4, "%d", &st->t ) == 1 ) padNumSteps++;
@@ -919,6 +922,8 @@ static void IN_PadTestDrive( void )
 			i          = SDL_JoystickAttachVirtualEx( &d );
 			Com_Printf( "^~^~^ PADTEST attach -> %d\n", i );
 			padWantOpen = qtrue;
+		} else if ( st->kind == 8 ) {
+			Com_QueueEvent( Sys_Milliseconds(), SE_KEY, st->ax[0], st->ax[1] ? qtrue : qfalse, 0, NULL );
 		} else if ( st->kind == 7 ) {
 			Com_QueueEvent( Sys_Milliseconds(), SE_KEY, st->ax[0] == 2 ? K_MOUSE2 : K_MOUSE1, st->ax[1] ? qtrue : qfalse, 0, NULL );
 		} else if ( st->kind == 6 ) {

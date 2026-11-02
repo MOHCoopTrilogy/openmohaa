@@ -1856,6 +1856,10 @@ static void R_AddEntitySurface (int entityNum)
 			return;
 		}
 	}
+	// HZM coop [demo-fx] the outline mask view: only outlined players / AI and what hangs off them; and they never cast shadows from it
+	if ( ( tr.viewParms.flags & VPF_HZMXRAY ) && !R_HzmXrayTeam( ent, tr.refdef.entities, tr.refdef.num_entities ) ) {
+		return;
+	}
 	// HZM coop [scopes1025] the rifle layer: nothing but the first-person (view weapon / arms) entities
 	if ( (tr.viewParms.flags & VPF_ONLYVIEWMODEL) && !(ent->e.renderfx & RF_FIRST_PERSON)) {
 		return;
@@ -2048,7 +2052,7 @@ R_GenerateDrawSurfs
 ====================
 */
 void R_GenerateDrawSurfs( void ) {
-	const qboolean onlyVm = (tr.viewParms.flags & VPF_ONLYVIEWMODEL) ? qtrue : qfalse;   // HZM coop [scopes1025]
+	const qboolean onlyVm = (tr.viewParms.flags & (VPF_ONLYVIEWMODEL | VPF_HZMXRAY)) ? qtrue : qfalse;   // HZM coop [scopes1025] / [demo-fx] the outline mask: no world either
 
 	if (!onlyVm) {
 	R_AddWorldSurfaces ();
@@ -2063,7 +2067,11 @@ void R_GenerateDrawSurfs( void ) {
 	// matrix for lod calculation
 
 	// dynamically compute far clip plane distance
-	if (onlyVm)
+	if (tr.viewParms.flags & VPF_HZMXRAY)
+	{
+		tr.viewParms.zFar = R_HzmXrayZFar();   // [demo-fx] no world to bound: a fixed far plane the outline pass knows
+	}
+	else if (onlyVm)
 	{
 		tr.viewParms.zFar = 1024.0f;   // [scopes1025] no world to bound: the rifle layer only needs the arm's length
 	}
