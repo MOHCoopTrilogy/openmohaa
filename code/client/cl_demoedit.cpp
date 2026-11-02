@@ -2181,7 +2181,16 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
 
 int CL_DemoEd_HudMode(void)
 {
-    return (clc.state == CA_ACTIVE) ? s_hudMode : 0;
+    if (clc.state != CA_ACTIVE) {
+        return 0;
+    }
+    // HZM coop [v1.10.58] the F1 menu's panel is see-through: while it is open in a demo the player's HUD
+    // is hidden as in "none" (bug-10371) and given back on close. demo_hud itself is not changed;
+    // clean shot (3) already hides it and keeps its own viewmodel rule
+    if (clc.demoplaying && CL_DemoMenu_IsOpen() && s_hudMode < 2) {
+        return 2;
+    }
+    return s_hudMode;
 }
 
 /*
