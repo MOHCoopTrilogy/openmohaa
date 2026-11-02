@@ -1699,6 +1699,14 @@ qboolean CL_DemoEd_HoldAtEnd(void)
     }
     if (!de.atEnd) {
         Com_Printf("Demo editor: end of the demo - holding the last frame. Seek back, play to restart, or Esc to leave.\n");
+        // an F10 render ends with the demo: the held frame would otherwise keep being captured (a 6 s demo
+        // wrote ~24 s). Closing also starts the MP4 encode (cl_avi_mp4 queues it from CL_CloseAVI). Queued as
+        // stopvideo, NOT CL_CloseAVI() here: this runs inside the demo read, mid-frame, and closing the file
+        // under the frame's own capture froze the client (bug-10338).
+        if (CL_VideoRecording()) {
+            Cbuf_AddText("stopvideo\n");
+            Com_Printf("Demo editor: render finished at the end of the demo.\n");
+        }
     }
     de.atEnd      = qtrue;
     de.paused     = qtrue;

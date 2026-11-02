@@ -228,7 +228,10 @@ static void CG_DemoEdDrawNames(void)
 static void CG_DemoEdDrawStatus(void)
 {
     static const char *hint =
-        "KP0 free cam    KP4 / KP6  -5 s / +5 s (hold: scrub)    KP5 step    Del pause    KP1 2 3 7 9 speed    KP Enter waypoint    KP+ path    KP- HUD    KP* / KP/ filter    Mouse timeline (free cam: hold RMB)";
+        "KP0 free cam    KP4 / KP6  -5 s / +5 s (hold: scrub)    KP5 step    Del pause    KP1 2 3 7 9 speed    KP Enter waypoint    KP+ path";
+    static const char *hint2 = // second line: the shot keys
+        "KP- HUD    KP* / KP/ filter    H clean shot    L letterbox    PgUp / PgDn highlights    KP8 reel    Mouse timeline (free cam: hold RMB)";
+    float w3;
     fontheader_t *font = CG_DemoEdFont();
     float         W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;
     float         s1 = H / 720.0f, s2, w1, w2, pw, ph, px, py;
@@ -248,12 +251,16 @@ static void CG_DemoEdDrawStatus(void)
     line = va("DEMO   %s", s_demoStatus->string);
     w1   = (float)cgi.UI_FontStringWidth(font, line, -1) * s1;
     w2   = (float)cgi.UI_FontStringWidth(font, hint, -1) * s2;
+    w3   = (float)cgi.UI_FontStringWidth(font, hint2, -1) * s2;
+    if (w3 > w2) {
+        w2 = w3;
+    }
     if (w2 > W - 40.0f) {
         s2 *= (W - 40.0f) / w2;
         w2 = W - 40.0f;
     }
     pw = (w1 > w2 ? w1 : w2) + 36.0f * s1;
-    ph = 46.0f * s1;
+    ph = 46.0f * s1 + 17.0f * s2; // + the second hint line
     px = (W - pw) * 0.5f;
     py = H - ph - 14.0f * s1;
     cgi.R_SetColor(bg);
@@ -263,6 +270,7 @@ static void CG_DemoEdDrawStatus(void)
     cgi.R_SetColor(NULL);
     CG_DemoEdText(line, W * 0.5f, py + 5.0f * s1, s1, gold, qtrue);
     CG_DemoEdText(hint, W * 0.5f, py + 27.0f * s1, s2, dim, qtrue);
+    CG_DemoEdText(hint2, W * 0.5f, py + 27.0f * s1 + 17.0f * s2, s2, dim, qtrue);
 }
 
 /*
