@@ -1,0 +1,221 @@
+/*
+===========================================================================
+HZM coop [demo-pip] demo picture-in-picture: another player's eyes in a screen corner while a demo plays.
+
+The client publishes the watched player's eye and the corner each frame in the ROM cvar demo_pip
+(cl_filmroom.cpp CL_FR_PipFrame): "slot  x y z  pitch yaw roll  fov  rx ry rw rh", rect in fractions of
+the screen from the top left; empty = off.
+
+  FRONT END (R_HzmPipRenderView, from RE_RenderScene, world scenes only, BEFORE the main view): the same
+  scene - same entity, light and poly lists - from that eye, into its own FBO (VPF_HZMPIP). No view weapon,
+  no cubemaps, no sun shadow cascades (those belong to the main frustum). The watched player's own body and
+  everything attached to it stay out (R_HzmPipSkipEntity); an RF_HZM_PIPONLY entity (cgame's stand-in body
+  for the first-person player, cg_demopip.c) is drawn in this view only.
+  BACK END (RB_HzmPipComposite, end of RB_PostProcess, after every main-view pass): the picture is tone-mapped
+  with the main view's exposure straight into the corner. It runs after the lens composite, the bug-3462
+  scope pass, the screen / injury effects, the visual filter and the blur, so none of the main view's lens
+  or scope state reaches it - its own pixels never go through those passes at all.
+===========================================================================
+*/
+
+#include "tr_local.h"
+#include "tr_fbo.h"
+#include "tr_postprocess.h"
+
+qboolean R_CheckFBO(const FBO_t *fbo);                    // tr_fbo.c (no header declares it)
+FBO_t   *FBO_Create(const char *name, int width, int height);
+
+#define PIP_MAX_FRAC 0.5f   // the FBO is allocated once at this fraction of the scene; the view uses part of it
+
+static cvar_t  *s_pipCv;
+#define s_pipFbo   tr.hzmPipFbo     // in tr: cleared with everything else on a renderer restart
+#define s_pipColor tr.hzmPipColor
+#define s_pipDepth tr.hzmPipDepth
+#define s_pipCapW  tr.hzmPipCapW
+#define s_pipCapH  tr.hzmPipCapH
+
+static struct {
+	qboolean valid;     // front end rendered it this frame; the back end consumes it
+	int      slot;
+	int      w, h;      // used part of the FBO
+	float    rect[4];   // rx ry rw rh (top-left fractions)
+} s_pip = { qfalse, -1 };
+
+static qboolean R_HzmPipEnsureFbo(void)
+{
+	int w, h, fmt;
+
+	if (s_pipFbo) {
+		return qtrue;
+	}
+	if (!glRefConfig.framebufferObject || tr.sceneWidth <= 0 || tr.sceneHeight <= 0) {
+		return qfalse;
+	}
+	w   = ((int)(tr.sceneWidth * PIP_MAX_FRAC + 0.5f)) & ~1;
+	h   = ((int)(tr.sceneHeight * PIP_MAX_FRAC + 0.5f)) & ~1;
+	fmt = (r_hdr->integer && glRefConfig.textureFloat) ? GL_RGBA16F_ARB : GL_RGBA8;
+
+	s_pipColor = R_CreateImage("*hzmDemoPip", NULL, w, h, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, fmt);
+	s_pipDepth = R_CreateImage("*hzmDemoPipDepth", NULL, w, h, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_DEPTH_COMPONENT24);
+	s_pipFbo   = FBO_Create("_hzmDemoPip", w, h);
+	FBO_AttachImage(s_pipFbo, s_pipColor, GL_COLOR_ATTACHMENT0, 0);
+	FBO_AttachImage(s_pipFbo, s_pipDepth, GL_DEPTH_ATTACHMENT, 0);
+	R_CheckFBO(s_pipFbo);
+	s_pipCapW = w;
+	s_pipCapH = h;
+	return qtrue;
+}
+
+/*
+R_HzmPipSkipEntity - qtrue when this view must not draw the entity (tr_main.c R_AddEntitySurface and the shadow lists)
+*/
+qboolean R_HzmPipSkipEntity(const trRefEntity_t *ent)
+{
+	const trRefEntity_t *e;
+	int                  k, p;
+
+	if (ent->e.renderfx & RF_HZM_PIPONLY) {
+		return (tr.viewParms.flags & VPF_HZMPIP) ? qfalse : qtrue;
+	}
+	if (!(tr.viewParms.flags & VPF_HZMPIP) || s_pip.slot < 0) {
+		return qfalse;
+	}
+	// inside the watched player's head: his body, gun, helmet ... (anything whose parent chain reaches him)
+	e = ent;
+	for (k = 0; k < 4; k++) {
+		if (e->e.entityNumber == s_pip.slot) {
+			return qtrue;
+		}
+		p = e->e.parentEntity;
+		if (p < 0 || p == ENTITYNUM_NONE || p >= tr.refdef.num_entities || &tr.refdef.entities[p] == e) {
+			break;
+		}
+		e = &tr.refdef.entities[p];
+	}
+	return qfalse;
+}
+
+/*
+Front end. mainParms is the main view's (complete) parms; it is not changed.
+*/
+void R_HzmPipRenderView(const viewParms_t *mainParms)
+{
+	viewParms_t pip;
+	vec3_t      eye, ang, saveOrg, saveAxis[3];
+	float       fov, rect[4], ratio, fovX, fovY, x;
+	byte        saveMask[MAX_MAP_AREA_BYTES];
+	int         slot, w, h;
+
+	s_pip.valid = qfalse;
+	if (!s_pipCv) {
+		s_pipCv = ri.Cvar_Get("demo_pip", "", CVAR_ROM);
+	}
+	if (!s_pipCv->string[0]) {
+		s_pip.slot = -1;
+		return;
+	}
+	if (sscanf(s_pipCv->string, "%d %f %f %f %f %f %f %f %f %f %f %f", &slot, &eye[0], &eye[1], &eye[2], &ang[0], &ang[1], &ang[2],
+	           &fov, &rect[0], &rect[1], &rect[2], &rect[3]) != 12) {
+		s_pip.slot = -1;
+		return;
+	}
+	if (rect[2] <= 0.0f || rect[3] <= 0.0f || rect[2] > PIP_MAX_FRAC || rect[3] > PIP_MAX_FRAC || !R_HzmPipEnsureFbo()) {
+		s_pip.slot = -1;
+		return;
+	}
+	w = ((int)(rect[2] * tr.sceneWidth + 0.5f)) & ~1;
+	h = ((int)(rect[3] * tr.sceneHeight + 0.5f)) & ~1;
+	if (w > s_pipCapW) w = s_pipCapW;
+	if (h > s_pipCapH) h = s_pipCapH;
+	if (w < 32 || h < 32) {
+		s_pip.slot = -1;
+		return;
+	}
+	s_pip.slot = slot;
+
+	pip = *mainParms;
+	VectorCopy(eye, pip.or.origin);
+	AnglesToAxis(ang, pip.or.axis);
+	VectorCopy(eye, pip.pvsOrigin);
+	pip.viewportX      = 0;
+	pip.viewportY      = 0;
+	pip.viewportWidth  = w;
+	pip.viewportHeight = h;
+	// the player's fov is a 4:3 horizontal one, widened for the view's aspect exactly as the cgame widens cg_fov
+	ratio = (float)w / (float)h * (3.0f / 4.0f);
+	fovX  = (float)(atan(tan(fov * (M_PI / 360.0)) * ratio) * (360.0 / M_PI));
+	x     = (float)w / (float)tan(fovX * (M_PI / 360.0));
+	fovY  = (float)(atan2((float)h, x) * (360.0 / M_PI));
+	pip.fovX           = fovX;
+	pip.fovY           = fovY;
+	pip.targetFbo      = s_pipFbo;
+	pip.targetFboLayer = 0;
+	pip.targetFboCubemapIndex = 0;
+	pip.isPortal       = qfalse;
+	pip.flags          = VPF_NOVIEWMODEL | VPF_NOCUBEMAPS | VPF_HZMPIP;
+
+	// the scene's refdef is the main camera's: during this view it is the watched eye (sprites, LOD, fog read it), and every
+	// area is open - the server's area mask is the recorded player's, the watched player may stand behind a door he cannot see
+	VectorCopy(tr.refdef.vieworg, saveOrg);
+	VectorCopy(tr.refdef.viewaxis[0], saveAxis[0]);
+	VectorCopy(tr.refdef.viewaxis[1], saveAxis[1]);
+	VectorCopy(tr.refdef.viewaxis[2], saveAxis[2]);
+	Com_Memcpy(saveMask, tr.refdef.areamask, sizeof(saveMask));
+	VectorCopy(eye, tr.refdef.vieworg);
+	VectorCopy(pip.or.axis[0], tr.refdef.viewaxis[0]);
+	VectorCopy(pip.or.axis[1], tr.refdef.viewaxis[1]);
+	VectorCopy(pip.or.axis[2], tr.refdef.viewaxis[2]);
+	Com_Memset(tr.refdef.areamask, 0, sizeof(tr.refdef.areamask));
+	tr.refdef.areamaskModified = qtrue;
+
+	R_RenderView(&pip);
+
+	VectorCopy(saveOrg, tr.refdef.vieworg);
+	VectorCopy(saveAxis[0], tr.refdef.viewaxis[0]);
+	VectorCopy(saveAxis[1], tr.refdef.viewaxis[1]);
+	VectorCopy(saveAxis[2], tr.refdef.viewaxis[2]);
+	Com_Memcpy(tr.refdef.areamask, saveMask, sizeof(saveMask));
+	tr.refdef.areamaskModified = qtrue;   // the main view marks its own leaves again
+
+	s_pip.w = w;
+	s_pip.h = h;
+	Com_Memcpy(s_pip.rect, rect, sizeof(rect));
+	s_pip.valid = qtrue;
+}
+
+/*
+Back end: the finished picture into the corner of dst (scene or display buffer), last of the post chain.
+toneMap: dst holds the main view after its tone stage, so the HDR picture takes the same tone map and exposure.
+*/
+void RB_HzmPipComposite(FBO_t *dst, qboolean toneMap)
+{
+	ivec4_t srcBox, dstBox;
+	int     dw, dh;
+
+	if (!s_pip.valid) {
+		return;
+	}
+	s_pip.valid = qfalse;
+	if (!dst || !s_pipFbo || (backEnd.refdef.rdflags & RDF_NOWORLDMODEL)) {
+		return;
+	}
+	dw = dst->width;
+	dh = dst->height;
+	srcBox[0] = 0;
+	srcBox[1] = 0;
+	srcBox[2] = s_pip.w;
+	srcBox[3] = s_pip.h;
+	dstBox[0] = (int)(s_pip.rect[0] * dw + 0.5f);
+	dstBox[2] = (int)(s_pip.rect[2] * dw + 0.5f);
+	dstBox[3] = (int)(s_pip.rect[3] * dh + 0.5f);
+	dstBox[1] = dh - (int)(s_pip.rect[1] * dh + 0.5f) - dstBox[3];   // GL boxes start at the bottom
+	if (dstBox[2] < 8 || dstBox[3] < 8) {
+		return;
+	}
+	if (toneMap && r_hdr->integer && (r_toneMap->integer || r_forceToneMap->integer)) {
+		// the main view measured the exposure this frame: use its levels, do not measure the corner
+		RB_ToneMap(s_pipFbo, srcBox, dst, dstBox, r_autoExposure->integer || r_forceAutoExposure->integer, qtrue);
+	} else {
+		FBO_Blit(s_pipFbo, srcBox, NULL, dst, dstBox, NULL, NULL, 0);
+	}
+}

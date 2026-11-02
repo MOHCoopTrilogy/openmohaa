@@ -1296,7 +1296,7 @@ const void	*RB_DrawSurfs( const void *data ) {
 	// the composite whenever grass was on (turning r_grass off appeared to "fix" the effects). Gated to the
 	// main view so portal/mirror/sky sub-views (rendered first) don't trigger it early; self-gates again on
 	// R_PostFxActive (sv_running).
-	if ( !backEnd.viewParms.isPortal && !backEnd.viewParms.isPortalSky &&
+	if ( !backEnd.viewParms.isPortal && !backEnd.viewParms.isPortalSky && !backEnd.viewParms.hzmPip &&   // [demo-pip] no post-FX on the corner
 	     !( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) ) {
 		s_postfx_applied = qtrue;	// done for this frame -> the Set2DWindow hook + swap fallback skip
 		RB_PostFxApply();

@@ -2417,6 +2417,9 @@ const void *RB_PostProcess(const void *data)
 			else
 				FBO_FastBlit(rsSrc, NULL, tr.renderFbo, NULL, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 		}
+		if (glRefConfig.framebufferObject) {
+			RB_HzmPipComposite(tr.renderFbo, qfalse);   // HZM coop [demo-pip] no post chain: the corner view straight onto the display buffer
+		}
 		RB_HZMScopeLive(qfalse);   // HZM coop [bug-3462] no post chain: cgame draws the 2D scope masks
 		if (glRefConfig.framebufferObject && R_FG_Wanted())
 			R_FG_SceneDone((qboolean)(tr.msaaResolveFbo == NULL));   // HZM frame generation: the 3D picture is complete, the HUD comes next (no depth resolve ran on this path)
@@ -2636,6 +2639,9 @@ const void *RB_PostProcess(const void *data)
 		RB_BokehBlur(srcFbo, srcBox, srcFbo, srcBox, backEnd.refdef.blurFactor);
 	else
 		RB_GaussianBlur(srcFbo, srcFbo, backEnd.refdef.blurFactor);
+
+	// HZM coop [demo-pip] the corner view: after every main-view pass, so no lens / scope / injury effect of the main view reaches it
+	RB_HzmPipComposite(srcFbo, qtrue);
 
 	// HZM render scale: bring the fully post-processed scene (srcFbo @S) to the display FBO (@D)
 	// via FSR 1 EASU / SSAA tent / bilinear, then optional RCAS. At scale 1.0 renderScaleActive is

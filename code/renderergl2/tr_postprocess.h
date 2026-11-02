@@ -38,6 +38,7 @@ void RB_HZMExtraFx(FBO_t *srcFbo, ivec4_t srcBox);  // HZM NEW: underwater, fros
 void RB_HZMFilter(FBO_t *srcFbo, ivec4_t srcBox);   // HZM coop - visual filters (r_ppFilter), after the scope
 void RB_HZMScope(FBO_t *srcFbo, ivec4_t srcBox);    // HZM coop [bug-3462] modern scope optics, last in the chain (tr_hzm_scope.c)
 void RB_HZMScopeLive(qboolean live);                // HZM coop [bug-3462] publishes r_ppScopeLive on change
+void RB_HzmPipComposite(FBO_t *dst, qboolean toneMap);   // HZM coop [demo-pip] the corner view, last of the post chain
 void RB_HZMLensComposite(FBO_t *srcFbo, ivec4_t srcBox);               // HZM coop [scopes1025] HDR composite, top of the post chain
 void R_HzmLensPublishLive(qboolean live);                              // HZM coop [scopes1025] publishes r_ppScopePipLive on change
 qboolean R_HzmLensStateSelected(void);                                  // HZM coop [scopehold] cgame chose the picture-in-picture scope (raise / lower included)

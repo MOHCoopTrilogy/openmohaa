@@ -760,6 +760,10 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     qboolean CG_DemoEdDraw2D(void);
     void     CG_DemoEdDraw2DTail(void);
     void     CG_DemoEdNeutralLens(void);
+    // HZM coop [demo-pip] picture-in-picture (cg_demopip.c)
+    int      CG_DemoPipSlot(void);
+    qboolean CG_DemoPipBody(const centity_t *cent, const refEntity_t *model, refEntity_t *out);
+    void     CG_DemoPipDraw2D(void);
     void     CG_DemoEdCs_f(void);
     void     CG_DemoEdReset_f(void);
     void     CG_DemoEdResetSnapshots(int snapNum, int cmdSeq);
