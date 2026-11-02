@@ -1521,6 +1521,7 @@ extern cvar_t	*r_verbose;				// used for verbose debug spew
 extern cvar_t	*r_ignoreFastPath;		// allows us to ignore our Tess fast paths
 
 extern cvar_t	*r_znear;				// near Z clip plane
+extern cvar_t	*r_photoTiles, *r_photoTileX, *r_photoTileY; // HZM coop [v1.10.59] demo photo mode tiles (cl_demophoto.cpp sets them)
 extern cvar_t	*r_weaponfovx;			// HZM: un-zoomed view-weapon fov_x (set by cgame for ADS); 0 = disabled
 extern cvar_t	*r_weaponznear;			// HZM: near-clip plane for the ADS view weapon
 extern cvar_t	*r_weaponshifty;		// HZM: ADS weapon vertical screen-shift (sight align)

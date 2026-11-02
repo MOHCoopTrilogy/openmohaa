@@ -180,6 +180,20 @@ void        CL_DemoEd_NoteStuff(const char *text);
 int         CL_DemoEd_HudMode(void);
 void        CL_DemoEd_NoteScene(const refdef_t *fd); // HZM coop [v1.10.59] path drawing
 void        CL_DemoEd_DrawPath(void);
+qboolean    CL_DemoEd_Paused(void);
+void        CL_DemoEd_SetPaused(qboolean p);
+int         CL_DemoEd_DisplayMs(void);
+void        CL_DemoEd_Toast(const char *msg);
+// HZM coop [v1.10.59] photo mode (cl_demophoto.cpp)
+void        CL_DemoPhoto_Init(void);
+void        CL_DemoPhoto_Frame(void);
+void        CL_DemoPhoto_MenuFrame(void);
+void        CL_DemoPhoto_Take(void);
+qboolean    CL_DemoPhoto_Active(void);
+qboolean    CL_DemoPhoto_TakeFrame(const byte *buf, int size);
+// HZM coop [v1.10.59] extra ffmpeg jobs (cl_avi_mp4.cpp): in -> out, the input removed on success if asked
+enum { MP4K_MP4, MP4K_JPG, MP4K_GIF, MP4K_MONTAGE };
+void        CL_AviMp4_QueueJob(int kind, const char *inQ, const char *outQ, qboolean removeIn);
 qboolean    CL_DemoEd_HoldAtEnd(void);
 void        CL_DemoEd_SetFile(const char *name);
 void        CL_DemoEd_MessageRead(void);            // after each demo message: rewind checkpoints     // the demo file that is playing (the timeline scans it)

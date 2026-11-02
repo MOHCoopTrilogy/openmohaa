@@ -113,6 +113,10 @@ if(USE_INTERNAL_ZLIB)
 		"${SOURCES_ZLIB_DIR}/inflate.c"
 		"${SOURCES_ZLIB_DIR}/inftrees.c"
 		"${SOURCES_ZLIB_DIR}/zutil.c"
+		# HZM coop [v1.10.59] deflate, for demo photo mode's PNG
+		"${SOURCES_ZLIB_DIR}/deflate.c"
+		"${SOURCES_ZLIB_DIR}/trees.c"
+		"${SOURCES_ZLIB_DIR}/compress.c"
 	)
 
 	target_include_directories(zlib INTERFACE "${SOURCES_ZLIB_DIR}")

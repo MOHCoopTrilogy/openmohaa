@@ -45,6 +45,7 @@ cvar_t	*r_ignore;
 cvar_t	*r_displayRefresh;
 
 cvar_t	*r_znear;
+cvar_t	*r_photoTiles, *r_photoTileX, *r_photoTileY; // HZM coop [v1.10.59] demo photo mode tiles (cl_demophoto.cpp sets them)
 cvar_t	*r_weaponfovx;	// HZM: un-zoomed view-weapon fov_x (set by cgame for ADS); 0 = disabled
 cvar_t	*r_weaponznear;	// HZM: near-clip plane for the ADS view weapon (closer than world so the gun's rear isn't clipped)
 cvar_t	*r_weaponshifty;	// HZM: ADS weapon screen-space vertical shift (-up / +down) to centre the iron sights
@@ -1460,6 +1461,9 @@ void R_Register( void )
 	r_lodCurveError = ri.Cvar_Get( "r_lodCurveError", "250", CVAR_ARCHIVE|CVAR_CHEAT );
 	r_flares = ri.Cvar_Get ("r_flares", "0", CVAR_ARCHIVE );
 	r_znear = ri.Cvar_Get( "r_znear", "4", CVAR_CHEAT );
+	r_photoTiles = ri.Cvar_Get( "r_photoTiles", "0", CVAR_ROM );
+	r_photoTileX = ri.Cvar_Get( "r_photoTileX", "0", CVAR_ROM );
+	r_photoTileY = ri.Cvar_Get( "r_photoTileY", "0", CVAR_ROM );
 	r_weaponfovx = ri.Cvar_Get( "r_weaponfovx", "0", 0 );	// HZM: set by cgame each frame (un-zoomed weapon fov_x)
 	r_weaponznear = ri.Cvar_Get( "r_weaponznear", "1", CVAR_ARCHIVE );	// HZM: ADS view-weapon near clip (lower = more of the gun's back end shows)
 	// HZM [2026-08-20] NOT CVAR_ARCHIVE. cgame rewrites these authoritatively every frame

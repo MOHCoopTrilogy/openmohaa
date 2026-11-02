@@ -65,6 +65,7 @@ cvar_t	*r_detailTextures;
 cvar_t	*r_znear;
 cvar_t	*r_zproj;
 cvar_t	*r_stereoSeparation;
+cvar_t	*r_photoTiles, *r_photoTileX, *r_photoTileY; // HZM coop [v1.10.59] demo photo mode tiles (cl_demophoto.cpp sets them)
 
 cvar_t	*r_skipBackEnd;
 
@@ -2037,6 +2038,9 @@ void R_Register( void )
 	ri.Cvar_CheckRange( r_znear, 0.001f, 8000, qfalse ); // HZM coop [film room] the demo editor's tactical view clips roofs
 	r_zproj = ri.Cvar_Get( "r_zproj", "64", CVAR_ARCHIVE );
 	r_stereoSeparation = ri.Cvar_Get( "r_stereoSeparation", "64", CVAR_ARCHIVE );
+	r_photoTiles = ri.Cvar_Get( "r_photoTiles", "0", CVAR_ROM );
+	r_photoTileX = ri.Cvar_Get( "r_photoTileX", "0", CVAR_ROM );
+	r_photoTileY = ri.Cvar_Get( "r_photoTileY", "0", CVAR_ROM );
 	r_ignoreGLErrors = ri.Cvar_Get( "r_ignoreGLErrors", "1", CVAR_ARCHIVE );
 	r_fastsky = ri.Cvar_Get( "r_fastsky", "0", CVAR_ARCHIVE );
 	r_inGameVideo = ri.Cvar_Get( "r_inGameVideo", "1", CVAR_ARCHIVE );

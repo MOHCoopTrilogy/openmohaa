@@ -482,6 +482,8 @@ void CL_WriteAVIVideoFrame( const byte *imageBuffer, int size )
   int   paddingSize = PAD( size, 2 ) - size;
   byte  padding[ 4 ] = { 0 };
 
+  if( CL_DemoPhoto_TakeFrame( imageBuffer, size ) ) // HZM coop [v1.10.59] a photo tile, not a video frame
+    return;
   if( !afd.fileOpen )
     return;
 

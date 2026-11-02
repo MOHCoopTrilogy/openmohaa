@@ -1693,6 +1693,8 @@ void CL_DemoEd_SetTime(void)
             s_keepVideo    = qfalse; // landed: capture picks up from here
         }
     }
+    CL_DemoPhoto_Frame(); // HZM coop [v1.10.59] photo mode's tiles
+    CL_DemoPhoto_MenuFrame();
     dt = now - de.lastRealMs;
     de.lastRealMs = now;
     if (dt < 0) {
@@ -2018,6 +2020,9 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started || Key_GetCatcher() != 0) {
         return qfalse;
     }
+    if (CL_DemoPhoto_Active()) {
+        return qtrue; // [v1.10.59] a photo is being taken: the picture holds still
+    }
     // HZM coop [v1.10.57] the F1 menu: open, it takes every key and button; F1 opens it (demos only - in play
     // F1 is the player's own bind, this point is past the CL_DemoEd_Enabled() check)
     if (CL_DemoMenu_IsOpen() && CL_DemoMenu_Key(key, down)) {
@@ -2054,6 +2059,13 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
             } else {
                 DE_ToggleOverlay(key - '1');
             }
+        }
+        return qtrue;
+    }
+    // HZM coop [v1.10.59] F = photo (cl_demophoto.cpp)
+    if (key == 'f' || key == 'F') {
+        if (down) {
+            CL_DemoPhoto_Take();
         }
         return qtrue;
     }
@@ -2179,10 +2191,31 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     return qtrue;
 }
 
+// HZM coop [v1.10.59] for the photo / montage / stats modules
+qboolean CL_DemoEd_Paused(void)
+{
+    return de.paused;
+}
+
+void CL_DemoEd_SetPaused(qboolean p)
+{
+    de.paused = p;
+}
+
+int CL_DemoEd_DisplayMs(void)
+{
+    return de.started ? (int)DE_DisplayMs() : 0;
+}
+
+void CL_DemoEd_Toast(const char *msg);
+
 int CL_DemoEd_HudMode(void)
 {
     if (clc.state != CA_ACTIVE) {
         return 0;
+    }
+    if (clc.demoplaying && CL_DemoPhoto_Active()) {
+        return 2; // [v1.10.59] a photo: nothing 2D in the tiles
     }
     // HZM coop [v1.10.58] the F1 menu's panel is see-through: while it is open in a demo the player's HUD
     // is hidden as in "none" (bug-10371) and given back on close. demo_hud itself is not changed;
@@ -4814,6 +4847,11 @@ static void DE_Toast(const char *fmt, ...)
 #define DE_FOV_MAX  130.0f
 #define DE_ROLL_MAX 60.0f
 
+void CL_DemoEd_Toast(const char *msg)
+{
+    DE_Toast("%s", msg);
+}
+
 static void DE_SetFov(float f)
 {
     f = f < DE_FOV_MIN ? DE_FOV_MIN : (f > DE_FOV_MAX ? DE_FOV_MAX : f);
@@ -6280,7 +6318,7 @@ static void TL_CapDrawOne(const char *text, float alpha, int slot, int cursor, q
 void CL_DemoEd_DrawCaptions(void)
 {
     int i, slot = 0, now;
-    if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started) {
+    if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started || CL_DemoPhoto_Active()) {
         return;
     }
     now = (int)DE_DisplayMs();

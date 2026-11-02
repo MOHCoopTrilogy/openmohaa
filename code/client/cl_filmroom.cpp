@@ -768,6 +768,12 @@ void CL_FR_PipFrame( void )
 	if ( !pip.cv ) {
 		return;
 	}
+	if ( CL_DemoPhoto_Active( ) ) { // HZM coop [v1.10.59] a photo: no corner view in its tiles
+		if ( pip.cv->string[0] ) {
+			Cvar_Set( "demo_pip", "" );
+		}
+		return;
+	}
 	if ( !clc.demoplaying ) {
 		if ( pip.slot >= 0 || pip.cv->string[0] ) {
 			FR_PipOff();

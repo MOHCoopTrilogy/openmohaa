@@ -4339,10 +4339,12 @@ void CG_Draw2D(void)
             CG_DrawZoomOverlay();
             CG_DrawAdsVignette();
         }
-        CG_DemoEdDraw2D();
-        CG_DemoEdLetterbox();
-        CG_DemoPipDraw2D(); // HZM coop [demo-pip] the corner view's frame + name
-        CG_DemoFxDraw2D();  // HZM coop [demo-fx] the J / K / B value label
+        if (!CG_DemoPhotoOn()) { // HZM coop [v1.10.59] a photo's tiles: the picture only (the letterbox goes on after)
+            CG_DemoEdDraw2D();
+            CG_DemoEdLetterbox();
+            CG_DemoPipDraw2D(); // HZM coop [demo-pip] the corner view's frame + name
+            CG_DemoFxDraw2D();  // HZM coop [demo-fx] the J / K / B value label
+        }
         CG_DemoEdNeutralLens(); // last in the frame: no lens / injury effect on the free camera
         return;
     }

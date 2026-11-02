@@ -52,7 +52,7 @@ static cvar_t *cl_aviMp4;
 static cvar_t *cl_ffmpegPath;
 
 #define MP4_QUEUE_MAX 8
-#define MP4_ARGS_MAX  40
+#define MP4_ARGS_MAX  96 // [v1.10.59] a montage's inputs + filter graph
 
 typedef struct {
     char aviQ[MAX_QPATH];  // videos/x.avi (game path)
@@ -61,6 +61,10 @@ typedef struct {
     char mp4OS[MAX_OSPATH];
     char logOS[MAX_OSPATH];
     qboolean removeAvi; // cl_aviMp4 1, decided when it was queued
+    // HZM coop [v1.10.59] other ffmpeg jobs share the queue: MP4K_* (client.h). aviQ / mp4Q are then the
+    // input / output, removeAvi removes the input once the output is written. extra: the job's own setting
+    int      kind;
+    char     extra[256];
 } mp4Job_t;
 
 static mp4Job_t s_queue[MP4_QUEUE_MAX];
@@ -177,9 +181,13 @@ static qboolean MP4_FindFFmpeg(char *out, int outSize)
 MP4_BuildArgs
 ============
 */
+static int MP4_MontageArgs(const char **argv, int n, const mp4Job_t *j, int attempt); // [v1.10.59] below
+
 static int MP4_BuildArgs(const char *ffmpeg, const mp4Job_t *j, int attempt, const char **argv)
 {
     int n = 0;
+
+    static char vf[384];
 
     argv[n++] = ffmpeg;
     argv[n++] = "-hide_banner";
@@ -187,6 +195,34 @@ static int MP4_BuildArgs(const char *ffmpeg, const mp4Job_t *j, int attempt, con
     argv[n++] = "-loglevel";
     argv[n++] = "error";
     argv[n++] = "-y";
+    if (j->kind == MP4K_JPG) { // [v1.10.59] a photo's PNG as a high-quality JPG
+        argv[n++] = "-i";
+        argv[n++] = j->aviOS;
+        argv[n++] = "-q:v";
+        argv[n++] = "2";
+        argv[n++] = j->mp4OS;
+        argv[n]   = NULL;
+        return n;
+    }
+    if (j->kind == MP4K_GIF) { // [v1.10.59] extra = "fps width": a two-pass palette in one filter graph
+        int fps = 15, w = 480;
+        sscanf(j->extra, "%d %d", &fps, &w);
+        Com_sprintf(vf, sizeof(vf),
+                    "fps=%d,scale=%d:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4",
+                    fps, w);
+        argv[n++] = "-i";
+        argv[n++] = j->aviOS;
+        argv[n++] = "-filter_complex";
+        argv[n++] = vf;
+        argv[n++] = "-loop";
+        argv[n++] = "0";
+        argv[n++] = j->mp4OS;
+        argv[n]   = NULL;
+        return n;
+    }
+    if (j->kind == MP4K_MONTAGE) { // [v1.10.59] extra = the montage's ffmpeg script (filter graph + inputs)
+        return MP4_MontageArgs(argv, n, j, attempt);
+    }
     argv[n++] = "-i";
     argv[n++] = j->aviOS;
     argv[n++] = "-c:a"; // HZM coop [render sound] the AVI's PCM track as AAC (no track = nothing to map)
@@ -556,6 +592,49 @@ static void MP4_Queue(const char *aviQ, qboolean removeAvi)
 
 /*
 ============
+CL_AviMp4_QueueJob - HZM coop [v1.10.59] a photo's JPG, a GIF, a montage: in -> out (game paths)
+============
+*/
+void CL_AviMp4_QueueJobEx(int kind, const char *inQ, const char *outQ, qboolean removeIn, const char *extra)
+{
+    mp4Job_t   *j;
+    const char *home = Cvar_VariableString("fs_homepath");
+    const char *game = FS_GetCurrentGameDir();
+    char        probe[MAX_OSPATH];
+
+    if (!MP4_FindFFmpeg(probe, sizeof(probe))) {
+        Com_Printf("ffmpeg not found (put it on PATH or set cl_ffmpegPath) - %s not made\n", outQ);
+        CL_DemoEd_Toast(va("No ffmpeg on this PC: %s not made", outQ));
+        return;
+    }
+    if (s_queued >= MP4_QUEUE_MAX) {
+        Com_Printf(S_COLOR_YELLOW "ffmpeg: too many jobs waiting - %s not made\n", outQ);
+        return;
+    }
+    j = &s_queue[s_queued];
+    memset(j, 0, sizeof(*j));
+    j->kind = kind;
+    Q_strncpyz(j->aviQ, inQ, sizeof(j->aviQ));
+    Q_strncpyz(j->mp4Q, outQ, sizeof(j->mp4Q));
+    Q_strncpyz(j->aviOS, FS_BuildOSPath(home, game, j->aviQ), sizeof(j->aviOS));
+    Q_strncpyz(j->mp4OS, FS_BuildOSPath(home, game, j->mp4Q), sizeof(j->mp4OS));
+    Com_sprintf(j->logOS, sizeof(j->logOS), "%s.log", j->mp4OS);
+    Q_strncpyz(j->extra, extra ? extra : "", sizeof(j->extra));
+    j->removeAvi = removeIn;
+    s_queued++;
+    Com_Printf("ffmpeg: %s queued\n", outQ);
+    if (!CL_VideoRecording()) {
+        MP4_StartNext();
+    }
+}
+
+void CL_AviMp4_QueueJob(int kind, const char *inQ, const char *outQ, qboolean removeIn)
+{
+    CL_AviMp4_QueueJobEx(kind, inQ, outQ, removeIn, NULL);
+}
+
+/*
+============
 CL_AviMp4_Queue - cl_avi.cpp, once an AVI is closed (aviQ is the game path it was written to).
 ============
 */
@@ -565,6 +644,73 @@ void CL_AviMp4_Queue(const char *aviQ)
         return;
     }
     MP4_Queue(aviQ, cl_aviMp4->integer == 1 ? qtrue : qfalse);
+}
+
+/*
+============
+MP4_MontageArgs - HZM coop [v1.10.59] a montage: extra is the OS path of a text file of ffmpeg arguments,
+one per line (inputs, the filter graph, the maps), written by cl_demomontage.cpp; then the output part.
+============
+*/
+static int MP4_MontageArgs(const char **argv, int n, const mp4Job_t *j, int attempt)
+{
+    static char  buf[16384];
+    static char *lines[MP4_ARGS_MAX];
+    FILE        *f = fopen(j->extra, "rb");
+    int          len, k = 0, i;
+    char        *p;
+
+    buf[0] = 0;
+    if (f) {
+        len = (int)fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[len > 0 ? len : 0] = 0;
+    }
+    for (p = buf; *p && k < MP4_ARGS_MAX - 26;) {
+        char *e = strchr(p, '\n');
+        if (e) {
+            *e = 0;
+            if (e > p && e[-1] == '\r') {
+                e[-1] = 0;
+            }
+        }
+        if (*p) {
+            lines[k++] = p;
+        }
+        if (!e) {
+            break;
+        }
+        p = e + 1;
+    }
+    for (i = 0; i < k; i++) {
+        argv[n++] = lines[i];
+    }
+    if (attempt == 0) {
+        argv[n++] = "-c:v";
+        argv[n++] = "libx264";
+        argv[n++] = "-preset";
+        argv[n++] = "veryfast";
+        argv[n++] = "-crf";
+        argv[n++] = "20";
+    } else {
+        argv[n++] = "-c:v";
+        argv[n++] = "mpeg4";
+        argv[n++] = "-q:v";
+        argv[n++] = "3";
+    }
+    argv[n++] = "-pix_fmt";
+    argv[n++] = "yuv420p";
+    argv[n++] = "-c:a";
+    argv[n++] = "aac";
+    argv[n++] = "-b:a";
+    argv[n++] = "192k";
+    argv[n++] = "-movflags";
+    argv[n++] = "+faststart";
+    argv[n++] = "-threads";
+    argv[n++] = "2";
+    argv[n++] = j->mp4OS;
+    argv[n]   = NULL;
+    return n;
 }
 
 /*
@@ -591,7 +737,11 @@ void CL_AviMp4_Frame(void)
             if (s_cur.removeAvi) {
                 remove(s_cur.aviOS);
             }
-        } else if (s_attempt == 0) {
+            Com_Printf("^~^~^ FFJOB done %d %s\n", s_cur.kind, s_cur.mp4Q);
+            if (s_cur.kind != MP4K_MP4) {
+                CL_DemoEd_Toast(va("SAVED   %s", s_cur.mp4Q));
+            }
+        } else if (s_attempt == 0 && (s_cur.kind == MP4K_MP4 || s_cur.kind == MP4K_MONTAGE)) {
             char ffmpeg[MAX_OSPATH];
 
             // most likely a build without libx264: once more with ffmpeg's own MPEG-4 encoder
@@ -606,6 +756,7 @@ void CL_AviMp4_Frame(void)
             MP4_PrintLogTail(s_cur.logOS);
             remove(s_cur.mp4OS);
             Com_Printf(S_COLOR_YELLOW "MP4: ffmpeg failed (%d) - %s is kept, see %s.log\n", code, s_cur.aviQ, s_cur.mp4Q);
+            Com_Printf("^~^~^ FFJOB failed %d %s\n", s_cur.kind, s_cur.mp4Q);
         }
     }
 

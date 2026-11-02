@@ -505,11 +505,13 @@ void View3D::Draw2D(void)
         if (cge) {
             cge->CG_Draw2D();
         }
-        CL_DemoEd_DrawPath();     // HZM coop [v1.10.59] the camera path in the free camera (never in a render)
+        if (!CL_DemoPhoto_Active()) {
+            CL_DemoEd_DrawPath();     // HZM coop [v1.10.59] the camera path in the free camera (never in a render)
         CL_DemoEd_DrawTimeline(); // HZM coop - demo editor timeline (full HUD only, never in an F10 render)
         CL_DemoEd_DrawCaptions(); // HZM coop [v1.10.57] captions (burned into renders too)
         CL_AviAudio_Draw(); // HZM coop [render sound] the M label
         CL_DemoMenu_Draw();       // HZM coop [v1.10.57] the F1 demo menu (any HUD mode, never in an F10 render)
+        }
 
         if (CL_DemoEd_HudMode() != 0) {
             // HZM coop - demo editor: names-only / no-HUD modes drop the prints and subtitles too

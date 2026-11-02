@@ -768,6 +768,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     void     CG_DemoFxDraw2D(void);
     // HZM coop [demo-pip] picture-in-picture (cg_demopip.c)
     int      CG_DemoPipSlot(void);
+    qboolean CG_DemoPhotoOn(void); // [v1.10.59] photo mode is taking its tiles
     qboolean CG_DemoPipBody(const centity_t *cent, const refEntity_t *model, refEntity_t *out);
     void     CG_DemoPipDraw2D(void);
     void     CG_DemoEdCs_f(void);

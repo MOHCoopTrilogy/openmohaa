@@ -575,6 +575,17 @@ void R_SetupProjection( void ) {
 	xmax = zNear * tan( tr.refdef.fov_x * M_PI / 360.0f );
 	xmin = -xmax;
 
+	// HZM coop [v1.10.59] demo photo mode: this frame is tile (r_photoTileX, r_photoTileY) of an
+	// r_photoTiles x r_photoTiles picture - the same frustum cut into a grid, one piece per frame
+	if ( r_photoTiles && r_photoTiles->integer > 1 ) {
+		int   pn = r_photoTiles->integer;
+		float tw = ( xmax - xmin ) / pn, th = ( ymax - ymin ) / pn;
+		xmin += tw * r_photoTileX->integer;
+		xmax = xmin + tw;
+		ymax -= th * r_photoTileY->integer;
+		ymin = ymax - th;
+	}
+
 	width = xmax - xmin;
 	height = ymax - ymin;
 	depth = zFar - zNear;

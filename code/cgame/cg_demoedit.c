@@ -46,6 +46,15 @@ static void CG_DemoEdCvars(void)
     }
 }
 
+qboolean CG_DemoPhotoOn(void)
+{
+    static cvar_t *p;
+    if (!p) {
+        p = cgi.Cvar_Get("demo_photoOn", "0", CVAR_ROM);
+    }
+    return (cg.demoPlayback && p->integer) ? qtrue : qfalse;
+}
+
 qboolean CG_DemoCamActive(void)
 {
     if (!cg.demoPlayback) {
