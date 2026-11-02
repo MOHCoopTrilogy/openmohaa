@@ -1930,6 +1930,7 @@ void CL_HzmRenderScene( const refdef_t *fd ) {
 		fn( &b0, 1, 0 );
 	}
 	HzmDiag_Push( HZP_FRONTEND );
+	CL_DemoEd_NoteScene( fd ); // HZM coop [v1.10.59] the camera the demo path is drawn with
 	re.RenderScene( fd );
 	if ( fn ) {
 		fn( &b1, 1, 0 );

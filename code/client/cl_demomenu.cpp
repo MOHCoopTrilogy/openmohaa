@@ -13,7 +13,7 @@ mode, never into an F10 render, and only exists while a demo plays - in play F1 
 
 int CL_FontStringWidth(fontheader_t *pFont, const char *pszString, int iMaxLen); // cl_ui.cpp
 
-#define DM_MAX_ITEMS 96
+#define DM_MAX_ITEMS 160 // [v1.10.59] room for the next tools
 
 typedef struct {
     char           section[24];
