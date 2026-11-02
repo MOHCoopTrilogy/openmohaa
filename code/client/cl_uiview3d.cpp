@@ -506,6 +506,7 @@ void View3D::Draw2D(void)
             cge->CG_Draw2D();
         }
         CL_DemoEd_DrawTimeline(); // HZM coop - demo editor timeline (full HUD only, never in an F10 render)
+        CL_DemoEd_DrawCaptions(); // HZM coop [v1.10.57] captions (burned into renders too)
 
         if (CL_DemoEd_HudMode() != 0) {
             // HZM coop - demo editor: names-only / no-HUD modes drop the prints and subtitles too

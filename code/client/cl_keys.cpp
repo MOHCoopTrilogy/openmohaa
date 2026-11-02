@@ -1706,6 +1706,11 @@ void CL_CharEvent(int key)
         return;
     }
 
+    // HZM coop [v1.10.57] the demo editor's caption text box (modal while open)
+    if (CL_DemoEd_CaptionChar(key)) {
+        return;
+    }
+
     if (Key_GetCatcher() & KEYCATCH_UI) {
         UI_CharEvent(key);
     }

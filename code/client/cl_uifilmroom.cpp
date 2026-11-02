@@ -386,6 +386,8 @@ static void FR_ForEachFile(const char *base, const char *newBase)
         FS_HomeRemove(va("demos/cameras/%s.cam", base));
         FS_HomeRemove(va("demos/cameras/%s.names", base));
         FS_HomeRemove(va("demos/cameras/%s.reel", base)); // the highlight reel (cl_demoedit.cpp)
+        FS_HomeRemove(va("demos/cameras/%s.clip", base)); // [v1.10.57] clip points and captions
+        FS_HomeRemove(va("demos/cameras/%s.cap", base));
     }
 }
 

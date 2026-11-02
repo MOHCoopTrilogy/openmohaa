@@ -22,6 +22,7 @@ demoed_reset <snapshotNum> <serverCommandSequence> (rebuild the snapshot pipelin
 #include "client.h"
 #include "../qcommon/q_shared.h"
 #include "../qcommon/hzm_filters.h" // HZM coop - visual filter names
+#include "cl_demomenu.h"           // HZM coop [v1.10.57] the F1 menu
 
 // defined in cl_cgame.cpp with C++ linkage, not in a header
 void     CL_ConfigstringModified(int index, char *s);
@@ -131,6 +132,7 @@ static qboolean TL_HoldReleased(int key);
 static const char *TL_HoldLabel(void);
 static int TL_ClampEarlier(int ms);
 static void TL_ResetInput(void);
+static qboolean TL_CutKey(int key, qboolean down); // HZM coop [v1.10.57] clips + captions
 static void DE_SaveNames(void);
 static void DE_LoadNames(void);
 
@@ -1943,6 +1945,11 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     if (!down && TL_HoldReleased(key)) {
         return qtrue; // KP4 / KP6 let go: the scrub stops, even mid level load
     }
+    // HZM coop [v1.10.57] the caption text box takes every key while it is open (it is modal, over the F1 menu too)
+    if (CL_DemoEd_Enabled() && clc.state == CA_ACTIVE && !(Key_GetCatcher() & KEYCATCH_CONSOLE)
+        && TL_CutKey(key, down)) {
+        return qtrue;
+    }
     if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started || Key_GetCatcher() != 0) {
         return qfalse;
     }
@@ -1956,20 +1963,14 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
         }
         return qtrue;
     }
-    // HZM coop [film room] [ ] \ = clip start / end / save, P = the next player's own eyes, T = tactical view
-    if (key == '[' || key == ']' || key == '\\' || key == 'p' || key == 'P' || key == 't' || key == 'T'
+    // HZM coop [film room] P = the next player's own eyes, T = tactical view ([ ] \ and Y: TL_CutKey, above)
+    if (key == 'p' || key == 'P' || key == 't' || key == 'T'
         || key == 'h' || key == 'H' || key == 'l' || key == 'L') {
         if (down) {
             if (key == 'h' || key == 'H') {
                 DE_ToggleClean(); // HZM coop [v1.10.56] clean shot
             } else if (key == 'l' || key == 'L') {
                 DE_LetterboxToggle_f();
-            } else if (key == '[') {
-                Cbuf_ExecuteText(EXEC_NOW, "demo_markin\n");
-            } else if (key == ']') {
-                Cbuf_ExecuteText(EXEC_NOW, "demo_markout\n");
-            } else if (key == '\\') {
-                Cbuf_ExecuteText(EXEC_NOW, "demo_export\n");
             } else if (key == 'p' || key == 'P') {
                 Cbuf_ExecuteText(EXEC_NOW, "demo_pov next\n");
             } else {
@@ -3621,6 +3622,15 @@ static void TL_GetMark(int i, int *ms, int *kind, char *label, int size)
     Com_sprintf(label, size, "Camera waypoint %d", i + 1);
 }
 
+// HZM coop [v1.10.57] trim + captions (the block before CL_DemoEd_Init): what the timeline code calls
+static qboolean TL_CutDragging(void);
+static void     TL_CutHover(const tlLayout_t *L);
+static qboolean TL_CutHoverLabel(int *ms, char *label, int size);
+static qboolean TL_CutMouseDown(void);
+static qboolean TL_CutMouseUp(void);
+static void     TL_CutFrame(void);
+static void     TL_CutDrawTrack(const tlLayout_t *L);
+
 static qboolean TL_Visible(void)
 {
     return (CL_DemoEd_Enabled() && clc.state == CA_ACTIVE && de.started && s_hudMode == 0 && demo_timeline
@@ -3634,7 +3644,7 @@ static qboolean TL_CursorActive(void)
     if (!TL_Visible() || Key_GetCatcher() != 0) {
         return qfalse;
     }
-    return (!de.freecam || de.pathPlaying || tlc.rmb || tlc.drag) ? qtrue : qfalse;
+    return (!de.freecam || de.pathPlaying || tlc.rmb || tlc.drag || TL_CutDragging()) ? qtrue : qfalse;
 }
 
 static void TL_UpdateHover(void)
@@ -3645,6 +3655,7 @@ static void TL_UpdateHover(void)
 
     tlc.hoverBar = tlc.hoverPanel = tlc.hoverPlay = qfalse;
     tlc.hoverMark = -1;
+    TL_CutHover(NULL); // no clip / caption marker under the cursor until shown otherwise below
     if (!TL_CursorActive()) {
         return;
     }
@@ -3676,6 +3687,7 @@ static void TL_UpdateHover(void)
             tlc.hoverMark = i;
         }
     }
+    TL_CutHover(&L); // clip in / out and caption markers win over the rest
 }
 
 // mouse motion: qtrue when the cursor took it (the camera and the view never see it)
@@ -3971,6 +3983,9 @@ static qboolean TL_MouseKey(int key, qboolean down)
         return TL_Visible();
     }
     if (key == K_MOUSE1 && !down) {
+        if (TL_CutMouseUp()) {
+            return qtrue;
+        }
         if (tlc.drag) {
             TL_EndDrag();
             return qtrue;
@@ -3996,6 +4011,9 @@ static qboolean TL_MouseKey(int key, qboolean down)
         de.paused = !de.paused;
         Com_Printf("Demo editor: %s\n", de.paused ? "paused" : "playing");
         return qtrue;
+    }
+    if (TL_CutMouseDown()) {
+        return qtrue; // a clip point or a caption: select / drag / edit
     }
     if (tlc.hoverBar) {
         int ms = tlc.hoverMs, kind, segEnd = TL_SegEndMs(de.segIndex) - 2 * DE_SegStartGap();
@@ -4027,6 +4045,7 @@ static void TL_Frame(void)
 {
     TL_ScanStep();
     TL_HoldFrame();
+    TL_CutFrame(); // before the reel: a range render wins over a saved reel
     TL_ReelFrame();
     if (!tlc.drag) {
         return;
@@ -4218,6 +4237,7 @@ void CL_DemoEd_DrawTimeline(void)
     }
 
     TL_ReelDraw(&L);
+    TL_CutDrawTrack(&L);
 
     // playhead
     TL_Box(phx - 3.0f * s, L.ty - 8.0f * s, 6.0f * s, 16.0f * s, black);
@@ -4231,6 +4251,8 @@ void CL_DemoEd_DrawTimeline(void)
         lb[0] = 0;
         if (tlc.hoverMark >= 0) {
             TL_GetMark(tlc.hoverMark, &ms, &kind, lb, sizeof(lb));
+        } else {
+            TL_CutHoverLabel(&ms, lb, sizeof(lb));
         }
         x = TL_MsToX(&L, ms);
         TL_Box(x - 0.5f * s, L.ty - 9.0f * s, 1.0f * s, 18.0f * s, hoverC);
@@ -4629,8 +4651,1009 @@ static void TL_Mark_f(void)
     }
 }
 
+/*
+==================
+TRIM + CAPTIONS (v1.10.57)
+
+Clips: [ marks the in point, ] the out point, \ saves the piece as its own demo (the Film Room's export:
+a keyframe at the in point, then the demo's own messages). The points are timeline times kept per demo in
+demos/cameras/<demo>.clip, drawn as brackets with the range shaded. Click one to select it (and see that
+frame), drag it to move it, Del clears it. The Film Room can only cut where the playback stands, so a save
+after a drag first seeks to the in point and marks it there, then to the out point, then comes back.
+With demo_renderRange 1, a render of the demo (F10, the Film Room) records just the marked range.
+
+Captions: Y opens a text box at the playback time (Enter keeps it, Esc drops it). A caption shows lower
+centre for demo_captionLen seconds (fading in and out) and burns into renders, since it draws in the same
+2D pass. Each is a marker under the track: click selects it, a second click (or Enter) edits it, Del
+removes it. Saved per demo in demos/cameras/<demo>.cap; a saved clip takes the captions inside its range.
+==================
+*/
+#define TL_CAP_MAX  64
+#define TL_CAP_TEXT 96
+
+typedef struct {
+    int  ms, dur;
+    char text[TL_CAP_TEXT];
+} tlCap_t;
+
+static struct {
+    char     file[MAX_OSPATH]; // the demo the points and captions belong to (tl.file)
+    int      in, out;          // display ms, -1 = not set
+    int      frIn, frOut;      // the points the Film Room's own clip was last marked at
+    int      sel;              // 0 none, 1 in, 2 out, 3 caption selCap
+    int      selCap;
+    int      hIn, hOut, hCap;  // under the cursor
+    int      drag;             // 1 / 2 = moving the in / out point
+    qboolean dragWasPaused, dragMoved;
+    float    pressX;
+    // \ after a drag: seek, mark, seek, mark, export, come back
+    int      job, jobBack, jobAt;
+    qboolean jobPaused;
+    char     jobName[MAX_QPATH];
+    // demo_renderRange
+    qboolean rangeTried, ranging;
+    int      rangeLandAt;
+    tlCap_t  cap[TL_CAP_MAX];
+    int      numCap;
+} s_cut = {"", -1, -1, -1, -1, 0, -1, 0, 0, -1};
+
+static struct {
+    qboolean open, wasPaused;
+    int      idx;  // the caption being edited, -1 = a new one
+    int      atMs; // a new one's time
+    char     buf[TL_CAP_TEXT];
+    int      len, cur;
+    int      openAt;
+    int      eat; // the Y that opened the box also arrives as a character: drop it
+} s_capEd;
+
+static cvar_t *demo_renderRange;
+static cvar_t *demo_captionLen;
+
+static const char *TL_CutPath(const char *ext)
+{
+    return va("demos/cameras/%s.%s", de.baseName, ext);
+}
+
+static qboolean TL_CutDragging(void)
+{
+    return s_cut.drag ? qtrue : qfalse;
+}
+
+static int TL_CapCmp(const void *x, const void *y)
+{
+    return ((const tlCap_t *)x)->ms - ((const tlCap_t *)y)->ms;
+}
+
+static void TL_ClipSaveFile(void)
+{
+    fileHandle_t f;
+    if (!de.baseName[0]) {
+        return;
+    }
+    if (s_cut.in < 0) {
+        FS_HomeRemove(TL_CutPath("clip"));
+        return;
+    }
+    if (!(f = FS_FOpenFileWrite(TL_CutPath("clip")))) {
+        return;
+    }
+    FS_Printf(f, "// HZM demo clip points v1 - in <ms> out <ms> (display ms, -1 = not set)\n");
+    FS_Printf(f, "in %d\nout %d\n", s_cut.in, s_cut.out);
+    FS_FCloseFile(f);
+}
+
+static void TL_CapWrite(const char *path, int from, int to, int shift)
+{
+    fileHandle_t f;
+    int          i;
+    if (!(f = FS_FOpenFileWrite(path))) {
+        Com_Printf("Demo editor: could not save the captions\n");
+        return;
+    }
+    FS_Printf(f, "// HZM demo captions v1 - cap <ms> <duration_ms> \"text\" (display ms)\n");
+    for (i = 0; i < s_cut.numCap; i++) {
+        const tlCap_t *c = &s_cut.cap[i];
+        if (c->ms >= from && c->ms < to) {
+            int dur = c->dur;
+            if (c->ms + dur > to) {
+                dur = to - c->ms;
+            }
+            FS_Printf(f, "cap %d %d \"%s\"\n", c->ms - shift, dur, c->text);
+        }
+    }
+    FS_FCloseFile(f);
+}
+
+static void TL_CapSaveFile(void)
+{
+    if (!de.baseName[0]) {
+        return;
+    }
+    if (s_cut.numCap <= 0) {
+        FS_HomeRemove(TL_CutPath("cap"));
+        return;
+    }
+    TL_CapWrite(TL_CutPath("cap"), 0, 0x7fffffff, 0);
+}
+
+static void TL_CutLoad(void)
+{
+    char *buf, *p, *tok;
+    s_cut.in = s_cut.out = -1;
+    s_cut.numCap         = 0;
+    if (FS_ReadFile(TL_CutPath("clip"), (void **)&buf) > 0 && buf) {
+        p = buf;
+        while ((tok = COM_ParseExt(&p, qtrue))[0]) {
+            if (!Q_stricmp(tok, "in")) {
+                s_cut.in = atoi(COM_ParseExt(&p, qfalse));
+            } else if (!Q_stricmp(tok, "out")) {
+                s_cut.out = atoi(COM_ParseExt(&p, qfalse));
+            }
+            SkipRestOfLine(&p);
+        }
+        FS_FreeFile(buf);
+        if (s_cut.in < 0 || s_cut.out <= s_cut.in) {
+            s_cut.out = -1;
+        }
+    }
+    if (FS_ReadFile(TL_CutPath("cap"), (void **)&buf) > 0 && buf) {
+        p = buf;
+        while ((tok = COM_ParseExt(&p, qtrue))[0]) {
+            if (!Q_stricmp(tok, "cap") && s_cut.numCap < TL_CAP_MAX) {
+                tlCap_t *c = &s_cut.cap[s_cut.numCap];
+                c->ms      = atoi(COM_ParseExt(&p, qfalse));
+                c->dur     = atoi(COM_ParseExt(&p, qfalse));
+                Q_strncpyz(c->text, COM_ParseExt(&p, qfalse), sizeof(c->text));
+                if (c->text[0] && c->dur > 0 && c->ms >= 0) {
+                    s_cut.numCap++;
+                }
+            }
+            SkipRestOfLine(&p);
+        }
+        FS_FreeFile(buf);
+        qsort(s_cut.cap, s_cut.numCap, sizeof(tlCap_t), TL_CapCmp);
+    }
+}
+
+static int TL_CapLenMs(void)
+{
+    float s = demo_captionLen ? demo_captionLen->value : 4.0f;
+    if (s < 0.5f) {
+        s = 0.5f;
+    } else if (s > 60.0f) {
+        s = 60.0f;
+    }
+    return (int)(s * 1000.0f);
+}
+
+/*
+--- clip points ---
+*/
+static void TL_ClipMark(int which)
+{
+    int now = (int)DE_DisplayMs();
+    if (s_cut.job) {
+        return;
+    }
+    if (which == 1) {
+        s_cut.in = now;
+        if (s_cut.out >= 0 && s_cut.out <= now) {
+            s_cut.out = -1;
+        }
+        Cbuf_ExecuteText(EXEC_NOW, "demo_markin\n"); // the Film Room's keyframe, here and now
+        s_cut.frIn  = now;
+        s_cut.frOut = -1;
+        s_cut.sel   = 1;
+        Com_Printf("Demo editor: clip in at %.1f s\n", now / 1000.0f);
+    } else {
+        if (s_cut.in < 0 || now <= s_cut.in) {
+            Com_Printf("Demo editor: mark the clip's start first ( [ ), then its end after it\n");
+            return;
+        }
+        s_cut.out = now;
+        if (s_cut.frIn == s_cut.in) {
+            Cbuf_ExecuteText(EXEC_NOW, "demo_markout\n");
+            s_cut.frOut = now;
+        }
+        s_cut.sel = 2;
+        Com_Printf("Demo editor: clip out at %.1f s (%.1f s long) - \\ saves it\n", now / 1000.0f,
+                   (s_cut.out - s_cut.in) / 1000.0f);
+    }
+    TL_ClipSaveFile();
+}
+
+static void TL_ClipClear(void)
+{
+    s_cut.in = s_cut.out = -1;
+    if (s_cut.sel == 1 || s_cut.sel == 2) {
+        s_cut.sel = 0;
+    }
+    TL_ClipSaveFile();
+}
+
+static void TL_ClipAutoName(char *out, int size)
+{
+    const char *b = strrchr(de.baseName, '/');
+    int         n;
+    b = b ? b + 1 : de.baseName;
+    for (n = 1; n < 1000; n++) {
+        Com_sprintf(out, size, "%s_clip%d", b, n);
+        if (!FS_FileExists(va("demos/%s.dm_%d", out, com_protocol->integer))) {
+            return;
+        }
+    }
+}
+
+static void TL_ClipExport(const char *name)
+{
+    int fin, fout;
+    CL_FR_ClipRange(&fin, &fout);
+    if (fin < 0 || fout < 0) {
+        Com_Printf("^1Demo editor: the clip could not be marked - not saved\n");
+        return;
+    }
+    Cbuf_ExecuteText(EXEC_NOW, va("demo_export \"%s\"\n", name));
+    if (!FS_FileExists(va("demos/%s.dm_%d", name, com_protocol->integer))) {
+        return; // demo_export said why
+    }
+    {
+        int i, n = 0;
+        for (i = 0; i < s_cut.numCap; i++) {
+            n += (s_cut.cap[i].ms >= s_cut.in && s_cut.cap[i].ms < s_cut.out) ? 1 : 0;
+        }
+        if (n > 0) {
+            TL_CapWrite(va("demos/cameras/%s.cap", name), s_cut.in, s_cut.out, s_cut.in); // its captions go along
+        }
+    }
+    Com_Printf("^~^~^ DEMOED clip saved %s in %d out %d\n", name, s_cut.in, s_cut.out);
+}
+
+static void TL_ClipSave(const char *name)
+{
+    int fin, fout;
+    if (s_cut.job) {
+        Com_Printf("Demo editor: still saving the last clip\n");
+        return;
+    }
+    if (s_cut.in < 0 || s_cut.out <= s_cut.in) {
+        Com_Printf("Demo editor: mark the clip's start ( [ ) and end ( ] ) first\n");
+        return;
+    }
+    if (name && name[0]) {
+        Q_strncpyz(s_cut.jobName, name, sizeof(s_cut.jobName));
+    } else {
+        TL_ClipAutoName(s_cut.jobName, sizeof(s_cut.jobName));
+    }
+    CL_FR_ClipRange(&fin, &fout);
+    if (fin >= 0 && fout >= 0 && s_cut.frIn == s_cut.in && s_cut.frOut == s_cut.out) {
+        TL_ClipExport(s_cut.jobName); // marked where it stands: no seeking
+        return;
+    }
+    // the points moved (or the demo restarted since): go and mark them, then come back
+    s_cut.job       = 1;
+    s_cut.jobBack   = (int)DE_DisplayMs();
+    s_cut.jobPaused = de.paused;
+    de.paused       = qtrue;
+    Com_Printf("Demo editor: saving the clip (marking %.1f - %.1f s)...\n", s_cut.in / 1000.0f, s_cut.out / 1000.0f);
+}
+
+static qboolean TL_CutLanded(int ms)
+{
+    return (de.started && !s_pend.active && clc.state == CA_ACTIVE && fabs(DE_DisplayMs() - ms) < 250.0) ? qtrue
+                                                                                                   : qfalse;
+}
+
+static void TL_ClipJobFrame(void)
+{
+    int fin, fout;
+    if (s_cut.job && CL_VideoRecording()) {
+        s_cut.job = 0; // a render started: never seek under it
+        Com_Printf("^1Demo editor: clip save stopped - a render started\n");
+        return;
+    }
+    switch (s_cut.job) {
+    case 1:
+    case 3:
+        TL_Seek(s_cut.job == 1 ? s_cut.in : s_cut.out, "clipsave");
+        de.paused   = qtrue;
+        s_cut.jobAt = Sys_Milliseconds();
+        s_cut.job++;
+        return;
+    case 2:
+    case 4:
+        if (!TL_CutLanded(s_cut.job == 2 ? s_cut.in : s_cut.out)) {
+            if (Sys_Milliseconds() - s_cut.jobAt > 20000) {
+                Com_Printf("^1Demo editor: the clip's %s could not be reached - not saved\n",
+                           s_cut.job == 2 ? "start" : "end");
+                s_cut.job = 5;
+            }
+            return;
+        }
+        if (s_cut.job == 2) {
+            Cbuf_ExecuteText(EXEC_NOW, "demo_markin\n");
+            CL_FR_ClipRange(&fin, &fout);
+            s_cut.frIn  = fin >= 0 ? s_cut.in : -1;
+            s_cut.frOut = -1;
+            s_cut.job   = fin >= 0 ? 3 : 5;
+        } else {
+            Cbuf_ExecuteText(EXEC_NOW, "demo_markout\n");
+            CL_FR_ClipRange(&fin, &fout);
+            s_cut.frOut = fout >= 0 ? s_cut.out : -1;
+            TL_ClipExport(s_cut.jobName);
+            s_cut.job = 5;
+        }
+        return;
+    case 5:
+        s_cut.job = 0;
+        TL_Seek(s_cut.jobBack, "clipsave");
+        de.paused = s_cut.jobPaused;
+        return;
+    }
+}
+
+// demo_renderRange 1: a render records the marked range only, and finishes the video at its end
+static void TL_RangeFrame(void)
+{
+    int now;
+    if (!CL_VideoRecording()) {
+        s_cut.rangeTried = qfalse;
+        s_cut.ranging    = qfalse;
+        return;
+    }
+    if (!s_cut.rangeTried && de.started) {
+        s_cut.rangeTried = qtrue;
+        if (demo_renderRange && demo_renderRange->integer && s_cut.in >= 0 && s_cut.out > s_cut.in) {
+            s_cut.ranging     = qtrue;
+            s_reel.autoTried  = qtrue; // the range wins over a saved reel
+            de.speed          = 1.0f;
+            de.paused         = qfalse;
+            s_cut.rangeLandAt = Sys_Milliseconds();
+            Com_Printf("Demo editor: rendering the marked range only (%.1f - %.1f s)\n", s_cut.in / 1000.0f,
+                       s_cut.out / 1000.0f);
+            TL_Seek(s_cut.in, "range");
+        }
+    }
+    if (!s_cut.ranging || !de.started || s_pend.active || clc.state != CA_ACTIVE) {
+        return;
+    }
+    now = (int)DE_DisplayMs();
+    if (now >= s_cut.out) {
+        s_cut.ranging = qfalse;
+        de.paused     = qtrue;
+        Com_Printf("Demo editor: range rendered\n");
+        Cbuf_AddText(Q_stristr(Cvar_VariableString("clip_f11"), "f11_go") ? "vstr clip_f11\n" : "stopvideo\n");
+    } else if (now < s_cut.in - 1500 && Sys_Milliseconds() - s_cut.rangeLandAt > 3000) {
+        s_cut.rangeLandAt = Sys_Milliseconds(); // the seek did not land (a level was loading): again
+        TL_Seek(s_cut.in, "range");
+    }
+}
+
+/*
+--- captions ---
+*/
+static void TL_CapEdOpen(int idx)
+{
+    if (s_capEd.open) {
+        return;
+    }
+    Com_Memset(&s_capEd, 0, sizeof(s_capEd));
+    s_capEd.open      = qtrue;
+    s_capEd.idx       = idx;
+    s_capEd.atMs      = idx >= 0 ? s_cut.cap[idx].ms : (int)DE_DisplayMs();
+    s_capEd.wasPaused = de.paused;
+    s_capEd.openAt    = Sys_Milliseconds();
+    de.paused         = qtrue; // the picture holds while you type
+    if (idx >= 0) {
+        Q_strncpyz(s_capEd.buf, s_cut.cap[idx].text, sizeof(s_capEd.buf));
+        s_capEd.len = s_capEd.cur = (int)strlen(s_capEd.buf);
+    }
+}
+
+static void TL_CapRemove(int idx)
+{
+    if (idx < 0 || idx >= s_cut.numCap) {
+        return;
+    }
+    memmove(&s_cut.cap[idx], &s_cut.cap[idx + 1], (s_cut.numCap - idx - 1) * sizeof(tlCap_t));
+    s_cut.numCap--;
+    if (s_cut.sel == 3) {
+        s_cut.sel = 0;
+    }
+    TL_CapSaveFile();
+}
+
+static int TL_CapAdd(int ms, int dur, const char *text)
+{
+    tlCap_t *c;
+    int      i;
+    if (s_cut.numCap >= TL_CAP_MAX) {
+        Com_Printf("Demo editor: %d captions is the most a demo can have\n", TL_CAP_MAX);
+        return -1;
+    }
+    c      = &s_cut.cap[s_cut.numCap++];
+    c->ms  = ms;
+    c->dur = dur;
+    Q_strncpyz(c->text, text, sizeof(c->text));
+    qsort(s_cut.cap, s_cut.numCap, sizeof(tlCap_t), TL_CapCmp);
+    TL_CapSaveFile();
+    for (i = 0; i < s_cut.numCap; i++) {
+        if (s_cut.cap[i].ms == ms && !strcmp(s_cut.cap[i].text, text)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void TL_CapEdClose(qboolean keep)
+{
+    char t[TL_CAP_TEXT];
+    int  i, j;
+    if (!s_capEd.open) {
+        return;
+    }
+    s_capEd.open = qfalse;
+    de.paused    = s_capEd.wasPaused;
+    if (!keep) {
+        return;
+    }
+    // trim
+    for (i = 0; s_capEd.buf[i] == ' '; i++) {
+    }
+    Q_strncpyz(t, s_capEd.buf + i, sizeof(t));
+    for (j = (int)strlen(t) - 1; j >= 0 && t[j] == ' '; j--) {
+        t[j] = 0;
+    }
+    if (s_capEd.idx >= 0 && s_capEd.idx < s_cut.numCap) {
+        if (!t[0]) {
+            TL_CapRemove(s_capEd.idx); // emptied: gone
+            Com_Printf("Demo editor: caption removed\n");
+        } else {
+            Q_strncpyz(s_cut.cap[s_capEd.idx].text, t, sizeof(s_cut.cap[0].text));
+            TL_CapSaveFile();
+        }
+    } else if (t[0]) {
+        i = TL_CapAdd(s_capEd.atMs, TL_CapLenMs(), t);
+        if (i >= 0) {
+            s_cut.sel    = 3;
+            s_cut.selCap = i;
+            Com_Printf("^~^~^ DEMOED caption added %d %d \"%s\"\n", s_cut.cap[i].ms, s_cut.cap[i].dur, t);
+        }
+    }
+}
+
+static void TL_CapEdKey(int key)
+{
+    switch (key) {
+    case K_ENTER:
+    case K_KP_ENTER:
+        TL_CapEdClose(qtrue);
+        return;
+    case K_ESCAPE:
+        TL_CapEdClose(qfalse);
+        return;
+    case K_BACKSPACE:
+        if (s_capEd.cur > 0) {
+            memmove(s_capEd.buf + s_capEd.cur - 1, s_capEd.buf + s_capEd.cur, s_capEd.len - s_capEd.cur + 1);
+            s_capEd.cur--;
+            s_capEd.len--;
+        }
+        return;
+    case K_DEL:
+        if (s_capEd.cur < s_capEd.len) {
+            memmove(s_capEd.buf + s_capEd.cur, s_capEd.buf + s_capEd.cur + 1, s_capEd.len - s_capEd.cur);
+            s_capEd.len--;
+        }
+        return;
+    case K_LEFTARROW:
+        s_capEd.cur -= s_capEd.cur > 0 ? 1 : 0;
+        return;
+    case K_RIGHTARROW:
+        s_capEd.cur += s_capEd.cur < s_capEd.len ? 1 : 0;
+        return;
+    case K_HOME:
+        s_capEd.cur = 0;
+        return;
+    case K_END:
+        s_capEd.cur = s_capEd.len;
+        return;
+    }
+}
+
+qboolean CL_DemoEd_CaptionChar(int ch)
+{
+    if (!s_capEd.open) {
+        return qfalse;
+    }
+    if (s_capEd.eat && (ch == 'y' || ch == 'Y') && Sys_Milliseconds() - s_capEd.openAt < 500) {
+        s_capEd.eat = 0;
+        return qtrue;
+    }
+    s_capEd.eat = 0;
+    if (ch < 32 || ch > 255 || ch == 127) {
+        return qtrue;
+    }
+    if (ch == '"') {
+        ch = '\''; // the .cap file quotes the text
+    }
+    if (s_capEd.len < TL_CAP_TEXT - 1) {
+        memmove(s_capEd.buf + s_capEd.cur + 1, s_capEd.buf + s_capEd.cur, s_capEd.len - s_capEd.cur + 1);
+        s_capEd.buf[s_capEd.cur++] = (char)ch;
+        s_capEd.len++;
+    }
+    return qtrue;
+}
+
+static void TL_CutDelete(void)
+{
+    if (s_cut.sel == 1) {
+        TL_ClipClear();
+        Com_Printf("Demo editor: clip points cleared\n");
+    } else if (s_cut.sel == 2) {
+        s_cut.out = -1;
+        s_cut.sel = 0;
+        TL_ClipSaveFile();
+        Com_Printf("Demo editor: clip end cleared\n");
+    } else if (s_cut.sel == 3) {
+        TL_CapRemove(s_cut.selCap);
+        Com_Printf("Demo editor: caption removed\n");
+    }
+}
+
+static qboolean TL_CutKey(int key, qboolean down)
+{
+    if (s_capEd.open) {
+        if (!de.started) {
+            TL_CapEdClose(qfalse);
+            return qfalse;
+        }
+        if (down) {
+            TL_CapEdKey(key);
+        }
+        return qtrue; // the box takes every key, ups too
+    }
+    if (!de.started || Key_GetCatcher() != 0) {
+        return qfalse;
+    }
+    switch (key) {
+    case '[':
+    case ']':
+        if (down) {
+            TL_ClipMark(key == '[' ? 1 : 2);
+        }
+        return qtrue;
+    case '\\':
+        if (down) {
+            TL_ClipSave(NULL);
+        }
+        return qtrue;
+    case 'y':
+    case 'Y':
+        if (down) {
+            TL_CapEdOpen(-1);
+            s_capEd.eat = 1;
+        }
+        return qtrue;
+    case K_DEL: // with a clip point or caption selected; else it pauses, as before
+        if (!s_cut.sel) {
+            return qfalse;
+        }
+        if (down) {
+            TL_CutDelete();
+        }
+        return qtrue;
+    case K_ENTER:
+        if (s_cut.sel != 3) {
+            return qfalse;
+        }
+        if (down) {
+            TL_CapEdOpen(s_cut.selCap);
+        }
+        return qtrue;
+    }
+    return qfalse;
+}
+
+/*
+--- the timeline: hover, mouse, per frame, drawing ---
+*/
+static void TL_CutHover(const tlLayout_t *L)
+{
+    float best, tol, d;
+    int   i;
+    s_cut.hIn = s_cut.hOut = 0;
+    s_cut.hCap             = -1;
+    if (!L || !tlc.hoverBar || tlc.drag || s_cut.drag) {
+        return;
+    }
+    tol  = 7.0f * L->s;
+    best = tol;
+    if (tlc.y > L->ty + 3.0f * L->s) {
+        // under the track: the caption tabs first (a clip bracket on the same moment is reached from above)
+        for (i = 0; i < s_cut.numCap; i++) {
+            if ((d = fabs(TL_MsToX(L, s_cut.cap[i].ms) - tlc.x)) <= best) {
+                best       = d;
+                s_cut.hCap = i;
+            }
+        }
+        if (s_cut.hCap >= 0) {
+            tlc.hoverMark = -1;
+            return;
+        }
+    }
+    if (s_cut.in >= 0 && (d = fabs(TL_MsToX(L, s_cut.in) - tlc.x)) <= best) {
+        best      = d;
+        s_cut.hIn = 1;
+    }
+    if (s_cut.out >= 0 && (d = fabs(TL_MsToX(L, s_cut.out) - tlc.x)) <= best) {
+        best       = d;
+        s_cut.hIn  = 0;
+        s_cut.hOut = 1;
+    }
+    if (s_cut.hIn || s_cut.hOut || s_cut.hCap >= 0) {
+        tlc.hoverMark = -1;
+    }
+}
+
+static qboolean TL_CutHoverLabel(int *ms, char *label, int size)
+{
+    if (s_cut.drag) {
+        *ms = s_cut.drag == 1 ? s_cut.in : s_cut.out;
+        Q_strncpyz(label, s_cut.drag == 1 ? "Clip in (drag)" : "Clip out (drag)", size);
+    } else if (s_cut.hIn || s_cut.hOut) {
+        *ms = s_cut.hIn ? s_cut.in : s_cut.out;
+        Com_sprintf(label, size, "Clip %s  -  %.1f s long%s", s_cut.hIn ? "in" : "out",
+                    s_cut.out > s_cut.in ? (s_cut.out - s_cut.in) / 1000.0f : 0.0f, "   drag to move, Del clears");
+    } else if (s_cut.hCap >= 0) {
+        *ms = s_cut.cap[s_cut.hCap].ms;
+        Com_sprintf(label, size, "\"%s\"  %s", s_cut.cap[s_cut.hCap].text,
+                    s_cut.sel == 3 && s_cut.selCap == s_cut.hCap ? "click to edit, Del removes" : "click to select");
+    } else {
+        return qfalse;
+    }
+    return qtrue;
+}
+
+static qboolean TL_CutMouseDown(void)
+{
+    if (s_cut.job) {
+        return qtrue;
+    }
+    if (s_cut.hIn || s_cut.hOut) {
+        int ms              = s_cut.hIn ? s_cut.in : s_cut.out;
+        s_cut.sel           = s_cut.hIn ? 1 : 2;
+        s_cut.drag          = s_cut.sel;
+        s_cut.dragWasPaused = de.paused;
+        s_cut.dragMoved     = qfalse;
+        s_cut.pressX        = tlc.x;
+        de.paused           = qtrue;
+        TL_Seek(ms, "marker"); // the frame at the point
+        return qtrue;
+    }
+    if (s_cut.hCap >= 0) {
+        if (s_cut.sel == 3 && s_cut.selCap == s_cut.hCap) {
+            TL_CapEdOpen(s_cut.hCap); // second click: edit
+        } else {
+            s_cut.sel    = 3;
+            s_cut.selCap = s_cut.hCap;
+            TL_Seek(s_cut.cap[s_cut.hCap].ms, "marker");
+        }
+        return qtrue;
+    }
+    if (tlc.hoverBar) {
+        s_cut.sel = 0; // a click anywhere else on the bar lets go of the selection
+    }
+    return qfalse;
+}
+
+static qboolean TL_CutMouseUp(void)
+{
+    if (!s_cut.drag) {
+        return qfalse;
+    }
+    s_cut.drag = 0;
+    de.paused  = s_cut.dragWasPaused;
+    if (s_cut.dragMoved) {
+        TL_ClipSaveFile();
+        Com_Printf("^~^~^ DEMOED clip points %d %d\n", s_cut.in, s_cut.out);
+    }
+    return qtrue;
+}
+
+static void TL_CutDragFrame(void)
+{
+    tlLayout_t L;
+    int        ms, lo, hi;
+    if (!s_cut.drag) {
+        return;
+    }
+    if (!TL_Visible() || !de.started) {
+        TL_CutMouseUp();
+        return;
+    }
+    TL_Layout(&L);
+    if (!s_cut.dragMoved && fabs(tlc.x - s_cut.pressX) < 1.0f) {
+        return;
+    }
+    s_cut.dragMoved = qtrue;
+    ms              = TL_XToMs(&L, tlc.x);
+    if (s_cut.drag == 1) {
+        if (s_cut.out >= 0 && ms > s_cut.out - 200) {
+            ms = s_cut.out - 200;
+        }
+        s_cut.in = ms < 0 ? 0 : ms;
+    } else {
+        if (ms < s_cut.in + 200) {
+            ms = s_cut.in + 200;
+        }
+        s_cut.out = ms;
+    }
+    // show the frame there, inside the loaded level (no level loads while the button is down)
+    lo = de.segBase;
+    hi = TL_SegEndMs(de.segIndex) - 2 * DE_SegStartGap();
+    if (ms >= lo && ms <= hi && ms != tlc.lastSeekMs && Sys_Milliseconds() >= tlc.nextSeekAt) {
+        TL_Seek(ms, "clipdrag");
+    }
+}
+
+static void TL_CutFrame(void)
+{
+    if (tl.file[0] && de.baseName[0] && Q_stricmp(s_cut.file, tl.file)) {
+        Q_strncpyz(s_cut.file, tl.file, sizeof(s_cut.file)); // another demo: its own points and captions
+        TL_CutLoad();
+        s_cut.sel   = 0;
+        s_cut.drag  = 0;
+        s_cut.job   = 0;
+        s_cut.frIn  = s_cut.frOut = -1;
+    }
+    if (s_capEd.open && !de.started) {
+        TL_CapEdClose(qfalse);
+    }
+    if (s_cut.sel == 3 && s_cut.selCap >= s_cut.numCap) {
+        s_cut.sel = 0;
+    }
+    TL_CutDragFrame();
+    TL_ClipJobFrame();
+    TL_RangeFrame();
+    {
+        char a[32], b[32];
+        if (s_cut.in >= 0) {
+            DE_FmtTime(s_cut.in / 1000.0f, a, sizeof(a));
+        } else {
+            Q_strncpyz(a, "-", sizeof(a));
+        }
+        Cvar_Set("demo_clipIn", a);
+        if (s_cut.out >= 0) {
+            DE_FmtTime(s_cut.out / 1000.0f, b, sizeof(b));
+        } else {
+            Q_strncpyz(b, "-", sizeof(b));
+        }
+        Cvar_Set("demo_clipOut", b);
+        Cvar_Set("demo_clipRange",
+                 s_cut.job ? "saving..." : (s_cut.out > s_cut.in && s_cut.in >= 0 ? va("%.1f s", (s_cut.out - s_cut.in) / 1000.0f) : "-"));
+    }
+}
+
+static void TL_CutDrawTrack(const tlLayout_t *L)
+{
+    vec4_t shade = {0.45f, 1.0f, 0.62f, 0.20f}, clipC = {0.45f, 1.0f, 0.62f, 1.0f}, selC = {1, 1, 1, 1};
+    vec4_t black = {0, 0, 0, 0.9f}, capC = {0.92f, 0.80f, 1.0f, 1.0f}, capBand = {0.92f, 0.80f, 1.0f, 0.35f};
+    float  s = L->s, x, xb;
+    int    i, k;
+
+    if (s_cut.in >= 0 && s_cut.out > s_cut.in) {
+        x  = TL_MsToX(L, s_cut.in);
+        xb = TL_MsToX(L, s_cut.out);
+        TL_Box(x, L->ty - 9.0f * s, xb - x, 18.0f * s, shade);
+    }
+    // the brackets: [ at the in point, ] at the out point
+    for (k = 1; k <= 2; k++) {
+        int    ms  = k == 1 ? s_cut.in : s_cut.out;
+        float  big = ((k == 1 && s_cut.hIn) || (k == 2 && s_cut.hOut) || s_cut.drag == k) ? 1.3f : 1.0f;
+        float  dir = k == 1 ? 1.0f : -1.0f, hh = 13.0f * s * big;
+        float *c   = s_cut.sel == k ? selC : clipC;
+        if (ms < 0) {
+            continue;
+        }
+        x = TL_MsToX(L, ms);
+        TL_Box(x - 2.0f * s, L->ty - hh - 1.0f * s, 4.0f * s, 2.0f * hh + 2.0f * s, black);
+        TL_Box(x - 1.0f * s, L->ty - hh, 2.0f * s, 2.0f * hh, c);
+        TL_Box(dir > 0 ? x : x - 6.0f * s * big, L->ty - hh, 6.0f * s * big, 2.0f * s, c);
+        TL_Box(dir > 0 ? x : x - 6.0f * s * big, L->ty + hh - 2.0f * s, 6.0f * s * big, 2.0f * s, c);
+    }
+    // captions: a tab under the track and a band for how long it shows
+    for (i = 0; i < s_cut.numCap; i++) {
+        const tlCap_t *cp  = &s_cut.cap[i];
+        float          big = (i == s_cut.hCap) ? 1.4f : 1.0f;
+        qboolean       sel = (s_cut.sel == 3 && s_cut.selCap == i) ? qtrue : qfalse;
+        x                  = TL_MsToX(L, cp->ms);
+        xb                 = TL_MsToX(L, cp->ms + cp->dur);
+        TL_Box(x, L->ty + 9.5f * s, xb - x < 2.0f ? 2.0f : xb - x, 2.0f * s, capBand);
+        TL_Box(x - 4.0f * s * big, L->ty + 5.0f * s, 8.0f * s * big, 7.0f * s * big, black);
+        TL_Box(x - 3.0f * s * big, L->ty + 6.0f * s, 6.0f * s * big, 5.0f * s * big, sel ? selC : capC);
+    }
+    if (s_cut.job) {
+        TL_Text("SAVING CLIP...", L->px + L->pw - 120.0f * s, L->py - 16.0f * s, s * 0.7f, clipC);
+    }
+    re.SetColor(NULL);
+}
+
+// one caption, lower centre: slot 0 lowest; cursor >= 0 draws the text box's caret there
+static void TL_CapDrawOne(const char *text, float alpha, int slot, int cursor, qboolean box)
+{
+    fontheader_t *font = TL_Font();
+    float         H = (float)cls.glconfig.vidHeight, W = (float)cls.glconfig.vidWidth;
+    float         k = H / 720.0f, sc = 1.9f * k, tw, th, bw, bh, bx, by;
+    vec4_t        bg = {0.02f, 0.02f, 0.03f, 0.62f * alpha}, fg = {1.0f, 0.97f, 0.90f, alpha};
+    vec4_t        edge = {1.0f, 0.86f, 0.52f, 0.9f * alpha}, caret = {1.0f, 0.86f, 0.52f, alpha};
+    if (!font) {
+        return;
+    }
+    tw = (float)CL_FontStringWidth(font, text, -1) * sc;
+    th = 17.0f * sc;
+    bw = tw + 36.0f * k;
+    if (box && bw < 420.0f * k) {
+        bw = 420.0f * k;
+    }
+    bh = th + 16.0f * k;
+    bx = (W - bw) * 0.5f;
+    by = H * 0.72f - slot * (bh + 6.0f * k);
+    TL_Box(bx, by, bw, bh, bg);
+    if (box) {
+        TL_Box(bx, by + bh - 2.0f * k, bw, 2.0f * k, edge);
+    }
+    TL_Text(text, (W - tw) * 0.5f, by + 7.0f * k, sc, fg);
+    if (cursor >= 0 && ((Sys_Milliseconds() / 450) & 1) == 0) {
+        float cx = (W - tw) * 0.5f + (float)CL_FontStringWidth(font, text, cursor) * sc;
+        TL_Box(cx, by + 7.0f * k, 2.0f * k, th, caret);
+    }
+    re.SetColor(NULL);
+}
+
+// HZM coop [v1.10.57] the captions (in every render too) and the caption text box (cl_uiview3d Draw2D)
+void CL_DemoEd_DrawCaptions(void)
+{
+    int i, slot = 0, now;
+    if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started) {
+        return;
+    }
+    now = (int)DE_DisplayMs();
+    if (s_capEd.open) {
+        vec4_t      dim = {0.86f, 0.84f, 0.79f, 0.95f};
+        char        hint[160], t[32];
+        float       k = cls.glconfig.vidHeight / 720.0f;
+        const char *w;
+        TL_CapDrawOne(s_capEd.buf, 1.0f, 0, s_capEd.cur, qtrue);
+        DE_FmtTime(s_capEd.atMs / 1000.0f, t, sizeof(t));
+        Com_sprintf(hint, sizeof(hint), "%s  at %s, %.1f s   -   Enter keeps it   Esc cancels%s",
+                    s_capEd.idx >= 0 ? "EDIT CAPTION" : "NEW CAPTION", t,
+                    (s_capEd.idx >= 0 ? s_cut.cap[s_capEd.idx].dur : TL_CapLenMs()) / 1000.0f,
+                    s_capEd.idx >= 0 ? "   (empty removes it)" : "");
+        w = hint;
+        TL_Text(w, (cls.glconfig.vidWidth - TL_TextW(w, 0.8f * k)) * 0.5f,
+                cls.glconfig.vidHeight * 0.72f + 52.0f * k, 0.8f * k, dim);
+        slot = 1;
+    }
+    for (i = 0; i < s_cut.numCap; i++) {
+        const tlCap_t *c = &s_cut.cap[i];
+        float          a;
+        if (s_capEd.open && i == s_capEd.idx) {
+            continue;
+        }
+        if (now < c->ms || now >= c->ms + c->dur) {
+            continue;
+        }
+        a = 1.0f;
+        if (now - c->ms < 250) {
+            a = (now - c->ms) / 250.0f;
+        } else if (c->ms + c->dur - now < 250) {
+            a = (c->ms + c->dur - now) / 250.0f;
+        }
+        TL_CapDrawOne(c->text, a, slot++, -1, qfalse);
+    }
+}
+
+/*
+--- commands ---
+*/
+// demo_clip in | out | save [name] | clear
+static void TL_Clip_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!Q_stricmp(a, "in")) {
+        TL_ClipMark(1);
+    } else if (!Q_stricmp(a, "out")) {
+        TL_ClipMark(2);
+    } else if (!Q_stricmp(a, "save")) {
+        TL_ClipSave(Cmd_Argc() > 2 ? Cmd_Argv(2) : NULL);
+    } else if (!Q_stricmp(a, "clear")) {
+        TL_ClipClear();
+    } else if (!Q_stricmp(a, "set") && Cmd_Argc() > 3) { // test aid: demo_clip set <in s> <out s>, as a drag
+        s_cut.in  = (int)(atof(Cmd_Argv(2)) * 1000.0f);
+        s_cut.out = (int)(atof(Cmd_Argv(3)) * 1000.0f);
+        if (s_cut.out <= s_cut.in) {
+            s_cut.out = -1;
+        }
+        TL_ClipSaveFile();
+    } else {
+        Com_Printf("demo_clip in | out | save [name] | clear   (keys [ ] \\)  now: %d - %d ms\n", s_cut.in, s_cut.out);
+    }
+}
+
+// demo_caption new | add <sec> <text> | edit | del | len <sec> | clear | list
+static void TL_Caption_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    int         i;
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!Q_stricmp(a, "new") || !a[0]) {
+        TL_CapEdOpen(-1);
+    } else if (!Q_stricmp(a, "add") && Cmd_Argc() > 3) {
+        TL_CapAdd((int)(atof(Cmd_Argv(2)) * 1000.0f), TL_CapLenMs(), Cmd_ArgsFrom(3));
+    } else if (!Q_stricmp(a, "edit")) {
+        if (s_cut.sel == 3) {
+            TL_CapEdOpen(s_cut.selCap);
+        }
+    } else if (!Q_stricmp(a, "del")) {
+        if (s_cut.sel == 3) {
+            TL_CapRemove(s_cut.selCap);
+        }
+    } else if (!Q_stricmp(a, "len")) {
+        if (Cmd_Argc() > 2) {
+            Cvar_Set("demo_captionLen", Cmd_Argv(2));
+            if (s_cut.sel == 3 && s_cut.selCap < s_cut.numCap) {
+                s_cut.cap[s_cut.selCap].dur = TL_CapLenMs(); // the selected caption takes it too
+                TL_CapSaveFile();
+            }
+        }
+        Com_Printf("demo_captionLen %s s\n", demo_captionLen->string);
+    } else if (!Q_stricmp(a, "clear")) {
+        s_cut.numCap = 0;
+        if (s_cut.sel == 3) {
+            s_cut.sel = 0;
+        }
+        TL_CapSaveFile();
+    } else {
+        for (i = 0; i < s_cut.numCap; i++) {
+            Com_Printf("%2d  %7.2f s  %4.1f s  \"%s\"\n", i + 1, s_cut.cap[i].ms / 1000.0f, s_cut.cap[i].dur / 1000.0f,
+                       s_cut.cap[i].text);
+        }
+        Com_Printf("demo_caption new | add <sec> <text> | edit | del | len <sec> | clear | list   (key Y)\n");
+    }
+}
+
+static void TL_CutInit(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Timeline", "Mark in", "[", DMK_ACTION, "demo_clipIn", "demo_clip in", 0, 0, 0, NULL},
+        {"Timeline", "Mark out", "]", DMK_ACTION, "demo_clipOut", "demo_clip out", 0, 0, 0, NULL},
+        {"Timeline", "Save clip", "\\", DMK_ACTION, "demo_clipRange", "demo_clip save", 0, 0, 0, NULL},
+        {"Timeline", "Render range only", "", DMK_TOGGLE, "demo_renderRange", NULL, 0, 0, 0, NULL},
+        {"Timeline", "Add caption", "Y", DMK_ACTION, NULL, "demo_caption new", 0, 0, 0, NULL},
+        {"Timeline", "Caption length", "", DMK_VALUE, "demo_captionLen", "demo_caption len", 1.0f, 20.0f, 0.5f,
+         "%.1f s"},
+    };
+    int i;
+    demo_renderRange = Cvar_Get("demo_renderRange", "0", CVAR_ARCHIVE);
+    demo_captionLen  = Cvar_Get("demo_captionLen", "4", CVAR_ARCHIVE);
+    Cvar_Get("demo_clipIn", "-", CVAR_ROM);
+    Cvar_Get("demo_clipOut", "-", CVAR_ROM);
+    Cvar_Get("demo_clipRange", "-", CVAR_ROM);
+    Cmd_AddCommand("demo_clip", TL_Clip_f);
+    Cmd_AddCommand("demo_caption", TL_Caption_f);
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+        CL_DemoMenu_Add(&items[i]);
+    }
+}
+
 void CL_DemoEd_Init(void)
 {
+    TL_CutInit(); // HZM coop [v1.10.57] trim + captions
     demo_editor      = Cvar_Get("demo_editor", "1", CVAR_ARCHIVE);
     demo_fov         = Cvar_Get("demo_fov", "90", CVAR_ARCHIVE);
     demo_camSpeed    = Cvar_Get("demo_camSpeed", "320", CVAR_ARCHIVE);

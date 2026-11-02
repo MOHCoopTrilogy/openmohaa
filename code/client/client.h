@@ -178,6 +178,8 @@ void        CL_DemoEd_SetFile(const char *name);
 void        CL_DemoEd_MessageRead(void);            // after each demo message: rewind checkpoints     // the demo file that is playing (the timeline scans it)
 qboolean    CL_DemoEd_CursorMouse(int dx, int dy);   // the timeline cursor takes the mouse
 void        CL_DemoEd_DrawTimeline(void);
+void        CL_DemoEd_DrawCaptions(void);         // HZM coop [v1.10.57] captions + their text box
+qboolean    CL_DemoEd_CaptionChar(int ch);        // the caption text box takes typed characters
 
 /*
 =============================================================================
