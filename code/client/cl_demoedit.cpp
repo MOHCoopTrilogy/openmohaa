@@ -2043,7 +2043,6 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
         if (down) {
             CL_DemoFx_Key(key, keys[K_SHIFT].down);
         }
-        }
         return qtrue;
     }
     // HZM coop [render sound] M = sound in renders on / off (cl_avi_audio.cpp)
