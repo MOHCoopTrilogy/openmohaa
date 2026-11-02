@@ -385,8 +385,8 @@ void CG_PlayerTeamIcon(refEntity_t *pModel, entityState_t *pPlayerState)
         }
     }
 
-    if (pPlayerState->number == cg.snap->ps.clientNum) {
-        return;
+    if (pPlayerState->number == cg.snap->ps.clientNum || CG_DemoHudMode() == 3) {
+        return; // HZM coop - demo clean shot: no team icons over heads
     }
 
     bInTeam      = qfalse;
@@ -546,6 +546,9 @@ static void CG_ActorOverheadIcon(refEntity_t *pModel, int iconType)
     refEntity_t iconEnt;
     const char *sprName;
 
+    if (CG_DemoHudMode() == 3) {
+        return; // HZM coop - demo clean shot: no overhead markers
+    }
     if (iconType == 3) {
         sprName = "textures/hud/coop_surrender_icon.spr";
     } else if (iconType == 2) {
@@ -4589,6 +4592,8 @@ coopOthersDone:;
     // where there is no viewmodel to hide.
     if (!(s1->renderfx & RF_ALWAYSDRAW) && s1->parent != ENTITYNUM_NONE && s1->parent == cg.snap->ps.clientNum
         && !bThirdPerson && (!cg_drawviewmodel->integer
+                             // HZM coop - demo clean shot hides the gun, except through a scope (the lens is on it)
+                             || (CG_DemoHudMode() == 3 && !cg.snap->ps.stats[STAT_INZOOM] && !CG_HzmScopeActive())
                              || (!CG_HzmScopeRaiseOwns() && (cg.snap->ps.stats[STAT_INZOOM] || CG_HzmScopeActive())))) { // [bug-3462] and through the scope-out ease; [scopes1025] the raised rifle stays
         // hide all surfaces while zooming or if the viewmodel shouldn't be shown
         for (i = 0; i < MAX_MODEL_SURFACES; i++) {
@@ -4871,7 +4876,8 @@ coopOthersDone:;
 
             if ((cent->currentState.eFlags & EF_UNARMED) || cg_drawviewmodel->integer <= 1
                 || (!CG_HzmScopeRaiseOwns() && cg.snap->ps.stats[STAT_INZOOM]) || cg.snap->ps.stats[STAT_HEALTH] <= 0
-                || (!CG_HzmScopeRaiseOwns() && CG_HzmScopeActive())) { // [bug-3462] the gun stays down while the scope view eases out; [scopes1025] PiP raise keeps it
+                || (!CG_HzmScopeRaiseOwns() && CG_HzmScopeActive())
+                || (CG_DemoHudMode() == 3 && !CG_DemoCamActive())) { // HZM coop - demo clean shot: no arms either; [bug-3462] the gun stays down while the scope view eases out; [scopes1025] PiP raise keeps it
                 // unarmed or zooming, hide the arms
                 CoopGunVisNote(&s_coopArmsVis, 1, "HIDE-ARMS", (cent->currentState.eFlags & EF_UNARMED) ? 1 : 0);
                 for (i = 0; i < MAX_MODEL_SURFACES; i++) {

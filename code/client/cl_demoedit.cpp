@@ -35,7 +35,15 @@ typedef struct {
     vec3_t org;
     vec3_t ang;
     float  fov;
+    float  speed; // playback speed the path ramps to at this point (0 = 1x)
 } deWaypoint_t;
+
+// what the camera aims at while a path plays (the path's own angles otherwise)
+enum {
+    DE_LOCK_OFF,
+    DE_LOCK_FOLLOW, // a player
+    DE_LOCK_POINT   // a fixed point
+};
 
 typedef struct {
     qboolean started; // first snapshot seen for this demo
@@ -68,6 +76,10 @@ typedef struct {
     qboolean     pathPlaying;
     qboolean     pathRealtime; // waypoints share times: play them on a path clock instead
     double       pathClock;    // ms, realtime-mode clock
+    float        pathRate;     // the waypoint speed ramp's factor this frame (1 off a path)
+    int          lockMode;     // DE_LOCK_*
+    int          lockSlot;     // DE_LOCK_FOLLOW: the player's client number
+    vec3_t       lockPoint;    // DE_LOCK_POINT
 
     int  hudMode;
     char baseName[MAX_QPATH];
@@ -355,6 +367,142 @@ static void DE_DecidePathMode(void)
 
 /*
 ==================
+speed ramps: each waypoint can carry a playback speed (demo_waypoint speed). While the path plays, the
+demo clock runs at demo_speed x the ramp, eased (smoothstep) from one waypoint's speed to the next - so
+0.25x at a blast and 1x either side slows in, holds, and speeds back up without a jolt.
+==================
+*/
+static float DE_WpSpeed(int i)
+{
+    float s = de.wp[i].speed;
+    return s > 0.01f ? s : 1.0f;
+}
+
+static float DE_PathRate(float t)
+{
+    int   i, n = de.numWp;
+    float t0, t1, u;
+
+    if (n <= 0) {
+        return 1.0f;
+    }
+    if (n == 1 || t <= DE_WpTime(0)) {
+        return DE_WpSpeed(0);
+    }
+    if (t >= DE_WpTime(n - 1)) {
+        return DE_WpSpeed(n - 1);
+    }
+    for (i = 0; i < n - 2 && t >= DE_WpTime(i + 1); i++) {
+    }
+    t0 = DE_WpTime(i);
+    t1 = DE_WpTime(i + 1);
+    u  = (t1 - t0) > 1.0f ? (t - t0) / (t1 - t0) : 1.0f;
+    if (u < 0) {
+        u = 0;
+    } else if (u > 1) {
+        u = 1;
+    }
+    u = u * u * (3.0f - 2.0f * u);
+    return DE_WpSpeed(i) + (DE_WpSpeed(i + 1) - DE_WpSpeed(i)) * u;
+}
+
+/*
+==================
+aim locks: while a path plays the camera can keep a player (follow) or a fixed point (look at) in the
+centre of the shot; the path still moves it. The player's position is interpolated between the two
+snapshots either side of the demo clock, so the aim glides instead of stepping at the server's rate.
+==================
+*/
+static qboolean DE_SnapPlayerPos(const clSnapshot_t *sn, int slot, vec3_t out)
+{
+    int k;
+
+    if (!sn->valid) {
+        return qfalse;
+    }
+    if (sn->ps.clientNum == slot) {
+        VectorCopy(sn->ps.origin, out);
+        out[2] += sn->ps.viewheight > 0 ? sn->ps.viewheight - 12.0f : 44.0f; // the face, not the eye
+        return qtrue;
+    }
+    if (cl.parseEntitiesNum - sn->parseEntitiesNum > MAX_PARSE_ENTITIES - sn->numEntities) {
+        return qfalse; // the ring has moved on past this snapshot's entities
+    }
+    for (k = 0; k < sn->numEntities; k++) {
+        entityState_t *es = &cl.parseEntities[(sn->parseEntitiesNum + k) & (MAX_PARSE_ENTITIES - 1)];
+        if (es->number == slot) {
+            VectorCopy(es->origin, out);
+            out[2] += 50.0f;
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
+static qboolean DE_FollowTarget(int slot, double t, vec3_t out)
+{
+    const clSnapshot_t *a = NULL, *b = NULL;
+    vec3_t              pa, pb;
+    int                 i;
+
+    // the newest snapshot at or before t, and the oldest one after it, among the last few read
+    for (i = 0; i < 8; i++) {
+        const clSnapshot_t *sn = &cl.snapshots[(cl.snap.messageNum - i) & PACKET_MASK];
+        if (!sn->valid || sn->messageNum != cl.snap.messageNum - i) {
+            break;
+        }
+        if (sn->serverTime > t) {
+            b = sn;
+        } else {
+            a = sn;
+            break;
+        }
+    }
+    if (a && b && DE_SnapPlayerPos(a, slot, pa) && DE_SnapPlayerPos(b, slot, pb)
+        && b->serverTime > a->serverTime) {
+        float f = (float)((t - a->serverTime) / (double)(b->serverTime - a->serverTime));
+        if (Distance(pa, pb) > 256.0f) {
+            f = 1.0f; // a respawn or teleport: no slide across the map
+        }
+        out[0] = pa[0] + (pb[0] - pa[0]) * f;
+        out[1] = pa[1] + (pb[1] - pa[1]) * f;
+        out[2] = pa[2] + (pb[2] - pa[2]) * f;
+        return qtrue;
+    }
+    if (a && DE_SnapPlayerPos(a, slot, out)) {
+        return qtrue;
+    }
+    if (b && DE_SnapPlayerPos(b, slot, out)) {
+        return qtrue;
+    }
+    return DE_SnapPlayerPos(&cl.snap, slot, out);
+}
+
+static void DE_ApplyLock(void)
+{
+    vec3_t tgt, d, ang;
+
+    if (de.lockMode == DE_LOCK_FOLLOW) {
+        if (!DE_FollowTarget(de.lockSlot, de.demoTime, tgt)) {
+            return; // not in this snapshot (out of the recorder's view): keep the path's own aim
+        }
+    } else if (de.lockMode == DE_LOCK_POINT) {
+        VectorCopy(de.lockPoint, tgt);
+    } else {
+        return;
+    }
+    VectorSubtract(tgt, de.camOrg, d);
+    if (VectorLength(d) < 1.0f) {
+        return;
+    }
+    vectoangles(d, ang);
+    de.camAng[PITCH] = AngleNormalize180(ang[PITCH]);
+    de.camAng[YAW]   = AngleNormalize180(ang[YAW]);
+    // roll stays the path's own
+}
+
+/*
+==================
 name aliases (inside the configstrings)
 ==================
 */
@@ -475,14 +623,20 @@ static void DE_SaveCam(void)
         Com_Printf("Demo editor: could not write demos/cameras/%s.cam\n", de.baseName);
         return;
     }
-    FS_Printf(f, "// HZM demo camera path v1 - wp <time_ms> <x> <y> <z> <pitch> <yaw> <roll> <fov>\n");
+    // v2 adds the waypoint speed (older builds skip the extra field) and the aim lock line
+    FS_Printf(f, "// HZM demo camera path v2 - wp <time_ms> <x> <y> <z> <pitch> <yaw> <roll> <fov> <speed>\n");
     FS_Printf(f, "fov %g\n", demo_fov->value);
     for (i = 0; i < de.numWp; i++) {
         deWaypoint_t *w = &de.wp[i];
         FS_Printf(
-            f, "wp %d %.2f %.2f %.2f %.3f %.3f %.3f %.2f\n", w->time, w->org[0], w->org[1], w->org[2],
-            w->ang[0], w->ang[1], w->ang[2], w->fov
+            f, "wp %d %.2f %.2f %.2f %.3f %.3f %.3f %.2f %g\n", w->time, w->org[0], w->org[1], w->org[2],
+            w->ang[0], w->ang[1], w->ang[2], w->fov, DE_WpSpeed(i)
         );
+    }
+    if (de.lockMode == DE_LOCK_FOLLOW) {
+        FS_Printf(f, "lock follow %d\n", de.lockSlot);
+    } else if (de.lockMode == DE_LOCK_POINT) {
+        FS_Printf(f, "lock point %.1f %.1f %.1f\n", de.lockPoint[0], de.lockPoint[1], de.lockPoint[2]);
     }
     FS_FCloseFile(f);
 }
@@ -493,7 +647,8 @@ static void DE_LoadCam(void)
     char *p, *tok;
     int   len;
 
-    de.numWp = 0;
+    de.numWp    = 0;
+    de.lockMode = DE_LOCK_OFF;
     if (!de.baseName[0]) {
         return;
     }
@@ -524,7 +679,24 @@ static void DE_LoadCam(void)
             if (w->fov < 10 || w->fov > 160) {
                 w->fov = 90;
             }
+            tok      = COM_ParseExt(&p, qfalse);
+            w->speed = tok[0] ? atof(tok) : 1.0f; // v1 files: 1x everywhere
+            if (w->speed < 0.05f || w->speed > 16.0f) {
+                w->speed = 1.0f;
+            }
             de.numWp++;
+        } else if (!Q_stricmp(tok, "lock")) {
+            int k;
+            tok = COM_ParseExt(&p, qfalse);
+            if (!Q_stricmp(tok, "follow")) {
+                de.lockMode = DE_LOCK_FOLLOW;
+                de.lockSlot = atoi(COM_ParseExt(&p, qfalse));
+            } else if (!Q_stricmp(tok, "point")) {
+                de.lockMode = DE_LOCK_POINT;
+                for (k = 0; k < 3; k++) {
+                    de.lockPoint[k] = atof(COM_ParseExt(&p, qfalse));
+                }
+            }
         }
         SkipRestOfLine(&p);
     }
@@ -610,8 +782,8 @@ void CL_DemoEd_Reset(void)
         Cvar_Set("demo_cam", "");
         Cvar_Set("demo_status", "");
         Cvar_Set("demo_playing", "0");
-        if (s_hudMode == 1) {
-            s_hudMode = 0; // names only is a demo mode
+        if ((s_hudMode == 1 || s_hudMode == 3) && !s_pend.active) { // a seek's demo restart keeps them
+            s_hudMode = 0; // names only and clean shot are demo modes (no viewmodel would follow into play)
             Cvar_Set("demo_hud", "0");
         }
     }
@@ -1413,7 +1585,7 @@ static void DE_Publish(void)
     DE_FmtTime(DE_Clock(), tb, sizeof(tb));
     Com_sprintf(
         buf, sizeof(buf), "%s  %s%s%s%s  wp %d%s", tb, TL_HoldLabel()[0] ? "" : (de.atEnd ? "END  " : (de.paused ? "PAUSED  " : "")),
-        TL_HoldLabel()[0] ? TL_HoldLabel() : va("%gx", de.speed),
+        TL_HoldLabel()[0] ? TL_HoldLabel() : va("%gx", floor(de.speed * (de.pathPlaying ? de.pathRate : 1.0f) * 100.0f + 0.5f) / 100.0f),
         de.freecam ? "  FREECAM" : "", de.pathPlaying ? "  PATH" : "", de.numWp,
         de.pathRealtime && de.numWp > 1 ? " (timed)" : ""
     );
@@ -1471,10 +1643,19 @@ void CL_DemoEd_SetTime(void)
         de.paused = qfalse;
         DE_SeekDisplay(0);
     }
+    // a playing path's speed ramp scales the clock (read where the path is now, before it moves on)
+    de.pathRate = 1.0f;
+    if (de.pathPlaying && de.numWp > 0) {
+        de.pathRate = DE_PathRate(de.pathRealtime ? (float)de.pathClock : (float)DE_DisplayMs());
+    }
     if (!de.paused && !de.atEnd) {
-        de.demoTime += dt * de.speed;
+        double rate = de.speed * de.pathRate;
+        if (rate > 16.0) {
+            rate = 16.0;
+        }
+        de.demoTime += dt * rate;
         if (de.pathPlaying && de.pathRealtime) {
-            de.pathClock += dt * de.speed;
+            de.pathClock += dt * rate;
         }
     }
 
@@ -1486,6 +1667,7 @@ void CL_DemoEd_SetTime(void)
             de.pathPlaying = qfalse;
         } else {
             DE_EvalPath(t, de.camOrg, de.camAng, &s_pathFov);
+            DE_ApplyLock();
             de.freecam = qtrue;
             if (t >= tEnd) {
                 de.pathPlaying = qfalse;
@@ -1517,6 +1699,14 @@ qboolean CL_DemoEd_HoldAtEnd(void)
     }
     if (!de.atEnd) {
         Com_Printf("Demo editor: end of the demo - holding the last frame. Seek back, play to restart, or Esc to leave.\n");
+        // an F10 render ends with the demo: the held frame would otherwise keep being captured (a 6 s demo
+        // wrote ~24 s). Closing also starts the MP4 encode (cl_avi_mp4 queues it from CL_CloseAVI). Queued as
+        // stopvideo, NOT CL_CloseAVI() here: this runs inside the demo read, mid-frame, and closing the file
+        // under the frame's own capture froze the client (bug-10338).
+        if (CL_VideoRecording()) {
+            Cbuf_AddText("stopvideo\n");
+            Com_Printf("Demo editor: render finished at the end of the demo.\n");
+        }
     }
     de.atEnd      = qtrue;
     de.paused     = qtrue;
@@ -1616,7 +1806,8 @@ static void DE_AddWaypoint(void)
         return;
     }
     DE_CurrentCamera(w.org, w.ang, &w.fov);
-    w.time = (int)DE_DisplayMs();
+    w.time  = (int)DE_DisplayMs();
+    w.speed = 1.0f;
     // keep the list in time order; a waypoint at the same time goes after the ones already there
     for (i = de.numWp; i > 0 && de.wp[i - 1].time > w.time; i--) {
         de.wp[i] = de.wp[i - 1];
@@ -1655,8 +1846,9 @@ static void DE_PathStop(void)
 
 static void DE_SetHud(int m)
 {
-    static const char *names[] = {"full HUD", "player names only", "no HUD"};
-    if (m < 0 || m > 2) {
+    // 3 = clean shot (H, demos): no HUD, crosshair, viewmodel or name tags / overhead icons
+    static const char *names[] = {"full HUD", "player names only", "no HUD", "clean shot"};
+    if (m < 0 || m > 3) {
         m = 0;
     }
     s_hudMode = m;
@@ -1668,9 +1860,49 @@ static void DE_SetHud(int m)
 static void DE_CycleHud(void)
 {
     if (CL_DemoEd_Enabled()) {
-        DE_SetHud((s_hudMode + 1) % 3);
+        DE_SetHud(s_hudMode >= 2 ? 0 : s_hudMode + 1); // clean shot steps back to the full HUD too
     } else {
         DE_SetHud(s_hudMode ? 0 : 2);
+    }
+}
+
+// H: clean shot on, or back to the HUD mode it was switched from
+static void DE_ToggleClean(void)
+{
+    static int s_before = 0;
+    if (s_hudMode == 3) {
+        DE_SetHud(s_before);
+    } else {
+        s_before = s_hudMode;
+        DE_SetHud(3);
+    }
+}
+
+static void DE_Clean_f(void)
+{
+    if (!CL_DemoEd_Enabled()) {
+        Com_Printf("demo_clean: only while a demo plays (cleanhud works in live play)\n");
+        return;
+    }
+    if (Cmd_Argc() > 1) {
+        DE_SetHud(atoi(Cmd_Argv(1)) ? 3 : 0);
+    } else {
+        DE_ToggleClean();
+    }
+}
+
+// L: letterbox bars on (the last aspect used, 2.39 by default) / off
+static void DE_LetterboxToggle_f(void)
+{
+    static float s_last = 2.39f;
+    float        cur    = Cvar_VariableValue("demo_letterbox");
+    if (cur > 0) {
+        s_last = cur >= 1.2f ? cur : 2.39f;
+        Cvar_Set("demo_letterbox", "0");
+        Com_Printf("Letterbox off\n");
+    } else {
+        Cvar_Set("demo_letterbox", va("%g", s_last));
+        Com_Printf("Letterbox %g:1\n", s_last);
     }
 }
 
@@ -1714,9 +1946,14 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
         return TL_MouseKey(key, down); // the timeline
     }
     // HZM coop [film room] [ ] \ = clip start / end / save, P = the next player's own eyes, T = tactical view
-    if (key == '[' || key == ']' || key == '\\' || key == 'p' || key == 'P' || key == 't' || key == 'T') {
+    if (key == '[' || key == ']' || key == '\\' || key == 'p' || key == 'P' || key == 't' || key == 'T'
+        || key == 'h' || key == 'H' || key == 'l' || key == 'L') {
         if (down) {
-            if (key == '[') {
+            if (key == 'h' || key == 'H') {
+                DE_ToggleClean(); // HZM coop [v1.10.56] clean shot
+            } else if (key == 'l' || key == 'L') {
+                DE_LetterboxToggle_f();
+            } else if (key == '[') {
                 Cbuf_ExecuteText(EXEC_NOW, "demo_markin\n");
             } else if (key == ']') {
                 Cbuf_ExecuteText(EXEC_NOW, "demo_markout\n");
@@ -2044,17 +2281,46 @@ static void DE_Waypoint_f(void)
         VectorCopy(de.wp[n].ang, de.camAng);
         de.freecam = qtrue;
         de.paused  = qtrue;
+    } else if (!Q_stricmp(a, "speed")) {
+        // speed <x> (the nearest waypoint) | speed <n> <x>: the playback speed the path ramps to there
+        float s;
+        if (Cmd_Argc() >= 4) {
+            n = atoi(Cmd_Argv(2)) - 1;
+            s = atof(Cmd_Argv(3));
+        } else if (Cmd_Argc() == 3) {
+            n = DE_NearestWp();
+            s = atof(Cmd_Argv(2));
+        } else {
+            Com_Printf("demo_waypoint speed [n] <x>   e.g. 0.25 for quarter-speed slow motion, 1 for normal\n");
+            return;
+        }
+        if (n < 0 || n >= de.numWp) {
+            Com_Printf("Demo editor: no such waypoint\n");
+            return;
+        }
+        if (s < 0.05f || s > 16.0f) {
+            Com_Printf("Demo editor: speed must be 0.05 - 16\n");
+            return;
+        }
+        de.wp[n].speed = s;
+        DE_SaveCam();
+        Com_Printf("Demo editor: waypoint %d plays at %gx\n", n + 1, s);
     } else if (!Q_stricmp(a, "list")) {
         for (i = 0; i < de.numWp; i++) {
             DE_FmtTime(de.wp[i].time / 1000.0f, tb, sizeof(tb));
             Com_Printf(
-                "%2d  %s  %.0f %.0f %.0f  (%.0f %.0f %.0f)  fov %g\n", i + 1, tb, de.wp[i].org[0], de.wp[i].org[1],
-                de.wp[i].org[2], de.wp[i].ang[0], de.wp[i].ang[1], de.wp[i].ang[2], de.wp[i].fov
+                "%2d  %s  %.0f %.0f %.0f  (%.0f %.0f %.0f)  fov %g  %gx\n", i + 1, tb, de.wp[i].org[0], de.wp[i].org[1],
+                de.wp[i].org[2], de.wp[i].ang[0], de.wp[i].ang[1], de.wp[i].ang[2], de.wp[i].fov, DE_WpSpeed(i)
             );
         }
         Com_Printf("%d waypoint(s)%s\n", de.numWp, de.pathRealtime && de.numWp > 1 ? ", timed path" : "");
+        if (de.lockMode == DE_LOCK_FOLLOW) {
+            Com_Printf("aim: follows player %d\n", de.lockSlot);
+        } else if (de.lockMode == DE_LOCK_POINT) {
+            Com_Printf("aim: looks at %.0f %.0f %.0f\n", de.lockPoint[0], de.lockPoint[1], de.lockPoint[2]);
+        }
     } else {
-        Com_Printf("demo_waypoint [add|update [n] [retime]|delete [n]|goto <n>|list]\n");
+        Com_Printf("demo_waypoint [add|update [n] [retime]|delete [n]|goto <n>|speed [n] <x>|list]\n");
     }
 }
 
@@ -2075,8 +2341,51 @@ static void DE_Path_f(void)
         } else {
             DE_PathPlay();
         }
+    } else if (!Q_stricmp(a, "follow")) {
+        // follow [slot | off]: the camera keeps that player centred while the path moves it
+        if (Cmd_Argc() > 2 && !Q_stricmp(Cmd_Argv(2), "off")) {
+            de.lockMode = DE_LOCK_OFF;
+            Com_Printf("Demo editor: path aim is the waypoints' own\n");
+        } else {
+            vec3_t tmp;
+            de.lockSlot = Cmd_Argc() > 2 ? atoi(Cmd_Argv(2)) : cl.snap.ps.clientNum;
+            de.lockMode = DE_LOCK_FOLLOW;
+            Com_Printf(
+                "Demo editor: path follows player %d%s\n", de.lockSlot,
+                DE_SnapPlayerPos(&cl.snap, de.lockSlot, tmp) ? "" : " (not in this snapshot right now)"
+            );
+        }
+        DE_SaveCam();
+    } else if (!Q_stricmp(a, "lookat")) {
+        // lookat [x y z | off]: no point = what the centre of the current view is on
+        if (Cmd_Argc() > 2 && !Q_stricmp(Cmd_Argv(2), "off")) {
+            de.lockMode = DE_LOCK_OFF;
+            Com_Printf("Demo editor: path aim is the waypoints' own\n");
+        } else if (Cmd_Argc() >= 5) {
+            int k;
+            for (k = 0; k < 3; k++) {
+                de.lockPoint[k] = atof(Cmd_Argv(2 + k));
+            }
+            de.lockMode = DE_LOCK_POINT;
+        } else {
+            vec3_t  org, ang, fwd, end;
+            float   fov;
+            trace_t tr;
+            DE_CurrentCamera(org, ang, &fov);
+            AngleVectors(ang, fwd, NULL, NULL);
+            VectorMA(org, 8192.0f, fwd, end);
+            CM_BoxTrace(&tr, org, end, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse);
+            VectorCopy(tr.endpos, de.lockPoint);
+            de.lockMode = DE_LOCK_POINT;
+        }
+        if (de.lockMode == DE_LOCK_POINT) {
+            Com_Printf(
+                "Demo editor: path looks at %.0f %.0f %.0f\n", de.lockPoint[0], de.lockPoint[1], de.lockPoint[2]
+            );
+        }
+        DE_SaveCam();
     } else {
-        Com_Printf("demo_path [play|stop|toggle]\n");
+        Com_Printf("demo_path [play|stop|toggle|follow [slot|off]|lookat [x y z|off]]\n");
     }
 }
 
@@ -3504,6 +3813,10 @@ void CL_DemoEd_Init(void)
     Cmd_AddCommand("filter", DE_Filter_f);
     Cmd_AddCommand("demo_tactical", DE_Tactical_f); // HZM coop [film room]
     Cmd_AddCommand("demo_tlcursor", TL_Cursor_f);
+    // clean shot (H) and letterbox bars (L): demo_letterbox 0 = off, else the picture's aspect (1 = 2.39)
+    Cvar_Get("demo_letterbox", "0", CVAR_ARCHIVE);
+    Cmd_AddCommand("demo_clean", DE_Clean_f);
+    Cmd_AddCommand("demo_letterbox_toggle", DE_LetterboxToggle_f);
 
     CL_DemoEd_Reset();
 }
