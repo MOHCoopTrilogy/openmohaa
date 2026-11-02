@@ -52,6 +52,7 @@ The client's `record` on a listen-server host (F9) is routed here - see CL_Recor
 #include "server.h"
 #include "../qcommon/bg_compat.h"
 #include "../qcommon/hzm_diag.h"
+#include "../qcommon/demo_animtab.h" // HZM coop [bug-10330]
 #include <time.h>
 
 #define SVR_MAX_PENDING		512
@@ -150,6 +151,7 @@ cvar_t	*sv_autoRecordMaxMB;
 cvar_t	*sv_replay;
 
 static void SVR_Close( svrStream_t *s );
+static void SVR_AnimTab( const char *path ); // HZM coop [bug-10330]
 
 /*
 ===============
@@ -619,6 +621,9 @@ static void SVR_WriteGamestate( svrStream_t *s, qboolean skip ) {
 	}
 
 	SVR_WriteMessage( s, &msg, qtrue, skip );
+	if ( s->kind == SVR_FILE && s->file ) {
+		SVR_AnimTab( s->path ); // HZM coop [bug-10330] this map's tables, once per gamestate
+	}
 
 	if ( s->kind == SVR_FILE || !skip ) {
 		Com_Printf( "^~^~^ SVREC gamestate stream=%s map=%s pov=%d\n", s->kind == SVR_FILE ? s->path : "replay",
@@ -892,6 +897,15 @@ static int QDECL SVR_StrCmp( const void *a, const void *b ) {
 	return strcmp( *(const char **)a, *(const char **)b );
 }
 
+// HZM coop [bug-10330] the anim names behind the numbers a server demo stores (demos/<name>.animtab)
+static const char *SVR_AT_CS( int index ) {
+	return sv.configstrings[index];
+}
+
+static void SVR_AnimTab( const char *path ) {
+	DemoAnimTab_Update( path, sv_mapname->string, SVR_AT_CS, CS_MODELS, MAX_MODELS );
+}
+
 static void SVR_RemoveDemo( const char *path ) {
 	char	base[MAX_OSPATH];
 	char	*dot;
@@ -904,6 +918,7 @@ static void SVR_RemoveDemo( const char *path ) {
 	}
 	FS_HomeRemove( va( "%s.dmi", base ) );
 	FS_HomeRemove( va( "%s.jpg", base ) );
+	DemoAnimTab_Remove( path ); // HZM coop [bug-10330]
 }
 
 static void SVR_Rotate( void ) {
@@ -1008,6 +1023,9 @@ static void SVR_Close( svrStream_t *s ) {
 		FS_Write( &len, 4, s->file );
 		FS_FCloseFile( s->file );
 		s->file = 0;
+		if ( s->gamestates ) {
+			SVR_AnimTab( s->path ); // HZM coop [bug-10330] models the map loaded after its gamestate
+		}
 		if ( !s->gamestates ) {
 			SVR_RemoveDemo( s->path );
 			Com_Printf( "sv_record: nobody entered the map - removed the empty %s\n", s->path );
@@ -1288,6 +1306,7 @@ static const char *SVR_SaveReplay( const char *name ) {
 	FS_Write( &len, 4, f );
 	FS_Write( &len, 4, f );
 	FS_FCloseFile( f );
+	SVR_AnimTab( path ); // HZM coop [bug-10330]
 	SVR_NotePlayers( &svp );
 	SVR_WriteInfo( path, "replay", maps, Com_RealTime( &t ) - playMs / 1000, playMs, svp.players, svp.povName );
 	Com_Printf( "^~^~^ SVREC replay file=%s msgs=%d seconds=%d ring_kb=%d\n", path, msgs, playMs / 1000,

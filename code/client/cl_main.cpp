@@ -34,6 +34,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 void CL_BugReportInit( void );
 // HZM coop [bug-3486] bug-report diagnostics (qcommon/hzm_diag.h, cl_bugreport.cpp)
 #include "../qcommon/hzm_diag.h"
+#include "../qcommon/demo_animtab.h" // HZM coop [bug-10330]
 extern "C" void CL_HzmNet( int what, int value );
 int cl_hzmRefGen; // bumped whenever the renderer DLL is loaded or unloaded: a cached renderer symbol is stale after that
 void CL_BugReportFrame( int msec );
@@ -339,6 +340,31 @@ CL_StopRecording_f
 stop recording a demo
 ====================
 */
+/*
+====================
+CL_DemoAnimTab_Record - HZM coop [bug-10330]
+
+A demo stores anim NUMBERS; write the names they stand for beside it (demos/<name>.animtab) so a
+later install can play it with its own numbering. Called when recording starts, after each map's
+cgame init while recording, and when it stops (models the map loaded late).
+====================
+*/
+static const char *CL_AT_CS( int index ) {
+	return CL_ConfigString( index );
+}
+
+const char *CL_DemoAnimTab_Map( void ) {
+	return Info_ValueForKey( CL_ConfigString( CS_SERVERINFO ), "mapname" );
+}
+
+void CL_DemoAnimTab_Record( void ) {
+	if ( !clc.demorecording || !clc.demoName[0] ) {
+		return;
+	}
+	DemoAnimTab_Update( va( "demos/%s.dm_%d", clc.demoName, com_protocol->integer ), CL_DemoAnimTab_Map(),
+		CL_AT_CS, CS_MODELS, MAX_MODELS );
+}
+
 void CL_StopRecord_f( void ) {
 	int		len;
 
@@ -351,6 +377,8 @@ void CL_StopRecord_f( void ) {
 		Com_Printf ("Not recording a demo.\n");
 		return;
 	}
+
+	CL_DemoAnimTab_Record(); // HZM coop [bug-10330] models loaded since the last update
 
 	// finish up
 	len = -1;
@@ -504,6 +532,7 @@ void CL_Record_f( void ) {
 
 
 	Q_strncpyz( clc.demoName, demoName, sizeof( clc.demoName ) );
+	CL_DemoAnimTab_Record(); // HZM coop [bug-10330] the anim names behind the numbers this demo will store
 
 	// don't start saving messages until a non-delta compressed message is received
 	clc.demowaiting = qtrue;
@@ -825,6 +854,7 @@ void CL_PlayDemo_f( void ) {
 	}
 	Q_strncpyz( clc.demoName, Cmd_Argv(1), sizeof( clc.demoName ) );
 	CL_DemoEd_SetFile( name ); // HZM coop - demo editor timeline: scans this file for its length and markers
+	DemoAnimTab_Load( name ); // HZM coop [bug-10330] recorded anim numbers -> this install's, by name
 	CL_FR_DemoStarted( name ); // HZM coop [film room] other players' views, clips
 
     UI_CloseConsole();

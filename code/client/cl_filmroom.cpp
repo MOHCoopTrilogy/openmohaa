@@ -23,6 +23,7 @@ HZM coop - the Film Room, client side.
 
 #include "client.h"
 #include "../qcommon/bg_compat.h"
+#include "../qcommon/demo_animtab.h" // HZM coop [bug-10330]
 #include <time.h>
 
 #define FR_KEY_MS		30000
@@ -422,6 +423,7 @@ static qboolean FR_SaveClientRing( const char *name )
 	FS_Write( &len, 4, f );
 	FS_Write( &len, 4, f );
 	FS_FCloseFile( f );
+	DemoAnimTab_Update( path, CL_DemoAnimTab_Map(), FR_CS, CS_MODELS, MAX_MODELS ); // HZM coop [bug-10330]
 
 	FR_Players( players, sizeof( players ) );
 	FR_CleanName( Cvar_VariableString( "name" ), pov, sizeof( pov ) );
@@ -804,6 +806,7 @@ static void FR_Export_f( void )
 	FS_Write( &end, 4, out );
 	FS_Write( &end, 4, out );
 	FS_FCloseFile( out );
+	DemoAnimTab_Copy( src, path ); // HZM coop [bug-10330] the clip keeps its source's anim tables
 
 	FR_Players( players, sizeof( players ) );
 	FR_CleanName( Info_ValueForKey( FR_CS( CS_PLAYERS + clc.clientNum ), "name" ), pov, sizeof( pov ) );
