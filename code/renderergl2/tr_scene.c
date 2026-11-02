@@ -976,6 +976,7 @@ void RE_RenderScene( const refdef_t *fd ) {
 	// tr.viewParms ends the frame as the MAIN view for the post cmd; same refdef origin/axes, own FBO, shares the scene lists
 	// HZM coop [demo-pip] the demo's corner view (another player's eyes): own FBO, same scene lists; first, like the lens view
 	if ( !( fd->rdflags & RDF_NOWORLDMODEL ) ) {
+		R_HzmDemoFxFrame( &parms );   // HZM coop [demo-fx] demo_fx (depth of field, motion blur) + the outline mask view
 		R_HzmPipRenderView( &parms );
 	}
 	if ( !( fd->rdflags & RDF_NOWORLDMODEL ) ) {

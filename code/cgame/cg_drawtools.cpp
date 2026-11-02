@@ -4333,6 +4333,7 @@ void CG_Draw2D(void)
         CG_DemoEdDraw2D();
         CG_DemoEdLetterbox();
         CG_DemoPipDraw2D(); // HZM coop [demo-pip] the corner view's frame + name
+        CG_DemoFxDraw2D();  // HZM coop [demo-fx] the J / K / B value label
         CG_DemoEdNeutralLens(); // last in the frame: no lens / injury effect on the free camera
         return;
     }
@@ -4392,5 +4393,6 @@ void CG_Draw2D(void)
     CG_DemoEdLetterbox();  // HZM coop - demo letterbox bars (demo_letterbox)
     CG_DemoEdDraw2DTail(); // HZM coop - demo editor: name tags under the free camera + status line
     CG_DemoPipDraw2D(); // HZM coop [demo-pip] the corner view's frame + name
+    CG_DemoFxDraw2D();  // HZM coop [demo-fx] the J / K / B value label
     CG_DemoEdNeutralLens(); // HZM coop - demo editor: LAST, so nothing the 2D pass published reaches the free camera
 }

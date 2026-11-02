@@ -74,6 +74,7 @@ extern const char *fallbackShader_hzmlt_sky_fp;
 extern const char *fallbackShader_bloodspatter_fp;
 extern const char *fallbackShader_chromab_fp;
 extern const char *fallbackShader_motionblur_fp;
+extern const char *hzmDemoDof_fp, *hzmDemoBlur_fp, *hzmDemoOutline_fp, *hzmDemoAccum_fp;   // HZM coop [demo-fx] tr_hzm_demofx.c
 extern const char *fallbackShader_filmgrain_fp;
 extern const char *fallbackShader_hzmfilter_fp; // HZM coop - visual filters (r_ppFilter)
 extern const char *fallbackShader_frost_fp;
@@ -2130,6 +2131,36 @@ void GLSL_InitGPUShaders(void)
 	GLSL_SetUniformInt(&tr.motionBlurShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
 	GLSL_FinishGPUShader(&tr.motionBlurShader);
 
+	// HZM coop [demo-fx] the demo editor's passes: TRY-built (the demo tools are optional, the session is not)
+	if (GLSL_TryInitGPUShader(&tr.hzmDemoDofShader, "hzmdemodof", attribs, qtrue, extradefines, qtrue, fallbackShader_tonemap_vp, hzmDemoDof_fp))
+	{
+		GLSL_InitUniforms(&tr.hzmDemoDofShader);
+		GLSL_SetUniformInt(&tr.hzmDemoDofShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
+		GLSL_SetUniformInt(&tr.hzmDemoDofShader, UNIFORM_SCREENDEPTHMAP, TB_LIGHTMAP);
+		GLSL_FinishGPUShader(&tr.hzmDemoDofShader);
+	}
+	if (GLSL_TryInitGPUShader(&tr.hzmDemoBlurShader, "hzmdemoblur", attribs, qtrue, extradefines, qtrue, fallbackShader_tonemap_vp, hzmDemoBlur_fp))
+	{
+		GLSL_InitUniforms(&tr.hzmDemoBlurShader);
+		GLSL_SetUniformInt(&tr.hzmDemoBlurShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
+		GLSL_SetUniformInt(&tr.hzmDemoBlurShader, UNIFORM_SCREENDEPTHMAP, TB_LIGHTMAP);
+		GLSL_FinishGPUShader(&tr.hzmDemoBlurShader);
+	}
+	if (GLSL_TryInitGPUShader(&tr.hzmDemoOutlineShader, "hzmdemooutline", attribs, qtrue, extradefines, qtrue, fallbackShader_tonemap_vp, hzmDemoOutline_fp))
+	{
+		GLSL_InitUniforms(&tr.hzmDemoOutlineShader);
+		GLSL_SetUniformInt(&tr.hzmDemoOutlineShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
+		GLSL_SetUniformInt(&tr.hzmDemoOutlineShader, UNIFORM_SCREENDEPTHMAP, TB_LIGHTMAP);
+		GLSL_SetUniformInt(&tr.hzmDemoOutlineShader, UNIFORM_SHADOWMAP, TB_SHADOWMAP);
+		GLSL_FinishGPUShader(&tr.hzmDemoOutlineShader);
+	}
+	if (GLSL_TryInitGPUShader(&tr.hzmDemoAccumShader, "hzmdemoaccum", attribs, qtrue, extradefines, qtrue, fallbackShader_tonemap_vp, hzmDemoAccum_fp))
+	{
+		GLSL_InitUniforms(&tr.hzmDemoAccumShader);
+		GLSL_SetUniformInt(&tr.hzmDemoAccumShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
+		GLSL_FinishGPUShader(&tr.hzmDemoAccumShader);
+	}
+
 	numEtcShaders++;
 
 	attribs = ATTR_POSITION | ATTR_TEXCOORD;
@@ -2495,6 +2526,10 @@ void GLSL_ShutdownGPUShaders(void)
 	GLSL_DeleteGPUShader(&tr.bloodSpatterShader);
 	GLSL_DeleteGPUShader(&tr.chromabShader);
 	GLSL_DeleteGPUShader(&tr.motionBlurShader);
+	GLSL_DeleteGPUShader(&tr.hzmDemoDofShader);       // HZM coop [demo-fx]
+	GLSL_DeleteGPUShader(&tr.hzmDemoBlurShader);
+	GLSL_DeleteGPUShader(&tr.hzmDemoOutlineShader);
+	GLSL_DeleteGPUShader(&tr.hzmDemoAccumShader);
 	GLSL_DeleteGPUShader(&tr.filmgrainShader);
 	GLSL_DeleteGPUShader(&tr.hzmFilterShader);
 	GLSL_DeleteGPUShader(&tr.frostShader);

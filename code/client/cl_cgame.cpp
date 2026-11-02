@@ -1138,6 +1138,7 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
 	}
 
 	CL_FR_PipFrame();   // HZM coop [demo-pip] the corner view's eye for this exact cl.serverTime
+	CL_DemoFx_Frame();  // HZM coop [demo-fx] demo_fx for the renderer: depth of field, motion blur
 	cge->CG_DrawActiveFrame( cl.serverTime, cl.serverTime - cl.oldServerTime, stereo, clc.demoplaying );
 
 	cl.oldServerTime = cl.serverTime;

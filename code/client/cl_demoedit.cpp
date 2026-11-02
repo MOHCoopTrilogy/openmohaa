@@ -504,6 +504,23 @@ static qboolean DE_FollowTarget(int slot, double t, vec3_t out)
     return DE_SnapPlayerPos(&cl.snap, slot, out);
 }
 
+// HZM coop [demo-fx] the depth of field's focus point: what a playing path's aim lock keeps centred (a followed player's
+// face, a look-at point). qfalse = none (the renderer then focuses on the nearest thing around the screen centre)
+qboolean CL_DemoEd_FocusPoint(vec3_t out)
+{
+    if (!CL_DemoEd_Enabled() || !de.started || !de.pathPlaying) {
+        return qfalse;
+    }
+    if (de.lockMode == DE_LOCK_FOLLOW) {
+        return DE_FollowTarget(de.lockSlot, de.demoTime, out);
+    }
+    if (de.lockMode == DE_LOCK_POINT) {
+        VectorCopy(de.lockPoint, out);
+        return qtrue;
+    }
+    return qfalse;
+}
+
 static void DE_ApplyLock(void)
 {
     vec3_t tgt, d, ang;
@@ -2018,6 +2035,13 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
             } else {
                 DE_ToggleOverlay(key - '1');
             }
+        }
+        return qtrue;
+    }
+    // HZM coop [demo-fx] J = depth of field, K = motion blur (Shift: their strength), B = outlines (cl_demofx.cpp)
+    if (key == 'j' || key == 'J' || key == 'k' || key == 'K' || key == 'b' || key == 'B') {
+        if (down) {
+            CL_DemoFx_Key(key, keys[K_SHIFT].down);
         }
         return qtrue;
     }

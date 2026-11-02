@@ -2170,6 +2170,8 @@ typedef struct usercmd_s {
 #define LOOPSOUND_FLAG_HZM_AIRCRAFT 2
 #define RF_ALWAYSDRAW			(1<<26)		// This entity is invisible, and only negative lights will light it up
 #define RF_COOP_BOSS			(1<<27)		// HZM coop: mark officer/bodyguard/wave actors for boss icon
+#define RF_HZM_XRAY			(1<<30)		// HZM coop [demo-fx] render-local: outlined through walls in the demo (cg_demofx.c, tr_hzm_demofx.c)
+#define RF_HZM_XRAYAXIS		((int)0x80000000u)	// HZM coop [demo-fx] render-local: ... in the Axis colour
 #define RF_HZM_PIPONLY			(1<<29)		// HZM coop [demo-pip] render-local: drawn ONLY in the demo picture-in-picture view (never networked)
 #define RF_PRECISESHADOW		(1<<28)		// This entity is invisible, and only negative lights will light it up
 //
