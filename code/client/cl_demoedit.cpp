@@ -3416,6 +3416,10 @@ static void TL_ReadSnapshot(msg_t *m, int seq)
         int clip = tl.ps[slot].stats[STAT_CLIPAMMO];
         if (clip != tl.lastClip) {
             tl.clipChanges++;
+            if (demo_tlDump && demo_tlDump->integer) {
+                Com_Printf("^~^~^ DEMOSTATS clip %d -> %d at %d ms (weapon %d)\n", tl.lastClip, clip, tl.curMs,
+                           tl.ps[slot].stats[STAT_WEAPONS]);
+            }
         }
         if (clip > tl.clipMax) {
             tl.clipMax = clip;
@@ -7398,13 +7402,13 @@ static const char *WX_Override(int index)
             qboolean ver15 = n >= 8 ? qtrue : qfalse;
             int      dist = 1, col = ver15 ? 5 : 2;
             if (w == WX_FOG) {
-                v[0]          = 0; // cull off: the far plane does not cut the world at the fog
-                v[dist]       = 800; // close enough to read as fog in a skirmish-sized shot
+                v[0]          = 1; // cull at the fog: beyond it the picture is the fog colour (the maps' own fog look)
+                v[dist]       = 1600;
                 v[col + 0]    = 0.62f;
                 v[col + 1]    = 0.64f;
                 v[col + 2]    = 0.67f;
                 if (ver15) {
-                    v[2]  = v[2] > 0 ? v[2] : 0.001f;
+                    v[2]  = 200; // the bias: fog builds from here (a bias past the distance shows no fog at all)
                     v[9]  = -1; // no far clip / colour override from the map script
                     v[10] = v[11] = v[12] = -1;
                 }
@@ -7592,7 +7596,9 @@ static void WX_Set(int wx, int tod)
     WX_PublishGrade();
     WX_Save();
     DE_Toast("WEATHER   %s      TIME   %s", s_wxName[s_wx.wx], s_todName[s_wx.tod]);
-    Com_Printf("^~^~^ DEMOWX weather %d %s time %d %s\n", s_wx.wx, s_wxName[s_wx.wx], s_wx.tod, s_todName[s_wx.tod]);
+    Com_Printf("^~^~^ DEMOWX weather %d %s time %d %s | fog \"%s\" (recorded \"%s\") rain %s %s\n", s_wx.wx, s_wxName[s_wx.wx],
+               s_wx.tod, s_todName[s_wx.tod], DE_CS(CS_FOGINFO), s_wx.orig[CS_FOGINFO - WX_FIRST], DE_CS(CS_RAIN_DENSITY),
+               DE_CS(CS_RAIN_SHADER));
 }
 
 static qboolean WX_Key(int key, qboolean down)
