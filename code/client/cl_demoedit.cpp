@@ -2239,6 +2239,7 @@ typedef struct {
     int  ms2;    // the end of what it marks (a multi-kill's last kill), 0 = the same moment
     int  kind;
     int  score;  // how much of a highlight it is (TL_JumpMark, the highlight reel)
+    int  guess;  // a kill worked out from aim + fire (hardcore sends no kill confirmations): dropped if any came
     char label[96];
     char victim[MAX_NAME_LENGTH];
 } tlMark_t;
@@ -2273,7 +2274,8 @@ static struct {
     // highlights
     int            protocol;           // from the file name (.dm_17): cgame messages are only read for 15+
     int            curMs, curSlot;     // the snapshot just read: display ms, ring slot (-1 none)
-    int            lastKillMs, chainN, chainMark;
+    int            lastKillMs[2], chainN[2], chainMark[2]; // [0] confirmed kills, [1] guessed ones
+    int            cgmKills, lastClip, lastFireMs;
     int            boomMark, vehMark;
     int           *lastModel;          // MAX_GENTITIES: modelindex when last seen
     int            pkills, booms, vehs;
@@ -2383,9 +2385,12 @@ static qboolean TL_IsWreck(const char *m)
 static void TL_WreckName(const char *m, char *out, int size)
 {
     static const char *names[][2] = {
-        {"kingtank", "King Tiger"}, {"tigertank", "Tiger tank"}, {"panzer", "Panzer"}, {"t34", "T-34"},
+        {"kingtank", "King Tiger"}, {"tigertank", "Tiger tank"}, {"panzerwerfer", "Panzerwerfer"},
+        {"panzer", "Panzer"}, {"t34", "T-34"},
         {"opeltruck", "Opel truck"}, {"bmwbike", "motorcycle"}, {"halftrack", "halftrack"}, {"sdkfz", "halftrack"},
         {"jeep", "jeep"}, {"sherman", "Sherman"}, {"flak", "flak gun"}, {"stug", "StuG"}, {"kubel", "Kubelwagen"},
+        {"stuka", "Stuka"}, {"c47", "C-47"}, {"fockwulf", "Fw 190"}, {"gmc", "GMC truck"}, {"oiltanker", "fuel truck"},
+        {"trooptruck", "troop truck"}, {"churchill", "Churchill"},
     };
     int i;
     for (i = 0; i < (int)ARRAY_LEN(names); i++) {
@@ -2397,45 +2402,72 @@ static void TL_WreckName(const char *m, char *out, int size)
     Q_strncpyz(out, "vehicle", size);
 }
 
-static void TL_NoteKill(void)
+static void TL_NoteKill(int g)
 {
     tlMark_t *m;
     int       t = tl.curMs;
     if (t < 0) {
         return;
     }
+    if (!g) {
+        tl.cgmKills++;
+    }
     tl.pkills++;
     if ((m = TL_NewMark(TLM_PKILL))) {
         m->ms    = t;
         m->score = 4;
+        m->guess = g;
         Q_strncpyz(m->label, "Kill", sizeof(m->label));
     }
-    if (tl.chainN > 0 && t - tl.lastKillMs <= TL_MULTI_MS) {
-        tl.chainN++;
-        if (tl.chainN == 2) {
+    if (tl.chainN[g] > 0 && t - tl.lastKillMs[g] <= TL_MULTI_MS) {
+        tl.chainN[g]++;
+        if (tl.chainN[g] == 2) {
             // the chain's first kill is the mark just before this one
-            tlMark_t *mm = TL_NewMark(TLM_MULTI);
-            tl.chainMark = mm ? (int)(mm - tl.mark) : -1;
+            tlMark_t *mm    = TL_NewMark(TLM_MULTI);
+            tl.chainMark[g] = mm ? (int)(mm - tl.mark) : -1;
             if (mm) {
-                mm->ms = tl.lastKillMs;
+                mm->ms    = tl.lastKillMs[g];
+                mm->guess = g;
             }
         }
-        if (tl.chainMark >= 0 && tl.chainMark < tl.numMark) {
-            tlMark_t *mm = &tl.mark[tl.chainMark];
+        if (tl.chainMark[g] >= 0 && tl.chainMark[g] < tl.numMark) {
+            tlMark_t *mm = &tl.mark[tl.chainMark[g]];
             static const char *word[] = {"", "", "Double kill", "Triple kill", "Quad kill"};
             mm->ms2   = t;
-            mm->score = 8 + 2 * (tl.chainN - 2);
-            if (tl.chainN <= 4) {
-                Q_strncpyz(mm->label, word[tl.chainN], sizeof(mm->label));
+            mm->score = 8 + 2 * (tl.chainN[g] - 2);
+            if (tl.chainN[g] <= 4) {
+                Q_strncpyz(mm->label, word[tl.chainN[g]], sizeof(mm->label));
             } else {
-                Com_sprintf(mm->label, sizeof(mm->label), "Multi-kill x%d", tl.chainN);
+                Com_sprintf(mm->label, sizeof(mm->label), "Multi-kill x%d", tl.chainN[g]);
             }
         }
     } else {
-        tl.chainN    = 1;
-        tl.chainMark = -1;
+        tl.chainN[g]    = 1;
+        tl.chainMark[g] = -1;
     }
-    tl.lastKillMs = t;
+    tl.lastKillMs[g] = t;
+}
+
+// hardcore sends no kill confirmation: an enemy dying within a moment of the recorded player firing (the clip
+// went down), close to the middle of their aim, is taken as their kill
+static void TL_GuessKill(const entityState_t *es)
+{
+    const playerState_t *ps;
+    vec3_t               eye, fwd, to;
+    float                d;
+    if (tl.curSlot < 0 || tl.curMs - tl.lastFireMs > 700) {
+        return;
+    }
+    ps = &tl.ps[tl.curSlot];
+    VectorCopy(ps->origin, eye);
+    eye[2] += ps->viewheight;
+    AngleVectors(ps->viewangles, fwd, NULL, NULL);
+    VectorSubtract(es->origin, eye, to);
+    to[2] += 40.0f; // the chest, not the feet
+    d = VectorNormalize(to);
+    if (DotProduct(to, fwd) > (d < 250.0f ? 0.80f : 0.978f)) { // within ~12 degrees (wider up close)
+        TL_NoteKill(1);
+    }
 }
 
 static void TL_NoteBoom(int type, const vec3_t pos)
@@ -2477,6 +2509,9 @@ static void TL_ParseCGM(msg_t *m)
     vec3_t v;
     do {
         type = MSG_ReadBits(m, 6);
+        if (demo_tlDump && demo_tlDump->integer) {
+            Com_Printf("^~^~^ TLCGM %d\n", type);
+        }
         switch (type) {
         case CGM_BULLET_1:
         case CGM_BULLET_2:
@@ -2590,7 +2625,7 @@ static void TL_ParseCGM(msg_t *m)
         case CGM_NOTIFY_HIT:
             break;
         case CGM_NOTIFY_KILL:
-            TL_NoteKill();
+            TL_NoteKill(0);
             break;
         case CGM_VOICE_CHAT:
             MSG_ReadCoord(m);
@@ -2740,7 +2775,9 @@ static void TL_NewSegment(void)
     memset(tl.objFlags, 0, sizeof(tl.objFlags));
     memset(tl.objText, 0, sizeof(tl.objText));
     memset(s_tlModel, 0, sizeof(s_tlModel));
-    tl.chainN   = 0;
+    tl.chainN[0] = tl.chainN[1] = 0;
+    tl.lastClip  = 0;
+    tl.lastFireMs = -100000;
     tl.boomMark = tl.vehMark = -1;
     tl.curMs    = -1;
     tl.curSlot  = -1;
@@ -2835,8 +2872,22 @@ static void TL_ReadSnapshot(msg_t *m, int seq)
     MSG_ReadData(m, area, alen);
     MSG_ReadDeltaPlayerstate(m, oldSlot >= 0 ? &tl.ps[oldSlot] : NULL, &tl.ps[slot], cls.serverFrameTime);
     TL_ParseEntities(m, oldSlot, slot);
+    {
+        // the snapshot's sounds come last (CL_ParseSnapshot): read past them, the cgame messages follow
+        static server_sound_t snd[64];
+        int                   nsnd = 0;
+        MSG_ReadSounds(m, snd, &nsnd);
+    }
     tl.sn[slot].msg = seq;
     tl.decoded++;
+    {
+        int clip = tl.ps[slot].stats[STAT_CLIPAMMO];
+        if (clip < tl.lastClip) {
+            tl.lastFireMs = tl.curMs; // the clip went down: they fired
+        }
+        tl.lastClip = clip;
+    }
+    tl.curSlot = slot;
 
     for (i = 0; i < tl.sn[slot].num; i++) {
         const entityState_t *es = &tl.ents[(tl.sn[slot].first + i) & (MAX_PARSE_ENTITIES - 1)];
@@ -2846,7 +2897,11 @@ static void TL_ReadSnapshot(msg_t *m, int seq)
         }
         if ((es->eType == ET_MODELANIM || es->eType == ET_MODELANIM_SKEL) && (es->eFlags & (EF_AXIS | EF_ALLIES))
             && (es->eFlags & EF_DEAD) && tl.seenMsg[n] >= 0 && !(tl.lastFlags[n] & EF_DEAD)) {
-            tlMark_t *mk = TL_NewMark((es->eFlags & EF_AXIS) ? TLM_FRAG : TLM_KILL);
+            tlMark_t *mk;
+            if (es->eFlags & EF_AXIS) {
+                TL_GuessKill(es);
+            }
+            mk = TL_NewMark((es->eFlags & EF_AXIS) ? TLM_FRAG : TLM_KILL);
             if (mk) {
                 tl.aiDeaths++;
                 Q_strncpyz(
@@ -2961,6 +3016,9 @@ static void TL_ParseMsg(int seq, int len)
                 tl.segLast[k] = t;
             }
             TL_FinishPending(tl.segStart[k] + tl.segLast[k] - tl.segFirst[k]);
+            if (tl.curSlot < 0) {
+                return; // not decoded (its delta base was skipped): what follows cannot be found
+            }
             continue; // centerprints and cgame messages follow it
         }
         if (cmd == svc_centerprint) {
@@ -2986,6 +3044,18 @@ static void TL_ScanFinish(void)
     int k = tl.numSeg - 1;
     if (k >= 0) {
         TL_FinishPending(tl.segStart[k] + (tl.segHasSnap[k] ? tl.segLast[k] - tl.segFirst[k] : 0));
+    }
+    if (tl.cgmKills > 0) {
+        // the server confirmed kills in this demo: the guessed ones were the same kills, worked out
+        int i, n = 0;
+        for (i = 0; i < tl.numMark; i++) {
+            if (!tl.mark[i].guess) {
+                tl.mark[n++] = tl.mark[i];
+            } else if (tl.mark[i].kind == TLM_PKILL) {
+                tl.pkills--;
+            }
+        }
+        tl.numMark = n;
     }
     if (tl.f) {
         FS_FCloseFile(tl.f);
@@ -3040,7 +3110,8 @@ static void TL_ScanStep(void)
         free(tl.lastFlags);
         free(tl.lastModel);
         memset(&tl, 0, sizeof(tl));
-        tl.boomMark = tl.vehMark = tl.chainMark = -1;
+        tl.boomMark = tl.vehMark = tl.chainMark[0] = tl.chainMark[1] = -1;
+        tl.lastFireMs = -100000;
         tl.curMs = tl.curSlot = -1;
         {
             const char *ext = strstr(s_demoFile, ".dm_");
@@ -3332,6 +3403,15 @@ static int TL_MarkScore(int i, int *ms)
     }
     if (kind == TLM_DEATH) {
         return 3; // the recorded player's own death
+    }
+    if (kind == TLM_PKILL) {
+        int j;
+        for (j = 0; j < tl.numMark; j++) {
+            const tlMark_t *mm = &tl.mark[j];
+            if (mm->kind == TLM_MULTI && mm->guess == tl.mark[i].guess && *ms >= mm->ms && *ms <= mm->ms2) {
+                return 2; // one of a multi-kill's kills: the multi-kill is the highlight
+            }
+        }
     }
     return tl.mark[i].score;
 }
