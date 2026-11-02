@@ -1698,7 +1698,7 @@ float BG_CoopCoverLateral(const coopCoverState_t *cs, const usercmd_t *cmd)
     } else if (f < -1.0f) {
         f = -1.0f;
     }
-    return (cs->type == COOPCOVER_TYPE_LOW) ? -f : f;
+    return f; // [v3.2] low cover faces out too: D = +T for both types
 }
 
 qboolean BG_CoopCoverExitInput(const usercmd_t *cmd)

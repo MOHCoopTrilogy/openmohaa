@@ -1000,7 +1000,12 @@ static void CG_UpdateCoverCam(void)
                     VectorCopy(cs.normal, hd);
                 }
             } else {
-                VectorScale(cs.normal, -1.0f, hd);
+                // low: rest facing out (back to the bags); RMB turns round to aim over the top
+                if (ads) {
+                    VectorScale(cs.normal, -1.0f, hd);
+                } else {
+                    VectorCopy(cs.normal, hd);
+                }
             }
             to = (int)(AngleNormalize360(RAD2DEG(atan2(hd[1], hd[0]))) * 10.0f);
             if (ads) {
@@ -1151,7 +1156,7 @@ static void CG_CoopCoverHugCam(void)
         pSwing = cgi.Cvar_Get("coop_coverHugSwing", "58", CVAR_ARCHIVE);
         pLat   = cgi.Cvar_Get("coop_coverHugLat", "34", CVAR_ARCHIVE);
         pReach = cgi.Cvar_Get("coop_coverHugReach", "64", CVAR_ARCHIVE);
-        pLowUp = cgi.Cvar_Get("coop_coverHugLowUp", "34", CVAR_ARCHIVE);
+        pLowUp = cgi.Cvar_Get("coop_coverHugLowUp", "22", CVAR_ARCHIVE);
         pDamp  = cgi.Cvar_Get("coop_coverHugDamp", "9", CVAR_ARCHIVE);
     }
     // [v3.2] LOW-COVER BLIND FIRE reads from behind: the blind-over pose (gun held up over the top) is a
@@ -1170,7 +1175,8 @@ static void CG_CoopCoverHugCam(void)
         }
         s_lowBfEnv += (tg > s_lowBfEnv) ? ((s_lowBfEnv + st > tg) ? tg - s_lowBfEnv : st)
                                        : ((s_lowBfEnv - st < tg) ? tg - s_lowBfEnv : -st);
-        blend = s_coverEnv * (1.0f - s_adsShoulderEnv) * (1.0f - s_adsFpEnv) * (1.0f - s_lowBfEnv);
+        (void)s_lowBfEnv; // [v3.2] retired: the camera is on his side now and the burst reads from there
+        blend = s_coverEnv * (1.0f - s_adsShoulderEnv) * (1.0f - s_adsFpEnv);
     }
     if (!pOn->integer || !s_coverHave || blend <= 0.001f) {
         s_hugCamValid = 0;
@@ -1191,9 +1197,7 @@ static void CG_CoopCoverHugCam(void)
     }
 
     // the camera side of the cover: OUT of the wall (wall), over the far side of the obstacle (low)
-    if (s_coverCs.type == COOPCOVER_TYPE_LOW) {
-        VectorScale(nrm, -1.0f, nrm);
-    }
+    // [v3.2, user 2026-11-02] low cover: the SAME side as the wall camera - in front of him, the cover behind him
     ang = DEG2RAD(pSwing->value * w);
     dir[0] = nrm[0] * cos(ang) + sv[0] * sin(ang);
     dir[1] = nrm[1] * cos(ang) + sv[1] * sin(ang);
@@ -1201,6 +1205,24 @@ static void CG_CoopCoverHugCam(void)
     VectorMA(head, pDist->value, dir, want);
     VectorMA(want, pLat->value * w, sv, want);
     want[2] += pUp->value + ((s_coverCs.type == COOPCOVER_TYPE_LOW) ? pLowUp->value : 0.0f);
+    // [v3.2, user 2026-11-02] "when in crouch cover make sure the camera will sit high enough to see over the
+    // cover": trace the obstacle's top just behind him and keep the eye coop_coverHugLowClear above it (taller
+    // low cover = higher camera); he stays in frame because the camera still looks at his head (pitched down).
+    if (s_coverCs.type == COOPCOVER_TYPE_LOW) {
+        static cvar_t *pClr = NULL;
+        trace_t        tt;
+        vec3_t         ts, te, zero = {0, 0, 0};
+
+        if (!pClr) { pClr = cgi.Cvar_Get("coop_coverHugLowClear", "26", CVAR_ARCHIVE); }
+        VectorMA(cg.predicted_player_state.origin, -28.0f, s_coverCs.normal, ts);
+        ts[2] += 100.0f;
+        VectorCopy(ts, te);
+        te[2] -= 100.0f;
+        CG_Trace(&tt, ts, zero, zero, te, cg.snap->ps.clientNum, MASK_SOLID, qfalse, qfalse, "CoverLowTop");
+        if (!tt.startsolid && tt.fraction < 1.0f && want[2] < tt.endpos[2] + pClr->value) {
+            want[2] = tt.endpos[2] + pClr->value;
+        }
+    }
 
     // look at the soldier; at an edge, at a point between him and the space round the corner
     VectorCopy(head, look);
@@ -1302,6 +1324,26 @@ static void CG_CoopCoverHugCam(void)
         AngleVectors(cg.refdefViewAngles, f0, NULL, NULL);
         VectorSubtract(s_hugCamLook, s_hugCamPos, f1);
         VectorNormalize(f1);
+        // [v3.2, user 2026-11-02] "angled a little too much in the direction of the player versus what's on the
+        // other side of the wall": at an edge turn the look a further coop_coverHugPeekYaw degrees toward the open
+        // side (scaled by the edge weight), so he sits in the near third and the space round the corner fills
+        // the rest. The position is unchanged (no new clipping); 0 = the earlier framing.
+        {
+            static cvar_t *pPy = NULL;
+            float          a, c, s, x, y, cz;
+
+            if (!pPy) { pPy = cgi.Cvar_Get("coop_coverHugPeekYaw", "20", CVAR_ARCHIVE); }
+            if (w > 0.001f && pPy->value != 0.0f) {
+                cz = f1[0] * sv[1] - f1[1] * sv[0]; // > 0: turning counter-clockwise heads toward the open side
+                a  = DEG2RAD(pPy->value * w) * ((cz >= 0.0f) ? 1.0f : -1.0f);
+                c  = cos(a);
+                s  = sin(a);
+                x  = f1[0] * c - f1[1] * s;
+                y  = f1[0] * s + f1[1] * c;
+                f1[0] = x;
+                f1[1] = y;
+            }
+        }
         VectorScale(f0, 1.0f - blend, fwd);
         VectorMA(fwd, blend, f1, fwd);
         if (VectorNormalize(fwd) > 0.001f) {
