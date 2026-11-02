@@ -1284,6 +1284,28 @@ VectorMA(target_position, -fCamDist, forward, new_vieworg);
         if (dFace < pGap->value) {
             VectorMA(new_vieworg, (pGap->value - dFace) * s_coverEnv, s_coverCs.normal, new_vieworg);
         }
+        // ...and never let that clamp park the camera IN the head. Looking straight out of the wall, the
+        // clamped position lands a few units behind the eye (harness cv_k0_exit_02: the helmet filled the
+        // screen). Keep it at least coop_coverCamMinSide to the shoulder side, along the wall, so the view
+        // becomes a tight over-the-shoulder shot instead of a shot from inside the helmet.
+        {
+            static cvar_t *pMin = NULL;
+            vec3_t         rh, tv;
+            float          lat, fSign, fNeed;
+
+            if (!pMin) { pMin = cgi.Cvar_Get("coop_coverCamMinSide", "26", CVAR_ARCHIVE); }
+            VectorSubtract(new_vieworg, cg.playerHeadPos, rh);
+            rh[2] = 0.0f;
+            BG_CoopCoverTangent(&s_coverCs, tv);
+            lat   = DotProduct(rh, tv);
+            fSign = (DotProduct(right, tv) * s_shoulderSideSign >= 0.0f) ? 1.0f : -1.0f;
+            if (fabs(DotProduct(rh, forward)) < pMin->value && fabs(lat) < pMin->value) {
+                fNeed = fSign * pMin->value - lat;
+                if ((fSign > 0.0f && fNeed > 0.0f) || (fSign < 0.0f && fNeed < 0.0f)) {
+                    VectorMA(new_vieworg, fNeed * s_coverEnv, tv, new_vieworg);
+                }
+            }
+        }
     }
 
     // Create a bounding box for our camera
