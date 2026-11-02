@@ -565,6 +565,7 @@ static void DE_CleanName(const char *in, char *out, int size)
 // incoming configstring: remember the recorded name, return the string to store (alias applied)
 // HZM coop [v1.10.59] weather / time of day (the WX block, after the path editing)
 static const char *WX_Filter(int index, const char *s);
+static qboolean    ST_HoldForCard(void); // [v1.10.59] the stats end card
 static void        WX_Raw(void);
 
 const char *CL_DemoEd_FilterConfigstring(int index, const char *s)
@@ -1786,7 +1787,7 @@ qboolean CL_DemoEd_HoldAtEnd(void)
         // wrote ~24 s). Closing also starts the MP4 encode (cl_avi_mp4 queues it from CL_CloseAVI). Queued as
         // stopvideo, NOT CL_CloseAVI() here: this runs inside the demo read, mid-frame, and closing the file
         // under the frame's own capture froze the client (bug-10338).
-        if (CL_VideoRecording()) {
+        if (CL_VideoRecording() && !ST_HoldForCard()) { // [v1.10.59] or after the stats card (ST_Frame)
             Cbuf_AddText("stopvideo\n");
             Com_Printf("Demo editor: render finished at the end of the demo.\n");
         }
@@ -2776,8 +2777,12 @@ static struct {
     int            boomMark, vehMark;
     int           *lastModel;          // MAX_GENTITIES: modelindex when last seen
     int            pkills, booms, vehs;
+    // HZM coop [v1.10.59] the stats overlay: the recorded player's shots and hits, sampled over the demo
+    int            shots, hits, numShotSamp;
+    int            shotSamp[4096][3];  // display ms, shots so far, hits so far (a row when either changes)
 } tl;
 static char s_tlModel[MAX_MODELS][64]; // CS_MODELS of the level being scanned
+static void TL_StatSample(void);       // [v1.10.59]
 
 // the cursor, the drag, the hover (per demo play, not per file)
 static struct {
@@ -2897,6 +2902,24 @@ static void TL_WreckName(const char *m, char *out, int size)
         }
     }
     Q_strncpyz(out, "vehicle", size);
+}
+
+// [v1.10.59] one row of the shots / hits history (at the snapshot being read)
+static void TL_StatSample(void)
+{
+    int n = tl.numShotSamp;
+    if (tl.curMs < 0) {
+        return;
+    }
+    if (n > 0 && tl.shotSamp[n - 1][0] == tl.curMs) {
+        n--; // the same moment: update its row
+    } else if (n >= 4096) {
+        return;
+    }
+    tl.shotSamp[n][0] = tl.curMs;
+    tl.shotSamp[n][1] = tl.shots;
+    tl.shotSamp[n][2] = tl.hits;
+    tl.numShotSamp    = n + 1;
 }
 
 static void TL_NoteKill(int g)
@@ -3120,6 +3143,8 @@ static void TL_ParseCGM(msg_t *m)
             MSG_ReadByte(m);
             break;
         case CGM_NOTIFY_HIT:
+            tl.hits++; // [v1.10.59] the stats overlay's accuracy
+            TL_StatSample();
             break;
         case CGM_NOTIFY_KILL:
             TL_NoteKill(0);
@@ -3381,6 +3406,10 @@ static void TL_ReadSnapshot(msg_t *m, int seq)
         int clip = tl.ps[slot].stats[STAT_CLIPAMMO];
         if (clip < tl.lastClip) {
             tl.lastFireMs = tl.curMs; // the clip went down: they fired
+            if (tl.lastClip - clip <= 3) {
+                tl.shots += tl.lastClip - clip; // [v1.10.59] rounds fired (a bigger drop is a weapon change)
+                TL_StatSample();
+            }
         }
         tl.lastClip = clip;
     }
@@ -5442,6 +5471,9 @@ static void     PE_UndoFrame(void);
 static qboolean PE_Key(int key, qboolean down);
 static void     TH_Frame(void);
 static void     WX_Frame(void);
+static void     ST_Frame(void);
+static qboolean ST_Key(int key, qboolean down);
+static qboolean ST_HoldForCard(void);
 static qboolean WX_Key(int key, qboolean down);
 static qboolean TH_Key(int key, qboolean down);
 static void     TH_DrawHover(float x, float top, int ms, const tlLayout_t *L);
@@ -5768,8 +5800,11 @@ static void TL_RangeFrame(void)
     }
     now = (int)DE_DisplayMs();
     if (now >= s_cut.out) {
+        de.paused = qtrue;
+        if (ST_HoldForCard()) {
+            return; // [v1.10.59] the stats card first (ST_Frame ends the video)
+        }
         s_cut.ranging = qfalse;
-        de.paused     = qtrue;
         Com_Printf("Demo editor: range rendered\n");
         Cbuf_AddText(Q_stristr(Cvar_VariableString("clip_f11"), "f11_go") ? "vstr clip_f11\n" : "stopvideo\n");
     } else if (now < s_cut.in - 1500 && Sys_Milliseconds() - s_cut.rangeLandAt > 3000) {
@@ -6011,7 +6046,7 @@ static qboolean TL_CutKey(int key, qboolean down, qboolean boxOnly)
         }
         return qtrue;
     }
-    if (TH_Key(key, down) || WX_Key(key, down)) {
+    if (TH_Key(key, down) || WX_Key(key, down) || ST_Key(key, down)) {
         return qtrue;
     }
     return PE_Key(key, down);
@@ -6238,6 +6273,7 @@ static void TL_CutFrame(void)
     PE_UndoFrame();
     TH_Frame(); // [v1.10.59] the hover preview's cache
     WX_Frame(); // [v1.10.59] the weather / time override, loaded per demo
+    ST_Frame(); // [v1.10.59] a render held on its last frame for the stats card
     TL_ClipJobFrame();
     TL_RangeFrame();
     {
@@ -7602,6 +7638,285 @@ static void WX_Init(void)
     }
 }
 
+/*
+===========================================================================
+HZM coop [v1.10.59] stats overlay and end card
+
+5 cycles the stats: off / corner / end card / both. They come from the timeline's read of the demo file (the
+same scan that finds the highlights), for the recorded player:
+
+  kills       the server's kill confirmations (on hardcore, which sends none: enemies dying just after the
+              player fired, as the highlights guess them)
+  deaths      the recorded player's own deaths in the kill feed
+  accuracy    hits (the server's hit confirmations) / rounds fired (the clip going down)
+  highlights  multi-kills, vehicles destroyed, objectives completed, and the best three moments
+
+The corner panel counts up to the moment on screen. The end card is a summary over the held last frame: a
+render of the marked range or of the whole demo holds its last frame for demo_statsCardSec seconds (4) with
+the card on it before the video ends; the card also shows on the editor's held last frame. Both are 2D like
+the captions, so they burn into renders (and are laid out on the whole frame of a tiled preset render).
+===========================================================================
+*/
+static cvar_t *demo_stats, *demo_statsCardSec;
+static struct {
+    qboolean holding;  // a render's last frame is held for the card
+    int      holdStart;
+} st;
+
+typedef struct {
+    int  kills, deaths, shots, hits, multis, best, vehs, objs;
+    int  top[3];     // mark indices of the best moments (-1 none)
+    char name[MAX_NAME_LENGTH];
+} stStats_t;
+
+static void ST_Compute(int upto, stStats_t *o)
+{
+    char me[MAX_NAME_LENGTH];
+    int  i, j, topScore[3] = {0, 0, 0};
+
+    memset(o, 0, sizeof(*o));
+    o->top[0] = o->top[1] = o->top[2] = -1;
+    DE_CleanName(Info_ValueForKey(DE_CS(CS_PLAYERS + clc.clientNum), "name"), me, sizeof(me));
+    Q_strncpyz(o->name, de.origName[clc.clientNum][0] ? de.origName[clc.clientNum] : me, sizeof(o->name));
+    for (i = 0; i < tl.numMark; i++) {
+        const tlMark_t *m = &tl.mark[i];
+        if (m->ms < 0 || m->ms > upto) {
+            continue;
+        }
+        switch (m->kind) {
+        case TLM_PKILL:
+            if (!m->guess || tl.cgmKills == 0) {
+                o->kills++;
+            }
+            break;
+        case TLM_KILL:
+            if ((me[0] && !Q_stricmp(me, m->victim))
+                || (de.origName[clc.clientNum][0] && !Q_stricmp(de.origName[clc.clientNum], m->victim))) {
+                o->deaths++;
+            }
+            break;
+        case TLM_MULTI: {
+            int n = 0, q; // the kills inside its span
+            for (q = 0; q < tl.numMark; q++) {
+                if (tl.mark[q].kind == TLM_PKILL && tl.mark[q].guess == m->guess && tl.mark[q].ms >= m->ms
+                    && tl.mark[q].ms <= (m->ms2 ? m->ms2 : m->ms)) {
+                    n++;
+                }
+            }
+            o->multis++;
+            if (n > o->best) {
+                o->best = n;
+            }
+            break;
+        }
+        case TLM_VEH:
+            o->vehs++;
+            break;
+        case TLM_OBJ:
+            o->objs++;
+            break;
+        }
+        if (m->kind != TLM_KILL && m->kind != TLM_FRAG && (!m->guess || tl.cgmKills == 0)) {
+            for (j = 0; j < 3; j++) { // the three best moments, ties to the earlier
+                if (m->score > topScore[j]) {
+                    int k;
+                    for (k = 2; k > j; k--) {
+                        topScore[k] = topScore[k - 1];
+                        o->top[k]   = o->top[k - 1];
+                    }
+                    topScore[j] = m->score;
+                    o->top[j]   = i;
+                    break;
+                }
+            }
+        }
+    }
+    for (i = 0; i < tl.numShotSamp && tl.shotSamp[i][0] <= upto; i++) {
+        o->shots = tl.shotSamp[i][1];
+        o->hits  = tl.shotSamp[i][2];
+    }
+}
+
+static qboolean ST_On(int bit)
+{
+    return (demo_stats && (demo_stats->integer & bit)) ? qtrue : qfalse;
+}
+
+// the card is up: a render holding its last frame for it, or the editor's own held last frame
+static qboolean ST_CardUp(void)
+{
+    return ST_On(2) && (st.holding || de.atEnd) ? qtrue : qfalse;
+}
+
+// a render reached its end (range out, or the demo's end): hold for the card first? qtrue = holding, the
+// caller does not stop the video yet
+static qboolean ST_HoldForCard(void)
+{
+    if (!ST_On(2) || !CL_VideoRecording()) {
+        return qfalse;
+    }
+    if (!st.holding) {
+        st.holding   = qtrue;
+        st.holdStart = cls.realtime;
+        Com_Printf("^~^~^ DEMOSTATS end card %.0f s\n", demo_statsCardSec->value);
+    }
+    return qtrue;
+}
+
+qboolean CL_DemoStats_Holding(void)
+{
+    return st.holding;
+}
+
+// per frame (TL_CutFrame): end the held render once the card has shown long enough
+static void ST_Frame(void)
+{
+    DE_Mirror("demo_statsName", demo_stats->integer == 0   ? "off"
+                                : demo_stats->integer == 1 ? "corner"
+                                : demo_stats->integer == 2 ? "end card"
+                                                           : "corner + end card");
+    if (!st.holding) {
+        return;
+    }
+    if (!CL_VideoRecording()) {
+        st.holding = qfalse;
+        return;
+    }
+    de.paused = qtrue;
+    if (cls.realtime - st.holdStart >= (int)(demo_statsCardSec->value * 1000.0f)) {
+        st.holding = qfalse;
+        Cbuf_AddText(Q_stristr(Cvar_VariableString("clip_f11"), "f11_go") ? "vstr clip_f11\n" : "stopvideo\n");
+        Com_Printf("Demo editor: render finished after the stats card\n");
+    }
+}
+
+static void ST_Row(float x, float y, float w, float s, const char *a, const char *b, const float *ca, const float *cb)
+{
+    TL_Text(a, x, y, s, ca);
+    TL_Text(b, x + w - TL_TextW(b, s), y, s, cb);
+}
+
+void CL_DemoEd_DrawStats(void)
+{
+    stStats_t o;
+    float     W = (float)cls.glconfig.vidWidth, H = (float)cls.glconfig.vidHeight, ox, oy, k;
+    vec4_t    bg = {0.03f, 0.03f, 0.04f, 0.72f}, edge = {1.0f, 0.86f, 0.52f, 0.85f}, gold = {1.0f, 0.86f, 0.52f, 1.0f};
+    vec4_t    txt = {0.94f, 0.92f, 0.88f, 1.0f}, dim = {0.70f, 0.68f, 0.64f, 1.0f}, shade = {0, 0, 0, 0.45f};
+    char      buf[64];
+    int       now;
+
+    if (!CL_DemoEd_Enabled() || !clc.demoplaying || clc.state != CA_ACTIVE || !de.started || !demo_stats
+        || !demo_stats->integer || CL_DemoPhoto_Active() || CL_DemoMenu_IsOpen()) {
+        return;
+    }
+    if (CL_DemoRender_TileOrigin(&ox, &oy, &W, &H)) {
+        s_2dOx = ox;
+        s_2dOy = oy;
+    }
+    k   = H / 720.0f;
+    now = (int)DE_DisplayMs();
+    if (ST_CardUp()) {
+        float cw = 460.0f * k, ch = 300.0f * k, cx = (W - cw) * 0.5f, cy = (H - ch) * 0.45f, y, rw, s = 1.0f * k;
+        int   i;
+        ST_Compute(0x7fffffff, &o);
+        TL_Box(0, 0, W, H, shade);
+        TL_Box(cx, cy, cw, ch, bg);
+        TL_Box(cx, cy, cw, 3.0f * k, edge);
+        y = cy + 16.0f * k;
+        TL_Text(o.name[0] ? o.name : "Player", cx + 20.0f * k, y, 1.5f * k, gold);
+        Com_sprintf(buf, sizeof(buf), "%s%s", cl.mapname[0] ? COM_SkipPath(cl.mapname) : "", tl.done ? "" : "   (still reading)");
+        COM_StripExtension(buf, buf, sizeof(buf));
+        TL_Text(buf, cx + cw - 20.0f * k - TL_TextW(buf, 0.8f * k), y + 10.0f * k, 0.8f * k, dim);
+        y += 44.0f * k;
+        rw = (cw - 60.0f * k) * 0.5f;
+        ST_Row(cx + 20.0f * k, y, rw, s, "Kills", va("%d", o.kills), dim, txt);
+        ST_Row(cx + 40.0f * k + rw, y, rw, s, "Deaths", va("%d", o.deaths), dim, txt);
+        y += 26.0f * k;
+        ST_Row(cx + 20.0f * k, y, rw, s, "K / D", o.deaths ? va("%.2f", (float)o.kills / o.deaths) : va("%d", o.kills), dim, txt);
+        ST_Row(cx + 40.0f * k + rw, y, rw, s, "Accuracy", o.shots ? va("%d%%", (int)(100.0f * o.hits / o.shots + 0.5f)) : "-", dim, txt);
+        y += 26.0f * k;
+        ST_Row(cx + 20.0f * k, y, rw, s, "Shots / hits", va("%d / %d", o.shots, o.hits), dim, txt);
+        ST_Row(cx + 40.0f * k + rw, y, rw, s, "Multi-kills", va("%d", o.multis), dim, txt);
+        y += 26.0f * k;
+        ST_Row(cx + 20.0f * k, y, rw, s, "Vehicles", va("%d", o.vehs), dim, txt);
+        ST_Row(cx + 40.0f * k + rw, y, rw, s, "Objectives", va("%d", o.objs), dim, txt);
+        y += 36.0f * k;
+        TL_Text("HIGHLIGHTS", cx + 20.0f * k, y, 0.8f * k, gold);
+        y += 22.0f * k;
+        for (i = 0; i < 3; i++) {
+            char t[32];
+            if (o.top[i] < 0) {
+                if (i == 0) {
+                    TL_Text("-", cx + 20.0f * k, y, 0.9f * k, dim);
+                }
+                break;
+            }
+            DE_FmtTime(tl.mark[o.top[i]].ms / 1000.0f, t, sizeof(t));
+            TL_Text(t, cx + 20.0f * k, y, 0.9f * k, dim);
+            TL_Text(tl.mark[o.top[i]].label, cx + 100.0f * k, y, 0.9f * k, txt);
+            y += 22.0f * k;
+        }
+    } else if (ST_On(1)) {
+        float pw = 250.0f * k, ph = 62.0f * k, px = W - pw - 20.0f * k, py = 20.0f * k;
+        ST_Compute(now, &o);
+        TL_Box(px, py, pw, ph, bg);
+        TL_Box(px, py, 3.0f * k, ph, edge);
+        TL_Text(o.name[0] ? o.name : "Player", px + 14.0f * k, py + 6.0f * k, 0.9f * k, gold);
+        Com_sprintf(buf, sizeof(buf), "K %d    D %d    ACC %s", o.kills, o.deaths,
+                    o.shots ? va("%d%%", (int)(100.0f * o.hits / o.shots + 0.5f)) : "-");
+        TL_Text(buf, px + 14.0f * k, py + 32.0f * k, 1.0f * k, txt);
+    }
+    re.SetColor(NULL);
+    s_2dOx = s_2dOy = 0;
+}
+
+static void ST_Stats_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    stStats_t   o;
+    if (!a[0] || !Q_stricmp(a, "next")) {
+        Cvar_Set("demo_stats", va("%d", (demo_stats->integer + 1) & 3));
+    } else if (!Q_stricmp(a, "print")) {
+        if (DE_Ready()) {
+            ST_Compute(0x7fffffff, &o);
+            Com_Printf("^~^~^ DEMOSTATS %s kills %d deaths %d shots %d hits %d multis %d best %d vehs %d objs %d done %d\n",
+                       o.name, o.kills, o.deaths, o.shots, o.hits, o.multis, o.best, o.vehs, o.objs, tl.done);
+        }
+        return;
+    } else {
+        Cvar_Set("demo_stats", va("%d", atoi(a) & 3));
+    }
+    DE_Toast("STATS   %s", demo_stats->integer == 0 ? "off" : demo_stats->integer == 1 ? "corner" : demo_stats->integer == 2 ? "end card" : "corner + end card");
+}
+
+static qboolean ST_Key(int key, qboolean down)
+{
+    if (key != '5') {
+        return qfalse;
+    }
+    if (down) {
+        Cmd_TokenizeString("demo_stats next");
+        ST_Stats_f();
+    }
+    return qtrue;
+}
+
+static void ST_Init(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Overlays", "Stats (off / corner / end card / both)", "5", DMK_VALUE, "demo_stats", NULL, 0, 3, 1, "%.0f"},
+        {"Overlays", "End card length", "", DMK_VALUE, "demo_statsCardSec", NULL, 1, 10, 1, "%.0f s"},
+    };
+    int i;
+    demo_stats        = Cvar_Get("demo_stats", "0", CVAR_ARCHIVE);
+    demo_statsCardSec = Cvar_Get("demo_statsCardSec", "4", CVAR_ARCHIVE);
+    Cvar_Get("demo_statsName", "off", CVAR_ROM);
+    Cmd_AddCommand("demo_stats", ST_Stats_f);
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+        CL_DemoMenu_Add(&items[i]);
+    }
+}
+
 // demo_render_go: start a render of the marked range (or of the whole demo from its start) - demo_gif uses it
 static void DE_RenderGo_f(void)
 {
@@ -7710,5 +8025,6 @@ void CL_DemoEd_Init(void)
     PE_Init();   // HZM coop [v1.10.59] path editing + undo (after DE_Init57: its lines follow the Path ones)
     TH_Init();   // HZM coop [v1.10.59] timeline hover preview
     WX_Init();   // HZM coop [v1.10.59] weather / time of day
+    ST_Init();   // HZM coop [v1.10.59] stats overlay / end card
     CL_DemoEd_Reset();
 }

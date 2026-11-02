@@ -59,6 +59,7 @@ static struct {
     byte    *big;      // RGB, bottom-up, n*vw x n*vh
     byte    *tc, *te;  // a tile's read-back buffers
     qboolean userPaused;
+    qboolean wantPaused; // [v1.10.59 stats] the editor's pause for the frame (a range end or the card holds it)
 } dr = {qfalse, 1, 0, 0, -1, -1};
 
 static int DR_Preset(void)
@@ -155,6 +156,7 @@ void CL_DemoRender_Open(int *w, int *h)
     dr.cap        = -1;
     dr.got        = 0;
     dr.userPaused = CL_DemoEd_Paused();
+    dr.wantPaused = dr.userPaused;
     *w            = dr.vw * n;
     *h            = dr.vh * n;
     Cvar_Set("demo_photoOn", "1"); // cgame: the HUD-less branch draws none of its own 2D (as for a photo)
@@ -193,9 +195,12 @@ qboolean CL_DemoRender_AviStep(int *msec)
     next = dr.sub < 0 ? 0 : (dr.sub + 1) % nn;
     DR_SetTile(next);
     if (next == 0) {
-        CL_DemoEd_SetPaused(qfalse); // a new video frame: the demo moves on one frame's time
+        CL_DemoEd_SetPaused(CL_DemoStats_Holding() ? qtrue : dr.wantPaused); // a new video frame: on (unless held)
         *msec = (int)ceil((1000.0f / cl_aviFrameRate->value) * com_timescale->value);
     } else {
+        if (next == 1) {
+            dr.wantPaused = CL_DemoEd_Paused(); // what the editor wanted for this video frame
+        }
         CL_DemoEd_SetPaused(qtrue); // the other tiles of the same moment
         *msec = 1;
     }
