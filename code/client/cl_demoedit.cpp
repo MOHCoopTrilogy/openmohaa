@@ -112,6 +112,9 @@ static void DE_CpLevelStart(qboolean firstOfDemo);
 static qboolean TL_MouseKey(int key, qboolean down);
 static qboolean TL_HoldKey(int key, qboolean down);
 static void TL_JumpMark(int dir);
+static void TL_ReelKey(void);
+static void TL_ReelFrame(void);
+static void TL_ReelUserSeek(const char *why);
 static qboolean TL_HoldReleased(int key);
 static const char *TL_HoldLabel(void);
 static int TL_ClampEarlier(int ms);
@@ -1750,6 +1753,7 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     case K_KP_SLASH:
     case K_PGUP: // highlights (TL_JumpMark)
     case K_PGDN:
+    case K_KP_UPARROW: // the highlight reel (TL_ReelKey)
         break;
     default:
         return qfalse;
@@ -1768,6 +1772,9 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     case K_PGUP:
     case K_PGDN:
         TL_JumpMark(key == K_PGDN ? 1 : -1);
+        break;
+    case K_KP_UPARROW:
+        TL_ReelKey();
         break;
     case K_KP_5:
         DE_Step(1);
@@ -3382,6 +3389,7 @@ qboolean CL_DemoEd_CursorMouse(int dx, int dy)
 static void TL_Seek(int ms, const char *why)
 {
     int t0 = Sys_Milliseconds();
+    TL_ReelUserSeek(why);
     DE_SeekDisplay(ms);
     tlc.lastSeekMs = ms;
     // scrub throttle: never spend more than about a third of the time seeking
@@ -3703,6 +3711,7 @@ static void TL_Frame(void)
 {
     TL_ScanStep();
     TL_HoldFrame();
+    TL_ReelFrame();
     if (!tlc.drag) {
         return;
     }
@@ -3751,6 +3760,8 @@ static void TL_DrawCursor(float x, float y, float s)
     }
     re.SetColor(NULL);
 }
+
+static void TL_ReelDraw(const tlLayout_t *L);
 
 void CL_DemoEd_DrawTimeline(void)
 {
@@ -3890,6 +3901,8 @@ void CL_DemoEd_DrawTimeline(void)
         }
     }
 
+    TL_ReelDraw(&L);
+
     // playhead
     TL_Box(phx - 3.0f * s, L.ty - 8.0f * s, 6.0f * s, 16.0f * s, black);
     TL_Box(phx - 2.0f * s, L.ty - 7.0f * s, 4.0f * s, 14.0f * s, gold);
@@ -3967,6 +3980,339 @@ static void TL_Cursor_f(void)
     );
 }
 
+/*
+==================
+HIGHLIGHT REEL (v1.10.56)
+
+KP8 cuts about a minute of the demo's best moments together: the highlight markers (multi-kills, vehicles,
+completed objectives, explosions near the player, the recorded player's kills and death) ranked by score, a
+few seconds of lead-in and follow-through each, merged where they overlap, played in demo order. It plays at
+once as a preview, and is saved beside the camera path (demos/cameras/<demo>.reel): a render of the demo
+(F10's lastclip, the Film Room) then records the reel instead of the whole demo, and finishes the video at
+its end. KP8 during the reel stops it; "demo_reel clear" removes it.
+==================
+*/
+#define TL_REEL_MAX    24
+#define TL_REEL_TARGET 60000
+
+static struct {
+    qboolean active, rendering, autoTried;
+    int      n, idx, landAt;
+    int      a[TL_REEL_MAX], b[TL_REEL_MAX];
+    char     file[MAX_OSPATH]; // the demo it was cut from
+} s_reel;
+
+static const char *TL_ReelPath(void)
+{
+    return va("demos/cameras/%s.reel", de.baseName);
+}
+
+static void TL_ReelSave(void)
+{
+    fileHandle_t f;
+    int          i;
+    if (!de.baseName[0] || !(f = FS_FOpenFileWrite(TL_ReelPath()))) {
+        Com_Printf("Demo editor: could not save the reel\n");
+        return;
+    }
+    FS_Printf(f, "// HZM demo highlight reel v1 - clip <from_ms> <to_ms> (display ms)\n");
+    for (i = 0; i < s_reel.n; i++) {
+        FS_Printf(f, "clip %d %d\n", s_reel.a[i], s_reel.b[i]);
+    }
+    FS_FCloseFile(f);
+}
+
+static qboolean TL_ReelLoad(void)
+{
+    char *buf, *p, *tok;
+    s_reel.n = 0;
+    if (!de.baseName[0] || FS_ReadFile(TL_ReelPath(), (void **)&buf) <= 0 || !buf) {
+        return qfalse;
+    }
+    p = buf;
+    while ((tok = COM_ParseExt(&p, qtrue))[0]) {
+        if (!Q_stricmp(tok, "clip") && s_reel.n < TL_REEL_MAX) {
+            s_reel.a[s_reel.n] = atoi(COM_ParseExt(&p, qfalse));
+            s_reel.b[s_reel.n] = atoi(COM_ParseExt(&p, qfalse));
+            if (s_reel.b[s_reel.n] > s_reel.a[s_reel.n]) {
+                s_reel.n++;
+            }
+        }
+        SkipRestOfLine(&p);
+    }
+    FS_FreeFile(buf);
+    Q_strncpyz(s_reel.file, tl.file, sizeof(s_reel.file));
+    return s_reel.n > 0 ? qtrue : qfalse;
+}
+
+typedef struct {
+    int a, b, score, ms;
+} tlReelCand_t;
+
+static int TL_ReelCandCmp(const void *x, const void *y)
+{
+    const tlReelCand_t *p = (const tlReelCand_t *)x, *q = (const tlReelCand_t *)y;
+    if (p->score != q->score) {
+        return q->score - p->score;
+    }
+    return p->ms - q->ms;
+}
+
+static int TL_ReelClipCmp(const void *x, const void *y)
+{
+    return ((const int *)x)[0] - ((const int *)y)[0];
+}
+
+// pick the clips: best first until about TL_REEL_TARGET ms, then in demo order
+static int TL_ReelBuild(void)
+{
+    static tlReelCand_t c[TL_MAX_MARK];
+    int                 nc = 0, i, j, k, minSc = 3, total = 0, ms, sc, sel[TL_REEL_MAX][2], ns = 0;
+
+    for (i = 0; i < tl.numMark; i++) {
+        if (TL_MarkScore(i, &ms) >= 3) {
+            break;
+        }
+    }
+    if (i >= tl.numMark) {
+        minSc = 1; // nothing big happened: any marker will do
+    }
+    for (i = 0; i < tl.numMark; i++) {
+        const tlMark_t *m = &tl.mark[i];
+        int             a, b;
+        sc = TL_MarkScore(i, &ms);
+        if (sc < minSc) {
+            continue;
+        }
+        a = ms - (m->kind == TLM_MULTI ? 3000 : 4000);
+        b = (m->ms2 > ms ? m->ms2 : ms) + 2500;
+        for (k = tl.numSeg - 1; k > 0 && ms < tl.segStart[k]; k--) {
+        }
+        if (k >= 0 && k < tl.numSeg) {
+            // a clip never crosses a level change (and stops short of a level's last snapshots)
+            int lo = tl.segStart[k], hi = TL_SegEndMs(k) - 2 * DE_SegStartGap();
+            a = a < lo ? lo : a;
+            b = b > hi ? hi : b;
+        }
+        if (b - a < 1500) {
+            continue;
+        }
+        c[nc].a     = a;
+        c[nc].b     = b;
+        c[nc].score = sc;
+        c[nc].ms    = ms;
+        nc++;
+    }
+    qsort(c, nc, sizeof(c[0]), TL_ReelCandCmp);
+    for (i = 0; i < nc && total < TL_REEL_TARGET - 3000; i++) {
+        for (j = 0; j < ns; j++) {
+            if (c[i].a <= sel[j][1] + 1000 && c[i].b >= sel[j][0] - 1000) {
+                break; // overlaps a clip already in: grow it
+            }
+        }
+        if (j < ns) {
+            int a = c[i].a < sel[j][0] ? c[i].a : sel[j][0], b = c[i].b > sel[j][1] ? c[i].b : sel[j][1];
+            int add = (b - a) - (sel[j][1] - sel[j][0]);
+            if (total + add <= TL_REEL_TARGET + 5000) {
+                sel[j][0] = a;
+                sel[j][1] = b;
+                total += add;
+            }
+            continue;
+        }
+        if (ns >= TL_REEL_MAX) {
+            break;
+        }
+        if (total + (c[i].b - c[i].a) > TL_REEL_TARGET + 5000) {
+            if (TL_REEL_TARGET - total < 3000) {
+                continue;
+            }
+            c[i].a = c[i].b - (TL_REEL_TARGET - total); // the last one, cut to fit
+        }
+        sel[ns][0] = c[i].a;
+        sel[ns][1] = c[i].b;
+        total += c[i].b - c[i].a;
+        ns++;
+    }
+    qsort(sel, ns, sizeof(sel[0]), TL_ReelClipCmp);
+    s_reel.n = 0;
+    for (i = 0; i < ns; i++) {
+        if (s_reel.n && sel[i][0] <= s_reel.b[s_reel.n - 1] + 500) {
+            if (sel[i][1] > s_reel.b[s_reel.n - 1]) {
+                s_reel.b[s_reel.n - 1] = sel[i][1]; // touching after all: one clip
+            }
+            continue;
+        }
+        s_reel.a[s_reel.n] = sel[i][0];
+        s_reel.b[s_reel.n] = sel[i][1];
+        s_reel.n++;
+    }
+    Q_strncpyz(s_reel.file, tl.file, sizeof(s_reel.file));
+    return s_reel.n;
+}
+
+static int TL_ReelLength(void)
+{
+    int i, t = 0;
+    for (i = 0; i < s_reel.n; i++) {
+        t += s_reel.b[i] - s_reel.a[i];
+    }
+    return t;
+}
+
+static void TL_ReelGo(int i)
+{
+    s_reel.idx    = i;
+    s_reel.landAt = Sys_Milliseconds();
+    if (developer && developer->integer) {
+        Com_Printf("^~^~^ DEMOED reel clip %d/%d %.2f-%.2f s\n", i + 1, s_reel.n, s_reel.a[i] / 1000.0f,
+                   s_reel.b[i] / 1000.0f);
+    }
+    TL_Seek(s_reel.a[i], "reel");
+    de.paused = qfalse;
+}
+
+static void TL_ReelStart(qboolean rendering)
+{
+    if (s_reel.n <= 0) {
+        return;
+    }
+    s_reel.active    = qtrue;
+    s_reel.rendering = rendering;
+    de.speed         = 1.0f;
+    de.pathPlaying   = qfalse;
+    TL_ReelGo(0);
+}
+
+static void TL_ReelStop(const char *why)
+{
+    if (!s_reel.active) {
+        return;
+    }
+    s_reel.active = qfalse;
+    Com_Printf("Demo editor: highlight reel %s\n", why);
+    if (s_reel.rendering && CL_VideoRecording()) {
+        // finish the render the way F11 does (stop the AVI, back to the menu)
+        Cbuf_AddText(Q_stristr(Cvar_VariableString("clip_f11"), "f11_go") ? "vstr clip_f11\n" : "stopvideo\n");
+    }
+    s_reel.rendering = qfalse;
+}
+
+static void TL_ReelUserSeek(const char *why)
+{
+    if (s_reel.active && strcmp(why, "reel")) {
+        TL_ReelStop("stopped (you moved)");
+    }
+}
+
+static void TL_ReelFrame(void)
+{
+    int now, i;
+    if (s_reel.n && Q_stricmp(s_reel.file, tl.file)) {
+        s_reel.n      = 0; // another demo
+        s_reel.active = qfalse;
+    }
+    if (!CL_VideoRecording()) {
+        s_reel.autoTried = qfalse;
+    } else if (!s_reel.autoTried && de.started && !s_reel.active) {
+        // a render of a demo that has a reel records the reel
+        s_reel.autoTried = qtrue;
+        if (TL_ReelLoad()) {
+            Com_Printf("Demo editor: rendering the highlight reel (%d clips, %.0f s)\n", s_reel.n,
+                       TL_ReelLength() / 1000.0f);
+            TL_ReelStart(qtrue);
+        }
+    }
+    if (!s_reel.active || !de.started || s_pend.active || clc.state != CA_ACTIVE) {
+        return;
+    }
+    now = (int)DE_DisplayMs();
+    i   = s_reel.idx;
+    if (now >= s_reel.b[i]) {
+        if (i + 1 >= s_reel.n) {
+            de.paused = qtrue;
+            TL_ReelStop("finished");
+        } else {
+            TL_ReelGo(i + 1);
+        }
+        return;
+    }
+    if (now < s_reel.a[i] - 1500 && Sys_Milliseconds() - s_reel.landAt > 3000) {
+        TL_ReelGo(i); // the seek did not land (a level was loading): again
+    }
+}
+
+static void TL_ReelDraw(const tlLayout_t *L)
+{
+    vec4_t span = {1.0f, 0.86f, 0.52f, 0.55f}, cur = {1.0f, 0.95f, 0.75f, 1.0f};
+    int    i;
+    if (s_reel.n <= 0 || Q_stricmp(s_reel.file, tl.file)) {
+        return;
+    }
+    for (i = 0; i < s_reel.n; i++) {
+        float xa = TL_MsToX(L, s_reel.a[i]), xb = TL_MsToX(L, s_reel.b[i]);
+        TL_Box(xa, L->ty + 11.5f * L->s, xb - xa < 2.0f ? 2.0f : xb - xa, 2.5f * L->s,
+               s_reel.active && i == s_reel.idx ? cur : span);
+    }
+    if (s_reel.active) {
+        char buf[48];
+        Com_sprintf(buf, sizeof(buf), "HIGHLIGHT REEL  %d / %d", s_reel.idx + 1, s_reel.n);
+        TL_Text(buf, L->px + 6.0f * L->s, L->py - 16.0f * L->s, L->s * 0.7f, cur);
+    }
+}
+
+// KP8: cut the reel and preview it; during the reel, stop it
+static void TL_ReelKey(void)
+{
+    if (s_reel.active) {
+        TL_ReelStop("stopped");
+        return;
+    }
+    if (!tl.done) {
+        Com_Printf("Demo editor: still reading the demo for its highlights - try again in a moment\n");
+        return;
+    }
+    if (!TL_ReelBuild()) {
+        Com_Printf("Demo editor: no highlights in this demo to make a reel from\n");
+        return;
+    }
+    TL_ReelSave();
+    Com_Printf("Demo editor: highlight reel - %d clips, %.0f s. Saved: rendering this demo (F10 for lastclip, or the "
+               "Film Room) now records the reel. KP8 stops it, demo_reel clear removes it.\n",
+               s_reel.n, TL_ReelLength() / 1000.0f);
+    TL_ReelStart(qfalse);
+}
+
+// demo_reel [clear | play]: KP8 from the console, remove the saved reel, play the saved one
+static void TL_Reel_f(void)
+{
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!Q_stricmp(Cmd_Argv(1), "clear")) {
+        TL_ReelStop("stopped");
+        s_reel.n = 0;
+        FS_HomeRemove(TL_ReelPath());
+        Com_Printf("Demo editor: highlight reel removed\n");
+    } else if (!Q_stricmp(Cmd_Argv(1), "play")) {
+        if (TL_ReelLoad()) {
+            TL_ReelStart(qfalse);
+        } else {
+            Com_Printf("Demo editor: no saved reel for this demo\n");
+        }
+    } else {
+        TL_ReelKey();
+    }
+}
+
+// demo_mark next | prev: PgDn / PgUp from the console
+static void TL_Mark_f(void)
+{
+    if (DE_Ready()) {
+        TL_JumpMark(!Q_stricmp(Cmd_Argv(1), "prev") ? -1 : 1);
+    }
+}
+
 void CL_DemoEd_Init(void)
 {
     demo_editor      = Cvar_Get("demo_editor", "1", CVAR_ARCHIVE);
@@ -3998,6 +4344,8 @@ void CL_DemoEd_Init(void)
     Cmd_AddCommand("filter", DE_Filter_f);
     Cmd_AddCommand("demo_tactical", DE_Tactical_f); // HZM coop [film room]
     Cmd_AddCommand("demo_tlcursor", TL_Cursor_f);
+    Cmd_AddCommand("demo_reel", TL_Reel_f);
+    Cmd_AddCommand("demo_mark", TL_Mark_f);
 
     CL_DemoEd_Reset();
 }
