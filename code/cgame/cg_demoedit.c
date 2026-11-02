@@ -230,7 +230,7 @@ static void CG_DemoEdDrawStatus(void)
     static const char *hint =
         "KP0 free cam    KP4 / KP6  -5 s / +5 s (hold: scrub)    KP5 step    Del pause    KP1 2 3 7 9 speed    KP Enter waypoint    KP+ path";
     static const char *hint2 = // second line: the shot keys
-        "KP- HUD    KP* / KP/ filter    H clean shot    L letterbox    PgUp / PgDn highlights    KP8 reel    Mouse timeline (free cam: hold RMB)";
+        "KP- HUD    KP* / KP/ filter    H clean shot    L letterbox    I / O corner view    PgUp / PgDn highlights    KP8 reel    Mouse timeline (free cam: hold RMB)";
     float w3;
     fontheader_t *font = CG_DemoEdFont();
     float         W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;
