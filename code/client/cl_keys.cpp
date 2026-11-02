@@ -1690,6 +1690,10 @@ Normal keyboard characters, already shifted / capslocked / etc
 */
 void CL_CharEvent(int key)
 {
+    // HZM coop [v1.10.57] the demo menu's text box (caption text etc.)
+    if (CL_DemoMenu_Char(key)) {
+        return;
+    }
     // the console key should never be used as a char
     if (key == '`' || key == '~') {
         return;

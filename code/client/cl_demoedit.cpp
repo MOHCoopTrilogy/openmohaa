@@ -22,6 +22,7 @@ demoed_reset <snapshotNum> <serverCommandSequence> (rebuild the snapshot pipelin
 #include "client.h"
 #include "../qcommon/q_shared.h"
 #include "../qcommon/hzm_filters.h" // HZM coop - visual filter names
+#include "cl_demomenu.h"            // HZM coop [v1.10.57] the F1 menu
 
 // defined in cl_cgame.cpp with C++ linkage, not in a header
 void     CL_ConfigstringModified(int index, char *s);
@@ -131,6 +132,16 @@ static qboolean TL_HoldReleased(int key);
 static const char *TL_HoldLabel(void);
 static int TL_ClampEarlier(int ms);
 static void TL_ResetInput(void);
+// v1.10.57 demo-cams (defined near the end)
+static void     DE_SetFov(float f);
+static void     DE_SetRoll(float r);
+static void     DE_SetDirector(qboolean on);
+static qboolean DE_DirectorOn(void);
+static void     DE_DirectorFrame(float dtSec);
+static void     DE_ToggleOverlay(int n);
+static void     DE_PublishMirrors(void);
+static void     DE_Reset57(void);
+static void     DE_Init57(void);
 static void DE_SaveNames(void);
 static void DE_LoadNames(void);
 
@@ -782,6 +793,7 @@ void CL_DemoEd_Reset(void)
     memset(&de, 0, sizeof(de));
     de.speed = 1.0f;
     TL_ResetInput();
+    DE_Reset57(); // HZM coop [v1.10.57] director off, menu closed
     if (demo_cam) {
         Cvar_Set("demo_cam", "");
         Cvar_Set("demo_status", "");
@@ -1582,6 +1594,7 @@ static void DE_Publish(void)
     } else {
         buf[0] = 0;
     }
+    DE_PublishMirrors(); // HZM coop [v1.10.57] what the F1 menu shows
     if (strcmp(buf, demo_cam->string)) {
         Cvar_Set("demo_cam", buf);
     }
@@ -1590,7 +1603,7 @@ static void DE_Publish(void)
     Com_sprintf(
         buf, sizeof(buf), "%s  %s%s%s%s  wp %d%s", tb, TL_HoldLabel()[0] ? "" : (de.atEnd ? "END  " : (de.paused ? "PAUSED  " : "")),
         TL_HoldLabel()[0] ? TL_HoldLabel() : va("%gx", floor(de.speed * (de.pathPlaying ? de.pathRate : 1.0f) * 100.0f + 0.5f) / 100.0f),
-        de.freecam ? "  FREECAM" : "", de.pathPlaying ? "  PATH" : "", de.numWp,
+        de.freecam ? (DE_DirectorOn() ? "  DIRECTOR" : "  FREECAM") : "", de.pathPlaying ? "  PATH" : "", de.numWp,
         de.pathRealtime && de.numWp > 1 ? " (timed)" : ""
     );
     if (CL_VideoRecording()) {
@@ -1678,6 +1691,8 @@ void CL_DemoEd_SetTime(void)
                 Com_Printf("Demo editor: path finished.\n");
             }
         }
+    } else if (DE_DirectorOn()) {
+        DE_DirectorFrame(dtSec); // HZM coop [v1.10.57] the auto-director owns the camera
     } else if (de.freecam) {
         DE_MoveFreecam(dtSec);
     }
@@ -1736,8 +1751,11 @@ qboolean CL_DemoEd_MouseLook(float mx, float my)
     if (!CL_DemoEd_FreecamActive()) {
         return qfalse;
     }
-    if (de.pathPlaying) {
-        return qtrue; // the path owns the camera
+    if (CL_DemoMenu_IsOpen()) {
+        return qtrue; // the F1 menu has the mouse
+    }
+    if (de.pathPlaying || DE_DirectorOn()) {
+        return qtrue; // the path / the auto-director owns the camera
     }
     de.camAng[YAW] -= m_yaw->value * mx;
     de.camAng[YAW] = AngleNormalize180(de.camAng[YAW]);
@@ -1752,7 +1770,7 @@ qboolean CL_DemoEd_MouseLook(float mx, float my)
     } else if (de.camAng[PITCH] < -89.0f) {
         de.camAng[PITCH] = -89.0f;
     }
-    de.camAng[ROLL] = 0;
+    // the roll stays: a tilt set with , / . (HZM coop v1.10.57)
     return qtrue;
 }
 
@@ -1766,6 +1784,7 @@ static void DE_ToggleFreecam(void)
     } else {
         de.freecam     = qfalse;
         de.pathPlaying = qfalse;
+        DE_SetDirector(qfalse);
     }
     Com_Printf("Demo editor: free camera %s\n", de.freecam ? "ON" : "OFF");
 }
@@ -1830,6 +1849,7 @@ static void DE_PathPlay(void)
         return;
     }
     DE_DecidePathMode();
+    DE_SetDirector(qfalse); // one camera owner at a time
     de.freecam = qtrue;
     if (!de.pathRealtime && de.numWp > 1) {
         DE_SeekDisplay(de.wp[0].time);
@@ -1946,8 +1966,40 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started || Key_GetCatcher() != 0) {
         return qfalse;
     }
+    // HZM coop [v1.10.57] the F1 menu: open, it takes every key and button; F1 opens it (demos only - in play
+    // F1 is the player's own bind, this point is past the CL_DemoEd_Enabled() check)
+    if (CL_DemoMenu_IsOpen() && CL_DemoMenu_Key(key, down)) {
+        return qtrue; // the menu used it; anything else is still a shortcut below
+    }
+    if (key == K_F1) {
+        if (down) {
+            CL_DemoMenu_Toggle();
+        }
+        return qtrue;
+    }
     if (key == K_MOUSE1 || key == K_MOUSE2 || key == K_MWHEELUP || key == K_MWHEELDOWN) {
         return TL_MouseKey(key, down); // the timeline
+    }
+    // HZM coop [v1.10.57] G director, Z / X zoom, , / . tilt, 1-4 overlays (Shift: fine steps)
+    if (key == 'g' || key == 'G' || key == 'z' || key == 'Z' || key == 'x' || key == 'X' || key == ',' || key == '.'
+        || (key >= '1' && key <= '4')) {
+        if (down) {
+            float st = keys[K_SHIFT].down ? 1.0f : 5.0f;
+            if (key == 'g' || key == 'G') {
+                DE_SetDirector(!DE_DirectorOn());
+            } else if (key == 'z' || key == 'Z') {
+                DE_SetFov(demo_fov->value - st);
+            } else if (key == 'x' || key == 'X') {
+                DE_SetFov(demo_fov->value + st);
+            } else if (key == ',') {
+                DE_SetRoll(de.camAng[ROLL] - st);
+            } else if (key == '.') {
+                DE_SetRoll(de.camAng[ROLL] + st);
+            } else {
+                DE_ToggleOverlay(key - '1');
+            }
+        }
+        return qtrue;
     }
     // HZM coop [demo-pip] I = picture-in-picture on / off, O = the next player in it
     if (key == 'i' || key == 'I' || key == 'o' || key == 'O') {
@@ -3682,6 +3734,10 @@ static void TL_UpdateHover(void)
 qboolean CL_DemoEd_CursorMouse(int dx, int dy)
 {
     float k;
+    if (CL_DemoMenu_IsOpen()) {
+        CL_DemoMenu_Mouse(dx, dy); // HZM coop [v1.10.57] the F1 menu's own cursor
+        return qtrue;
+    }
     if (!TL_CursorActive()) {
         return qfalse;
     }
@@ -4629,6 +4685,541 @@ static void TL_Mark_f(void)
     }
 }
 
+/*
+==================================================================================================================
+v1.10.57 demo-cams: on-screen toasts, zoom / tilt (Z X , .), the auto-director (G), overlay toggles (1-4), the
+state mirrors the F1 menu reads, and the menu lines of the editor's own tools. Keys only act while a demo plays
+(CL_DemoEd_KeyEvent's letter block sits after the CL_DemoEd_Enabled() check): in play they are the player's own.
+==================================================================================================================
+*/
+
+// a short line the cgame shows for a moment (cg_demoedit.c): any HUD mode, never into an F10 render
+static void DE_Toast(const char *fmt, ...)
+{
+    static int s_n;
+    va_list    ap;
+    char       msg[128];
+
+    if (CL_VideoRecording()) {
+        return;
+    }
+    va_start(ap, fmt);
+    Q_vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    s_n = (s_n + 1) & 0xffff;
+    Cvar_Set("demo_toast", va("%d|%s", s_n, msg));
+}
+
+// ---- zoom and tilt: the free camera's FOV and roll; KP Enter stores both in the waypoint, the path eases them
+#define DE_FOV_MIN  10.0f
+#define DE_FOV_MAX  130.0f
+#define DE_ROLL_MAX 60.0f
+
+static void DE_SetFov(float f)
+{
+    f = f < DE_FOV_MIN ? DE_FOV_MIN : (f > DE_FOV_MAX ? DE_FOV_MAX : f);
+    Cvar_Set("demo_fov", va("%g", f));
+    DE_Toast(de.pathPlaying ? "ZOOM   FOV %.0f   (the path's waypoints set it while it plays)" : "ZOOM   FOV %.0f", f);
+}
+
+static void DE_SetRoll(float r)
+{
+    r = r < -DE_ROLL_MAX ? -DE_ROLL_MAX : (r > DE_ROLL_MAX ? DE_ROLL_MAX : r);
+    if (!de.freecam) {
+        DE_PlayerEye(de.camOrg, de.camAng); // tilting starts the free camera where the eye is
+        de.freecam = qtrue;
+    }
+    de.camAng[ROLL] = r;
+    DE_Toast(de.pathPlaying ? "TILT   %+.0f deg   (the path's waypoints set it while it plays)" : "TILT   %+.0f deg", r);
+}
+
+// demo_zoom [+ | - | <fov>]   demo_tilt [+ | - | <deg> | 0]
+static void DE_Zoom_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    float       step = keys[K_SHIFT].down ? 1.0f : 5.0f;
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!a[0]) {
+        Com_Printf("demo_zoom [+|-|<fov>]   now %g\n", demo_fov->value);
+    } else if (!strcmp(a, "+")) {
+        DE_SetFov(demo_fov->value - step); // + = zoom in = a narrower view
+    } else if (!strcmp(a, "-")) {
+        DE_SetFov(demo_fov->value + step);
+    } else {
+        DE_SetFov((float)atof(a));
+    }
+}
+
+static void DE_Tilt_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    float       step = keys[K_SHIFT].down ? 1.0f : 5.0f;
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!a[0]) {
+        Com_Printf("demo_tilt [+|-|<deg>]   now %g\n", de.camAng[ROLL]);
+    } else if (!strcmp(a, "+")) {
+        DE_SetRoll(de.camAng[ROLL] + step);
+    } else if (!strcmp(a, "-")) {
+        DE_SetRoll(de.camAng[ROLL] - step);
+    } else {
+        DE_SetRoll((float)atof(a));
+    }
+}
+
+// ---- the auto-director: a camera that cuts between the action on its own -----------------------------------
+// It frames one player at a time from a set of shot types, cuts every few seconds, and cuts early to whoever a
+// timeline highlight / kill / death is about just before it happens. Its clock is the demo's display clock, so an
+// F10 render or the highlight reel gets the same cuts every time; a seek (the reel's included) re-frames at once.
+typedef struct {
+    float dist, yaw, height; // behind / around the subject (yaw 0 = behind him, looking where he looks)
+    float smooth;            // how quickly the camera follows (1/s)
+} deShot_t;
+
+static const deShot_t s_dirShots[] = {
+    {120.0f,  20.0f,  58.0f, 5.0f}, // over the shoulder
+    {190.0f,  95.0f,  70.0f, 4.0f}, // side on
+    {170.0f, 180.0f,  34.0f, 4.0f}, // low, from the front
+    {400.0f,  35.0f, 250.0f, 2.5f}, // high and wide
+    {260.0f,-110.0f,  90.0f, 3.0f}, // long, the other side
+    {150.0f, -25.0f,  64.0f, 5.0f}, // the other shoulder
+};
+#define DE_NUM_SHOTS ((int)(sizeof(s_dirShots) / sizeof(s_dirShots[0])))
+
+static struct {
+    qboolean on;
+    int      subject;   // client number
+    int      shot;
+    double   cutAt;     // display ms
+    double   lastMs;    // display ms of the last frame (a jump = a seek)
+    double   lastMarkMs;
+    qboolean snap;      // place the camera outright (a cut, a seek)
+    vec3_t   org;
+    int      cuts;
+} s_dir;
+
+static cvar_t *demo_director;
+
+// a pseudo-random number from the display time: the same demo moment always makes the same choice
+static unsigned DE_DirRand(double ms, unsigned salt)
+{
+    unsigned x = (unsigned)(ms / 50.0) * 2654435761u ^ (salt * 40503u + 0x9e3779b9u);
+    x ^= x >> 15;
+    x *= 2246822519u;
+    x ^= x >> 13;
+    return x;
+}
+
+// the players this snapshot carries (the recorded one first), living ones only
+static int DE_DirCandidates(int *out, int max)
+{
+    int n = 0, k;
+    if (!cl.snap.valid) {
+        return 0;
+    }
+    if (cl.snap.ps.stats[STAT_HEALTH] > 0) {
+        out[n++] = cl.snap.ps.clientNum;
+    }
+    for (k = 0; k < cl.snap.numEntities && n < max; k++) {
+        entityState_t *es = &cl.parseEntities[(cl.snap.parseEntitiesNum + k) & (MAX_PARSE_ENTITIES - 1)];
+        if (es->number >= MAX_CLIENTS || es->number == cl.snap.ps.clientNum || es->eType != ET_PLAYER) {
+            continue;
+        }
+        if (es->eFlags & EF_DEAD) {
+            continue;
+        }
+        out[n++] = es->number;
+    }
+    return n;
+}
+
+static float DE_DirSubjectYaw(int slot)
+{
+    int k;
+    if (slot == cl.snap.ps.clientNum) {
+        return cl.snap.ps.viewangles[YAW];
+    }
+    for (k = 0; k < cl.snap.numEntities; k++) {
+        entityState_t *es = &cl.parseEntities[(cl.snap.parseEntitiesNum + k) & (MAX_PARSE_ENTITIES - 1)];
+        if (es->number == slot) {
+            return es->angles[YAW];
+        }
+    }
+    return 0.0f;
+}
+
+// the player a mark's victim name belongs to, or -1
+static int DE_DirSlotByName(const char *name)
+{
+    char a[MAX_NAME_LENGTH], b[MAX_NAME_LENGTH];
+    int  i;
+    if (!name || !name[0]) {
+        return -1;
+    }
+    Q_strncpyz(a, name, sizeof(a));
+    Q_CleanStr(a);
+    for (i = 0; i < MAX_CLIENTS; i++) {
+        const char *cs = DE_CS(CS_PLAYERS + i);
+        if (!cs[0]) {
+            continue;
+        }
+        Q_strncpyz(b, Info_ValueForKey(cs, "name"), sizeof(b));
+        Q_CleanStr(b);
+        if (b[0] && !Q_stricmp(a, b)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void DE_DirCut(double now, int subject, int shot, double holdMs)
+{
+    s_dir.subject = subject;
+    s_dir.shot    = shot;
+    s_dir.cutAt   = now + holdMs;
+    s_dir.snap    = qtrue;
+    s_dir.cuts++;
+}
+
+// a timeline highlight / kill / death coming up within the next second: cut to it now
+static qboolean DE_DirEvent(double now)
+{
+    int    i, best = -1;
+    double bestMs = 0;
+
+    for (i = 0; i < tl.numMark; i++) {
+        const tlMark_t *m = &tl.mark[i];
+        if (m->ms < 0 || m->ms <= s_dir.lastMarkMs || m->ms <= now - 200 || m->ms > now + 1000) {
+            continue;
+        }
+        if (m->kind == TLM_WP || m->guess) {
+            continue;
+        }
+        if (best < 0 || m->ms < bestMs) {
+            best   = i;
+            bestMs = m->ms;
+        }
+    }
+    if (best < 0) {
+        return qfalse;
+    }
+    {
+        const tlMark_t *m    = &tl.mark[best];
+        int             subj = cl.snap.ps.clientNum, v;
+        int             shot;
+        double          endMs = (m->ms2 > m->ms ? m->ms2 : m->ms) + 2600.0;
+        if (m->kind == TLM_KILL || m->kind == TLM_DEATH || m->kind == TLM_FRAG) {
+            v = DE_DirSlotByName(m->victim);
+            if (v >= 0) {
+                subj = v;
+            }
+        }
+        // explosions, vehicles and multi-kills read best wide; one man's kill or death closer in
+        shot = (m->kind == TLM_BOOM || m->kind == TLM_VEH || m->kind == TLM_MULTI) ? 3 : (int)(DE_DirRand(m->ms, 7) % 3);
+        s_dir.lastMarkMs = m->ms;
+        DE_DirCut(now, subj, shot, endMs - now);
+    }
+    return qtrue;
+}
+
+static void DE_DirectorFrame(float dtSec)
+{
+    double         now = DE_DisplayMs();
+    vec3_t         tgt, want, fwd, d, ya, head;
+    const deShot_t *sh;
+    trace_t        tr;
+    vec3_t         mins = {-6, -6, -6}, maxs = {6, 6, 6};
+    float          k;
+    int            tries;
+
+    if (fabs(now - s_dir.lastMs) > 800.0) {
+        // a seek (a reel clip, the timeline, a level change): frame again from here
+        s_dir.cutAt      = now;
+        s_dir.lastMarkMs = now - 1.0;
+        s_dir.snap       = qtrue;
+    }
+    s_dir.lastMs = now;
+
+    if (!DE_DirEvent(now) && now >= s_dir.cutAt) {
+        int cand[MAX_CLIENTS], n = DE_DirCandidates(cand, MAX_CLIENTS);
+        unsigned r = DE_DirRand(now, (unsigned)s_dir.cuts);
+        int      subj = cl.snap.ps.clientNum, shot;
+        if (n > 1 && (r % 100) >= 55) {
+            subj = cand[1 + (r >> 8) % (n - 1)]; // 45% of the plain cuts go to someone else
+        } else if (n > 0) {
+            subj = cand[0];
+        }
+        shot = (int)((r >> 16) % DE_NUM_SHOTS);
+        if (shot == s_dir.shot && subj == s_dir.subject) {
+            shot = (shot + 1) % DE_NUM_SHOTS;
+        }
+        DE_DirCut(now, subj, shot, 3500.0 + (double)((r >> 4) % 2500));
+    }
+
+    if (!DE_FollowTarget(s_dir.subject, de.demoTime, tgt)) {
+        // gone from the snapshot (out of the recorder's view, dead and removed): back to the recorded player
+        if (s_dir.subject != cl.snap.ps.clientNum) {
+            DE_DirCut(now, cl.snap.ps.clientNum, s_dir.shot, 3000.0);
+        }
+        return;
+    }
+    VectorCopy(tgt, head);
+
+    // the shot's camera spot, pulled in where a wall is in the way (and another shot when it would be too close)
+    for (tries = 0; tries < DE_NUM_SHOTS; tries++) {
+        sh = &s_dirShots[s_dir.shot];
+        VectorSet(ya, 0, DE_DirSubjectYaw(s_dir.subject) + sh->yaw, 0);
+        AngleVectors(ya, fwd, NULL, NULL);
+        VectorMA(head, -sh->dist, fwd, want);
+        want[2] += sh->height - 10.0f;
+        CM_BoxTrace(&tr, head, want, mins, maxs, 0, CONTENTS_SOLID, qfalse);
+        if (tr.fraction >= 1.0f) {
+            break;
+        }
+        if (tr.fraction * sh->dist > 70.0f) {
+            VectorSubtract(want, head, d);
+            VectorMA(head, tr.fraction * 0.85f, d, want);
+            break;
+        }
+        s_dir.shot = (s_dir.shot + 1) % DE_NUM_SHOTS;
+        s_dir.snap = qtrue;
+    }
+
+    if (s_dir.snap) {
+        VectorCopy(want, s_dir.org);
+        s_dir.snap = qfalse;
+    } else {
+        k = 1.0f - (float)exp(-dtSec * s_dirShots[s_dir.shot].smooth);
+        s_dir.org[0] += (want[0] - s_dir.org[0]) * k;
+        s_dir.org[1] += (want[1] - s_dir.org[1]) * k;
+        s_dir.org[2] += (want[2] - s_dir.org[2]) * k;
+    }
+    VectorCopy(s_dir.org, de.camOrg);
+    VectorSubtract(head, de.camOrg, d);
+    if (VectorLength(d) > 1.0f) {
+        vec3_t ang;
+        vectoangles(d, ang);
+        de.camAng[PITCH] = AngleNormalize180(ang[PITCH]);
+        de.camAng[YAW]   = AngleNormalize180(ang[YAW]);
+        de.camAng[ROLL]  = 0;
+    }
+    de.freecam = qtrue;
+}
+
+static void DE_SetDirector(qboolean on)
+{
+    if (on == s_dir.on) {
+        return;
+    }
+    s_dir.on = on;
+    if (on) {
+        DE_TacticalOff();
+        if (de.pathPlaying) {
+            de.pathPlaying = qfalse; // one camera owner at a time
+        }
+        s_dir.lastMs     = -1e9; // first frame frames at once
+        s_dir.lastMarkMs = -1.0;
+        de.freecam       = qtrue;
+    }
+    Cvar_Set("demo_director", on ? "1" : "0");
+    DE_Toast(on ? "AUTO-DIRECTOR   on   (G off)" : "AUTO-DIRECTOR   off");
+}
+
+// demo_director [toggle | on | off]
+static void DE_Director_f(void)
+{
+    const char *a = Cmd_Argc() > 1 ? Cmd_Argv(1) : "toggle";
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!Q_stricmp(a, "on") || !strcmp(a, "1")) {
+        DE_SetDirector(qtrue);
+    } else if (!Q_stricmp(a, "off") || !strcmp(a, "0")) {
+        DE_SetDirector(qfalse);
+    } else {
+        DE_SetDirector(!s_dir.on);
+    }
+}
+
+// ---- overlay toggles: kill feed, chat, compass, objectives - each on its own, demos only ---------------------
+static const char *s_ovCvar[4]  = {"demo_ovKillfeed", "demo_ovChat", "demo_ovCompass", "demo_ovObjectives"};
+static const char *s_ovLabel[4] = {"KILL FEED", "CHAT", "COMPASS", "OBJECTIVES"};
+
+// qtrue when overlay n (0 kill feed, 1 chat, 2 compass, 3 objectives) should show: always outside demo playback
+qboolean CL_DemoEd_OverlayOn(int n)
+{
+    if (n < 0 || n > 3 || !clc.demoplaying) {
+        return qtrue;
+    }
+    return Cvar_VariableIntegerValue(s_ovCvar[n]) ? qtrue : qfalse;
+}
+
+static void DE_ToggleOverlay(int n)
+{
+    int on = !Cvar_VariableIntegerValue(s_ovCvar[n]);
+    Cvar_Set(s_ovCvar[n], on ? "1" : "0");
+    DE_Toast("%s   %s", s_ovLabel[n], on ? "on" : "off");
+}
+
+// demo_overlay <killfeed | chat | compass | objectives> [0 | 1]
+static void DE_Overlay_f(void)
+{
+    static const char *names[4] = {"killfeed", "chat", "compass", "objectives"};
+    int                i;
+    for (i = 0; i < 4; i++) {
+        if (!Q_stricmp(Cmd_Argv(1), names[i])) {
+            if (Cmd_Argc() > 2) {
+                Cvar_Set(s_ovCvar[i], atoi(Cmd_Argv(2)) ? "1" : "0");
+                DE_Toast("%s   %s", s_ovLabel[i], atoi(Cmd_Argv(2)) ? "on" : "off");
+            } else {
+                DE_ToggleOverlay(i);
+            }
+            return;
+        }
+    }
+    Com_Printf("demo_overlay <killfeed|chat|compass|objectives> [0|1]   (1 2 3 4 during a demo)\n");
+}
+
+// ---- the menu's view of the editor's state (CVAR_ROM mirrors, written when they change) ----------------------
+static void DE_Mirror(const char *name, const char *val)
+{
+    if (strcmp(Cvar_VariableString(name), val)) {
+        Cvar_Set(name, val);
+    }
+}
+
+static void DE_PublishMirrors(void)
+{
+    DE_Mirror("demo_freecamOn", de.freecam ? "1" : "0");
+    DE_Mirror("demo_pausedOn", de.paused ? "1" : "0");
+    DE_Mirror("demo_pathOn", de.pathPlaying ? "1" : "0");
+    DE_Mirror("demo_speedNow", va("%g", de.speed));
+    DE_Mirror("demo_cleanOn", s_hudMode == 3 ? "1" : "0");
+    DE_Mirror("demo_roll", va("%g", de.camAng[ROLL]));
+    DE_Mirror("demo_lockOn", de.lockMode != DE_LOCK_OFF ? "1" : "0");
+    DE_Mirror("demo_tacticalOn", s_tactical ? "1" : "0");
+}
+
+// small commands the menu clicks (the keys do the same)
+static void DE_MenuCmd_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!Q_stricmp(a, "freecam")) {
+        DE_ToggleFreecam();
+    } else if (!Q_stricmp(a, "pause")) {
+        de.paused = !de.paused;
+    } else if (!Q_stricmp(a, "path")) {
+        if (de.pathPlaying) {
+            DE_PathStop();
+        } else {
+            DE_SetDirector(qfalse);
+            DE_PathPlay();
+        }
+    } else if (!Q_stricmp(a, "waypoint")) {
+        DE_AddWaypoint();
+    } else if (!Q_stricmp(a, "speed")) {
+        DE_SetSpeed((float)atof(Cmd_Argv(2)));
+    } else if (!Q_stricmp(a, "hud")) {
+        DE_SetHud(atoi(Cmd_Argv(2)));
+    } else if (!Q_stricmp(a, "lock")) {
+        if (de.lockMode != DE_LOCK_OFF) {
+            de.lockMode = DE_LOCK_OFF;
+            DE_Toast("AIM LOCK   off");
+        } else {
+            de.lockMode = DE_LOCK_FOLLOW;
+            de.lockSlot = cl.snap.ps.clientNum;
+            DE_Toast("AIM LOCK   follows player %d", de.lockSlot);
+        }
+        DE_SaveCam();
+    } else if (!Q_stricmp(a, "tactical")) {
+        DE_ToggleTactical();
+    }
+}
+
+// the menu lines of the editor's own tools (the other v1.10.57 tools register theirs in their own init)
+static void DE_RegisterMenu(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Camera", "Free camera", "KP0", DMK_TOGGLE, "demo_freecamOn", "demo_menu freecam", 0, 0, 0, NULL},
+        {"Camera", "Auto-director", "G", DMK_TOGGLE, "demo_director", "demo_director toggle", 0, 0, 0, NULL},
+        {"Camera", "Zoom (FOV)", "Z / X", DMK_VALUE, "demo_fov", "demo_zoom", DE_FOV_MIN, DE_FOV_MAX, 5, "%.0f"},
+        {"Camera", "Tilt (roll)", ", / .", DMK_VALUE, "demo_roll", "demo_tilt", -DE_ROLL_MAX, DE_ROLL_MAX, 5, "%+.0f deg"},
+        {"Camera", "Camera speed", "", DMK_VALUE, "demo_camSpeed", "", 50, 1500, 50, "%.0f"},
+        {"Camera", "Tactical view", "T", DMK_TOGGLE, "demo_tacticalOn", "demo_menu tactical", 0, 0, 0, NULL},
+        {"Camera", "Next player's eyes", "P", DMK_ACTION, "", "demo_pov next", 0, 0, 0, NULL},
+        {"Path", "Add waypoint", "KP Enter", DMK_ACTION, "", "demo_menu waypoint", 0, 0, 0, NULL},
+        {"Path", "Play path", "KP +", DMK_TOGGLE, "demo_pathOn", "demo_menu path", 0, 0, 0, NULL},
+        {"Path", "Aim lock (follow player)", "", DMK_TOGGLE, "demo_lockOn", "demo_menu lock", 0, 0, 0, NULL},
+        {"Path", "Clear waypoints", "", DMK_ACTION, "", "demo_camera_clear", 0, 0, 0, NULL},
+        {"Playback", "Pause", "Del", DMK_TOGGLE, "demo_pausedOn", "demo_menu pause", 0, 0, 0, NULL},
+        {"Playback", "Speed", "KP 1 2 3 7 9", DMK_VALUE, "demo_speedNow", "demo_menu speed", 0.1f, 5, 0.25f, "%.2fx"},
+        {"Playback", "Next highlight", "PgDn", DMK_ACTION, "", "demo_mark next", 0, 0, 0, NULL},
+        {"Playback", "Previous highlight", "PgUp", DMK_ACTION, "", "demo_mark prev", 0, 0, 0, NULL},
+        {"Playback", "Highlight reel", "KP 8", DMK_ACTION, "", "demo_reel", 0, 0, 0, NULL},
+        {"Picture", "HUD mode (full / names / none / clean)", "KP -", DMK_VALUE, "demo_hud", "demo_menu hud", 0, 3, 1, "%.0f"},
+        {"Picture", "Clean shot", "H", DMK_TOGGLE, "demo_cleanOn", "demo_clean", 0, 0, 0, NULL},
+        {"Picture", "Letterbox", "L", DMK_TOGGLE, "demo_letterbox", "demo_letterbox_toggle", 0, 0, 0, NULL},
+        {"Picture", "Letterbox shape", "", DMK_VALUE, "demo_letterbox", "", 1.5f, 2.76f, 0.05f, "%.2f:1"},
+        {"Picture", "Filter", "KP * / KP /", DMK_VALUE, "r_ppFilter", "filter", 0, HZM_NUM_FILTERS, 1, "%.0f"},
+        {"Picture", "Filter strength", "", DMK_VALUE, "r_ppFilterStrength", "", 0, 1, 0.1f, "%.1f"},
+        {"Picture", "Corner view (another player)", "I", DMK_ACTION, "", "demo_pip toggle", 0, 0, 0, NULL},
+        {"Picture", "Corner view: next player", "O", DMK_ACTION, "", "demo_pip next", 0, 0, 0, NULL},
+        {"Overlays", "Kill feed", "1", DMK_TOGGLE, "demo_ovKillfeed", "", 0, 0, 0, NULL},
+        {"Overlays", "Chat", "2", DMK_TOGGLE, "demo_ovChat", "", 0, 0, 0, NULL},
+        {"Overlays", "Compass", "3", DMK_TOGGLE, "demo_ovCompass", "", 0, 0, 0, NULL},
+        {"Overlays", "Objectives", "4", DMK_TOGGLE, "demo_ovObjectives", "", 0, 0, 0, NULL},
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+        CL_DemoMenu_Add(&items[i]);
+    }
+}
+
+static void DE_Init57(void)
+{
+    int i;
+    Cvar_Get("demo_toast", "", CVAR_ROM);
+    demo_director = Cvar_Get("demo_director", "0", CVAR_ROM);
+    for (i = 0; i < 4; i++) {
+        Cvar_Get(s_ovCvar[i], "1", CVAR_ARCHIVE);
+    }
+    Cvar_Get("demo_freecamOn", "0", CVAR_ROM);
+    Cvar_Get("demo_pausedOn", "0", CVAR_ROM);
+    Cvar_Get("demo_pathOn", "0", CVAR_ROM);
+    Cvar_Get("demo_speedNow", "1", CVAR_ROM);
+    Cvar_Get("demo_cleanOn", "0", CVAR_ROM);
+    Cvar_Get("demo_roll", "0", CVAR_ROM);
+    Cvar_Get("demo_lockOn", "0", CVAR_ROM);
+    Cvar_Get("demo_tacticalOn", "0", CVAR_ROM);
+    Cmd_AddCommand("demo_zoom", DE_Zoom_f);
+    Cmd_AddCommand("demo_tilt", DE_Tilt_f);
+    Cmd_AddCommand("demo_director", DE_Director_f);
+    Cmd_AddCommand("demo_overlay", DE_Overlay_f);
+    Cmd_AddCommand("demo_menu", DE_MenuCmd_f);
+    Cmd_AddCommand("demo_menutest", CL_DemoMenu_Test_f);
+    DE_RegisterMenu();
+}
+
+static qboolean DE_DirectorOn(void)
+{
+    return s_dir.on;
+}
+
+static void DE_Reset57(void)
+{
+    s_dir.on = qfalse;
+    if (demo_director) {
+        Cvar_Set("demo_director", "0");
+    }
+    CL_DemoMenu_Close();
+}
+
 void CL_DemoEd_Init(void)
 {
     demo_editor      = Cvar_Get("demo_editor", "1", CVAR_ARCHIVE);
@@ -4667,5 +5258,6 @@ void CL_DemoEd_Init(void)
     Cmd_AddCommand("demo_reel", TL_Reel_f);
     Cmd_AddCommand("demo_mark", TL_Mark_f);
 
+    DE_Init57(); // HZM coop [v1.10.57] zoom / tilt, director, overlays, the menu lines
     CL_DemoEd_Reset();
 }

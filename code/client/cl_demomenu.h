@@ -42,6 +42,16 @@ typedef struct {
 
 void CL_DemoMenu_Add(const demoMenuItem_t *item);
 
+// the panel (cl_demomenu.cpp; the editor's key / mouse / draw hooks call these)
+qboolean CL_DemoMenu_IsOpen(void);
+void     CL_DemoMenu_Toggle(void);
+void     CL_DemoMenu_Close(void);
+void     CL_DemoMenu_Mouse(int dx, int dy);
+qboolean CL_DemoMenu_Key(int key, qboolean down);
+qboolean CL_DemoMenu_Char(int ch);
+void     CL_DemoMenu_Draw(void);
+void     CL_DemoMenu_Test_f(void); // harness: demo_menutest
+
 #ifdef __cplusplus
 }
 #endif

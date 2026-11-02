@@ -933,6 +933,9 @@ void CG_HudDrawElements()
         if (bCineHold && (i < 124 || i > 126)) {
             continue;
         }
+        if (CG_DemoEdHudSlotHidden(i)) { // HZM coop [v1.10.57] demo objectives toggle (4)
+            continue;
+        }
         if ((!cgi.HudDrawElements[i].hShader && !cgi.HudDrawElements[i].string[0])
             || !cgi.HudDrawElements[i].vColor[3]) {
             // skip invisible elements
@@ -4345,9 +4348,13 @@ void CG_Draw2D(void)
     CG_DrawLagometer();
     // HZM coop [user 2026-09-13] top compass bar: over the ADS vignette, UNDER script huddraw, so full-screen
     // script dims (Service Record panel, e3l4 curtain) still cover it
-    CG_DrawCompassBar();
+    if (CG_DemoEdOverlayOn(2)) { // HZM coop [v1.10.57] demo overlay toggles (3 compass, 4 objectives)
+        CG_DrawCompassBar();
+    }
     CG_HudDrawElements();
-    CG_DrawObjectives();
+    if (CG_DemoEdOverlayOn(3)) {
+        CG_DrawObjectives();
+    }
     CG_DrawIcons();
     CG_DrawStopwatch();
     CG_DrawSpectatorView();
