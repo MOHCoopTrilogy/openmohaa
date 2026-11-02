@@ -752,6 +752,9 @@ void CL_AviMp4_Frame(void)
                 remove(s_cur.aviOS);
             }
             Com_Printf("^~^~^ FFJOB done %d %s\n", s_cur.kind, s_cur.mp4Q);
+            if (s_cur.kind == MP4K_MONTAGE) {
+                CL_DemoMontage_EncodeDone(qtrue);
+            }
             if (s_cur.kind != MP4K_MP4) {
                 CL_DemoEd_Toast(va("SAVED   %s", s_cur.mp4Q));
             }
@@ -771,6 +774,9 @@ void CL_AviMp4_Frame(void)
             remove(s_cur.mp4OS);
             Com_Printf(S_COLOR_YELLOW "MP4: ffmpeg failed (%d) - %s is kept, see %s.log\n", code, s_cur.aviQ, s_cur.mp4Q);
             Com_Printf("^~^~^ FFJOB failed %d %s\n", s_cur.kind, s_cur.mp4Q);
+            if (s_cur.kind == MP4K_MONTAGE) {
+                CL_DemoMontage_EncodeDone(qfalse);
+            }
         }
     }
 

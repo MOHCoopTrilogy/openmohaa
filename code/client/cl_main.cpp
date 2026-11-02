@@ -2969,6 +2969,7 @@ void CL_Frame ( int msec ) {
 	}
 	CL_FR_Frame(); // HZM coop [film room]
 	CL_AviMp4_Frame(); // HZM coop [demo mode #6] finish / start an ffmpeg MP4 encode of a render
+	CL_DemoMontage_Frame(); // HZM coop [v1.10.59] a montage render: the next clip, then the join
 	CL_AviAudio_Frame(); // HZM coop [render sound] back to the speakers after a render
 
 	/* HZM coop [bug-3484]: the recommended graphics preset for this PC (cl_hzm_recommend.cpp). Returns at once
@@ -4606,6 +4607,7 @@ void CL_Init( void ) {
 	CL_DemoFx_Init(); // HZM coop [demo-fx] demo depth of field, motion blur, outlines
 	CL_DemoPhoto_Init(); // HZM coop [v1.10.59] photo mode
 	CL_DemoRender_Init(); // HZM coop [v1.10.59] render presets + GIF
+	CL_DemoMontage_Init(); // HZM coop [v1.10.59] the montage editor
 	Cmd_AddCommand ("cinematic", CL_PlayCinematic_f);
 	Cmd_AddCommand ("stoprecord", CL_StopRecord_f);
 	Cmd_AddCommand ("connect", CL_Connect_f);

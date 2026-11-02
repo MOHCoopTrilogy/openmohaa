@@ -722,6 +722,7 @@ qboolean CL_CloseAVI( void )
   FS_FCloseFile( afd.f );
 
   Com_Printf( "Wrote %d:%d frames to %s\n", afd.numVideoFrames, afd.numAudioFrames, afd.fileName );
+  CL_DemoMontage_AviClosed( afd.fileName, afd.numVideoFrames, afd.frameRate, afd.audio ); // HZM coop [v1.10.59] a montage's clip
 
   CL_AviAudio_End( ); // HZM coop [render sound] back to the speakers once nothing records
 

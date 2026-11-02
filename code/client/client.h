@@ -210,6 +210,14 @@ void        CL_AviWriteBigFrame(byte *rgb, int w, int h);
 qboolean    CL_DemoThumb_TakeFrame(const byte *buf, int size); // [v1.10.59] cl_demoedit.cpp
 void        CL_DemoEd_DrawStats(void);
 qboolean    CL_DemoStats_Holding(void);
+// HZM coop [v1.10.59] the montage editor (cl_demomontage.cpp)
+void        CL_DemoMontage_Init(void);
+void        CL_DemoMontage_Frame(void);
+void        CL_DemoMontage_Draw(void);
+qboolean    CL_DemoMontage_Key(int key, qboolean down);
+qboolean    CL_DemoMontage_Open(void);
+void        CL_DemoMontage_AviClosed(const char *aviQ, int frames, int fps, qboolean audio);
+void        CL_DemoMontage_EncodeDone(qboolean ok);
 qboolean    CL_DemoEd_HoldAtEnd(void);
 void        CL_DemoEd_SetFile(const char *name);
 void        CL_DemoEd_MessageRead(void);            // after each demo message: rewind checkpoints     // the demo file that is playing (the timeline scans it)

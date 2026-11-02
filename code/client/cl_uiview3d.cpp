@@ -511,6 +511,7 @@ void View3D::Draw2D(void)
         CL_DemoEd_DrawCaptions(); // HZM coop [v1.10.57] captions (burned into renders too)
         CL_DemoEd_DrawStats();    // HZM coop [v1.10.59] stats overlay / end card (burned into renders too)
         CL_AviAudio_Draw(); // HZM coop [render sound] the M label
+        CL_DemoMontage_Draw();    // HZM coop [v1.10.59] the montage editor (never in a render)
         CL_DemoMenu_Draw();       // HZM coop [v1.10.57] the F1 demo menu (any HUD mode, never in an F10 render)
         }
 

@@ -2055,6 +2055,10 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
         }
         return qtrue;
     }
+    // HZM coop [v1.10.59] C = the montage editor; open, it takes the keys (cl_demomontage.cpp)
+    if (!CL_DemoMenu_IsOpen() && CL_DemoMontage_Key(key, down)) {
+        return qtrue;
+    }
     // HZM coop [v1.10.57] [ ] \ Y, Del / Enter on a selection (after the menu: a key it used never gets here)
     if (TL_CutKey(key, down, qfalse)) {
         return qtrue;
