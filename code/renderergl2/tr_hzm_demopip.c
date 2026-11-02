@@ -28,6 +28,7 @@ FBO_t   *FBO_Create(const char *name, int width, int height);
 #define PIP_MAX_FRAC 0.5f   // the FBO is allocated once at this fraction of the scene; the view uses part of it
 
 static cvar_t  *s_pipCv;
+static cvar_t  *s_pipLiteCv;   // [bug-10400] r_hzmPipLite (also read by tr_backend.c)
 #define s_pipFbo   tr.hzmPipFbo     // in tr: cleared with everything else on a renderer restart
 #define s_pipColor tr.hzmPipColor
 #define s_pipDepth tr.hzmPipDepth
@@ -123,8 +124,22 @@ void R_HzmPipRenderView(const viewParms_t *mainParms)
 		s_pip.slot = -1;
 		return;
 	}
-	w = ((int)(rect[2] * tr.sceneWidth + 0.5f)) & ~1;
-	h = ((int)(rect[3] * tr.sceneHeight + 0.5f)) & ~1;
+	// [bug-10400] the corner at DISPLAY resolution: it was sized from the scene, so r_renderScale 2 (3440x1440 -> a 6880x2880 scene) rendered a
+	// 0.3-wide corner at 2064x864 for a 1032-pixel box - four times the pixels the screen shows. A smaller render scale keeps the scene's size.
+	// r_hzmPipLite 0 = as before
+	{
+		int bw = tr.sceneWidth, bh = tr.sceneHeight;
+
+		if (!s_pipLiteCv) {
+			s_pipLiteCv = ri.Cvar_Get("r_hzmPipLite", "1", 0);
+		}
+		if (s_pipLiteCv->integer && glConfig.vidWidth > 0 && glConfig.vidHeight > 0) {
+			bw = glConfig.vidWidth < bw ? glConfig.vidWidth : bw;
+			bh = glConfig.vidHeight < bh ? glConfig.vidHeight : bh;
+		}
+		w = ((int)(rect[2] * bw + 0.5f)) & ~1;
+		h = ((int)(rect[3] * bh + 0.5f)) & ~1;
+	}
 	if (w > s_pipCapW) w = s_pipCapW;
 	if (h > s_pipCapH) h = s_pipCapH;
 	if (w < 32 || h < 32) {
