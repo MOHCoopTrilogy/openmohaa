@@ -336,6 +336,37 @@ qboolean CG_DemoEdDraw2D(void)
 
 /*
 ==================
+CG_DemoEdLetterbox - black bars top and bottom so the picture has demo_letterbox's aspect (L key; 1 = 2.39).
+Demo playback only; nothing on a screen already that wide.
+==================
+*/
+void CG_DemoEdLetterbox(void)
+{
+    static cvar_t *lb = NULL;
+    float          W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;
+    float          a, bar;
+    vec4_t         black = {0, 0, 0, 1};
+
+    if (!lb) {
+        lb = cgi.Cvar_Get("demo_letterbox", "0", CVAR_ARCHIVE);
+    }
+    if (!cg.demoPlayback || lb->value <= 0 || H <= 0) {
+        return;
+    }
+    a = lb->value < 1.2f ? 2.39f : lb->value;
+    bar = (H - W / a) * 0.5f;
+    if (bar < 1.0f) {
+        return;
+    }
+    bar = (float)(int)(bar + 0.5f);
+    cgi.R_SetColor(black);
+    cgi.R_DrawBox(0, 0, W, bar);
+    cgi.R_DrawBox(0, H - bar, W, bar);
+    cgi.R_SetColor(NULL);
+}
+
+/*
+==================
 CG_DemoEdDrawFilterLabel - the filter's name for a moment after KP* / KP/ (full HUD only, so it never
 lands in a clean recording). Real time, so it also fades while a demo is paused.
 ==================
