@@ -2969,6 +2969,7 @@ void CL_Frame ( int msec ) {
 	}
 	CL_FR_Frame(); // HZM coop [film room]
 	CL_AviMp4_Frame(); // HZM coop [demo mode #6] finish / start an ffmpeg MP4 encode of a render
+	CL_AviAudio_Frame(); // HZM coop [render sound] back to the speakers after a render
 
 	/* HZM coop [bug-3484]: the recommended graphics preset for this PC (cl_hzm_recommend.cpp). Returns at once
 	   except once a second, and does real work only when the video-memory reading changes. */
@@ -4357,6 +4358,7 @@ void CL_Init( void ) {
 	cl_aviFrameRate = Cvar_Get ("cl_aviFrameRate", "25", CVAR_ARCHIVE);
 	cl_aviMotionJpeg = Cvar_Get ("cl_aviMotionJpeg", "1", CVAR_ARCHIVE);
 	CL_AviMp4_Init(); // HZM coop [demo mode #6] cl_aviMp4, cl_ffmpegPath, encodevideo
+	CL_AviAudio_Init(); // HZM coop [render sound] cl_aviAudio, cl_aviVolume, demo_audio, the Render menu lines
 	cl_forceavidemo = Cvar_Get ("cl_forceavidemo", "0", 0);
 
 	rconAddress = Cvar_Get ("rconAddress", "", 0);

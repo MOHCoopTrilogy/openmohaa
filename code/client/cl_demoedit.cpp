@@ -1949,6 +1949,10 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     if (key == K_MOUSE1 || key == K_MOUSE2 || key == K_MWHEELUP || key == K_MWHEELDOWN) {
         return TL_MouseKey(key, down); // the timeline
     }
+    // HZM coop [render sound] M = sound in renders on / off (cl_avi_audio.cpp)
+    if (CL_AviAudio_KeyEvent(key, down)) {
+        return qtrue;
+    }
     // HZM coop [demo-pip] I = picture-in-picture on / off, O = the next player in it
     if (key == 'i' || key == 'I' || key == 'o' || key == 'O') {
         if (down) {

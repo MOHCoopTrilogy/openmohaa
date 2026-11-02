@@ -506,6 +506,15 @@ void CL_AviMp4_Queue( const char *aviQ );
 void CL_AviMp4_Frame( void );
 void CL_AviMp4_Shutdown( void );
 
+// HZM coop [v1.10.57 render sound] cl_avi_audio.cpp - the game's sound in renders (OpenAL loopback)
+void     CL_AviAudio_Init( void );
+qboolean CL_AviAudio_Begin( int fps );
+void     CL_AviAudio_End( void );
+void     CL_AviAudio_Frame( void );
+void     CL_AviAudio_TakeFrame( void );
+qboolean CL_AviAudio_KeyEvent( int key, qboolean down );
+void     CL_AviAudio_Draw( void );
+
 extern	cvar_t	*cl_activeAction;
 
 extern	cvar_t	*cl_allowDownload;

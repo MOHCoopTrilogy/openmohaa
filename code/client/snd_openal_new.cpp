@@ -27,6 +27,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_codec.h"
 #include <time.h> // HZM coop [bug-2572] wall-clock seed for the per-launch menu theme
 
+// HZM coop [v1.10.57 render sound] the loopback device state (see S_OPENAL_OpenLoopback)
+static qboolean s_loopbackWanted;
+static qboolean s_loopbackActive;
+
 #ifdef USE_INTERNAL_OPENAL_HEADERS
 #include "AL/efx-presets.h"
 #elif defined(_MSC_VER) || defined(__APPLE__)
@@ -590,9 +594,84 @@ static void S_OPENAL_NukeContext()
 
         qalcCloseDevice(al_device);
         al_device = NULL;
+        s_loopbackActive = qfalse; // HZM coop [render sound]
 
         Com_Printf("OpenAL: Device closed successfully.\n");
     }
+}
+
+/*
+==============
+HZM coop [v1.10.57 render sound] - the loopback device
+
+While an F10 / Film Room render runs, the sound system plays into an OpenAL Soft loopback device instead
+of the speakers, and the AVI writer pulls exactly one video frame of mixed samples per frame
+(alcRenderSamplesSOFT). The mix only moves when a frame asks for it, so the sound stays on the picture
+however slowly the render runs, through seeks and level loads. The switch is a partial snd_restart
+(cl_avi_audio.cpp), which saves and restores what is playing; S_OPENAL_InitContext opens the loopback
+device while s_loopbackWanted is set, and the speakers again once it is cleared. Not heard while rendering.
+==============
+*/
+static LPALCLOOPBACKOPENDEVICESOFT      qalcLoopbackOpenDeviceSOFT;
+static LPALCISRENDERFORMATSUPPORTEDSOFT qalcIsRenderFormatSupportedSOFT;
+static LPALCRENDERSAMPLESSOFT           qalcRenderSamplesSOFT;
+
+#define S_LOOPBACK_RATE 44100
+
+static ALCdevice *S_OPENAL_OpenLoopback(void)
+{
+    ALCdevice *dev;
+
+    if (!qalcIsExtensionPresent(NULL, "ALC_SOFT_loopback")) {
+        Com_Printf("OpenAL: no ALC_SOFT_loopback - a render has no sound\n");
+        return NULL;
+    }
+    qalcLoopbackOpenDeviceSOFT = (LPALCLOOPBACKOPENDEVICESOFT)qalcGetProcAddress(NULL, "alcLoopbackOpenDeviceSOFT");
+    qalcIsRenderFormatSupportedSOFT =
+        (LPALCISRENDERFORMATSUPPORTEDSOFT)qalcGetProcAddress(NULL, "alcIsRenderFormatSupportedSOFT");
+    qalcRenderSamplesSOFT = (LPALCRENDERSAMPLESSOFT)qalcGetProcAddress(NULL, "alcRenderSamplesSOFT");
+    if (!qalcLoopbackOpenDeviceSOFT || !qalcIsRenderFormatSupportedSOFT || !qalcRenderSamplesSOFT) {
+        Com_Printf("OpenAL: ALC_SOFT_loopback entry points missing - a render has no sound\n");
+        return NULL;
+    }
+    dev = qalcLoopbackOpenDeviceSOFT(NULL);
+    if (!dev) {
+        Com_Printf("OpenAL: could not open the loopback device - a render has no sound\n");
+        return NULL;
+    }
+    if (!qalcIsRenderFormatSupportedSOFT(dev, S_LOOPBACK_RATE, ALC_STEREO_SOFT, ALC_SHORT_SOFT)) {
+        Com_Printf("OpenAL: loopback has no 44.1 kHz 16-bit stereo - a render has no sound\n");
+        qalcCloseDevice(dev);
+        return NULL;
+    }
+    return dev;
+}
+
+void S_OPENAL_SetLoopback(qboolean on)
+{
+    s_loopbackWanted = on;
+}
+
+// the master volume - a render records the full mix whatever the speakers are set to (a muted game still
+// records sound; cl_aviVolume sets the file's level, cl_avi_audio.cpp)
+static float S_OPENAL_MasterVolume(void)
+{
+    return s_loopbackActive ? 1.0f : s_volume->value;
+}
+
+qboolean S_OPENAL_LoopbackActive(void)
+{
+    return (s_loopbackActive && al_device && al_context_id) ? qtrue : qfalse;
+}
+
+// frames = stereo sample frames; out holds frames * 2 shorts
+qboolean S_OPENAL_RenderLoopback(short *out, int frames)
+{
+    if (!S_OPENAL_LoopbackActive() || frames <= 0) {
+        return qfalse;
+    }
+    qalcRenderSamplesSOFT(al_device, out, frames);
+    return qtrue;
 }
 
 /*
@@ -675,7 +754,18 @@ static bool S_OPENAL_InitContext()
 
     Com_Printf("OpenAL: Opening device \"%s\"...\n", dev ? dev : "{default}");
 
-    al_device = qalcOpenDevice(dev);
+    s_loopbackActive = qfalse;
+    al_device        = NULL;
+    if (s_loopbackWanted) {
+        al_device = S_OPENAL_OpenLoopback(); // HZM coop [render sound]; NULL = the speakers, as before
+        if (al_device) {
+            s_loopbackActive = qtrue;
+            Com_Printf("OpenAL: rendering into the loopback device (F10 render sound)\n");
+        }
+    }
+    if (!al_device) {
+        al_device = qalcOpenDevice(dev);
+    }
     if (!al_device && dev) {
         Com_Printf("Failed to open OpenAL device '%s', trying default.\n", dev);
         al_device = qalcOpenDevice(NULL);
@@ -755,6 +845,25 @@ static bool S_OPENAL_InitContext()
 #endif
     attrlist[10] = 0;
     attrlist[11] = 0;
+
+    if (s_loopbackActive) {
+        // HZM coop [render sound]: the loopback format is the AVI's (44.1 kHz, 16-bit, stereo); no
+        // output mode / HRTF, those are for real speakers. The limiter stays on, as for the speakers.
+        al_frequency = S_LOOPBACK_RATE;
+        attrlist[0]  = ALC_FORMAT_CHANNELS_SOFT;
+        attrlist[1]  = ALC_STEREO_SOFT;
+        attrlist[2]  = ALC_FORMAT_TYPE_SOFT;
+        attrlist[3]  = ALC_SHORT_SOFT;
+        attrlist[4]  = ALC_FREQUENCY;
+        attrlist[5]  = S_LOOPBACK_RATE;
+#ifdef ALC_SOFT_output_limiter
+        attrlist[6] = ALC_OUTPUT_LIMITER_SOFT;
+        attrlist[7] = ALC_TRUE;
+        attrlist[8] = 0;
+#else
+        attrlist[6] = 0;
+#endif
+    }
 
     Com_Printf("OpenAL: Creating AL context...\n");
     al_context_id = qalcCreateContext(al_device, attrlist);
@@ -1143,7 +1252,7 @@ qboolean S_OPENAL_Init()
     }
     s_reverb->modified = false;
 
-    al_current_volume = Square(s_volume->value);
+    al_current_volume = Square(S_OPENAL_MasterVolume());
     qalListenerf(AL_GAIN, al_current_volume);
     alDieIfError();
 
@@ -1332,7 +1441,7 @@ S_GetBaseVolume
 */
 float S_GetBaseVolume()
 {
-    return s_volume->value * s_fFadeVolume;
+    return S_OPENAL_MasterVolume() * s_fFadeVolume;
 }
 
 /*
@@ -3587,7 +3696,7 @@ void S_OPENAL_Update()
 
         music_volume_changed = true;
         s_volume->modified   = 0;
-        al_current_volume    = Square(s_volume->value);
+        al_current_volume    = Square(S_OPENAL_MasterVolume());
         qalListenerf(AL_GAIN, al_current_volume);
         alDieIfError();
     }

@@ -71,6 +71,10 @@ typedef struct aviFileData_s
 
 static aviFileData_t afd;
 
+#define PCM_BUFFER_SIZE 44100
+static byte pcmCaptureBuffer[ PCM_BUFFER_SIZE ];
+static int  bytesInBuffer;
+
 #define MAX_AVI_BUFFER 2048
 
 static byte buffer[ MAX_AVI_BUFFER ];
@@ -392,9 +396,11 @@ qboolean CL_OpenAVIForWriting( const char *fileName )
         "of the audio rate, suggest %d\n", suggestRate );
   }
 
-  if( 1 ) // HZM coop - OpenAL: no capture (see above)
+  bytesInBuffer = 0; // HZM coop [render sound] no samples carried over from the last render
+
+  if( 1 ) // HZM coop [v1.10.57 render sound] OpenAL: the loopback device (cl_avi_audio.cpp), not the DMA path below
   {
-    afd.audio = qfalse;
+    afd.audio = CL_AviAudio_Begin( afd.frameRate );
   }
   else if( Q_stricmp( Cvar_VariableString( "s_backend" ), "OpenAL" ) )
   {
@@ -428,7 +434,8 @@ qboolean CL_OpenAVIForWriting( const char *fileName )
   afd.moviSize = 4; // For the "movi"
   afd.fileOpen = qtrue;
 
-  Com_Printf( "Recording %dx%d at %d fps to %s (video only)\n", afd.width, afd.height, afd.frameRate, afd.fileName );
+  Com_Printf( "Recording %dx%d at %d fps to %s (%s)\n", afd.width, afd.height, afd.frameRate, afd.fileName,
+      afd.audio ? "with sound" : "video only" );
   return qtrue;
 }
 
@@ -508,7 +515,6 @@ void CL_WriteAVIVideoFrame( const byte *imageBuffer, int size )
   afd.numIndices++;
 }
 
-#define PCM_BUFFER_SIZE 44100
 
 /*
 ===============
@@ -517,8 +523,6 @@ CL_WriteAVIAudioFrame
 */
 void CL_WriteAVIAudioFrame( const byte *pcmBuffer, int size )
 {
-  static byte pcmCaptureBuffer[ PCM_BUFFER_SIZE ] = { 0 };
-  static int  bytesInBuffer = 0;
 
   if( !afd.audio )
     return;
@@ -560,7 +564,7 @@ void CL_WriteAVIAudioFrame( const byte *pcmBuffer, int size )
 
     afd.numAudioFrames++;
     afd.moviSize += ( chunkSize + paddingSize );
-    afd.a.totalBytes =+ bytesInBuffer;
+    afd.a.totalBytes += bytesInBuffer; // HZM coop - was "=+" (the header's audio length was one chunk)
 
     // Index
     bufIndex = 0;
@@ -589,6 +593,10 @@ void CL_TakeVideoFrame( void )
 
   re.TakeVideoFrame( afd.width, afd.height,
       afd.cBuffer, afd.eBuffer, afd.motionJpeg );
+
+  // HZM coop [render sound] this frame's share of the mix, so the track is exactly the picture's length
+  if( afd.audio )
+    CL_AviAudio_TakeFrame( );
 }
 
 /*
@@ -661,6 +669,8 @@ qboolean CL_CloseAVI( void )
   FS_FCloseFile( afd.f );
 
   Com_Printf( "Wrote %d:%d frames to %s\n", afd.numVideoFrames, afd.numAudioFrames, afd.fileName );
+
+  CL_AviAudio_End( ); // HZM coop [render sound] back to the speakers once nothing records
 
   // HZM coop [demo mode #6]: an MP4 of it, when ffmpeg is on this PC (cl_avi_mp4.cpp; the AVI is the fallback)
   if( afd.numVideoFrames > 0 )
