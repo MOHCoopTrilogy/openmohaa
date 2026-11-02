@@ -616,6 +616,18 @@ static void CG_ActorOverheadIcon(refEntity_t *pModel, int iconType)
     if (iconType == 3 && fDist > 1000.0f) {
         fAlpha *= (fDist < 1200.0f) ? (1200.0f - fDist) / 200.0f : 0.0f;
     }
+    // HZM coop [v1.10.61, user 2026-11-02] "You can see reinforcement icons through blizzards and fog as an outline when they are far
+    // away". The sprite shader has no fog stage, so the marker stayed fully visible after the fog had swallowed the soldier under it.
+    // Fade it with the live fog distance: full to 45 % of the far plane, gone by 75 %, where the fog has hidden the body.
+    if (cg.refdef.farplane_distance > 1.0f) {
+        float fF0 = cg.refdef.farplane_distance * 0.45f;
+        float fF1 = cg.refdef.farplane_distance * 0.75f;
+        if (fDist >= fF1) {
+            fAlpha = 0.0f;
+        } else if (fDist > fF0) {
+            fAlpha *= (fF1 - fDist) / (fF1 - fF0);
+        }
+    }
     iconEnt.shaderRGBA[3] = (int)(fAlpha * 255.0f);
 
     // HZM coop - sprite world size = image pixel dims * scale (tr_model sprite path), so the HD icon
