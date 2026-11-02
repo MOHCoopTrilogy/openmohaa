@@ -2968,6 +2968,7 @@ void CL_Frame ( int msec ) {
 		return;
 	}
 	CL_FR_Frame(); // HZM coop [film room]
+	CL_AviMp4_Frame(); // HZM coop [demo mode #6] finish / start an ffmpeg MP4 encode of a render
 
 	/* HZM coop [bug-3484]: the recommended graphics preset for this PC (cl_hzm_recommend.cpp). Returns at once
 	   except once a second, and does real work only when the video-memory reading changes. */
@@ -3837,6 +3838,11 @@ void CL_Video_f( void )
       last -= c * 10;
       d = last;
 
+      Com_sprintf( filename, MAX_OSPATH, "videos/video%d%d%d%d.mp4",
+          a, b, c, d );
+      if( FS_FileExists( filename ) )
+        continue; // HZM coop [demo mode #6]: the MP4 outlives its AVI (cl_aviMp4 1), so never reuse its number
+
       Com_sprintf( filename, MAX_OSPATH, "videos/video%d%d%d%d.avi",
           a, b, c, d );
 
@@ -4350,6 +4356,7 @@ void CL_Init( void ) {
 	cl_autoRecordDemo = Cvar_Get ("cl_autoRecordDemo", "0", CVAR_ARCHIVE);
 	cl_aviFrameRate = Cvar_Get ("cl_aviFrameRate", "25", CVAR_ARCHIVE);
 	cl_aviMotionJpeg = Cvar_Get ("cl_aviMotionJpeg", "1", CVAR_ARCHIVE);
+	CL_AviMp4_Init(); // HZM coop [demo mode #6] cl_aviMp4, cl_ffmpegPath, encodevideo
 	cl_forceavidemo = Cvar_Get ("cl_forceavidemo", "0", 0);
 
 	rconAddress = Cvar_Get ("rconAddress", "", 0);
@@ -4676,6 +4683,7 @@ void CL_Shutdown(const char* finalmsg, qboolean disconnect, qboolean quit) {
 		CL_Disconnect();
 
 	if ( quit ) {
+		CL_AviMp4_Shutdown(); // HZM coop [demo mode #6] after CL_Disconnect closed a running render
 		CL_DedicatedShutdown(); // HZM coop [dedicated_launch] stop (or, Keep Running, leave) the server this game started
 	}
 

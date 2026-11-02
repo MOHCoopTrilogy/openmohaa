@@ -500,6 +500,12 @@ extern	cvar_t	*cl_timedemo;
 extern	cvar_t	*cl_aviFrameRate;
 extern	cvar_t	*cl_aviMotionJpeg;
 
+// HZM coop [demo mode #6] cl_avi_mp4.cpp - finished AVIs to MP4 through ffmpeg, when present
+void CL_AviMp4_Init( void );
+void CL_AviMp4_Queue( const char *aviQ );
+void CL_AviMp4_Frame( void );
+void CL_AviMp4_Shutdown( void );
+
 extern	cvar_t	*cl_activeAction;
 
 extern	cvar_t	*cl_allowDownload;
