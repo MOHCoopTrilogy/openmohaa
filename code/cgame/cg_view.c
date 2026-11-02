@@ -3159,6 +3159,8 @@ static void CG_StanceEyeProbe(float fTarg, float fPrev)
 }
 
 static float CG_CoopBipodEyeDrop(void);
+static float s_fRcpGunRecoil = 0.0f; // HZM coop [mg-recoil] coop_recoilProbe: gun-model punch (units) and its climb (deg)
+static float s_fRcpGunDeg    = 0.0f;
 void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
 {
     // HZM coop [user 2026-08-02] bug-1291 - eased 0..1 low-health limp envelope, driven by the
@@ -3697,7 +3699,7 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
             // mount barely helped. An MG on its bipod: coop_braceShoveMG of the punch at full brace.
             if (fBrace > 0.0f && (iClass & WEAPON_CLASS_MG)) {
                 static cvar_t *pBrShoveMG = NULL;
-                if (!pBrShoveMG) { pBrShoveMG = cgi.Cvar_Get("coop_braceShoveMG", "0.3", 0); }
+                if (!pBrShoveMG) { pBrShoveMG = cgi.Cvar_Get("coop_braceShoveMG", "0.15", 0); } // [mg-recoil] 0.3 -> 0.15
                 fBrShove = 1.0f - fBrace * (1.0f - pBrShoveMG->value);
             }
             fClassKick *= fBrShove;
@@ -4003,6 +4005,8 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                 }
             }
 
+            s_fRcpGunRecoil = s_recoil; // [mg-recoil] probe: the gun-model punch this frame
+            s_fRcpGunDeg    = 0.0f;
             if (s_recoil > 0.0f) {
                 // gun kicks UP (muzzle climb) and BACK toward the camera, then recovers. The
                 // backward term saturates INDEPENDENTLY of the cap above: muzzle climb may grow
@@ -4068,6 +4072,7 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                     fDeg = s_recoil * fRecRot * fClassRot * (1.0f - 0.65f * CG_AdsPoseFactor());
                     if (fDeg > fRecMax) { fDeg = fRecMax; } else if (fDeg < -fRecMax) { fDeg = -fRecMax; }
                     if (bScopedKick && fDeg > 0.4f) { fDeg = 0.4f; }
+                    s_fRcpGunDeg = fDeg; // [mg-recoil] probe
 
                     if ((fDeg > 0.01f || fDeg < -0.01f) && pREnt->tiki) {
                         static int    s_iRecTag  = -2;
@@ -9378,6 +9383,20 @@ static int CG_CalcViewValues(void)
         CG_ApplyReloadFeel(cg.refdefViewAngles); // v1 placement, kept as the rollback
     } // HZM coop [user 2026-08-19] reload camera follow
     CG_ApplyShellShock(cg.refdefViewAngles);
+    {
+        // HZM coop [mg-recoil] coop_recoilProbe 1: one line a frame - the AIM (predicted view angles, what the bullets use),
+        // the CAMERA actually drawn, the TIK viewkick riding on it, the gun-model punch, the brace envelope, the clip and
+        // whether a turret owns the view. The recoil harness integrates these into climb-per-burst numbers.
+        static cvar_t *pRcp = NULL;
+        if (!pRcp) { pRcp = cgi.Cvar_Get("coop_recoilProbe", "0", 0); }
+        if (pRcp->integer) {
+            cgi.Printf("^~^~^ RCP t=%d aim=%.3f %.3f cam=%.3f %.3f vk=%.3f %.3f gun=%.3f %.3f br=%.2f clip=%d tur=%d cls=%d\n",
+                       cg.time, cg.predicted_player_state.viewangles[0], cg.predicted_player_state.viewangles[1],
+                       cg.refdefViewAngles[0], cg.refdefViewAngles[1], cg.viewkick[0], cg.viewkick[1], s_fRcpGunRecoil,
+                       s_fRcpGunDeg, CG_CoopBrace(), ps->stats[STAT_CLIPAMMO], (ps->pm_flags & PMF_TURRET) ? 1 : 0,
+                       ps->stats[STAT_EQUIPPED_WEAPON]);
+        }
+    }
     AnglesToAxis(cg.refdefViewAngles, cg.refdef.viewaxis);
 
     if (cg.hyperspace) {
@@ -9857,6 +9876,31 @@ float CG_CoopBrace(void)
         }
     }
     return s_env;
+}
+
+// HZM coop [mg-recoil, user 2026-11-02] the share of the TIK camera viewkick (cg_commands.cpp EventViewKick) a MOUNTED gun
+// keeps. An MG on its bipod: coop_braceViewKickMG (0.1) at full brace - the camera barely flicks and recentres between
+// rounds instead of riding the 10 deg viewkick ceiling. Any other braced gun: coop_braceViewKick (1.0 = unchanged; the
+// rifle mount was never reported). Unmounted (envelope 0) is always exactly 1, so hip and ADS fire do not change.
+float CG_CoopBraceViewKickScale(void)
+{
+    static cvar_t *pMG = NULL, *pAll = NULL;
+    float          fBr = CG_CoopBrace();
+    float          fKeep;
+    int            iClass;
+
+    if (fBr <= 0.0f || !cg.snap) {
+        return 1.0f;
+    }
+    if (!pMG) {
+        pMG  = cgi.Cvar_Get("coop_braceViewKickMG", "0.1", 0);
+        pAll = cgi.Cvar_Get("coop_braceViewKick", "1.0", 0);
+    }
+    iClass = cg.snap->ps.stats[STAT_EQUIPPED_WEAPON];
+    fKeep  = (iClass & WEAPON_CLASS_MG) ? pMG->value : pAll->value;
+    if (fKeep < 0.0f) { fKeep = 0.0f; } else if (fKeep > 1.0f) { fKeep = 1.0f; }
+    if (fBr > 1.0f) { fBr = 1.0f; }
+    return 1.0f - fBr * (1.0f - fKeep);
 }
 
 void CG_FeelStressAdvance(void)
