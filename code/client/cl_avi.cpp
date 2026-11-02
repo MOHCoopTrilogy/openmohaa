@@ -484,6 +484,8 @@ void CL_WriteAVIVideoFrame( const byte *imageBuffer, int size )
     return;
   if( CL_DemoRender_TileFrame( imageBuffer, size ) ) // HZM coop [v1.10.59] one tile of a big video frame
     return;
+  if( CL_DemoThumb_TakeFrame( imageBuffer, size ) ) // HZM coop [v1.10.59] a timeline preview picture
+    return;
   AVI_WriteFrameChunk( imageBuffer, size );
 }
 

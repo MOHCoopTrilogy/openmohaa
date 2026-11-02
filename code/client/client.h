@@ -207,6 +207,7 @@ const char *CL_DemoRender_Vf(void);
 qboolean    CL_DemoRender_Gif(char *extra, int size);
 qboolean    CL_DemoRender_Key(int key, qboolean down, qboolean shift);
 void        CL_AviWriteBigFrame(byte *rgb, int w, int h);
+qboolean    CL_DemoThumb_TakeFrame(const byte *buf, int size); // [v1.10.59] cl_demoedit.cpp
 qboolean    CL_DemoEd_HoldAtEnd(void);
 void        CL_DemoEd_SetFile(const char *name);
 void        CL_DemoEd_MessageRead(void);            // after each demo message: rewind checkpoints     // the demo file that is playing (the timeline scans it)

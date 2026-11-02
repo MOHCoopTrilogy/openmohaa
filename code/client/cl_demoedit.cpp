@@ -3792,6 +3792,7 @@ static qboolean TL_CutMouseDown(void);
 static qboolean TL_CutMouseUp(void);
 static void     TL_CutFrame(void);
 static void     TL_CutDrawTrack(const tlLayout_t *L);
+static void     TH_DrawHover(float x, float top, int ms, const tlLayout_t *L); // [v1.10.59]
 
 static qboolean TL_Visible(void)
 {
@@ -4453,6 +4454,7 @@ void CL_DemoEd_DrawTimeline(void)
         if (lb[0]) {
             TL_Text(lb, bx + (bw - TL_TextW(lb, s * 0.72f)) * 0.5f, by + 3.0f * s + lh, s * 0.72f, dim);
         }
+        TH_DrawHover(x, by, ms, &L); // HZM coop [v1.10.59] the moment's picture
     }
 
     showCursor = TL_CursorActive() && (tlc.drag || tlc.hoverPanel || cls.realtime - tlc.movedAt < 2500) && tlc.placed;
@@ -5423,6 +5425,9 @@ static void     PE_MoveSel(qboolean retime);
 static void     PE_DeleteSel(void);
 static void     PE_UndoFrame(void);
 static qboolean PE_Key(int key, qboolean down);
+static void     TH_Frame(void);
+static qboolean TH_Key(int key, qboolean down);
+static void     TH_DrawHover(float x, float top, int ms, const tlLayout_t *L);
 
 static struct {
     qboolean open, wasPaused;
@@ -5989,6 +5994,9 @@ static qboolean TL_CutKey(int key, qboolean down, qboolean boxOnly)
         }
         return qtrue;
     }
+    if (TH_Key(key, down)) {
+        return qtrue;
+    }
     return PE_Key(key, down);
 }
 
@@ -6211,6 +6219,7 @@ static void TL_CutFrame(void)
     }
     TL_CutDragFrame();
     PE_UndoFrame();
+    TH_Frame(); // [v1.10.59] the hover preview's cache
     TL_ClipJobFrame();
     TL_RangeFrame();
     {
@@ -6918,6 +6927,334 @@ void CL_DemoEd_DrawPath(void)
     re.SetColor(NULL);
 }
 
+/*
+===========================================================================
+HZM coop [v1.10.59] timeline hover preview
+
+Hovering (or dragging) on the timeline shows a small picture of that moment above the time, like a video
+site's scrub preview. The pictures are cached as the demo is watched or scrubbed: one per slice of the
+timeline (2 s, or longer for a long demo so there are at most TH_MAX), taken from the middle of the screen
+(clear of the HUD and the bar) when that moment has been on screen for a few frames. A hovered slice with no
+picture yet shows the nearest one beside it, or says how to make them: Shift+E builds every picture of the
+loaded level in one go (it steps the demo through it, paused, and comes back). E turns the preview on / off.
+The cache belongs to the demo (another demo starts it again); nothing is taken in a render, a photo, with the
+menu open or while a level loads.
+===========================================================================
+*/
+#define TH_MAX   600
+#define TH_W     256 // power of two: DrawStretchRaw
+#define TH_H     128
+#define TH_SLICE 2000
+
+static struct {
+    char     file[MAX_OSPATH];
+    byte    *pic[TH_MAX]; // RGBA TH_W x TH_H
+    int      count;
+    int      lastBucket, stable; // the bucket on screen, and for how many frames
+    int      want;               // the bucket whose read-back is queued (-1 none)
+    int      lastTakeMs;
+    byte    *tc, *te;
+    int      bw, bh;             // the read-back buffers' screen size
+    // Shift+E
+    qboolean building, bWasPaused;
+    int      bNext, bEnd, bBack, bWait, bStartMs;
+} th = {"", {0}, 0, -1, 0, -1};
+static cvar_t *demo_thumbs;
+
+static int TH_SliceMs(void)
+{
+    int total = TL_TotalMs(), s = TH_SLICE;
+    while (total / s >= TH_MAX) {
+        s += TH_SLICE;
+    }
+    return s;
+}
+
+static int TH_Bucket(int ms)
+{
+    int b = ms / TH_SliceMs();
+    return (b < 0 || b >= TH_MAX) ? -1 : b;
+}
+
+static void TH_Clear(void)
+{
+    int i;
+    for (i = 0; i < TH_MAX; i++) {
+        free(th.pic[i]);
+        th.pic[i] = NULL;
+    }
+    th.count = 0;
+    th.want  = -1;
+}
+
+static void TH_Rebucket(void)
+{
+    static int s_slice;
+    if (s_slice != TH_SliceMs()) { // the demo turned out longer: the slices widen, start the cache again
+        if (s_slice) {
+            TH_Clear();
+        }
+        s_slice = TH_SliceMs();
+    }
+}
+
+// cl_avi.cpp: the read-back of the frame the preview asked for (BGR, bottom-up, 4-byte lines)
+qboolean CL_DemoThumb_TakeFrame(const byte *buf, int size)
+{
+    int   line, pad, b = th.want, x, y, W = th.bw, H = th.bh;
+    float x0, y0, cw, ch;
+    byte *out;
+
+    if (b < 0) {
+        return qfalse;
+    }
+    th.want = -1;
+    line    = W * 3;
+    pad     = (line + 3) & ~3;
+    if (size < pad * H || th.pic[b]) {
+        return qtrue;
+    }
+    out = (byte *)malloc(TH_W * TH_H * 4);
+    if (!out) {
+        return qtrue;
+    }
+    // the middle 70% of the picture, 16:9 like the screen: clear of the HUD's corners and the bar
+    cw = W * 0.70f;
+    ch = H * 0.70f;
+    x0 = (W - cw) * 0.5f;
+    y0 = H * 0.08f; // from the top
+    for (y = 0; y < TH_H; y++) {
+        for (x = 0; x < TH_W; x++) {
+            int   r = 0, g = 0, bl = 0, k;
+            for (k = 0; k < 4; k++) { // 2x2 samples
+                float fx = x0 + (x + 0.25f + 0.5f * (k & 1)) * cw / TH_W;
+                float fy = y0 + (y + 0.25f + 0.5f * (k >> 1)) * ch / TH_H;
+                int   sx = (int)fx, sy = H - 1 - (int)fy; // bottom-up
+                const byte *p;
+                sx = sx < 0 ? 0 : (sx >= W ? W - 1 : sx);
+                sy = sy < 0 ? 0 : (sy >= H ? H - 1 : sy);
+                p  = buf + (size_t)sy * pad + (size_t)sx * 3;
+                bl += p[0];
+                g += p[1];
+                r += p[2];
+            }
+            out[(y * TH_W + x) * 4 + 0] = (byte)(r >> 2);
+            out[(y * TH_W + x) * 4 + 1] = (byte)(g >> 2);
+            out[(y * TH_W + x) * 4 + 2] = (byte)(bl >> 2);
+            out[(y * TH_W + x) * 4 + 3] = 255;
+        }
+    }
+    th.pic[b] = out;
+    th.count++;
+    return qtrue;
+}
+
+static qboolean TH_CanTake(void)
+{
+    return (demo_thumbs && demo_thumbs->integer && de.started && !s_pend.active && !s_reloadQueued && !CL_VideoRecording()
+            && !CL_DemoPhoto_Active() && !CL_DemoMenu_IsOpen() && !s_capEd.open && clc.state == CA_ACTIVE
+            && !(Key_GetCatcher() & ~KEYCATCH_CONSOLE))
+             ? qtrue
+             : qfalse;
+}
+
+static void TH_Request(int b)
+{
+    if (!th.tc || th.bw != cls.glconfig.vidWidth || th.bh != cls.glconfig.vidHeight) {
+        free(th.tc);
+        free(th.te);
+        th.bw = cls.glconfig.vidWidth;
+        th.bh = cls.glconfig.vidHeight;
+        th.tc = (byte *)malloc((size_t)th.bw * th.bh * 4 + 32);
+        th.te = (byte *)malloc((size_t)th.bw * th.bh * 4 + 32);
+        if (!th.tc || !th.te) {
+            return;
+        }
+    }
+    th.want       = b;
+    th.lastTakeMs = Sys_Milliseconds();
+    re.TakeVideoFrame(th.bw, th.bh, th.tc, th.te, qfalse); // the last drawn frame
+}
+
+static void TH_BuildStop(const char *why)
+{
+    if (!th.building) {
+        return;
+    }
+    th.building = qfalse;
+    TL_Seek(th.bBack, "thumbs");
+    de.paused = th.bWasPaused;
+    DE_Toast("PREVIEWS   %d pictures (%s)", th.count, why);
+    Com_Printf("^~^~^ DEMOTHUMB build %s, %d pictures\n", why, th.count);
+}
+
+// per frame (TL_CutFrame)
+static void TH_Frame(void)
+{
+    int b;
+    if (tl.file[0] && Q_stricmp(th.file, tl.file)) {
+        Q_strncpyz(th.file, tl.file, sizeof(th.file)); // another demo
+        TH_Clear();
+        th.building = qfalse;
+    }
+    TH_Rebucket();
+    if (!TH_CanTake()) {
+        th.stable = 0;
+        if (th.building && (CL_VideoRecording() || !de.started)) {
+            th.building = qfalse;
+        }
+        return;
+    }
+    b = TH_Bucket((int)DE_DisplayMs());
+    if (b != th.lastBucket) {
+        th.lastBucket = b;
+        th.stable     = 0;
+    } else {
+        th.stable++;
+    }
+    if (th.building) {
+        if (Sys_Milliseconds() - th.bStartMs > 120000) {
+            TH_BuildStop("time limit");
+            return;
+        }
+        if (th.bNext >= th.bEnd) {
+            TH_BuildStop("done");
+            return;
+        }
+        if (th.pic[th.bNext]) {
+            th.bNext++;
+            th.bWait = 0;
+            return;
+        }
+        if (!th.bWait) {
+            de.paused = qtrue;
+            TL_Seek(th.bNext * TH_SliceMs() + TH_SliceMs() / 2, "thumbs");
+            th.bWait = 1;
+            return;
+        }
+        if (b == th.bNext && th.stable >= 3 && th.want < 0) {
+            TH_Request(b);
+            th.bNext++;
+            th.bWait = 0;
+        } else if (++th.bWait > 120) { // never landed (a level boundary): skip it
+            th.bNext++;
+            th.bWait = 0;
+        }
+        return;
+    }
+    if (b >= 0 && !th.pic[b] && th.stable >= 3 && th.want < 0 && Sys_Milliseconds() - th.lastTakeMs > 120) {
+        TH_Request(b);
+    }
+}
+
+static void TH_Build(void)
+{
+    if (!de.started || CL_VideoRecording()) {
+        return;
+    }
+    if (th.building) {
+        TH_BuildStop("stopped");
+        return;
+    }
+    Cvar_Set("demo_thumbs", "1");
+    th.building   = qtrue;
+    th.bWasPaused = de.paused;
+    th.bBack      = (int)DE_DisplayMs();
+    th.bNext      = TH_Bucket(de.segBase) < 0 ? 0 : TH_Bucket(de.segBase);
+    th.bEnd       = TH_Bucket(TL_SegEndMs(de.segIndex) - 2 * DE_SegStartGap());
+    th.bEnd       = th.bEnd < 0 ? TH_MAX : th.bEnd + 1;
+    th.bWait      = 0;
+    th.bStartMs   = Sys_Milliseconds();
+    DE_Toast("PREVIEWS   building...   Shift+E stops");
+    Com_Printf("^~^~^ DEMOTHUMB build %d..%d\n", th.bNext, th.bEnd);
+}
+
+// the hovered moment's picture, above the time label (x = its spot on the bar, top = the label's top)
+static void TH_DrawHover(float x, float top, int ms, const tlLayout_t *L)
+{
+    float  s = L->s, w = 192.0f * s, h = 108.0f * s, bx, by;
+    vec4_t frame = {0, 0, 0, 0.85f}, edge = {1.0f, 0.86f, 0.52f, 0.55f}, dim = {0.86f, 0.84f, 0.79f, 0.9f};
+    int    b = TH_Bucket(ms), d, use = -1;
+
+    if (!demo_thumbs || !demo_thumbs->integer || b < 0) {
+        return;
+    }
+    for (d = 0; d <= 3 && use < 0; d++) { // the slice itself, else the nearest within 3
+        if (b + d < TH_MAX && th.pic[b + d]) {
+            use = b + d;
+        } else if (b - d >= 0 && th.pic[b - d]) {
+            use = b - d;
+        }
+    }
+    bx = x - w * 0.5f;
+    if (bx < L->px) {
+        bx = L->px;
+    } else if (bx + w > L->px + L->pw) {
+        bx = L->px + L->pw - w;
+    }
+    by = top - h - 6.0f * s;
+    TL_Box(bx - 2.0f * s, by - 2.0f * s, w + 4.0f * s, h + 4.0f * s, frame);
+    if (use >= 0) {
+        re.SetColor(NULL);
+        re.DrawStretchRaw((int)bx, (int)by, (int)w, (int)h, TH_W, TH_H, 0, th.pic[use]);
+    } else {
+        const char *t1 = "no preview yet", *t2 = "Shift+E makes them";
+        TL_Text(t1, bx + (w - TL_TextW(t1, 0.75f * s)) * 0.5f, by + h * 0.5f - 16.0f * s, 0.75f * s, dim);
+        TL_Text(t2, bx + (w - TL_TextW(t2, 0.65f * s)) * 0.5f, by + h * 0.5f + 2.0f * s, 0.65f * s, dim);
+    }
+    TL_Box(bx - 2.0f * s, by + h + 1.0f * s, w + 4.0f * s, 1.0f * s, edge);
+    re.SetColor(NULL);
+}
+
+static qboolean TH_Key(int key, qboolean down)
+{
+    if (key != 'e' && key != 'E') {
+        return qfalse;
+    }
+    if (down) {
+        if (keys[K_SHIFT].down) {
+            TH_Build();
+        } else {
+            Cvar_Set("demo_thumbs", demo_thumbs->integer ? "0" : "1");
+            DE_Toast("TIMELINE PREVIEW   %s", demo_thumbs->integer ? "on" : "off");
+        }
+    }
+    return qtrue;
+}
+
+static void TH_Thumbs_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!Q_stricmp(a, "build")) {
+        TH_Build();
+    } else if (!Q_stricmp(a, "clear")) {
+        TH_Clear();
+    } else if (!Q_stricmp(a, "info")) {
+        Com_Printf("^~^~^ DEMOTHUMB %d pictures, slice %d ms\n", th.count, TH_SliceMs());
+    } else {
+        Cvar_Set("demo_thumbs", demo_thumbs->integer ? "0" : "1");
+    }
+    DE_Mirror("demo_thumbsCount", va("%d", th.count));
+}
+
+static void TH_Init(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Timeline", "Hover preview", "E", DMK_TOGGLE, "demo_thumbs", NULL, 0, 0, 0, NULL},
+        {"Timeline", "Build previews (this level)", "Shift+E", DMK_ACTION, "demo_thumbsCount", "demo_thumbs build", 0, 0, 0, NULL},
+    };
+    int i;
+    demo_thumbs = Cvar_Get("demo_thumbs", "1", CVAR_ARCHIVE);
+    Cvar_Get("demo_thumbsCount", "0", CVAR_ROM);
+    Cmd_AddCommand("demo_thumbs", TH_Thumbs_f);
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+        CL_DemoMenu_Add(&items[i]);
+    }
+}
+
 // demo_render_go: start a render of the marked range (or of the whole demo from its start) - demo_gif uses it
 static void DE_RenderGo_f(void)
 {
@@ -7024,5 +7361,6 @@ void CL_DemoEd_Init(void)
 
     DE_Init57(); // HZM coop [v1.10.57] zoom / tilt, director, overlays, the menu lines
     PE_Init();   // HZM coop [v1.10.59] path editing + undo (after DE_Init57: its lines follow the Path ones)
+    TH_Init();   // HZM coop [v1.10.59] timeline hover preview
     CL_DemoEd_Reset();
 }
