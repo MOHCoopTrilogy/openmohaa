@@ -836,7 +836,23 @@ void CL_FR_PipFrame( void )
 	aspect = cls.glconfig.vidHeight > 0 ? (float)cls.glconfig.vidWidth / (float)cls.glconfig.vidHeight : 16.0f / 9.0f;
 	corner = pip.corner->integer & 3;
 	rx = ( corner & 1 ) ? 1.0f - rw - 0.015f : 0.015f;
-	ry = ( corner & 2 ) ? 1.0f - rh - 0.015f * aspect : 0.015f * aspect;
+	{
+		// bug-10343: inside demo_letterbox's bars (cg_demoedit.c CG_DemoEdLetterbox: under 1.2 = 2.39, bar rounded),
+		// else the cgame's bar is painted over the top of the pasted corner picture
+		float lb = Cvar_VariableValue( "demo_letterbox" ), bar = 0.0f, top, bot, H = (float)cls.glconfig.vidHeight;
+
+		if ( lb > 0.0f && H > 0.0f ) {
+			bar = ( H - (float)cls.glconfig.vidWidth / ( lb < 1.2f ? 2.39f : lb ) ) * 0.5f;
+			bar = bar < 1.0f ? 0.0f : (float)(int)( bar + 0.5f ) / H;
+		}
+		top = bar + 0.015f * aspect;
+		bot = 1.0f - bar - 0.015f * aspect;
+		if ( rh > bot - top ) {   // a very wide letterbox: shrink the corner to the picture's height
+			rh = rw = bot - top;
+			rx = ( corner & 1 ) ? 1.0f - rw - 0.015f : 0.015f;
+		}
+		ry = ( corner & 2 ) ? bot - rh : top;
+	}
 	Cvar_Set( "demo_pip", va( "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.4f %.4f %.4f %.4f", pip.slot, eye[0], eye[1], eye[2],
 	                          ang[0], ang[1], ang[2], fov, rx, ry, rw, rh ) );
 }
