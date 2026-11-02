@@ -201,8 +201,11 @@ static qboolean IN_IsConsoleKey( keyNum_t key, int character )
 		}
 	}
 
-	// HZM coop - the section sign (top-left key on Nordic / UK ISO layouts) always opens the console
-	if( character == 0xA7 || key == 0xA7 )
+	// HZM coop - the section sign (top-left key on Nordic / UK ISO layouts) always opens the console.
+	// The CHARACTER only: as an engine key number 0xA7 (167) is K_KP_DOWNARROW, and matching the key made
+	// keypad 2 open the console / team chat (and the chat line then swallowed the keypad). The key itself
+	// is caught by its SDL keysym / scancode in IN_TranslateSDLToQ3Key.
+	if( character == 0xA7 )
 		return qtrue;
 
 	// If the character is the same as the key, prefer the character
