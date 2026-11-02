@@ -99,9 +99,18 @@ qboolean CL_DemoMenu_IsOpen(void)
     return dm.open;
 }
 
+// HZM coop [v1.10.58] tell cgame, which then hides the key hint under the menu (bug-10370)
+static void DM_PublishOpen(void)
+{
+    if (strcmp(Cvar_VariableString("demo_menuOn"), dm.open ? "1" : "0")) {
+        Cvar_Set("demo_menuOn", dm.open ? "1" : "0");
+    }
+}
+
 void CL_DemoMenu_Close(void)
 {
     dm.open = qfalse;
+    DM_PublishOpen();
     dm.drag = dm.edit = -1;
 }
 
@@ -113,6 +122,7 @@ void CL_DemoMenu_Toggle(void)
     }
     dm.open = qtrue;
     dm.drag = dm.edit = -1;
+    DM_PublishOpen();
     if (!dm.placed) {
         dm.cx     = cls.glconfig.vidWidth * 0.5f;
         dm.cy     = cls.glconfig.vidHeight * 0.5f;

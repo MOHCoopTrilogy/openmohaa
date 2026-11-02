@@ -28,6 +28,7 @@ void CG_DemoEdResetSnapshots(int snapNum, int cmdSeq);
 static cvar_t *s_demoCam;
 static cvar_t *s_demoHud;
 static cvar_t *s_demoStatus;
+static cvar_t *s_demoMenu; // HZM coop [v1.10.58] the F1 menu is open
 
 static qboolean s_camOn;
 static int      s_camMod = -1;
@@ -41,6 +42,7 @@ static void CG_DemoEdCvars(void)
         s_demoCam    = cgi.Cvar_Get("demo_cam", "", CVAR_ROM);
         s_demoHud    = cgi.Cvar_Get("demo_hud", "0", CVAR_ROM);
         s_demoStatus = cgi.Cvar_Get("demo_status", "", CVAR_ROM);
+        s_demoMenu   = cgi.Cvar_Get("demo_menuOn", "0", 0);
     }
 }
 
@@ -237,7 +239,8 @@ static void CG_DemoEdDrawStatus(void)
     vec4_t        gold = {1.0f, 0.86f, 0.52f, 1.0f};
     vec4_t        dim  = {0.86f, 0.84f, 0.79f, 0.85f};
 
-    if (!s_demoStatus->string[0] || !font) {
+    // the F1 menu lists every key itself, and the hint showed through its panel (bug-10370)
+    if (!s_demoStatus->string[0] || !font || (s_demoMenu && s_demoMenu->integer)) {
         return;
     }
     if (s1 < 0.8f) {

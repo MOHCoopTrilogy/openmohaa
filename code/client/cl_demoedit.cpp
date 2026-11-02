@@ -4240,7 +4240,9 @@ void CL_DemoEd_DrawTimeline(void)
     vec4_t black  = {0, 0, 0, 0.9f};
     vec4_t hoverC = {1.0f, 1.0f, 1.0f, 0.45f};
 
-    if (!TL_Visible()) {
+    // HZM coop [v1.10.58] the F1 menu covers the bar: under its see-through panel the bar
+    // read as part of the menu (bug-10370), so it hides while the menu is open
+    if (!TL_Visible() || CL_DemoMenu_IsOpen()) {
         return;
     }
     TL_UpdateHover();
