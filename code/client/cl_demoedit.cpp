@@ -111,6 +111,7 @@ static void TL_Frame(void);
 static void DE_CpLevelStart(qboolean firstOfDemo);
 static qboolean TL_MouseKey(int key, qboolean down);
 static qboolean TL_HoldKey(int key, qboolean down);
+static void TL_JumpMark(int dir);
 static qboolean TL_HoldReleased(int key);
 static const char *TL_HoldLabel(void);
 static int TL_ClampEarlier(int ms);
@@ -1747,6 +1748,8 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     case K_KP_PGUP:
     case K_KP_STAR:
     case K_KP_SLASH:
+    case K_PGUP: // highlights (TL_JumpMark)
+    case K_PGDN:
         break;
     default:
         return qfalse;
@@ -1761,6 +1764,10 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     case K_KP_LEFTARROW:
     case K_KP_RIGHTARROW:
         TL_HoldKey(key, qtrue); // a tap jumps 5 s; held, it scrubs faster and faster
+        break;
+    case K_PGUP:
+    case K_PGDN:
+        TL_JumpMark(key == K_PGDN ? 1 : -1);
         break;
     case K_KP_5:
         DE_Step(1);
@@ -2220,11 +2227,18 @@ HUD modes or into an F10 render.
 #define TL_MAX_SEG  32
 #define TL_MAX_MARK 1024
 
-enum { TLM_KILL, TLM_DEATH, TLM_OBJ, TLM_WP, TLM_FRAG }; // KILL = a player or allied death, FRAG = an enemy soldier killed
+// KILL = a player or allied death, FRAG = an enemy soldier killed (by anyone). The highlights (v1.10.56):
+// PKILL = a kill by the recorded player (the server's kill confirmation, CGM_NOTIFY_KILL), MULTI = kills
+// chained within TL_MULTI_MS, BOOM = a big explosion (not grenades), VEH = a vehicle destroyed (a wreck model
+// appears)
+enum { TLM_KILL, TLM_DEATH, TLM_OBJ, TLM_WP, TLM_FRAG, TLM_PKILL, TLM_MULTI, TLM_BOOM, TLM_VEH };
+#define TL_MULTI_MS 4000
 
 typedef struct {
     int  ms;     // display ms, -1 until the message's snapshot is read
+    int  ms2;    // the end of what it marks (a multi-kill's last kill), 0 = the same moment
     int  kind;
+    int  score;  // how much of a highlight it is (TL_JumpMark, the highlight reel)
     char label[96];
     char victim[MAX_NAME_LENGTH];
 } tlMark_t;
@@ -2256,7 +2270,15 @@ static struct {
     int           *lastFlags;          // and its eFlags then
     int            decoded, skipped, aiDeaths;
     char         objText[MAX_OBJECTIVES][MAX_STRING_CHARS / 4];
+    // highlights
+    int            protocol;           // from the file name (.dm_17): cgame messages are only read for 15+
+    int            curMs, curSlot;     // the snapshot just read: display ms, ring slot (-1 none)
+    int            lastKillMs, chainN, chainMark;
+    int            boomMark, vehMark;
+    int           *lastModel;          // MAX_GENTITIES: modelindex when last seen
+    int            pkills, booms, vehs;
 } tl;
+static char s_tlModel[MAX_MODELS][64]; // CS_MODELS of the level being scanned
 
 // the cursor, the drag, the hover (per demo play, not per file)
 static struct {
@@ -2349,6 +2371,247 @@ static tlMark_t *TL_NewMark(int kind)
     return m;
 }
 
+// a wreck model: what the scripts swap in when a vehicle is destroyed (models/vehicles/*_d.tik, *destroyed*)
+static qboolean TL_IsWreck(const char *m)
+{
+    if (Q_stricmpn(m, "models/vehicles/", 16) && Q_stricmpn(m, "vehicles/", 9)) {
+        return qfalse;
+    }
+    return (Q_stristr(m, "_d.tik") || Q_stristr(m, "_d_") || Q_stristr(m, "destroyed")) ? qtrue : qfalse;
+}
+
+static void TL_WreckName(const char *m, char *out, int size)
+{
+    static const char *names[][2] = {
+        {"kingtank", "King Tiger"}, {"tigertank", "Tiger tank"}, {"panzer", "Panzer"}, {"t34", "T-34"},
+        {"opeltruck", "Opel truck"}, {"bmwbike", "motorcycle"}, {"halftrack", "halftrack"}, {"sdkfz", "halftrack"},
+        {"jeep", "jeep"}, {"sherman", "Sherman"}, {"flak", "flak gun"}, {"stug", "StuG"}, {"kubel", "Kubelwagen"},
+    };
+    int i;
+    for (i = 0; i < (int)ARRAY_LEN(names); i++) {
+        if (Q_stristr(m, names[i][0])) {
+            Q_strncpyz(out, names[i][1], size);
+            return;
+        }
+    }
+    Q_strncpyz(out, "vehicle", size);
+}
+
+static void TL_NoteKill(void)
+{
+    tlMark_t *m;
+    int       t = tl.curMs;
+    if (t < 0) {
+        return;
+    }
+    tl.pkills++;
+    if ((m = TL_NewMark(TLM_PKILL))) {
+        m->ms    = t;
+        m->score = 4;
+        Q_strncpyz(m->label, "Kill", sizeof(m->label));
+    }
+    if (tl.chainN > 0 && t - tl.lastKillMs <= TL_MULTI_MS) {
+        tl.chainN++;
+        if (tl.chainN == 2) {
+            // the chain's first kill is the mark just before this one
+            tlMark_t *mm = TL_NewMark(TLM_MULTI);
+            tl.chainMark = mm ? (int)(mm - tl.mark) : -1;
+            if (mm) {
+                mm->ms = tl.lastKillMs;
+            }
+        }
+        if (tl.chainMark >= 0 && tl.chainMark < tl.numMark) {
+            tlMark_t *mm = &tl.mark[tl.chainMark];
+            static const char *word[] = {"", "", "Double kill", "Triple kill", "Quad kill"};
+            mm->ms2   = t;
+            mm->score = 8 + 2 * (tl.chainN - 2);
+            if (tl.chainN <= 4) {
+                Q_strncpyz(mm->label, word[tl.chainN], sizeof(mm->label));
+            } else {
+                Com_sprintf(mm->label, sizeof(mm->label), "Multi-kill x%d", tl.chainN);
+            }
+        }
+    } else {
+        tl.chainN    = 1;
+        tl.chainMark = -1;
+    }
+    tl.lastKillMs = t;
+}
+
+static void TL_NoteBoom(int type, const vec3_t pos)
+{
+    static const char *what[] = {"", "Grenade", "Explosion", "Heavy shell explosion", "Tank shell explosion"};
+    tlMark_t *m = NULL;
+    float     d = 99999.0f;
+    int       sc;
+    if (type < 2 || type > 4 || tl.curMs < 0) {
+        return; // grenades go off all the time: not a highlight
+    }
+    if (tl.curSlot >= 0) {
+        vec3_t v;
+        VectorSubtract(pos, tl.ps[tl.curSlot].origin, v);
+        d = VectorLength(v);
+    }
+    sc = 3 + type + (d < 800.0f ? 2 : 0) - (d > 3000.0f ? 3 : 0);
+    tl.booms++;
+    if (tl.boomMark >= 0 && tl.boomMark < tl.numMark && tl.curMs - tl.mark[tl.boomMark].ms2 <= 1500) {
+        m = &tl.mark[tl.boomMark]; // a barrage: one mark
+        m->ms2 = tl.curMs;
+        if (sc <= m->score) {
+            return;
+        }
+    } else if ((m = TL_NewMark(TLM_BOOM))) {
+        m->ms = m->ms2 = tl.curMs;
+        tl.boomMark    = (int)(m - tl.mark);
+    }
+    if (m) {
+        m->score = sc;
+        Com_sprintf(m->label, sizeof(m->label), "%s%s", what[type], d < 800.0f ? " (close)" : "");
+    }
+}
+
+// the cgame messages after a snapshot (CG_ParseCGMessage_ver_15, read only): kill confirmations, explosions
+static void TL_ParseCGM(msg_t *m)
+{
+    int    type, i, n;
+    vec3_t v;
+    do {
+        type = MSG_ReadBits(m, 6);
+        switch (type) {
+        case CGM_BULLET_1:
+        case CGM_BULLET_2:
+        case CGM_BULLET_5:
+        case CGM_BULLET_NO_BARREL_1:
+        case CGM_BULLET_NO_BARREL_2:
+            n = (type == CGM_BULLET_1 || type == CGM_BULLET_NO_BARREL_1) ? 9 : 6;
+            for (i = 0; i < n; i++) {
+                MSG_ReadCoord(m);
+            }
+            MSG_ReadBits(m, 2);
+            if (MSG_ReadBits(m, 1)) {
+                MSG_ReadBits(m, 10);
+            }
+            break;
+        case CGM_BULLET_3:
+        case CGM_BULLET_4:
+            if (type == CGM_BULLET_3) {
+                MSG_ReadCoord(m);
+                MSG_ReadCoord(m);
+                MSG_ReadCoord(m);
+                MSG_ReadBits(m, 6);
+            }
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadBits(m, 2);
+            if (MSG_ReadBits(m, 1)) {
+                MSG_ReadBits(m, 10);
+            }
+            n = MSG_ReadBits(m, 6);
+            for (i = 0; i < n * 3; i++) {
+                MSG_ReadCoord(m);
+            }
+            break;
+        case CGM_BULLET_6:
+        case CGM_BULLET_7:
+        case CGM_BULLET_8:
+        case CGM_BULLET_9:
+        case CGM_BULLET_10:
+        case CGM_BULLET_11:
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadDir(m, v);
+            MSG_ReadBits(m, 2);
+            break;
+        case CGM_MELEE_IMPACT:
+            for (i = 0; i < 6; i++) {
+                MSG_ReadCoord(m);
+            }
+            break;
+        case CGM_EXPLOSION_EFFECT_1:
+        case CGM_EXPLOSION_EFFECT_2:
+        case CGM_EXPLOSION_EFFECT_3:
+        case CGM_EXPLOSION_EFFECT_4:
+            v[0] = MSG_ReadCoord(m);
+            v[1] = MSG_ReadCoord(m);
+            v[2] = MSG_ReadCoord(m);
+            TL_NoteBoom(type - CGM_EXPLOSION_EFFECT_1 + 1, v);
+            break;
+        case CGM_MAKE_EFFECT_1:
+        case CGM_MAKE_EFFECT_2:
+        case CGM_MAKE_EFFECT_3:
+        case CGM_MAKE_EFFECT_4:
+        case CGM_MAKE_EFFECT_5:
+        case CGM_MAKE_EFFECT_6:
+        case CGM_MAKE_EFFECT_7:
+        case CGM_MAKE_EFFECT_8:
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadDir(m, v);
+            break;
+        case CGM_MAKE_CRATE_DEBRIS:
+        case CGM_MAKE_WINDOW_DEBRIS:
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadByte(m);
+            break;
+        case CGM_HUDDRAW_SHADER:
+        case CGM_HUDDRAW_STRING:
+        case CGM_HUDDRAW_FONT:
+            MSG_ReadByte(m);
+            MSG_ReadString(m);
+            break;
+        case CGM_HUDDRAW_ALIGN:
+            MSG_ReadByte(m);
+            MSG_ReadBits(m, 4);
+            break;
+        case CGM_HUDDRAW_RECT:
+            MSG_ReadByte(m);
+            for (i = 0; i < 4; i++) {
+                MSG_ReadShort(m);
+            }
+            break;
+        case CGM_HUDDRAW_VIRTUALSIZE:
+            MSG_ReadByte(m);
+            MSG_ReadBits(m, 1);
+            break;
+        case CGM_HUDDRAW_COLOR:
+            for (i = 0; i < 4; i++) {
+                MSG_ReadByte(m);
+            }
+            break;
+        case CGM_HUDDRAW_ALPHA:
+            MSG_ReadByte(m);
+            MSG_ReadByte(m);
+            break;
+        case CGM_NOTIFY_HIT:
+            break;
+        case CGM_NOTIFY_KILL:
+            TL_NoteKill();
+            break;
+        case CGM_VOICE_CHAT:
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadCoord(m);
+            MSG_ReadBits(m, 7);
+            MSG_ReadString(m);
+            break;
+        case CGM_FENCEPOST:
+            for (i = 0; i < 6; i++) {
+                MSG_ReadCoord(m);
+            }
+            MSG_ReadByte(m);
+            MSG_ReadByte(m);
+            break;
+        default:
+            return; // not one we know: stop reading this message
+        }
+    } while (m->readcount <= m->cursize && MSG_ReadBits(m, 1));
+}
+
 static void TL_Command(const char *s)
 {
     if (demo_tlDump && demo_tlDump->integer) {
@@ -2392,6 +2655,21 @@ static void TL_Command(const char *s)
         char        val[MAX_STRING_CHARS], text[MAX_STRING_CHARS / 4];
         tlMark_t   *m;
 
+        if (idx >= CS_MODELS && idx < CS_MODELS + MAX_MODELS) {
+            while (*p && *p != ' ') {
+                p++;
+            }
+            while (*p == ' ') {
+                p++;
+            }
+            if (*p == '"') {
+                TL_Quoted(p, val, sizeof(val));
+            } else {
+                Q_strncpyz(val, p, sizeof(val));
+            }
+            Q_strncpyz(s_tlModel[idx - CS_MODELS], val, sizeof(s_tlModel[0]));
+            return;
+        }
         if (idx < CS_OBJECTIVES || idx >= CS_OBJECTIVES + MAX_OBJECTIVES) {
             return;
         }
@@ -2420,6 +2698,7 @@ static void TL_Command(const char *s)
         Com_sprintf(
             m->label, sizeof(m->label), "%s: %s", (flags & OBJ_FLAG_COMPLETED) ? "Objective complete" : "Objective", text
         );
+        m->score = (flags & OBJ_FLAG_COMPLETED) ? 8 : 2;
     }
 }
 
@@ -2460,6 +2739,11 @@ static void TL_NewSegment(void)
     }
     memset(tl.objFlags, 0, sizeof(tl.objFlags));
     memset(tl.objText, 0, sizeof(tl.objText));
+    memset(s_tlModel, 0, sizeof(s_tlModel));
+    tl.chainN   = 0;
+    tl.boomMark = tl.vehMark = -1;
+    tl.curMs    = -1;
+    tl.curSlot  = -1;
 }
 
 static void TL_DeltaEntity(msg_t *m, int newnum, entityState_t *old, qboolean unchanged, int *count)
@@ -2569,7 +2853,31 @@ static void TL_ReadSnapshot(msg_t *m, int seq)
                     mk->label, (es->eFlags & EF_AXIS) ? "Enemy soldier killed" : "Allied soldier killed",
                     sizeof(mk->label)
                 );
+                mk->score = 1;
             }
+        }
+        // a vehicle destroyed: a wreck model appears (a new entity, or a model swap), after the level's first
+        // seconds (wrecks the map starts with are scenery)
+        if (tl.lastModel && es->modelindex > 0 && es->modelindex < MAX_MODELS && tl.curMs >= 0
+            && (tl.seenMsg[n] < 0 || tl.lastModel[n] != es->modelindex) && TL_IsWreck(s_tlModel[es->modelindex])
+            && tl.curMs - tl.segStart[tl.numSeg - 1] > 3000) {
+            if (tl.vehMark >= 0 && tl.vehMark < tl.numMark && tl.curMs - tl.mark[tl.vehMark].ms <= 2000) {
+                // the hull and the turret are two wrecks: one mark
+            } else {
+                tlMark_t *mk = TL_NewMark(TLM_VEH);
+                if (mk) {
+                    char nm[32];
+                    TL_WreckName(s_tlModel[es->modelindex], nm, sizeof(nm));
+                    mk->ms = mk->ms2 = tl.curMs;
+                    mk->score        = 9;
+                    tl.vehMark       = (int)(mk - tl.mark);
+                    tl.vehs++;
+                    Com_sprintf(mk->label, sizeof(mk->label), "Vehicle destroyed: %s", nm);
+                }
+            }
+        }
+        if (tl.lastModel) {
+            tl.lastModel[n] = es->modelindex;
         }
         tl.seenMsg[n]   = seq;
         tl.lastFlags[n] = es->eFlags;
@@ -2588,8 +2896,11 @@ static void TL_ParseGamestate(msg_t *m)
             break;
         }
         if (cmd == svc_configstring) {
-            MSG_ReadShort(m);
-            MSG_ReadScrambledBigString(m);
+            int         i = MSG_ReadShort(m);
+            const char *v = MSG_ReadScrambledBigString(m);
+            if (i >= CS_MODELS && i < CS_MODELS + MAX_MODELS) {
+                Q_strncpyz(s_tlModel[i - CS_MODELS], v, sizeof(s_tlModel[0]));
+            }
         } else if (cmd == svc_baseline && tl.base) {
             newnum = MSG_ReadEntityNum(m);
             if (newnum < 0 || newnum >= MAX_GENTITIES) {
@@ -2635,21 +2946,38 @@ static void TL_ParseMsg(int seq, int len)
         }
         if (cmd == svc_snapshot) {
             int t = MSG_ReadLong(&m), k = tl.numSeg - 1;
-            if (k >= 0 && k < TL_MAX_SEG) {
-                TL_ReadSnapshot(&m, seq);
-                if (!tl.segHasSnap[k]) {
-                    tl.segHasSnap[k] = qtrue;
-                    tl.segFirst[k]   = t;
-                    tl.segLast[k]    = t;
-                }
-                if (t > tl.segLast[k]) {
-                    tl.segLast[k] = t;
-                }
-                TL_FinishPending(tl.segStart[k] + tl.segLast[k] - tl.segFirst[k]);
+            if (k < 0 || k >= TL_MAX_SEG) {
+                return;
             }
-            return;
+            tl.curMs = tl.segStart[k] + (tl.segHasSnap[k] ? t - tl.segFirst[k] : 0);
+            TL_ReadSnapshot(&m, seq);
+            tl.curSlot = tl.sn[seq & PACKET_MASK].msg == seq ? (seq & PACKET_MASK) : -1;
+            if (!tl.segHasSnap[k]) {
+                tl.segHasSnap[k] = qtrue;
+                tl.segFirst[k]   = t;
+                tl.segLast[k]    = t;
+            }
+            if (t > tl.segLast[k]) {
+                tl.segLast[k] = t;
+            }
+            TL_FinishPending(tl.segStart[k] + tl.segLast[k] - tl.segFirst[k]);
+            continue; // centerprints and cgame messages follow it
         }
-        return; // centerprints and cgame messages only follow the snapshot
+        if (cmd == svc_centerprint) {
+            MSG_ReadScrambledString(&m);
+            continue;
+        }
+        if (cmd == svc_locprint) {
+            MSG_ReadShort(&m);
+            MSG_ReadShort(&m);
+            MSG_ReadScrambledString(&m);
+            continue;
+        }
+        if (cmd == svc_cgameMessage && tl.protocol >= PROTOCOL_MOHTA_MIN) {
+            TL_ParseCGM(&m);
+            continue;
+        }
+        return;
     }
 }
 
@@ -2669,8 +2997,9 @@ static void TL_ScanFinish(void)
     free(tl.ents);
     free(tl.seenMsg);
     free(tl.lastFlags);
+    free(tl.lastModel);
     tl.base = tl.ents = NULL;
-    tl.seenMsg = tl.lastFlags = NULL;
+    tl.seenMsg = tl.lastFlags = tl.lastModel = NULL;
     if (developer && developer->integer) {
         Com_Printf(
             "^~^~^ DEMOED timeline scan %s: %d levels, %.1f s, %d markers, %d msgs, %d KB, %d ms\n", tl.file, tl.numSeg,
@@ -2681,6 +3010,10 @@ static void TL_ScanFinish(void)
         }
         Com_Printf(
             "^~^~^ DEMOED timeline snapshots decoded %d skipped %d, AI deaths %d\n", tl.decoded, tl.skipped, tl.aiDeaths
+        );
+        Com_Printf(
+            "^~^~^ DEMOED timeline highlights: your kills %d, explosions %d, vehicles %d (protocol %d)\n", tl.pkills,
+            tl.booms, tl.vehs, tl.protocol
         );
         for (k = 0; k < tl.numMark; k++) {
             Com_Printf("^~^~^ DEMOED timeline mark %.2f s %s\n", tl.mark[k].ms / 1000.0f, tl.mark[k].label);
@@ -2705,18 +3038,27 @@ static void TL_ScanStep(void)
         free(tl.ents);
         free(tl.seenMsg);
         free(tl.lastFlags);
+        free(tl.lastModel);
         memset(&tl, 0, sizeof(tl));
+        tl.boomMark = tl.vehMark = tl.chainMark = -1;
+        tl.curMs = tl.curSlot = -1;
+        {
+            const char *ext = strstr(s_demoFile, ".dm_");
+            tl.protocol     = ext ? atoi(ext + 4) : 0;
+        }
         tl.base      = (entityState_t *)calloc(MAX_GENTITIES, sizeof(entityState_t));
         tl.ents      = (entityState_t *)calloc(MAX_PARSE_ENTITIES, sizeof(entityState_t));
         tl.seenMsg   = (int *)malloc(MAX_GENTITIES * sizeof(int));
         tl.lastFlags = (int *)calloc(MAX_GENTITIES, sizeof(int));
-        if (!tl.base || !tl.ents || !tl.seenMsg || !tl.lastFlags) {
+        tl.lastModel = (int *)calloc(MAX_GENTITIES, sizeof(int));
+        if (!tl.base || !tl.ents || !tl.seenMsg || !tl.lastFlags || !tl.lastModel) {
             free(tl.base);
             free(tl.ents);
             free(tl.seenMsg);
             free(tl.lastFlags);
+            free(tl.lastModel);
             tl.base = tl.ents = NULL; // markers without the AI deaths
-            tl.seenMsg = tl.lastFlags = NULL;
+            tl.seenMsg = tl.lastFlags = tl.lastModel = NULL;
         } else {
             memset(tl.seenMsg, 0xff, MAX_GENTITIES * sizeof(int));
         }
@@ -2977,6 +3319,60 @@ static void TL_Seek(int ms, const char *why)
     if (developer && developer->integer) {
         Com_Printf("^~^~^ DEMOED timeline %s %.2f s (took %d ms)\n", why, ms / 1000.0f, t0);
     }
+}
+
+// is it a highlight? (PgUp / PgDn and the reel skip the everyday AI deaths and plain objective updates)
+static int TL_MarkScore(int i, int *ms)
+{
+    int  kind;
+    char lb[96];
+    TL_GetMark(i, ms, &kind, lb, sizeof(lb));
+    if (*ms < 0 || i >= tl.numMark) {
+        return 0;
+    }
+    if (kind == TLM_DEATH) {
+        return 3; // the recorded player's own death
+    }
+    return tl.mark[i].score;
+}
+
+// PgDn / PgUp: the next / previous highlight, landing a second before it. With no highlights in the demo,
+// every marker counts.
+static void TL_JumpMark(int dir)
+{
+    int  i, best = -1, bestMs = 0, bestSc = 0, now = (int)DE_DisplayMs(), minSc = 3, ms, sc, kind;
+    char lb[96], tb[32];
+
+    for (i = 0; i < tl.numMark; i++) {
+        if (TL_MarkScore(i, &ms) >= 3) {
+            break;
+        }
+    }
+    if (i >= tl.numMark) {
+        minSc = 1;
+    }
+    for (i = 0; i < tl.numMark; i++) {
+        sc = TL_MarkScore(i, &ms);
+        if (sc < minSc) {
+            continue;
+        }
+        if (dir > 0 ? ms <= now + 1100 : ms >= now - 1500) {
+            continue;
+        }
+        if (best < 0 || (dir > 0 ? ms < bestMs : ms > bestMs) || (ms == bestMs && sc > bestSc)) {
+            best   = i;
+            bestMs = ms;
+            bestSc = sc;
+        }
+    }
+    if (best < 0) {
+        Com_Printf("Demo editor: no %s highlight\n", dir > 0 ? "later" : "earlier");
+        return;
+    }
+    TL_GetMark(best, &ms, &kind, lb, sizeof(lb));
+    DE_FmtTime(ms / 1000.0f, tb, sizeof(tb));
+    Com_Printf("Demo editor: %s highlight %s - %s\n", dir > 0 ? "next" : "previous", tb, lb);
+    TL_Seek(ms - 1000 > 0 ? ms - 1000 : 0, dir > 0 ? "highlight next" : "highlight previous");
 }
 
 static void TL_EndDrag(void)
@@ -3294,6 +3690,10 @@ void CL_DemoEd_DrawTimeline(void)
     vec4_t frag   = {0.70f, 1.0f, 0.55f, 0.90f};
     vec4_t obj    = {1.0f, 0.86f, 0.52f, 1.0f};
     vec4_t wpC    = {0.55f, 0.85f, 1.0f, 1.0f};
+    vec4_t pkillC = {1.0f, 0.80f, 0.30f, 1.0f};
+    vec4_t multiC = {1.0f, 0.95f, 0.70f, 1.0f};
+    vec4_t boomC  = {1.0f, 0.45f, 0.10f, 1.0f};
+    vec4_t vehC   = {0.75f, 0.82f, 0.95f, 1.0f};
     vec4_t sep    = {0.95f, 0.95f, 0.95f, 0.85f};
     vec4_t black  = {0, 0, 0, 0.9f};
     vec4_t hoverC = {1.0f, 1.0f, 1.0f, 0.45f};
@@ -3389,6 +3789,20 @@ void CL_DemoEd_DrawTimeline(void)
         case TLM_OBJ:
             TL_Box(x - 3.5f * s * big, L.ty - 3.5f * s * big, 7.0f * s * big, 7.0f * s * big, black);
             TL_Box(x - 2.5f * s * big, L.ty - 2.5f * s * big, 5.0f * s * big, 5.0f * s * big, obj);
+            break;
+        case TLM_PKILL:
+            TL_Box(x - 1.5f * s * big, L.ty - 15.0f * s * big, 3.0f * s * big, 11.0f * s * big, pkillC);
+            break;
+        case TLM_MULTI:
+            TL_Box(x - 5.0f * s * big, L.ty - 21.0f * s * big, 10.0f * s * big, 7.0f * s * big, black);
+            TL_Box(x - 4.0f * s * big, L.ty - 20.0f * s * big, 8.0f * s * big, 5.0f * s * big, multiC);
+            break;
+        case TLM_BOOM:
+            TL_Box(x - 3.0f * s * big, L.ty + 4.0f * s, 6.0f * s * big, 6.0f * s * big, boomC);
+            break;
+        case TLM_VEH:
+            TL_Box(x - 5.0f * s * big, L.ty - 14.0f * s * big, 10.0f * s * big, 4.0f * s * big, black);
+            TL_Box(x - 4.0f * s * big, L.ty - 13.5f * s * big, 8.0f * s * big, 3.0f * s * big, vehC);
             break;
         default:
             TL_Box(x - 1.5f * s * big, L.ty + 4.0f * s, 3.0f * s * big, 7.0f * s * big, wpC);
