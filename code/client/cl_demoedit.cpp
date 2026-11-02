@@ -563,10 +563,21 @@ static void DE_CleanName(const char *in, char *out, int size)
 }
 
 // incoming configstring: remember the recorded name, return the string to store (alias applied)
+// HZM coop [v1.10.59] weather / time of day (the WX block, after the path editing)
+static const char *WX_Filter(int index, const char *s);
+static void        WX_Raw(void);
+
 const char *CL_DemoEd_FilterConfigstring(int index, const char *s)
 {
     static char buf[MAX_INFO_STRING];
     int         slot;
+
+    if (clc.demoplaying) {
+        const char *w = WX_Filter(index, s);
+        if (w != s) {
+            return w;
+        }
+    }
 
     if (!clc.demoplaying || index < CS_PLAYERS || index >= CS_PLAYERS + MAX_CLIENTS) {
         return s;
@@ -882,6 +893,7 @@ void CL_DemoEd_GamestateParsed(void)
         }
     }
     DE_ApplyAllAliasesRaw(qfalse); // the cgame is not up yet: it reads them in CG_Init
+    WX_Raw();                      // [v1.10.59] the weather override on the recorded strings
 }
 
 /*
@@ -1414,6 +1426,7 @@ static void DE_SeekTo(int target)
             // from the nearest checkpoint (also a long jump forward: no need to read the gap)
             DE_CpRestore(cp);
             DE_ApplyAllAliasesRaw(qfalse);
+            WX_Raw(); // [v1.10.59] the weather override on the restored strings
             rewound  = 2;
             de.atEnd = qfalse;
         } else if (back) {
@@ -1425,6 +1438,7 @@ static void DE_SeekTo(int target)
             // back to just after the gamestate: the next message is the first, non-delta snapshot
             DE_LevelStartRewind();
             DE_ApplyAllAliasesRaw(qfalse);
+            WX_Raw(); // [v1.10.59] the weather override on the restored strings
             rewound  = qtrue;
             de.atEnd = qfalse;
         } else {
@@ -1448,6 +1462,7 @@ static void DE_SeekTo(int target)
                 cp      = NULL;
                 DE_LevelStartRewind();
                 DE_ApplyAllAliasesRaw(qfalse);
+                WX_Raw(); // [v1.10.59] the weather override on the restored strings
                 rewound = qtrue;
                 applied = clc.serverCommandSequence;
                 continue;
@@ -5426,6 +5441,8 @@ static void     PE_DeleteSel(void);
 static void     PE_UndoFrame(void);
 static qboolean PE_Key(int key, qboolean down);
 static void     TH_Frame(void);
+static void     WX_Frame(void);
+static qboolean WX_Key(int key, qboolean down);
 static qboolean TH_Key(int key, qboolean down);
 static void     TH_DrawHover(float x, float top, int ms, const tlLayout_t *L);
 
@@ -5994,7 +6011,7 @@ static qboolean TL_CutKey(int key, qboolean down, qboolean boxOnly)
         }
         return qtrue;
     }
-    if (TH_Key(key, down)) {
+    if (TH_Key(key, down) || WX_Key(key, down)) {
         return qtrue;
     }
     return PE_Key(key, down);
@@ -6220,6 +6237,7 @@ static void TL_CutFrame(void)
     TL_CutDragFrame();
     PE_UndoFrame();
     TH_Frame(); // [v1.10.59] the hover preview's cache
+    WX_Frame(); // [v1.10.59] the weather / time override, loaded per demo
     TL_ClipJobFrame();
     TL_RangeFrame();
     {
@@ -7255,6 +7273,335 @@ static void TH_Init(void)
     }
 }
 
+/*
+===========================================================================
+HZM coop [v1.10.59] weather and time of day during playback
+
+6 cycles the weather: as recorded / clear / rain / heavy rain / snow / blizzard / fog. 7 cycles the time of
+day: as recorded / dawn / day / dusk / night. Both re-light the demo without re-recording it:
+
+  weather   the recorded rain configstrings (CS_RAIN_*) are replaced by the mod's own looks (coop_mod/
+            weather.scr rainLook / snowLook, densities from global/weather.scr), so the cgame's global rain
+            or snow falls around the camera; fog replaces the fog configstring (CS_FOGINFO) with a close grey
+            fog; clear sets the density to 0 and keeps the map's fog.
+  time      a colour grade layer for the gl2 renderer (r_ppDemoGrade: exposure, contrast, saturation,
+            temperature - after the player's, night, map and storm layers) and the fog's colour (gl1: the
+            fog colour only).
+
+Every replaced string is kept as recorded and put back when the override goes; nothing is written to the
+demo. Both settings are saved beside the camera path (demos/cameras/<demo>.wx) and come back with it.
+===========================================================================
+*/
+enum { WX_REC, WX_CLEAR, WX_RAIN, WX_STORM, WX_SNOW, WX_BLIZZARD, WX_FOG, WX_NUM };
+enum { TOD_REC, TOD_DAWN, TOD_DAY, TOD_DUSK, TOD_NIGHT, TOD_NUM };
+static const char *s_wxName[WX_NUM]   = {"as recorded", "clear", "rain", "heavy rain", "snow", "blizzard", "fog"};
+static const char *s_todName[TOD_NUM] = {"as recorded", "dawn", "day", "dusk", "night"};
+// exposure, contrast, saturation, temperature; fog colour
+static const float s_todGrade[TOD_NUM][7] = {
+    {1, 1, 1, 0, -1, -1, -1},
+    {0.88f, 1.04f, 0.88f, 0.10f, 0.78f, 0.64f, 0.56f},
+    {1.08f, 1.05f, 1.06f, 0.02f, 0.72f, 0.78f, 0.86f},
+    {0.78f, 1.10f, 0.86f, 0.20f, 0.70f, 0.42f, 0.26f},
+    {0.42f, 1.15f, 0.50f, -0.16f, 0.04f, 0.06f, 0.11f},
+};
+
+#define WX_FIRST CS_FOGINFO
+#define WX_LAST  CS_RAIN_NUMSHADERS
+static struct {
+    int  wx, tod;
+    char orig[WX_LAST - WX_FIRST + 1][MAX_STRING_CHARS];
+    char base[MAX_QPATH]; // the demo the settings were loaded for
+} s_wx;
+
+static qboolean WX_Mine(int index)
+{
+    return (index == CS_FOGINFO || (index >= CS_RAIN_DENSITY && index <= CS_RAIN_NUMSHADERS)) ? qtrue : qfalse;
+}
+
+// the string this index shows under the override (NULL = the recorded one)
+static const char *WX_Override(int index)
+{
+    static char out[MAX_STRING_CHARS];
+    const char *o = s_wx.orig[index - WX_FIRST];
+    int         w = s_wx.wx;
+
+    if (index == CS_FOGINFO) {
+        float v[13] = {0};
+        int   n, i;
+        if (w != WX_FOG && (s_wx.tod == TOD_REC || s_todGrade[s_wx.tod][4] < 0)) {
+            return NULL;
+        }
+        n = sscanf(o, "%f %f %f %f %f %f %f %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7],
+                   &v[8], &v[9], &v[10], &v[11], &v[12]);
+        if (n < 5) {
+            return NULL; // no fog string recorded: nothing to change
+        }
+        {
+            qboolean ver15 = n >= 8 ? qtrue : qfalse;
+            int      dist = 1, col = ver15 ? 5 : 2;
+            if (w == WX_FOG) {
+                v[0]          = 0; // cull off: the far plane does not cut the world at the fog
+                v[dist]       = 1400;
+                v[col + 0]    = 0.62f;
+                v[col + 1]    = 0.64f;
+                v[col + 2]    = 0.67f;
+                if (ver15) {
+                    v[2]  = v[2] > 0 ? v[2] : 0.001f;
+                    v[9]  = -1; // no far clip / colour override from the map script
+                    v[10] = v[11] = v[12] = -1;
+                }
+            }
+            if (s_wx.tod != TOD_REC && v[dist] > 0) {
+                // the time's fog colour (a night fog is dark blue, a dusk fog warm), mixed 70 / 30 with the look's
+                for (i = 0; i < 3; i++) {
+                    v[col + i] = 0.7f * s_todGrade[s_wx.tod][4 + i] + 0.3f * v[col + i];
+                }
+                if (ver15) {
+                    v[10] = v[11] = v[12] = -1;
+                }
+            }
+            if (ver15) {
+                Com_sprintf(out, sizeof(out), "%d %g %g %g %g %g %g %g %d %g %g %g %g", (int)v[0], v[1], v[2], v[3], v[4],
+                            v[5], v[6], v[7], (int)v[8], v[9], v[10], v[11], v[12]);
+            } else {
+                Com_sprintf(out, sizeof(out), "%d %g %g %g %g", (int)v[0], v[1], v[2], v[3], v[4]);
+            }
+            return out;
+        }
+    }
+    if (w == WX_REC || w == WX_FOG) {
+        return NULL;
+    }
+    if (w == WX_CLEAR) {
+        return index == CS_RAIN_DENSITY ? "0" : NULL;
+    }
+    {
+        qboolean snow = (w == WX_SNOW || w == WX_BLIZZARD) ? qtrue : qfalse;
+        qboolean big  = (w == WX_STORM || w == WX_BLIZZARD) ? qtrue : qfalse;
+        switch (index) {
+        case CS_RAIN_DENSITY:
+            return big ? "10" : "3";
+        case CS_RAIN_SPEED:
+            return snow ? "32" : "2048";
+        case CS_RAIN_SPEEDVARY:
+            return snow ? "16" : "400";
+        case CS_RAIN_SLANT:
+            return snow ? (big ? "450" : "250") : (big ? "90" : "50");
+        case CS_RAIN_LENGTH:
+            return snow ? "2" : "90";
+        case CS_RAIN_MINDIST:
+            return snow ? "1800" : "512";
+        case CS_RAIN_WIDTH:
+            return "1";
+        case CS_RAIN_SHADER:
+            return snow ? "textures/snow" : "textures/rain";
+        case CS_RAIN_NUMSHADERS:
+            return "12";
+        }
+    }
+    return NULL;
+}
+
+static const char *WX_Filter(int index, const char *s)
+{
+    const char *o;
+    if (!WX_Mine(index)) {
+        return s;
+    }
+    o = WX_Override(index);
+    if (o && !strcmp(s, o)) {
+        return s; // our own string coming back (a re-store): not a recorded one
+    }
+    Q_strncpyz(s_wx.orig[index - WX_FIRST], s, sizeof(s_wx.orig[0]));
+    o = WX_Override(index);
+    return o ? o : s;
+}
+
+// the gamestate's strings were just parsed or restored (raw, recorded): take them as the originals, override
+static void WX_Raw(void)
+{
+    int i;
+    for (i = WX_FIRST; i <= WX_LAST; i++) {
+        if (WX_Mine(i)) {
+            const char *cur = DE_CS(i), *o = WX_Override(i);
+            if (!o || strcmp(cur, o)) {
+                Q_strncpyz(s_wx.orig[i - WX_FIRST], cur, sizeof(s_wx.orig[0]));
+            }
+        }
+    }
+    for (i = WX_FIRST; i <= WX_LAST; i++) {
+        if (WX_Mine(i)) {
+            CL_ConfigstringModified(i, s_wx.orig[i - WX_FIRST]); // through the filter: the override, or the original
+        }
+    }
+}
+
+// put every string through the filter again and tell the cgame
+static void WX_Apply(void)
+{
+    int i;
+    if (!clc.demoplaying || clc.state < CA_PRIMED) {
+        return;
+    }
+    for (i = WX_FIRST; i <= WX_LAST; i++) {
+        if (WX_Mine(i)) {
+            const char *before = DE_CS(i);
+            char        keep[MAX_STRING_CHARS];
+            Q_strncpyz(keep, before, sizeof(keep));
+            CL_ConfigstringModified(i, s_wx.orig[i - WX_FIRST]);
+            if (strcmp(keep, DE_CS(i)) && cls.cgameStarted) {
+                Cmd_ExecuteString(va("demoed_cs %d\n", i));
+            }
+        }
+    }
+}
+
+static void WX_PublishGrade(void)
+{
+    const char *g = "";
+    if (clc.demoplaying && s_wx.tod != TOD_REC) {
+        const float *k = s_todGrade[s_wx.tod];
+        g             = va("%g %g %g %g", k[0], k[1], k[2], k[3]);
+    }
+    DE_Mirror("r_ppDemoGrade", g);
+    DE_Mirror("demo_weatherName", s_wxName[s_wx.wx]);
+    DE_Mirror("demo_timeName", s_todName[s_wx.tod]);
+}
+
+static const char *WX_Path(void)
+{
+    return va("demos/cameras/%s.wx", de.baseName);
+}
+
+static void WX_Save(void)
+{
+    fileHandle_t f;
+    if (!de.baseName[0]) {
+        return;
+    }
+    if (s_wx.wx == WX_REC && s_wx.tod == TOD_REC) {
+        if (FS_FileExists(WX_Path())) {
+            f = FS_FOpenFileWrite(WX_Path());
+            if (f) {
+                FS_Write("0 0\n", 4, f);
+                FS_FCloseFile(f);
+            }
+        }
+        return;
+    }
+    f = FS_FOpenFileWrite(WX_Path());
+    if (f) {
+        const char *l = va("%d %d\n", s_wx.wx, s_wx.tod);
+        FS_Write(l, strlen(l), f);
+        FS_FCloseFile(f);
+    }
+}
+
+// once per demo (a seek's reload keeps them): the saved settings
+static void WX_Frame(void)
+{
+    if (!clc.demoplaying || !de.started || !de.baseName[0]) {
+        if (!clc.demoplaying && (s_wx.wx || s_wx.tod || s_wx.base[0])) {
+            s_wx.wx = s_wx.tod = 0;
+            s_wx.base[0]       = 0;
+            WX_PublishGrade();
+        }
+        return;
+    }
+    if (Q_stricmp(s_wx.base, de.baseName)) {
+        char *buf = NULL;
+        int   a = 0, b = 0;
+        Q_strncpyz(s_wx.base, de.baseName, sizeof(s_wx.base));
+        if (FS_ReadFile(WX_Path(), (void **)&buf) > 0 && buf) {
+            sscanf(buf, "%d %d", &a, &b);
+            FS_FreeFile(buf);
+        }
+        s_wx.wx  = (a >= 0 && a < WX_NUM) ? a : 0;
+        s_wx.tod = (b >= 0 && b < TOD_NUM) ? b : 0;
+        WX_Apply();
+        if (s_wx.wx || s_wx.tod) {
+            Com_Printf("Demo editor: weather %s, time %s (saved with the camera path)\n", s_wxName[s_wx.wx], s_todName[s_wx.tod]);
+        }
+    }
+    WX_PublishGrade();
+}
+
+static void WX_Set(int wx, int tod)
+{
+    s_wx.wx  = ((wx % WX_NUM) + WX_NUM) % WX_NUM;
+    s_wx.tod = ((tod % TOD_NUM) + TOD_NUM) % TOD_NUM;
+    WX_Apply();
+    WX_PublishGrade();
+    WX_Save();
+    DE_Toast("WEATHER   %s      TIME   %s", s_wxName[s_wx.wx], s_todName[s_wx.tod]);
+    Com_Printf("^~^~^ DEMOWX weather %d %s time %d %s\n", s_wx.wx, s_wxName[s_wx.wx], s_wx.tod, s_todName[s_wx.tod]);
+}
+
+static qboolean WX_Key(int key, qboolean down)
+{
+    if (key != '6' && key != '7') {
+        return qfalse;
+    }
+    if (down) {
+        int d = keys[K_SHIFT].down ? -1 : 1;
+        if (key == '6') {
+            WX_Set(s_wx.wx + d, s_wx.tod);
+        } else {
+            WX_Set(s_wx.wx, s_wx.tod + d);
+        }
+    }
+    return qtrue;
+}
+
+// demo_weather [next|prev|<0-6>|<name>]   demo_time [next|prev|<0-4>|<name>]
+static int WX_Arg(const char *a, int cur, int num, const char **names)
+{
+    int i;
+    if (!a[0] || !Q_stricmp(a, "next")) {
+        return cur + 1;
+    }
+    if (!Q_stricmp(a, "prev")) {
+        return cur - 1;
+    }
+    for (i = 0; i < num; i++) {
+        if (!Q_stricmp(a, names[i]) || (!Q_stricmp(a, "recorded") && i == 0) || (!Q_stricmp(a, "heavy") && i == WX_STORM && names == s_wxName)) {
+            return i;
+        }
+    }
+    return atoi(a);
+}
+
+static void WX_Weather_f(void)
+{
+    if (DE_Ready()) {
+        WX_Set(WX_Arg(Cmd_Argv(1), s_wx.wx, WX_NUM, s_wxName), s_wx.tod);
+    }
+}
+
+static void WX_Time_f(void)
+{
+    if (DE_Ready()) {
+        WX_Set(s_wx.wx, WX_Arg(Cmd_Argv(1), s_wx.tod, TOD_NUM, s_todName));
+    }
+}
+
+static void WX_Init(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Picture", "Weather", "6", DMK_ACTION, "demo_weatherName", "demo_weather next", 0, 0, 0, NULL},
+        {"Picture", "Time of day", "7", DMK_ACTION, "demo_timeName", "demo_time next", 0, 0, 0, NULL},
+    };
+    int i;
+    Cvar_Get("r_ppDemoGrade", "", CVAR_ROM);
+    Cvar_Get("demo_weatherName", "as recorded", CVAR_ROM);
+    Cvar_Get("demo_timeName", "as recorded", CVAR_ROM);
+    Cmd_AddCommand("demo_weather", WX_Weather_f);
+    Cmd_AddCommand("demo_time", WX_Time_f);
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+        CL_DemoMenu_Add(&items[i]);
+    }
+}
+
 // demo_render_go: start a render of the marked range (or of the whole demo from its start) - demo_gif uses it
 static void DE_RenderGo_f(void)
 {
@@ -7362,5 +7709,6 @@ void CL_DemoEd_Init(void)
     DE_Init57(); // HZM coop [v1.10.57] zoom / tilt, director, overlays, the menu lines
     PE_Init();   // HZM coop [v1.10.59] path editing + undo (after DE_Init57: its lines follow the Path ones)
     TH_Init();   // HZM coop [v1.10.59] timeline hover preview
+    WX_Init();   // HZM coop [v1.10.59] weather / time of day
     CL_DemoEd_Reset();
 }

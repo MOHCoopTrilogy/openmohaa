@@ -35,6 +35,30 @@ static cvar_t *r_ppNightExposure = NULL, *r_ppNightContrast = NULL, *r_ppNightSa
 // coop PER-MAP grade layer: a SECOND non-archived layer, published by cgame from the server-set
 // coop_mapGrade cvar (see cgame CG_CoopMapGradeThink). Same contract as the night layer above.
 static cvar_t *r_ppMapExposure = NULL, *r_ppMapContrast = NULL, *r_ppMapSaturation = NULL, *r_ppMapTemp = NULL;
+// HZM coop [v1.10.59] demo time of day: "exposure contrast saturation temperature", set by the client while a
+// demo plays with a time-of-day override (cl_demoedit.cpp WX_), empty otherwise. The last layer, after the storm.
+static cvar_t *r_ppDemoGrade = NULL;
+static float   s_demoGrade[4] = {1, 1, 1, 0};
+static int     s_demoGradeMod = -1;
+
+static qboolean RB_HZMDemoGrade(void)
+{
+	if (!r_ppDemoGrade) {
+		r_ppDemoGrade = ri.Cvar_Get("r_ppDemoGrade", "", CVAR_ROM);
+	}
+	if (r_ppDemoGrade->modificationCount != s_demoGradeMod) {
+		s_demoGradeMod = r_ppDemoGrade->modificationCount;
+		s_demoGrade[0] = s_demoGrade[1] = s_demoGrade[2] = 1;
+		s_demoGrade[3] = 0;
+		if (r_ppDemoGrade->string[0])
+			sscanf(r_ppDemoGrade->string, "%f %f %f %f", &s_demoGrade[0], &s_demoGrade[1], &s_demoGrade[2], &s_demoGrade[3]);
+		s_demoGrade[0] = Com_Clamp(0.1f, 3.0f, s_demoGrade[0]);
+		s_demoGrade[1] = Com_Clamp(0.5f, 2.0f, s_demoGrade[1]);
+		s_demoGrade[2] = Com_Clamp(0.0f, 2.0f, s_demoGrade[2]);
+		s_demoGrade[3] = Com_Clamp(-1.0f, 1.0f, s_demoGrade[3]);
+	}
+	return (qboolean)(s_demoGrade[0] != 1 || s_demoGrade[1] != 1 || s_demoGrade[2] != 1 || s_demoGrade[3] != 0);
+}
 
 static void RB_HZMGradeCvars(void)
 {
@@ -143,7 +167,7 @@ qboolean RB_HZMToneUsesGrade(void)
 	if (r_tonemapMode->integer == 1 || r_ppTonemap->integer || r_ppGrade->integer)
 		return qtrue;
 
-	return (qboolean)(RB_HZMNightGradeActive() || RB_HZMMapGradeActive());
+	return (qboolean)(RB_HZMNightGradeActive() || RB_HZMMapGradeActive() || RB_HZMDemoGrade());
 }
 
 // HZM exposure-aware bloom (bug-1149): the auto-exposure luminance measurement, split out of RB_ToneMap
@@ -282,6 +306,14 @@ void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, in
 					sat  *= hs->sat;
 					temp += hs->temp;
 				}
+			}
+
+			// HZM coop [v1.10.59] demo time of day: the very last layer
+			if (RB_HZMDemoGrade()) {
+				expo *= s_demoGrade[0];
+				cont *= s_demoGrade[1];
+				sat  *= s_demoGrade[2];
+				temp += s_demoGrade[3];
 			}
 
 			grade[0] = expo;
