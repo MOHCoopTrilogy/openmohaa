@@ -225,7 +225,9 @@ static void CG_DemoEdDrawStatus(void)
         "F1 MENU (every tool)    KP0 free cam    KP4 / KP6  -5 s / +5 s (hold: scrub)    KP5 step    Del pause    KP1 2 3 7 9 speed    KP Enter waypoint    KP+ path    G director    Z / X zoom    , / . tilt";
     static const char *hint2 = // second line: the shot keys
         "KP- HUD    H clean shot    L letterbox    KP* / KP/ filter    I / O corner view    1 2 3 4 kill feed / chat / compass / objectives    PgUp / PgDn highlights    KP8 reel    Mouse timeline (free cam: hold RMB)";
-    float w3;
+    static const char *hint3 = // third line: v1.10.57 clip, caption and render keys (the other demo branches)
+        "[ ] in / out    \\ save clip    Y caption    Del removes selected    M render sound    J depth of field    K motion blur (Shift: strength)    B outlines";
+    float w3, w4;
     fontheader_t *font = CG_DemoEdFont();
     float         W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;
     float         s1 = H / 720.0f, s2, w1, w2, pw, ph, px, py;
@@ -246,15 +248,19 @@ static void CG_DemoEdDrawStatus(void)
     w1   = (float)cgi.UI_FontStringWidth(font, line, -1) * s1;
     w2   = (float)cgi.UI_FontStringWidth(font, hint, -1) * s2;
     w3   = (float)cgi.UI_FontStringWidth(font, hint2, -1) * s2;
+    w4   = (float)cgi.UI_FontStringWidth(font, hint3, -1) * s2;
     if (w3 > w2) {
         w2 = w3;
+    }
+    if (w4 > w2) {
+        w2 = w4;
     }
     if (w2 > W - 40.0f) {
         s2 *= (W - 40.0f) / w2;
         w2 = W - 40.0f;
     }
     pw = (w1 > w2 ? w1 : w2) + 36.0f * s1;
-    ph = 46.0f * s1 + 17.0f * s2; // + the second hint line
+    ph = 46.0f * s1 + 34.0f * s2; // + the second and third hint lines
     px = (W - pw) * 0.5f;
     py = H - ph - 14.0f * s1;
     cgi.R_SetColor(bg);
@@ -265,6 +271,7 @@ static void CG_DemoEdDrawStatus(void)
     CG_DemoEdText(line, W * 0.5f, py + 5.0f * s1, s1, gold, qtrue);
     CG_DemoEdText(hint, W * 0.5f, py + 27.0f * s1, s2, dim, qtrue);
     CG_DemoEdText(hint2, W * 0.5f, py + 27.0f * s1 + 17.0f * s2, s2, dim, qtrue);
+    CG_DemoEdText(hint3, W * 0.5f, py + 27.0f * s1 + 34.0f * s2, s2, dim, qtrue);
 }
 
 /*

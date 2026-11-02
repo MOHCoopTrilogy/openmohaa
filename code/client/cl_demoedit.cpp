@@ -100,6 +100,17 @@ static struct {
     float    speed;
     char     demo[MAX_QPATH];
 } s_pend;
+// bug-10354: a seek back into an earlier level reloads the demo ("disconnect + demo"). Queue that once (a seek
+// asked again while it waits only moves the target), and keep a running F10 / Film Room render open across it:
+// the disconnect must not close the video, and nothing is captured - picture or sound - until the seek lands.
+static qboolean s_reloadQueued;
+static qboolean s_keepVideo;
+
+qboolean CL_DemoEd_KeepVideo(void)
+{
+    return s_keepVideo;
+}
+
 static gameState_t  de_rewindGS;
 static entityState_t de_rewindBaselines[MAX_GENTITIES];
 
@@ -1049,6 +1060,13 @@ static void DE_Pend(int displayMs, qboolean restart)
     VectorCopy(de.camAng, s_pend.camAng);
     Q_strncpyz(s_pend.demo, clc.demoName, sizeof(s_pend.demo));
     if (restart) {
+        if (s_reloadQueued) {
+            return; // already reloading: the new target is in s_pend, nothing to queue again
+        }
+        s_reloadQueued = qtrue;
+        if (CL_VideoRecording()) {
+            s_keepVideo = qtrue; // the render goes on in the same file once the seek lands
+        }
         // an earlier level: play the demo again from its start and seek once that level is up
         Com_Printf("Demo editor: %.1f s is in an earlier level - reloading the demo\n", s_pend.displayMs / 1000.0f);
         // disconnect first: it frees the loaded map (CL_FlushMemory). "demo" straight over a playing demo does
@@ -1644,6 +1662,8 @@ void CL_DemoEd_SetTime(void)
             if (s_pend.displayMs > de.segBase) {
                 DE_SeekDisplay(s_pend.displayMs);
             }
+            s_reloadQueued = qfalse;
+            s_keepVideo    = qfalse; // landed: capture picks up from here
         }
     }
     dt = now - de.lastRealMs;
@@ -4700,8 +4720,8 @@ static void DE_Toast(const char *fmt, ...)
     va_list    ap;
     char       msg[128];
 
-    if (CL_VideoRecording()) {
-        return;
+    if (CL_VideoRecording() || CL_DemoMenu_IsOpen()) {
+        return; // never in a render; with the menu open the menu itself shows the value
     }
     va_start(ap, fmt);
     Q_vsnprintf(msg, sizeof(msg), fmt, ap);
@@ -5061,6 +5081,9 @@ static void DE_ToggleOverlay(int n)
 {
     int on = !Cvar_VariableIntegerValue(s_ovCvar[n]);
     Cvar_Set(s_ovCvar[n], on ? "1" : "0");
+    if (!on && n <= 1) {
+        UI_DemoEdClearDMBox(); // the kill feed and the chat share one box: what it already shows goes too
+    }
     DE_Toast("%s   %s", s_ovLabel[n], on ? "on" : "off");
 }
 

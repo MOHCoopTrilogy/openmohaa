@@ -1269,8 +1269,8 @@ void CL_Disconnect() {
 	// not connected to a pure server anymore
 	cl_connectedToPureServer = qfalse;
 
-	// Stop recording any video
-	if( CL_VideoRecording( ) ) {
+	// Stop recording any video (HZM coop bug-10354: not for the demo editor's own reload of the same demo)
+	if( CL_VideoRecording( ) && !CL_DemoEd_KeepVideo( ) ) {
 		// Finish rendering current frame
 		SCR_UpdateScreen( );
 		CL_CloseAVI( );
@@ -3046,7 +3046,7 @@ void CL_Frame ( int msec ) {
 	// if recording an avi, lock to a fixed fps
 	if ( CL_VideoRecording( ) && cl_aviFrameRate->integer && msec) {
 		// save the current screen
-		if ( clc.state == CA_ACTIVE || cl_forceavidemo->integer) {
+		if ( ( clc.state == CA_ACTIVE || cl_forceavidemo->integer ) && !CL_DemoEd_KeepVideo( ) ) { // HZM coop bug-10354
 			CL_TakeVideoFrame( );
 
 			// fixed time for next frame'

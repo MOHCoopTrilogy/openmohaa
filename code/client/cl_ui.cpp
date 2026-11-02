@@ -7951,3 +7951,11 @@ qboolean ScoreboardListItem::IsHeaderEntry(void) const
 {
     return bTitleItem;
 }
+
+// HZM coop [v1.10.57] demo overlay toggles: the kill feed / chat box empties when either is turned off
+void UI_DemoEdClearDMBox(void)
+{
+    if (dmbox) {
+        dmbox->Clear();
+    }
+}

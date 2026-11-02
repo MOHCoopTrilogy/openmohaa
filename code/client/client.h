@@ -178,6 +178,8 @@ void        CL_DemoEd_SetFile(const char *name);
 void        CL_DemoEd_MessageRead(void);            // after each demo message: rewind checkpoints     // the demo file that is playing (the timeline scans it)
 qboolean    CL_DemoEd_CursorMouse(int dx, int dy);   // the timeline cursor takes the mouse
 void        CL_DemoEd_DrawTimeline(void);
+void        UI_DemoEdClearDMBox(void); // HZM coop [v1.10.57] cl_ui.cpp
+qboolean    CL_DemoEd_KeepVideo(void); // HZM coop bug-10354: a render survives the editor's own demo reload
 qboolean    CL_DemoEd_OverlayOn(int n); // HZM coop [v1.10.57] 0 kill feed, 1 chat, 2 compass, 3 objectives
 #include "cl_demomenu.h"
 
