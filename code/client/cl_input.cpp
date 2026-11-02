@@ -1313,6 +1313,51 @@ void CL_FinishMove( usercmd_t *cmd ) {
 CL_CreateCmd
 =================
 */
+/*
+==============
+HZM coop [cover v3.1, user 2026-11-02] COVER VIEW STEER. "The camera sits BEHIND the player ... It must never
+orbit round to face him." The cgame publishes (coop_coverSteerMode / Avoid / To, yaw * 10, world frame):
+  mode 1 - the view may not point within coop_coverSteerArc degrees of Avoid (into the wall at a wall, back
+           away from the obstacle at low cover): a view there puts the chase camera in front of the body.
+           Applied as an EASE (coop_coverSteerRate deg/s), never a snap - releasing an aim that looked round
+           the corner glides back instead of jumping.
+  mode 2 - also ease toward To (the open side along the wall / over low cover): the first ~0.45 s of cover.
+Works in the usercmd frame: world yaw = cl.viewangles + delta_angles (the brace arc's reasoning, bug-2133).
+==============
+*/
+static void CL_CoopCoverSteer( void ) {
+	static cvar_t *pMode = NULL, *pAvoid = NULL, *pTo = NULL, *pArc = NULL, *pRate = NULL;
+	float          world, off, lim, dt, step, d;
+
+	if ( !pMode ) {
+		pMode  = Cvar_Get( "coop_coverSteerMode", "0", 0 );
+		pAvoid = Cvar_Get( "coop_coverSteerAvoid", "0", 0 );
+		pTo    = Cvar_Get( "coop_coverSteerTo", "0", 0 );
+		pArc   = Cvar_Get( "coop_coverSteerArc", "60", CVAR_ARCHIVE );
+		pRate  = Cvar_Get( "coop_coverSteerRate", "420", CVAR_ARCHIVE );
+	}
+	if ( !pMode->integer || !cl.snap.valid ) {
+		return;
+	}
+	dt    = cls.frametime * 0.001f;
+	world = cl.viewangles[YAW] + SHORT2ANGLE( cl.snap.ps.delta_angles[YAW] );
+	if ( pMode->integer == 2 ) {
+		d    = AngleNormalize180( pTo->integer * 0.1f - world );
+		step = d * ( ( dt * 9.0f > 1.0f ) ? 1.0f : dt * 9.0f );
+		cl.viewangles[YAW] += step;
+		world += step;
+	}
+	off = AngleNormalize180( world - pAvoid->integer * 0.1f );
+	lim = pArc->value;
+	if ( off > -lim && off < lim ) {
+		float need = ( off >= 0.0f ) ? ( lim - off ) : ( -lim - off );
+		float maxs = pRate->value * dt;
+		if ( need > maxs ) { need = maxs; }
+		if ( need < -maxs ) { need = -maxs; }
+		cl.viewangles[YAW] += need;
+	}
+}
+
 usercmd_t CL_CreateCmd( void ) {
 	usercmd_t	cmd;
 	vec3_t		oldAngles;
@@ -1336,6 +1381,9 @@ usercmd_t CL_CreateCmd( void ) {
 
 	// get basic movement from joystick
 	CL_JoystickMove( &cmd );
+
+	// HZM coop [cover v3.1] cover view steer (after mouse + pad look, before the command is built)
+	CL_CoopCoverSteer();
 
 	// [HZM padlean] ADS + left stick = peek (after every other input so it owns lean / upmove)
 	CL_PadPeek( &cmd );

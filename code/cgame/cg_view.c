@@ -937,6 +937,51 @@ static void CG_UpdateCoverCam(void)
             s_coverLiftEnv = lt;
         }
     }
+    // [v3.1, user 2026-11-02] "the camera ... must never orbit round to face him". Publish a steer for the client
+    // (cl_input.cpp CL_CoopCoverSteer): the direction the VIEW may not point (into the wall at a wall - the
+    // camera would sit in front of a soldier whose back is on it; back away from the obstacle at low cover),
+    // and for the first ~0.45 s of a cover session a heading the view eases to: along the wall toward the open
+    // side, or over the low cover. Change-only Cvar_Set; integers (yaw * 10).
+    {
+        static cvar_t *pSteerOn = NULL;
+        static int     s_wasCov = 0, s_startT = 0, s_lastMode = -1, s_lastAvoid = -99999, s_lastTo = -99999;
+        int            mode = 0, avoid = 0, to = 0;
+
+        if (!pSteerOn) { pSteerOn = cgi.Cvar_Get("coop_coverSteer", "1", CVAR_ARCHIVE); }
+        if (bCovered && !s_wasCov) {
+            s_startT = cg.time;
+        }
+        s_wasCov = bCovered;
+        if (bCovered && pSteerOn->integer && !CG_AimingDownSights()) {
+            vec3_t tv, hd, vf;
+            float  fYawN = RAD2DEG(atan2(cs.normal[1], cs.normal[0]));
+
+            BG_CoopCoverTangent(&cs, tv);
+            if (cs.type == COOPCOVER_TYPE_WALL) {
+                avoid = (int)(AngleNormalize360(fYawN + 180.0f) * 10.0f);
+                if (cs.side != 0) {
+                    VectorScale(tv, (float)cs.side, hd);
+                } else {
+                    // no open side: along the wall, whichever way the view already leans
+                    AngleVectors(cg.predicted_player_state.viewangles, vf, NULL, NULL);
+                    VectorScale(tv, (DotProduct(vf, tv) >= 0.0f) ? 1.0f : -1.0f, hd);
+                }
+            } else {
+                avoid = (int)(AngleNormalize360(fYawN) * 10.0f);
+                VectorScale(cs.normal, -1.0f, hd);
+            }
+            to   = (int)(AngleNormalize360(RAD2DEG(atan2(hd[1], hd[0]))) * 10.0f);
+            mode = (cg.time - s_startT < 450) ? 2 : 1;
+        }
+        if (mode != s_lastMode || avoid != s_lastAvoid || to != s_lastTo) {
+            cgi.Cvar_Set("coop_coverSteerAvoid", va("%d", avoid));
+            cgi.Cvar_Set("coop_coverSteerTo", va("%d", to));
+            cgi.Cvar_Set("coop_coverSteerMode", va("%d", mode));
+            s_lastMode  = mode;
+            s_lastAvoid = avoid;
+            s_lastTo    = to;
+        }
+    }
     if (!bCovered && s_coverEnv <= 0.0f) {
         s_coverHave    = 0;
         s_coverSideTgt = 0.0f;
@@ -1017,6 +1062,160 @@ float CG_CoopCoverViewLift(void)
             lift *= (1.0f - CG_AdsPoseFactor());
         }
         return lift;
+    }
+}
+
+/*
+=================================================================================================
+HZM coop [user 2026-11-02] COVER v3.2 WALL-HUG CAMERA (Metal Gear style). The user, verbatim: "The camera usually
+faces the player from in front of them, as they get to a corner it peeks out so you can see around the corner
+better."
+While covered and not aiming, the camera is an AUTOMATIC framing, decoupled from the aim:
+  * it sits IN FRONT of the soldier, out from the cover on the open side, looking back at him and the wall
+    (low cover: beyond the top of the obstacle, raised, looking back down at him);
+  * it FOLLOWS him along the cover on a damped position, so the glide reads as a steady tracking shot;
+  * near an edge / doorway jamb it PEEKS OUT: swings round toward the open side and slides out past the edge,
+    and aims at a point between the soldier and the space round the corner - the edge sits to one side of
+    the frame and the area beyond it is in view while he is still in cover. Eased by the edge distance.
+Aiming (RMB) hands back to the normal over-the-shoulder aim camera (the blend weight drops with the shoulder
+envelope) and returns on release. The mouse keeps aiming - blind fire and the crosshair projection follow the
+aim, the camera does not. A collision trace from the head keeps it out of the walls.
+=================================================================================================
+*/
+static vec3_t s_hugCamPos;
+static vec3_t s_hugCamLook;
+static int    s_hugCamValid = 0;
+
+static void CG_CoopCoverHugCam(void)
+{
+    static cvar_t *pOn = NULL, *pDist = NULL, *pUp = NULL, *pSwing = NULL, *pLat = NULL, *pReach = NULL,
+                  *pLowUp = NULL, *pDamp = NULL;
+    vec3_t         head, nrm, tv, sv, dir, want, look, fwd, d;
+    trace_t        tr;
+    vec3_t         bmin = {-5, -5, -5}, bmax = {5, 5, 5};
+    float          w, ang, k, dt, blend;
+
+    if (!pOn) {
+        pOn    = cgi.Cvar_Get("coop_coverHugCam", "1", CVAR_ARCHIVE);
+        pDist  = cgi.Cvar_Get("coop_coverHugDist", "92", CVAR_ARCHIVE);
+        pUp    = cgi.Cvar_Get("coop_coverHugUp", "10", CVAR_ARCHIVE);
+        pSwing = cgi.Cvar_Get("coop_coverHugSwing", "58", CVAR_ARCHIVE);
+        pLat   = cgi.Cvar_Get("coop_coverHugLat", "34", CVAR_ARCHIVE);
+        pReach = cgi.Cvar_Get("coop_coverHugReach", "64", CVAR_ARCHIVE);
+        pLowUp = cgi.Cvar_Get("coop_coverHugLowUp", "34", CVAR_ARCHIVE);
+        pDamp  = cgi.Cvar_Get("coop_coverHugDamp", "9", CVAR_ARCHIVE);
+    }
+    blend = s_coverEnv * (1.0f - s_adsShoulderEnv) * (1.0f - s_adsFpEnv);
+    if (!pOn->integer || !s_coverHave || blend <= 0.001f) {
+        s_hugCamValid = 0;
+        return;
+    }
+
+    VectorCopy(cg.playerHeadPos, head);
+    VectorCopy(s_coverCs.normal, nrm);
+    BG_CoopCoverTangent(&s_coverCs, tv);
+    VectorScale(tv, (s_coverCs.side >= 0) ? 1.0f : -1.0f, sv);
+
+    // how close the open edge is (0 = none / far, 1 = at it)
+    w = 0.0f;
+    if (s_coverCs.side != 0 && s_coverCs.edge < COOPCOVER_EDGE_NONE) {
+        w = 1.0f - (float)s_coverCs.edge / ((pReach->value > 1.0f) ? pReach->value : 64.0f);
+        if (w < 0.0f) { w = 0.0f; }
+        w = w * w * (3.0f - 2.0f * w);
+    }
+
+    // the camera side of the cover: OUT of the wall (wall), over the far side of the obstacle (low)
+    if (s_coverCs.type == COOPCOVER_TYPE_LOW) {
+        VectorScale(nrm, -1.0f, nrm);
+    }
+    ang = DEG2RAD(pSwing->value * w);
+    dir[0] = nrm[0] * cos(ang) + sv[0] * sin(ang);
+    dir[1] = nrm[1] * cos(ang) + sv[1] * sin(ang);
+    dir[2] = 0.0f;
+    VectorMA(head, pDist->value, dir, want);
+    VectorMA(want, pLat->value * w, sv, want);
+    want[2] += pUp->value + ((s_coverCs.type == COOPCOVER_TYPE_LOW) ? pLowUp->value : 0.0f);
+
+    // look at the soldier; at an edge, at a point between him and the space round the corner
+    VectorCopy(head, look);
+    look[2] -= 6.0f;
+    if (w > 0.001f) {
+        vec3_t beyond;
+
+        VectorMA(cg.predicted_player_state.origin, (float)s_coverCs.edge + 30.0f, sv, beyond);
+        if (s_coverCs.type == COOPCOVER_TYPE_WALL) {
+            VectorMA(beyond, -70.0f, s_coverCs.normal, beyond); // behind the wall plane, round the corner
+        }
+        beyond[2] = head[2] - 6.0f;
+        VectorSubtract(beyond, look, d);
+        VectorMA(look, 0.5f * w, d, look);
+    }
+
+    // never inside geometry, and never parked at the head. Trace in two legs - straight up from the head to the
+    // camera height first (over low cover, under nothing), then out - and if what is left is too short (an open
+    // door panel, a bush, a low ceiling: harness h1_door_glide_06, h1_low_in) try the same framing without the
+    // swing, then shorter, then the plain chase camera: the first candidate that keeps the camera at least
+    // coop_coverHugMin from the head wins. Nothing at all fits = no hug framing this frame (blend 0).
+    {
+        static cvar_t *pMin = NULL;
+        vec3_t         cand[4], pivot, rel;
+        int            ci, nc = 0, found = 0;
+
+        if (!pMin) { pMin = cgi.Cvar_Get("coop_coverHugMin", "40", CVAR_ARCHIVE); }
+        VectorCopy(want, cand[nc]); nc++;
+        VectorMA(head, pDist->value, nrm, cand[nc]); cand[nc][2] = want[2]; nc++;
+        VectorMA(head, pDist->value * 0.6f, dir, cand[nc]); cand[nc][2] = want[2]; nc++;
+        VectorMA(head, pDist->value * 0.6f, nrm, cand[nc]); cand[nc][2] = want[2]; nc++;
+        VectorCopy(head, pivot);
+        pivot[2] = want[2];
+        CG_Trace(&tr, head, bmin, bmax, pivot, cg.snap->ps.clientNum, MASK_CAMERASOLID, qfalse, qtrue, "CoverHugCamUp");
+        VectorCopy(tr.endpos, pivot);
+        for (ci = 0; ci < nc && !found; ci++) {
+            CG_Trace(&tr, pivot, bmin, bmax, cand[ci], cg.snap->ps.clientNum, MASK_CAMERASOLID, qfalse, qtrue, "CoverHugCam");
+            VectorSubtract(tr.endpos, head, rel);
+            if (VectorLength(rel) >= pMin->value) {
+                VectorCopy(tr.endpos, want);
+                found = 1;
+            }
+        }
+        if (!found) {
+            if (!s_hugCamValid) {
+                return;
+            }
+            VectorCopy(s_hugCamPos, want); // hold the last good spot rather than cut to the chase camera
+        }
+    }
+
+    // damped follow (frame-rate independent); snap on the first frame of a session
+    dt = (cg.frametime > 0) ? (float)cg.frametime / 1000.0f : 0.0f;
+    k  = 1.0f - (float)exp(-pDamp->value * dt);
+    if (!s_hugCamValid) {
+        VectorCopy(want, s_hugCamPos);
+        VectorCopy(look, s_hugCamLook);
+        s_hugCamValid = 1;
+    } else {
+        VectorSubtract(want, s_hugCamPos, d);
+        VectorMA(s_hugCamPos, k, d, s_hugCamPos);
+        VectorSubtract(look, s_hugCamLook, d);
+        VectorMA(s_hugCamLook, k, d, s_hugCamLook);
+    }
+
+    // blend the chase camera (already in refdef) toward the hug camera: position and view direction
+    VectorSubtract(s_hugCamPos, cg.refdef.vieworg, d);
+    VectorMA(cg.refdef.vieworg, blend, d, cg.refdef.vieworg);
+    {
+        vec3_t f0, f1, ang3;
+
+        AngleVectors(cg.refdefViewAngles, f0, NULL, NULL);
+        VectorSubtract(s_hugCamLook, s_hugCamPos, f1);
+        VectorNormalize(f1);
+        VectorScale(f0, 1.0f - blend, fwd);
+        VectorMA(fwd, blend, f1, fwd);
+        if (VectorNormalize(fwd) > 0.001f) {
+            vectoangles(fwd, ang3);
+            cg.refdefViewAngles[YAW]   = ang3[YAW];
+            cg.refdefViewAngles[PITCH] = ang3[PITCH];
+        }
     }
 }
 
@@ -1144,6 +1343,12 @@ static void CG_OffsetThirdPersonView(void)
         if (!pSide)    { pSide    = cgi.Cvar_Get("coop_coverCamSide",    "30", CVAR_ARCHIVE); }
         w = s_coverEnv * (1.0f - s_adsShoulderEnv) * (1.0f - s_adsFpEnv);
         fCamDist += ((s_coverCs.type == COOPCOVER_TYPE_WALL) ? pPull->value : pPullLow->value) * w;
+        if (s_coverCs.type == COOPCOVER_TYPE_LOW) {
+            // [v3.1] low cover: the camera rises enough to see over the top, the way a modern low-cover cam does
+            static cvar_t *pRise = NULL;
+            if (!pRise) { pRise = cgi.Cvar_Get("coop_coverCamLowRise", "12", CVAR_ARCHIVE); }
+            fCamHeight += pRise->value * s_coverEnv;
+        }
         fCamSide += (pSide->value * s_shoulderSideSign - fCamSide) * w;
         if (!cg_3rd_person->integer) {
             // smoothstep, starting a third of the way out: a camera flown from the eye itself passes through
@@ -1267,6 +1472,58 @@ VectorMA(target_position, -fCamDist, forward, new_vieworg);
 
     // HZM coop - shift the camera to the right shoulder (over-the-shoulder third person)
     VectorMA(new_vieworg, fCamSide, right, new_vieworg);
+
+    // HZM coop [user 2026-11-02] COVER v3.1 CORNER FRAMING. "the camera doesn't actually position itself to see
+    // around the corner". Near an edge the camera request moves OUT past the corner line on the open side (and
+    // out from the wall face), eased by how close the edge is and stronger while aiming, so the area round the
+    // corner is in frame while the body is still hidden. Two limits keep it a third-person shot of THIS
+    // soldier: it never goes ahead of the head along the view (the player stays in frame) and it stays in front
+    // of the wall face, so the sight line from the head to the camera can never cut through the corner -
+    // the camera wraps the corner instead of clipping it; the collision trace below still has the last word.
+    if (s_coverHave && s_coverEnv > 0.001f && s_coverCs.type == COOPCOVER_TYPE_WALL && s_coverCs.side != 0
+        && s_coverCs.edge < COOPCOVER_EDGE_NONE) {
+        static cvar_t *pPeek = NULL, *pPast = NULL, *pOut = NULL, *pReach = NULL;
+        vec3_t         tv, sv, rel, rh;
+        float          w, lat, push, fwdNow, fwdPer, dFace;
+
+        if (!pPeek)  { pPeek  = cgi.Cvar_Get("coop_coverCamPeek",  "1",  CVAR_ARCHIVE); }
+        if (!pPast)  { pPast  = cgi.Cvar_Get("coop_coverCamPast",  "18", CVAR_ARCHIVE); }
+        if (!pOut)   { pOut   = cgi.Cvar_Get("coop_coverCamOut",   "26", CVAR_ARCHIVE); }
+        if (!pReach) { pReach = cgi.Cvar_Get("coop_coverCamReach", "56", CVAR_ARCHIVE); }
+        if (pPeek->integer) {
+            BG_CoopCoverTangent(&s_coverCs, tv);
+            VectorScale(tv, (float)s_coverCs.side, sv);
+            w = 1.0f - (float)s_coverCs.edge / ((pReach->value > 1.0f) ? pReach->value : 56.0f);
+            if (w < 0.0f) { w = 0.0f; }
+            w = w * w * (3.0f - 2.0f * w);
+            w += (1.0f - w) * 0.6f * s_adsShoulderEnv; // stronger when aiming
+            w *= s_coverEnv;
+            if (w > 0.001f) {
+                // out past the corner line, but never ahead of the head along the view
+                VectorSubtract(new_vieworg, cg.predicted_player_state.origin, rel);
+                lat  = DotProduct(rel, sv);
+                push = (float)s_coverCs.edge + pPast->value - lat;
+                if (push > 0.0f) {
+                    VectorSubtract(new_vieworg, cg.playerHeadPos, rh);
+                    fwdNow = DotProduct(rh, forward);
+                    fwdPer = DotProduct(sv, forward);
+                    if (fwdPer > 0.01f) {
+                        float fMax = (-8.0f - fwdNow) / fwdPer;
+                        if (push > fMax) { push = fMax; }
+                    }
+                    if (push > 0.0f) {
+                        VectorMA(new_vieworg, push * w, sv, new_vieworg);
+                    }
+                }
+                // and out from the wall face so the sight line clears the corner
+                VectorSubtract(new_vieworg, cg.predicted_player_state.origin, rel);
+                dFace = DotProduct(rel, s_coverCs.normal) + 17.0f;
+                if (dFace < pOut->value) {
+                    VectorMA(new_vieworg, (pOut->value - dFace) * w, s_coverCs.normal, new_vieworg);
+                }
+            }
+        }
+    }
 
     // HZM coop [user 2026-11-01] COVER v3: never ask for a camera INSIDE the wall you are hugging. The chase
     // position for a view looking out of the wall lies behind the wall face; traced as-is the camera would
@@ -1477,6 +1734,7 @@ VectorMA(target_position, -fCamDist, forward, new_vieworg);
             }
         }
     }
+    CG_CoopCoverHugCam(); // HZM coop cover v3.2 wall-hug camera (front, follow, corner peek-out)
 }
 
 // HZM coop - HOLD BREATH (steady aim) state. Updated each frame in CG_OffsetFirstPersonView; read by the
