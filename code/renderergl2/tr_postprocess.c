@@ -2293,6 +2293,18 @@ void RB_HZMFilter(FBO_t *srcFbo, ivec4_t srcBox)
 	}
 	aspect = (srcBox[3] > 0) ? (float)srcBox[2] / (float)srcBox[3] : 1.7778f;
 	VectorSet4(color, (float)r_ppFilter->integer, backEnd.refdef.floatTime, r_ppFilterStrength->value, aspect);
+	{
+		// HZM coop [v1.10.59] a photo / tiled render's tile: the vignette and grain belong to the whole picture
+		vec4_t vi = {0.0f, 0.0f, 1.0f, 0.0f};
+		if (r_photoTiles && r_photoTiles->integer > 1) {
+			int pn = r_photoTiles->integer;
+			vi[0] = (float)r_photoTileX->integer;
+			vi[1] = (float)(pn - 1 - r_photoTileY->integer);
+			vi[2] = 1.0f / pn;
+		}
+		GLSL_BindProgram(&tr.hzmFilterShader);
+		GLSL_SetUniformVec4(&tr.hzmFilterShader, UNIFORM_VIEWINFO, vi);
+	}
 	FBO_Blit(srcFbo, srcBox, NULL, tr.screenScratchFbo, srcBox, &tr.hzmFilterShader, color, 0);
 	FBO_FastBlit(tr.screenScratchFbo, srcBox, srcFbo, srcBox, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 }
