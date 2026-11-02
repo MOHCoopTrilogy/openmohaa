@@ -189,7 +189,10 @@ static int MP4_BuildArgs(const char *ffmpeg, const mp4Job_t *j, int attempt, con
     argv[n++] = "-y";
     argv[n++] = "-i";
     argv[n++] = j->aviOS;
-    argv[n++] = "-an";
+    argv[n++] = "-c:a"; // HZM coop [render sound] the AVI's PCM track as AAC (no track = nothing to map)
+    argv[n++] = "aac";
+    argv[n++] = "-b:a";
+    argv[n++] = "192k";
     argv[n++] = "-vf";
     argv[n++] = "scale=trunc(iw/2)*2:trunc(ih/2)*2"; // 4:2:0 needs even sizes (a windowed mode can be odd)
     if (attempt == 0) {
