@@ -1548,7 +1548,10 @@ static qboolean PM_CoopCoverProbe(const vec3_t base, const coopCoverState_t *cs,
     vec3_t  start, end;
     int     i, n;
     float   z[2];
-    int     mask = pm->tracemask & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP);
+    // world + props only. Players are CONTENTS_BODY and ACTORS are CONTENTS_NOBOTCLIP (Actor::setContentsSolid):
+    // an ally standing past a corner read as more cover and the open side came back "none" in some runs at
+    // the m3l2 house corner (OPEN.md cover v3 item 2). Neither is cover.
+    int     mask = pm->tracemask & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP | CONTENTS_NOBOTCLIP);
 
     if (cs->type == COOPCOVER_TYPE_WALL) {
         z[0] = 40.0f; // chest

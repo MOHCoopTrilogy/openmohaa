@@ -1207,6 +1207,12 @@ qboolean Player::CondCoopCoverMoveLeft(Conditional& condition)
     return (m_bCoopCoverWall || m_bCoopCoverLow) && m_iCoopCoverMoveDir > 0;
 }
 
+// HZM coop cover v3 - can this body take the gun in its LEFT hand (the right-corner blind-fire clip needs it)?
+qboolean Player::CondCoopCoverBfOffhand(Conditional& condition)
+{
+    return CoopCoverHasOffhandTag() ? qtrue : qfalse;
+}
+
 qboolean Player::CondCoopCoverMoveRight(Conditional& condition)
 {
     return (m_bCoopCoverWall || m_bCoopCoverLow) && m_iCoopCoverMoveDir < 0;
@@ -2350,6 +2356,7 @@ Condition<Player> Player::m_conditions[] = {
     {"COOP_SHOULDERAIM",                &Player::CondCoopShoulderAim         }, // HZM coop - 3P shoulder-aim stage live [231]
     {"COOP_COVER_OPENRIGHT",            &Player::CondCoopCoverOpenRight      }, // HZM coop - take cover: opening is on the RIGHT [215]
     {"COOP_COVER_MOVE_LEFT",            &Player::CondCoopCoverMoveLeft       }, // HZM coop cover v3 - sliding to the body's left
+    {"COOP_COVER_BFOFFHAND",            &Player::CondCoopCoverBfOffhand      }, // HZM coop cover v3 - body has tag_weapon_left
     {"COOP_COVER_MOVE_RIGHT",           &Player::CondCoopCoverMoveRight      }, // HZM coop cover v3 - sliding to the body's right
     {"COOP_TURRET_LOW",                 &Player::CondCoopTurretLow           }, // HZM coop - the gun he mans is low: crouched pose
     {"COOP_ON_TURRET",                  &Player::CondCoopOnTurret            }, // HZM coop - manning any turret (m_pTurret set) [216]

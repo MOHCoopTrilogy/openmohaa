@@ -1376,8 +1376,42 @@ VectorMA(target_position, -fCamDist, forward, new_vieworg);
         fLimit = (fWant < CAMERA_MINIMUM_DISTANCE) ? fWant : (float)CAMERA_MINIMUM_DISTANCE;
         bMinDistTrip = (VectorLength(delta) < fLimit) ? qtrue : qfalse;
     }
-    if (bMinDistTrip && s_coverEnv > 0.5f) {
-        bMinDistTrip = qfalse; // [cover v3] keep the traced position; a jump to looking down from above is a pop
+    if (bMinDistTrip && s_coverHave && s_coverEnv > 0.001f) {
+        // [cover v3, user 2026-11-02] TOO CLOSE NEAR COVER: go BESIDE the head, never into it. Stepping off a
+        // wall while looking straight out, the chase request lies behind the wall, the trace stops at the wall
+        // a few units behind the eye, and the frame was a close-up of your own helmet (cv_k*_exit_02) until
+        // the stock pitch-up fallback took over a frame or two later - a pop either way. A pure shoulder
+        // position along the view's right (which, looking out of a wall, runs ALONG the wall) is free space
+        // in every case we measured; take it whenever it clears the head by coop_coverCamMinSide.
+        static cvar_t *pMinS = NULL;
+        vec3_t         vSide, vRel;
+        trace_t        trSide;
+        float          fSgn = (s_shoulderSideSign >= 0.0f) ? 1.0f : -1.0f;
+
+        if (!pMinS) { pMinS = cgi.Cvar_Get("coop_coverCamMinSide", "26", CVAR_ARCHIVE); }
+        VectorMA(cg.playerHeadPos, fSgn * pMinS->value, right, vSide);
+        VectorMA(vSide, -6.0f, forward, vSide);
+        CG_Trace(&trSide, cg.playerHeadPos, min, max, vSide, 0, MASK_CAMERASOLID, qfalse, qtrue, "CoverCamSide");
+        VectorSubtract(trSide.endpos, cg.playerHeadPos, vRel);
+        if (VectorLength(vRel) < pMinS->value * 0.6f) {
+            // that side is blocked too: try the other shoulder
+            VectorMA(cg.playerHeadPos, -fSgn * pMinS->value, right, vSide);
+            VectorMA(vSide, -6.0f, forward, vSide);
+            CG_Trace(&trSide, cg.playerHeadPos, min, max, vSide, 0, MASK_CAMERASOLID, qfalse, qtrue, "CoverCamSide2");
+            VectorSubtract(trSide.endpos, cg.playerHeadPos, vRel);
+        }
+        if (VectorLength(vRel) >= pMinS->value * 0.6f) {
+            // blend toward the shoulder spot by how much cover framing is still in play, so the hand-back to the
+            // plain chase camera stays a move and not a cut
+            vec3_t vBlend;
+            float  w = 1.0f; // full: a partial blend back toward the pinned position IS the head close-up (cv_f2_x1_exit_06)
+
+            VectorSubtract(trSide.endpos, target_position, vBlend);
+            VectorMA(target_position, w, vBlend, target_position);
+            bMinDistTrip = qfalse;
+        } else if (s_coverEnv > 0.5f) {
+            bMinDistTrip = qfalse; // nowhere better: keep the traced position rather than snap to a top-down view
+        }
     }
     if (bMinDistTrip) {
         VectorNormalize(delta);
