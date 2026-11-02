@@ -320,6 +320,15 @@ movement on the server game.
         // old wall cover moved the body with setOrigin() and that is what caused bug-463.
         int       coopCoverLeanSide;
         float     coopCoverLeanMax;
+        // HZM coop [user 2026-11-01] COVER GLIDE (cover v3). 1 = while PMF_COOP_COVER is set and
+        // ps->camera_posofs carries a valid cover pack (BG_CoopCoverUnpack), the walk move becomes the
+        // cover move: input slides the body ALONG the wall, a magnet holds it at hug distance, the
+        // stored normal follows bends, the move stops at the cover's end, and ADS at an edge pops the
+        // body out past the corner. Shared pmove, so the client predicts exactly what the server does.
+        // Filled by the server (0 for bots, which keep the old move-cancels-cover rule) and by the
+        // client predictor (always 1 - it only ever predicts a human).
+        int       coopCoverGlide;
+        int       coopCoverDbg; // out: why the last command did / did not use the cover move (probe only)
 
         int framecount;
 
@@ -378,6 +387,39 @@ movement on the server game.
     void PM_UpdateViewAngles(playerState_t *ps, const usercmd_t *cmd);
     void Pmove_GroundTrace(pmove_t *pmove);
     void Pmove(pmove_t *pmove);
+
+    // HZM coop [user 2026-11-01] COVER v3 - the cover state that pmove, the server and the cgame camera
+    // all share. It rides in ps->camera_posofs, which the client only reads under PMF_CAMERA_VIEW
+    // (scripted cameras); cover hard-cancels on every frozen / cinematic state, so the two uses never
+    // overlap, and the server only writes the pack while PMF_CAMERA_VIEW is clear. Every stored value is
+    // quantised to 1/4 unit so it survives the network (coord packing is 1/4 on protocol 6, 1/16 on
+    // 15+) bit-exactly: the predictor and the server then read identical numbers, which is what keeps
+    // the predicted glide from drifting against the server's.
+    //   posofs[0], [1] = cover OUT normal x / y * 64   (wall: out of the wall; low: back at the player)
+    //   posofs[2]      = type + 4 * sideCode + 16 * lost + 32 * edgeQ
+    //     type     1 = WALL (standing, back to it), 2 = LOW (crouched, facing it)
+    //     sideCode 0 = no open side, 1 = open toward +T, 2 = open toward -T, where T = (-N.y, N.x, 0) is
+    //              WORLD wall-left (the player's left while his back is on the wall)
+    //     lost     1 = pmove found no cover behind the body this command (server drops after a grace)
+    //     edgeQ    distance from the body centre to the open side's edge, 0..62 units, 63 = none / far
+#define COOPCOVER_TYPE_WALL 1
+#define COOPCOVER_TYPE_LOW  2
+#define COOPCOVER_EDGE_NONE 63
+    typedef struct {
+        vec3_t normal; // flat, unit
+        int    type;   // 0 = invalid pack
+        int    side;   // +1 = open toward +T, -1 = toward -T, 0 = none (WORLD frame)
+        int    lost;
+        int    edge;   // 0..62, COOPCOVER_EDGE_NONE = none
+    } coopCoverState_t;
+
+    qboolean BG_CoopCoverUnpack(const playerState_t *ps, coopCoverState_t *cs);
+    void     BG_CoopCoverPack(playerState_t *ps, const coopCoverState_t *cs);
+    void     BG_CoopCoverTangent(const coopCoverState_t *cs, vec3_t t);
+    // blind fire from cover: bend the view direction into the open sector so rounds never go into the
+    // cover itself, and move the fire origin to the corner (wall edge) / over the top (low). Shared by
+    // Weapon::Shoot and the cgame 3P crosshair so the reticle shows where blind rounds really go.
+    void     BG_CoopBlindfireAim(const coopCoverState_t *cs, const vec3_t bodyOrigin, const vec3_t fwdIn, vec3_t fwdOut, vec3_t muzzleIo);
     void
     PmoveAdjustAngleSettings(vec_t *vViewAngles, vec_t *vAngles, playerState_t *pPlayerState, entityState_t *pEntState);
     void PmoveAdjustAngleSettings_Client(

@@ -1365,6 +1365,479 @@ PmoveSingle
 ================
 */
 
+/*
+==================================================================================================
+HZM coop [user 2026-11-01] COVER v3 - THE COVER MOVE.
+
+"Seamless moving left and right when against the wall or in crouched cover ... It needs to be able to
+detect doorways." Before this, cover was a POSE: any WASD input cancelled it (Player::TickCoopCover's
+hard-cancel list), so there was no moving along a wall at all, and the only "pop out" ever built was a
+server setOrigin() that fought the client predictor and shoved players into geometry (bug-463).
+
+The move lives HERE, in shared pmove, for one reason: it then runs identically on the server and in the
+client predictor. A server-only glide would either mispredict every lateral step for a remote client
+(rubber-banding) or need PMF_NO_PREDICTION (a ping of input lag on every step). Everything the move
+needs is in the playerstate - PMF_COOP_COVER plus the cover pack in camera_posofs - and every value it
+writes back is quantised, so both sides evolve the same numbers. No cvars are read in here on purpose:
+a client/server pair of cvars with different defaults is exactly how the cover lean shipped mispredicted
+(bug-2171), so the tunables are constants.
+
+One command:
+  1. probe the cover behind the body (wall: chest AND head height must find a face; low: crouched chest)
+  2. find both edges along the wall (8u steps out to 48u, bisected), pick the open side
+  3. tangent velocity: input projected on the wall; stops at the cover's end (a gap only counts as an
+     end when TWO probes 6u apart both miss, so a crack between brushes never stops you); ADS at an
+     edge (wall cover) drives the body out past the corner, releasing ADS drives it back
+  4. a magnet holds the body at hug distance; the stored normal eases toward the face under the body,
+     so the glide follows gentle bends instead of drifting off them
+Input pointing away from the cover (or a jump) is NOT handled here: the caller falls back to the normal
+walk move and the server drops cover on the same test, so the exit itself is predicted.
+==================================================================================================
+*/
+#define COOPCOVER_PROBE_LEN 40.0f // probe reach from the body centre, along -N
+#define COOPCOVER_HUG       17.0f // body centre to wall face while hugging (bbox half-width 15 + 2)
+#define COOPCOVER_STEP      8.0f  // edge scan step
+#define COOPCOVER_RANGE     48.0f // edge scan reach
+#define COOPCOVER_LEAD      12.0f // the body stops this far short of the cover's end
+#define COOPCOVER_POP_OUT   16.0f // ADS at an edge: body centre this far PAST the edge
+#define COOPCOVER_POP_REACH 44.0f // ...only when the edge is at most this far away
+#define COOPCOVER_POP_BACK  -12.0f // released: back to this far inside the cover
+#define COOPCOVER_POP_SPEED 150.0f
+#define COOPCOVER_SPEED_WALL 0.50f // fraction of the stance speed while sliding along cover
+#define COOPCOVER_SPEED_LOW  0.75f
+#define COOPCOVER_EXIT_DOT  0.6f  // input this far OUT of the cover = leaving it
+
+static float BG_CoopQ(float v)
+{
+    return (float)floor(v * 4.0f + 0.5f) * 0.25f;
+}
+
+qboolean BG_CoopCoverUnpack(const playerState_t *ps, coopCoverState_t *cs)
+{
+    int   code;
+    float len;
+
+    memset(cs, 0, sizeof(*cs));
+    cs->edge = COOPCOVER_EDGE_NONE;
+    if (!(ps->pm_flags & PMF_COOP_COVER) || (ps->pm_flags & PMF_CAMERA_VIEW)) {
+        return qfalse;
+    }
+    code     = (int)floor(ps->camera_posofs[2] + 0.5f);
+    cs->type = code & 3;
+    if (cs->type != COOPCOVER_TYPE_WALL && cs->type != COOPCOVER_TYPE_LOW) {
+        cs->type = 0;
+        return qfalse;
+    }
+    switch ((code >> 2) & 3) {
+    case 1:
+        cs->side = 1;
+        break;
+    case 2:
+        cs->side = -1;
+        break;
+    default:
+        cs->side = 0;
+        break;
+    }
+    cs->lost      = (code >> 4) & 1;
+    cs->edge      = (code >> 5) & 63;
+    cs->normal[0] = ps->camera_posofs[0] / 64.0f;
+    cs->normal[1] = ps->camera_posofs[1] / 64.0f;
+    cs->normal[2] = 0.0f;
+    len           = VectorNormalize(cs->normal);
+    if (len < 0.5f) {
+        cs->type = 0;
+        return qfalse;
+    }
+    return qtrue;
+}
+
+void BG_CoopCoverPack(playerState_t *ps, const coopCoverState_t *cs)
+{
+    int sc = (cs->side > 0) ? 1 : ((cs->side < 0) ? 2 : 0);
+    int e  = cs->edge;
+
+    if (e < 0) {
+        e = 0;
+    } else if (e > 63) {
+        e = 63;
+    }
+    ps->camera_posofs[0] = BG_CoopQ(cs->normal[0] * 64.0f);
+    ps->camera_posofs[1] = BG_CoopQ(cs->normal[1] * 64.0f);
+    ps->camera_posofs[2] = (float)((cs->type & 3) | (sc << 2) | ((cs->lost ? 1 : 0) << 4) | (e << 5));
+}
+
+void BG_CoopCoverTangent(const coopCoverState_t *cs, vec3_t t)
+{
+    t[0] = -cs->normal[1];
+    t[1] = cs->normal[0];
+    t[2] = 0.0f;
+}
+
+void BG_CoopBlindfireAim(
+    const coopCoverState_t *cs, const vec3_t bodyOrigin, const vec3_t fwdIn, vec3_t fwdOut, vec3_t muzzleIo
+)
+{
+    vec3_t f, t, o;
+    float  d;
+
+    VectorCopy(fwdIn, f);
+    VectorNormalize(f);
+    if (!cs->type) {
+        VectorCopy(f, fwdOut);
+        return;
+    }
+    BG_CoopCoverTangent(cs, t);
+
+    if (cs->type == COOPCOVER_TYPE_LOW) {
+        // over the top: the round must go FORWARD over the obstacle (toward -N) and must not dive into
+        // its top. Muzzle height is Weapon::GetMuzzlePosition's raise; nothing to move sideways.
+        vec3_t in;
+
+        VectorScale(cs->normal, -1.0f, in);
+        d = DotProduct(f, in);
+        if (d < 0.35f) {
+            VectorMA(f, 0.35f - d, in, f);
+        }
+        if (f[2] < -0.12f) {
+            f[2] = -0.12f;
+        }
+        VectorNormalize(f);
+        VectorCopy(f, fwdOut);
+        return;
+    }
+
+    if (cs->side != 0 && cs->edge < COOPCOVER_EDGE_NONE) {
+        // AROUND THE CORNER. The muzzle goes to the corner itself (centre + T*side*(edge+6), a little off
+        // the wall), so even a round fired back across the wall plane leaves PAST the edge and cannot
+        // hit the wall the body is leaning on. The direction keeps the player's aim when it points into
+        // the open sector beyond the corner, and is bent into it (at least ~20 degrees past the edge)
+        // when it does not - pointing at the wall itself gets the nearest shot that clears it.
+        vec3_t s;
+
+        VectorScale(t, (float)cs->side, s);
+        d = DotProduct(f, s);
+        if (d < 0.35f) {
+            VectorMA(f, 0.35f - d, s, f);
+            VectorNormalize(f);
+        }
+        if (muzzleIo) {
+            VectorCopy(bodyOrigin, o);
+            o[2] = muzzleIo[2];
+            VectorMA(o, (float)cs->edge + 6.0f, s, o);
+            VectorMA(o, 6.0f - COOPCOVER_HUG, cs->normal, o); // on the wall-face side of the centre
+            VectorCopy(o, muzzleIo);
+        }
+        VectorCopy(f, fwdOut);
+        return;
+    }
+
+    // middle of a wall, no edge in reach: the only open direction is OUT, away from the wall
+    d = DotProduct(f, cs->normal);
+    if (d < 0.2f) {
+        VectorMA(f, 0.2f - d, cs->normal, f);
+        VectorNormalize(f);
+    }
+    VectorCopy(f, fwdOut);
+}
+
+// One cover probe from a body position: is there a cover face behind it?
+static qboolean PM_CoopCoverProbe(const vec3_t base, const coopCoverState_t *cs, float *pDist, vec3_t pNormal)
+{
+    trace_t tr;
+    vec3_t  start, end;
+    int     i, n;
+    float   z[2];
+    int     mask = pm->tracemask & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP);
+
+    if (cs->type == COOPCOVER_TYPE_WALL) {
+        z[0] = 40.0f; // chest
+        z[1] = 70.0f; // head - a waist-high section of a tall wall is the END of tall cover
+        n    = 2;
+    } else {
+        z[0] = 26.0f; // crouched chest
+        n    = 1;
+    }
+    for (i = 0; i < n; i++) {
+        VectorCopy(base, start);
+        start[2] += z[i];
+        VectorMA(start, -COOPCOVER_PROBE_LEN, cs->normal, end);
+        pm->trace(&tr, start, vec3_origin, vec3_origin, end, pm->ps->clientNum, mask, qfalse, qfalse);
+        if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f) {
+            return qfalse;
+        }
+        if (tr.plane.normal[2] >= 0.7f || tr.plane.normal[2] <= -0.7f || DotProduct(tr.plane.normal, cs->normal) < 0.5f) {
+            return qfalse;
+        }
+        if (i == 0) {
+            if (pDist) {
+                *pDist = tr.fraction * COOPCOVER_PROBE_LEN;
+            }
+            if (pNormal) {
+                VectorCopy(tr.plane.normal, pNormal);
+            }
+        }
+    }
+    return qtrue;
+}
+
+// Is there cover behind (origin + dir * k)? A miss only counts when the probes 8u and 16u further on miss
+// as well - brush seams, cracks and the gaps between banister posts or fence boards (measured: ~6-10u on m3l2)
+// are narrower than that, a doorway or a real end is not. With one extra probe (6u) the open side flickered
+// between the two ends of a railing every few frames, because a post gap read as an edge.
+static qboolean PM_CoopCoverAt(const coopCoverState_t *cs, const vec3_t dir, float k)
+{
+    vec3_t p;
+    int    i;
+    float  s = (k >= 0.0f) ? 8.0f : -8.0f;
+
+    for (i = 0; i < 3; i++) {
+        VectorMA(pm->ps->origin, k + s * (float)i, dir, p);
+        if (PM_CoopCoverProbe(p, cs, NULL, NULL)) {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
+// Signed position of the body centre relative to the cover's end along dir: < 0 = that far inside the
+// cover, > 0 = that far past its end. Returns -(RANGE + STEP) when no end is within RANGE.
+static float PM_CoopCoverEdgeCoord(const coopCoverState_t *cs, const vec3_t dir, qboolean bCentreHit)
+{
+    float k, lo, hi, mid;
+    int   it;
+
+    if (bCentreHit) {
+        for (k = COOPCOVER_STEP; k <= COOPCOVER_RANGE; k += COOPCOVER_STEP) {
+            if (!PM_CoopCoverAt(cs, dir, k)) {
+                lo = k - COOPCOVER_STEP; // still cover
+                hi = k;                  // no cover
+                for (it = 0; it < 2; it++) {
+                    mid = (lo + hi) * 0.5f;
+                    if (PM_CoopCoverAt(cs, dir, mid)) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                return -(lo + hi) * 0.5f;
+            }
+        }
+        return -(COOPCOVER_RANGE + COOPCOVER_STEP);
+    }
+
+    // centre has no cover behind it (popped out past the corner): look BACK for where the cover starts
+    for (k = COOPCOVER_STEP; k <= COOPCOVER_RANGE; k += COOPCOVER_STEP) {
+        if (PM_CoopCoverAt(cs, dir, -k)) {
+            lo = k - COOPCOVER_STEP; // no cover
+            hi = k;                  // cover
+            for (it = 0; it < 2; it++) {
+                mid = (lo + hi) * 0.5f;
+                if (PM_CoopCoverAt(cs, dir, -mid)) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return (lo + hi) * 0.5f;
+        }
+    }
+    return 999.0f; // nothing behind or beside the body at all
+}
+
+// Should this command use the cover move? (false = the normal walk move, which is also the predicted exit)
+static qboolean PM_CoopCoverWanted(coopCoverState_t *cs)
+{
+    float  fmove, smove;
+    vec3_t wish;
+
+    if (!pm->coopCoverGlide || !pml.walking || pm->ps->pm_type != PM_NORMAL) {
+        pm->coopCoverDbg = !pm->coopCoverGlide ? 1 : (!pml.walking ? 2 : 3);
+        return qfalse;
+    }
+    if (!BG_CoopCoverUnpack(pm->ps, cs)) {
+        pm->coopCoverDbg = 4;
+        return qfalse;
+    }
+    if (pm->cmd.upmove > 0) {
+        pm->coopCoverDbg = 5;
+        return qfalse; // jump = leave
+    }
+    PM_GetMove(&fmove, &smove);
+    wish[0] = pml.flat_forward[0] * fmove - pml.flat_left[0] * smove;
+    wish[1] = pml.flat_forward[1] * fmove - pml.flat_left[1] * smove;
+    wish[2] = 0.0f;
+    if (VectorNormalize(wish) > 0.0f && DotProduct(wish, cs->normal) > COOPCOVER_EXIT_DOT) {
+        pm->coopCoverDbg = 6;
+        return qfalse; // pushing away from the cover = leave it (the server drops it on the same test)
+    }
+    pm->coopCoverDbg = 9;
+    return qtrue;
+}
+
+static void PM_CoopCoverMove(coopCoverState_t *cs)
+{
+    float     fmove, smove, scale, wishspeed, dist, cur, vt, vn, k, eP, eN, x;
+    vec3_t    wishvel, wishdir, t, tn, nrm, vel;
+    usercmd_t cmd;
+    qboolean  bCentre;
+    int       i;
+
+    PM_GetMove(&fmove, &smove);
+    cmd   = pm->cmd;
+    scale = PM_CmdScale(&cmd);
+    for (i = 0; i < 3; i++) {
+        wishvel[i] = pml.flat_forward[i] * fmove - pml.flat_left[i] * smove;
+    }
+    wishvel[2] = 0.0f;
+    VectorCopy(wishvel, wishdir);
+    wishspeed = VectorNormalize(wishdir) * scale;
+
+    BG_CoopCoverTangent(cs, t);
+    VectorScale(t, -1.0f, tn);
+
+    // 1. cover behind the body (with the same crack tolerance as the edge scan: +/-4u)
+    dist    = COOPCOVER_HUG;
+    bCentre = PM_CoopCoverProbe(pm->ps->origin, cs, &dist, nrm);
+    if (!bCentre) {
+        vec3_t p;
+
+        VectorMA(pm->ps->origin, 4.0f, t, p);
+        bCentre = PM_CoopCoverProbe(p, cs, &dist, nrm);
+        if (!bCentre) {
+            VectorMA(pm->ps->origin, -4.0f, t, p);
+            bCentre = PM_CoopCoverProbe(p, cs, &dist, nrm);
+        }
+    }
+
+    // 2. edges and the open side
+    if (bCentre) {
+        eP = -PM_CoopCoverEdgeCoord(cs, t, qtrue);  // distance to the +T end
+        eN = -PM_CoopCoverEdgeCoord(cs, tn, qtrue); // distance to the -T end
+        if (eP <= COOPCOVER_RANGE && eN <= COOPCOVER_RANGE) {
+            // a pillar / short crate: both ends in reach. Keep the side already chosen unless the other
+            // end is clearly nearer - no flip-flop at the midpoint.
+            if (cs->side == 0 || fabs(eP - eN) > 10.0f) {
+                cs->side = (eP <= eN) ? 1 : -1;
+            }
+        } else if (eP <= COOPCOVER_RANGE) {
+            cs->side = 1;
+        } else if (eN <= COOPCOVER_RANGE) {
+            cs->side = -1;
+        } else {
+            cs->side = 0;
+        }
+        x        = (cs->side > 0) ? -eP : ((cs->side < 0) ? -eN : -(COOPCOVER_RANGE + COOPCOVER_STEP));
+        cs->edge = (cs->side != 0) ? (int)floor(-x + 0.5f) : COOPCOVER_EDGE_NONE;
+        cs->lost = 0;
+    } else if (cs->side != 0) {
+        x        = PM_CoopCoverEdgeCoord(cs, (cs->side > 0) ? t : tn, qfalse);
+        cs->edge = 0;
+        cs->lost = (x > COOPCOVER_RANGE) ? 1 : 0;
+    } else {
+        x        = 999.0f;
+        cs->lost = 1;
+    }
+    if (cs->edge > 62) {
+        cs->edge = (cs->side != 0) ? 62 : COOPCOVER_EDGE_NONE;
+    }
+
+    // 3. tangent velocity
+    vt = 0.0f;
+    if (cs->type == COOPCOVER_TYPE_WALL && cs->side != 0 && (pm->cmd.buttons & BUTTON_COOPADS)
+        && x > -COOPCOVER_POP_REACH && !cs->lost) {
+        // aim from cover at an edge: out past the corner (x is measured along the open side)
+        vt = (COOPCOVER_POP_OUT - x) * 8.0f * (float)cs->side;
+    } else if (!bCentre && cs->side != 0 && !cs->lost) {
+        // released (or never aimed) while out past the corner: back behind it
+        vt = (COOPCOVER_POP_BACK - x) * 8.0f * (float)cs->side;
+    } else if (wishspeed > 0.0f && bCentre) {
+        float a = DotProduct(wishdir, t);
+
+        if (a > 0.3f || a < -0.3f) {
+            float   fDir = (a > 0.0f) ? 1.0f : -1.0f;
+            float   spd  = wishspeed * ((cs->type == COOPCOVER_TYPE_WALL) ? COOPCOVER_SPEED_WALL : COOPCOVER_SPEED_LOW);
+            vec3_t *pd   = (a > 0.0f) ? &t : &tn;
+
+            if (a < 0.0f) {
+                a = -a;
+            }
+            if (a < 0.7f) {
+                spd *= a / 0.7f;
+            }
+            // stop at the END of the cover - a doorway, a corner, the end of a crate
+            if (!PM_CoopCoverAt(cs, *pd, COOPCOVER_LEAD + spd * pml.frametime)) {
+                spd = 0.0f;
+                // brake NOW, not on the momentum ease: easing out from 80 u/s overran the stop by ~10u and
+                // the settle then walked it back - a visible bounce at every end of cover (harness p_slide)
+                if (DotProduct(pm->ps->velocity, *pd) > 0.0f) {
+                    vec3_t vKeep;
+
+                    VectorMA(pm->ps->velocity, -DotProduct(pm->ps->velocity, *pd), *pd, vKeep);
+                    VectorCopy(vKeep, pm->ps->velocity);
+                }
+            }
+            vt = fDir * spd;
+        }
+    } else if (bCentre && cs->type == COOPCOVER_TYPE_WALL && cs->side != 0 && x > COOPCOVER_POP_BACK + 1.0f
+               && wishspeed <= 0.0f) {
+        // settled with the shoulder hanging past the corner (just back from a pop): finish tucking in
+        vt = (COOPCOVER_POP_BACK - x) * 8.0f * (float)cs->side;
+    }
+    if (vt > COOPCOVER_POP_SPEED * 1.5f) {
+        vt = COOPCOVER_POP_SPEED * 1.5f;
+    } else if (vt < -COOPCOVER_POP_SPEED * 1.5f) {
+        vt = -COOPCOVER_POP_SPEED * 1.5f;
+    }
+
+    // 4. magnet
+    vn = 0.0f;
+    if (bCentre) {
+        vn = (COOPCOVER_HUG - dist) * 10.0f;
+        if (vn > 120.0f) {
+            vn = 120.0f;
+        } else if (vn < -120.0f) {
+            vn = -120.0f;
+        }
+    }
+
+    cur = DotProduct(pm->ps->velocity, t);
+    k   = pml.frametime * 14.0f;
+    if (k > 1.0f) {
+        k = 1.0f;
+    }
+    cur += (vt - cur) * k;
+    if (cur > -4.0f && cur < 4.0f && vt == 0.0f) {
+        cur = 0.0f;
+    }
+    VectorScale(t, cur, vel);
+    VectorMA(vel, vn, cs->normal, vel);
+    vel[2] = 0.0f;
+    VectorCopy(vel, pm->ps->velocity);
+    PM_ClipVelocity(pm->ps->velocity, pml.groundTrace.plane.normal, pm->ps->velocity, OVERCLIP);
+    // NO gravity inside the slide: with it, standing still in cover on a slope crept ~12 u/s downhill along the
+    // wall (harness bend6, m6l2b). PmoveSingle's step-down snap right after keeps the feet on the ground.
+    if (pm->ps->velocity[0] || pm->ps->velocity[1]) {
+        PM_StepSlideMove(qfalse);
+    }
+
+    // follow the face under the body round gentle bends; the ease rides out seams and prop steps
+    if (bCentre && PM_CoopCoverProbe(pm->ps->origin, cs, NULL, nrm)) {
+        nrm[2] = 0.0f;
+        if (VectorNormalize(nrm) > 0.5f && DotProduct(nrm, cs->normal) > 0.7f) {
+            float kf = 1.0f - (float)exp(-(float)pml.msec / 90.0f);
+
+            for (i = 0; i < 2; i++) {
+                cs->normal[i] += (nrm[i] - cs->normal[i]) * kf;
+            }
+            cs->normal[2] = 0.0f;
+            VectorNormalize(cs->normal);
+        }
+    }
+
+    BG_CoopCoverPack(pm->ps, cs);
+}
+
 void PmoveSingle(pmove_t *pmove)
 {
     vec3_t   tempVec;
@@ -1553,8 +2026,14 @@ void PmoveSingle(pmove_t *pmove)
     PM_DropTimers();
 
     if (pml.walking) {
+        coopCoverState_t coopCover;
+
         // walking on ground
-        PM_WalkMove();
+        if (PM_CoopCoverWanted(&coopCover)) {
+            PM_CoopCoverMove(&coopCover); // HZM coop [user 2026-11-01] cover v3 glide
+        } else {
+            PM_WalkMove();
+        }
     } else {
         // airborne
         PM_AirMove();

@@ -694,6 +694,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     void  CG_CoopBleedPostFx(float *pHealthFrac, float *pSuppress); // HZM coop - bleed-out drives the low-health/tunnel post-FX
     qboolean CG_CoopAimPoint(float *pX, float *pY); // HZM coop - the crosshair's real screen point this frame (cg_drawtools.cpp)
     qboolean CG_MpRealismOffActive(int iBit); // HZM MP - host realism toggle active for this bit (MP only; 0 in coop)
+    qboolean CG_CoopCoverForce3P(void);    // HZM coop cover v3 - cover wants 3P this frame (camera + own-model draw)
     qboolean CG_AdsForceFirstPerson(void); // HZM coop - staged 3P ADS: "render FIRST person this frame" (camera + own-model draw MUST both use this)
     void  CG_AdsFactorAdvance(void); // HZM coop - advance the ONE ADS ease; called once per frame from CG_DrawActiveFrame BEFORE any consumer
     // HZM coop [ironsights 2026-09-28] clean first-person rig (before any feel layer) for the per-frame
