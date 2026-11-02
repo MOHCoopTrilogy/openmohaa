@@ -66,6 +66,7 @@ set(SOURCES_COMMON
 	"${CMAKE_SOURCE_DIR}/code/qcommon/common.c"
 	"${CMAKE_SOURCE_DIR}/code/qcommon/crc.c"
 	"${CMAKE_SOURCE_DIR}/code/qcommon/cvar.c"
+	"${CMAKE_SOURCE_DIR}/code/qcommon/demo_animtab.cpp"
 	"${CMAKE_SOURCE_DIR}/code/qcommon/files.cpp"
 	"${CMAKE_SOURCE_DIR}/code/qcommon/hzm_diag.c"
 	"${CMAKE_SOURCE_DIR}/code/qcommon/ioapi.c"

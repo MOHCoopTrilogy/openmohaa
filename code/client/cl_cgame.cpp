@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/bg_compat.h"
 // HZM coop [bug-3486] bug-report diagnostics (qcommon/hzm_diag.h, cl_bugreport.cpp)
 #include "../qcommon/hzm_diag.h"
+#include "../qcommon/demo_animtab.h" // HZM coop [bug-10330]
 void CL_HzmRenderScene( const refdef_t *fd );
 qboolean CL_HzmDiagReply( void );
 
@@ -276,6 +277,18 @@ qboolean	CL_GetSnapshot( int snapshotNumber, snapshot_t *snapshot ) {
 
 					parents[s1->number] = -2;
 				}
+			}
+		}
+	}
+
+	// HZM coop [bug-10330] a demo's anim numbers are the recording install's; cgame reads them against
+	// the tikis loaded now. Remap by name on this COPY only - cl.parseEntities is the next delta's base.
+	if ( clc.demoplaying && DemoAnimTab_Active() ) {
+		const char *map = CL_DemoAnimTab_Map();
+		for ( i = 0; i < snapshot->numEntities; i++ ) {
+			entityState_t *es = &snapshot->entities[i];
+			if ( es->modelindex > 0 && es->modelindex < MAX_MODELS ) {
+				DemoAnimTab_Remap( es, map, CL_ConfigString( CS_MODELS + es->modelindex ) );
 			}
 		}
 	}
@@ -1071,6 +1084,7 @@ void CL_InitCGame( void ) {
 
 	ClearNewConfigFlag();
 	TIKI_FinishLoad();
+	CL_DemoAnimTab_Record(); // HZM coop [bug-10330] a recording that crossed into a new map: its models
 
 	// reset any CVAR_CHEAT cvars registered by cgame
 	if( !clc.demoplaying && !cl_connectedToCheatServer )

@@ -576,6 +576,8 @@ void CL_GetChallengePacket (void);
 void CL_Vid_Restart_f( void );
 void CL_Snd_Restart_f (void);
 const char *CL_ConfigString( int index );
+void CL_DemoAnimTab_Record( void ); // HZM coop [bug-10330] append this map's anim tables to the demo being recorded
+const char *CL_DemoAnimTab_Map( void );
 void CL_StartDemoLoop( void );
 void CL_NextDemo( void );
 void CL_ReadDemoMessage( void );
