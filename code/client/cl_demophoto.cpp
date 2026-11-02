@@ -260,7 +260,7 @@ static void PH_Write(void)
         Com_sprintf(stem, sizeof(stem), "photos/%s_%02d-%02d%s", base[0] ? base : "demo", ms / 60000, (ms / 1000) % 60,
                     i ? va("_%d", i + 1) : "");
         Com_sprintf(q, sizeof(q), "%s.png", stem);
-        if (!FS_FileExists(q)) {
+        if (!FS_FileExists(q) && !FS_FileExists(va("%s.jpg", stem))) {
             break;
         }
     }
@@ -276,7 +276,7 @@ static void PH_Write(void)
     if (!Q_stricmp(demo_photoFormat->string, "jpg") || !Q_stricmp(demo_photoFormat->string, "jpeg")) {
         char jq[MAX_QPATH];
         Com_sprintf(jq, sizeof(jq), "%s.jpg", stem);
-        CL_AviMp4_QueueJob(MP4K_JPG, q, jq, qtrue);
+        CL_AviMp4_QueueJob(MP4K_JPG, q, jq, qfalse); // a JPG as well: the PNG stays
     }
 }
 

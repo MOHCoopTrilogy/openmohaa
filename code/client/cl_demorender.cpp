@@ -59,6 +59,7 @@ static struct {
     byte    *big;      // RGB, bottom-up, n*vw x n*vh
     byte    *tc, *te;  // a tile's read-back buffers
     qboolean userPaused;
+    int      phase;      // 0: the tile's first frame, 1: its second (the read-back follows)
     qboolean wantPaused; // [v1.10.59 stats] the editor's pause for the frame (a range end or the card holds it)
 } dr = {qfalse, 1, 0, 0, -1, -1};
 
@@ -129,6 +130,7 @@ void CL_DemoRender_Open(int *w, int *h)
 {
     int need, n;
     dr.on = qfalse;
+    Cvar_Set("demo_toast", ""); // a toast shown just before the render never lands in it
     if (!clc.demoplaying || !demo_renderPreset) {
         return;
     }
@@ -153,6 +155,7 @@ void CL_DemoRender_Open(int *w, int *h)
     }
     dr.on         = qtrue;
     dr.sub        = -1;
+    dr.phase      = 0;
     dr.cap        = -1;
     dr.got        = 0;
     dr.userPaused = CL_DemoEd_Paused();
@@ -188,19 +191,29 @@ qboolean CL_DemoRender_AviStep(int *msec)
         return qfalse;
     }
     nn = dr.n * dr.n;
-    if (dr.sub >= 0) {
-        dr.cap = dr.sub;
-        re.TakeVideoFrame(dr.vw, dr.vh, dr.tc, dr.te, qfalse); // last frame's picture = tile dr.sub
-    }
-    next = dr.sub < 0 ? 0 : (dr.sub + 1) % nn;
-    DR_SetTile(next);
-    if (next == 0) {
-        CL_DemoEd_SetPaused(CL_DemoStats_Holding() ? qtrue : dr.wantPaused); // a new video frame: on (unless held)
-        *msec = (int)ceil((1000.0f / cl_aviFrameRate->value) * com_timescale->value);
-    } else {
-        if (next == 1) {
+    // every tile is drawn on two frames and read back on the third (bug-10376): the read-back runs before
+    // the frame draws, and returns the frame before (or the one before that) - both are this tile
+    if (dr.sub >= 0 && dr.phase == 0) {
+        dr.phase = 1;
+        if (dr.sub == 0) {
             dr.wantPaused = CL_DemoEd_Paused(); // what the editor wanted for this video frame
         }
+        CL_DemoEd_SetPaused(qtrue); // the same moment again
+        *msec = 1;
+        return qtrue;
+    }
+    if (dr.sub >= 0) {
+        dr.cap = dr.sub;
+        re.TakeVideoFrame(dr.vw, dr.vh, dr.tc, dr.te, qfalse); // tile dr.sub
+    }
+    next     = dr.sub < 0 ? 0 : (dr.sub + 1) % nn;
+    dr.phase = 0;
+    DR_SetTile(next);
+    if (next == 0) {
+        // a new video frame: the demo moves on one frame's time (unless a range end or the stats card holds it)
+        CL_DemoEd_SetPaused(CL_DemoStats_Holding() ? qtrue : dr.wantPaused);
+        *msec = (int)ceil((1000.0f / cl_aviFrameRate->value) * com_timescale->value);
+    } else {
         CL_DemoEd_SetPaused(qtrue); // the other tiles of the same moment
         *msec = 1;
     }

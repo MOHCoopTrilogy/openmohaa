@@ -81,6 +81,10 @@ qboolean CG_DemoCamActive(void)
 int CG_DemoHudMode(void)
 {
     CG_DemoEdCvars();
+    // HZM coop [v1.10.59] a photo / tiled render is taking its tiles: no HUD in them (bug-10375)
+    if (CG_DemoPhotoOn()) {
+        return 2;
+    }
     // HZM coop [v1.10.58] F1 menu open: no player HUD under its see-through panel (bug-10371)
     if (cg.demoPlayback && s_demoMenu->integer && s_demoHud->integer < 2) {
         return 2;

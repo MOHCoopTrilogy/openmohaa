@@ -6928,7 +6928,7 @@ void CL_DemoEd_DrawPath(void)
     PE_PublishSel();
     FW_DrawMarker(); // [v1.10.59] the followed target
     if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started || !demo_pathShow || !demo_pathShow->integer
-        || !de.freecam || de.pathPlaying || s_hudMode != 0 || CL_VideoRecording() || de.numWp <= 0
+        || !de.freecam || de.pathPlaying || s_hudMode != 0 || CL_VideoRecording() || de.numWp <= 0 || CL_DemoMenu_IsOpen()
         || !s_peView.valid || cls.framecount - s_peView.frame > 1) {
         return;
     }
