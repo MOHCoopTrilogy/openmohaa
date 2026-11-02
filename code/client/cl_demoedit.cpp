@@ -1949,6 +1949,13 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     if (key == K_MOUSE1 || key == K_MOUSE2 || key == K_MWHEELUP || key == K_MWHEELDOWN) {
         return TL_MouseKey(key, down); // the timeline
     }
+    // HZM coop [demo-pip] I = picture-in-picture on / off, O = the next player in it
+    if (key == 'i' || key == 'I' || key == 'o' || key == 'O') {
+        if (down) {
+            Cbuf_ExecuteText(EXEC_NOW, (key == 'i' || key == 'I') ? "demo_pip toggle\n" : "demo_pip next\n");
+        }
+        return qtrue;
+    }
     // HZM coop [film room] [ ] \ = clip start / end / save, P = the next player's own eyes, T = tactical view
     if (key == '[' || key == ']' || key == '\\' || key == 'p' || key == 'P' || key == 't' || key == 'T'
         || key == 'h' || key == 'H' || key == 'l' || key == 'L') {

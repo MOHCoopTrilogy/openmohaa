@@ -750,6 +750,7 @@ typedef struct {
 	float		farplane_color[3];
     qboolean	farplane_cull;
     qboolean	renderTerrain; // added in 2.0
+	qboolean	hzmPip;		// HZM coop [demo-pip] the demo's corner view (tr_hzm_demopip.c): no post-FX, its own entity rules
 } viewParms_t;
 
 
@@ -1756,6 +1757,8 @@ extern  cvar_t* coop_goreSkinSnapDist;	// HZM coop - skin-snap vertex tolerance 
 void  R_NoiseInit( void );
 
 void R_RenderView( viewParms_t *parms );
+void     R_HzmPipRenderView( const viewParms_t *mainParms );   // HZM coop [demo-pip] (tr_hzm_demopip.c)
+qboolean R_HzmPipSkipEntity( const trRefEntity_t *ent );
 
 qboolean SurfIsOffscreen(const srfSurfaceFace_t* surface, shader_t* shader, int entityNum);
 

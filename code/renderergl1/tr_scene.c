@@ -679,6 +679,10 @@ void RE_RenderScene( const refdef_t *fd ) {
 
 	R_ClearRealDlights();
 	R_RenderView( &parms );
+	// HZM coop [demo-pip] the demo's corner view, drawn into the frame after the main view (plain: no post-FX of its own)
+	if ( !( fd->rdflags & RDF_NOWORLDMODEL ) ) {
+		R_HzmPipRenderView( &parms );
+	}
 
 	// the next scene rendered in this frame will tack on after this one
 	r_firstSceneDrawSurf = tr.refdef.numDrawSurfs;

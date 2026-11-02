@@ -836,6 +836,7 @@ void CL_FR_ParseExtension( msg_t *msg );
 void CL_FR_InvalidateExtension( void );
 void CL_FR_PovSnapshot( int snapshotNumber, playerState_t *ps );
 int  CL_FR_PovClient( void );
+void CL_FR_PipFrame( void );   // [demo-pip] publishes demo_pip before the cgame draws
 void CL_FR_ClipRange( int *inMs, int *outMs );
 qboolean CL_FR_DownloadDone( void );
 void CL_FR_WriteInfo( const char *demoPath, const char *kind, const char *maps, int startReal, int playMs,

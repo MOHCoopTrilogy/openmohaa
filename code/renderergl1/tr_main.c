@@ -1412,6 +1412,12 @@ void R_AddEntitySurfaces (void) {
 		if ( (ent->e.renderfx & RF_FIRST_PERSON) && tr.viewParms.isPortal) {
 			continue;
 		}
+		// HZM coop [demo-pip] the corner view's entity rules; its stand-in bodies stay out of every other view
+		if ( ( ent->e.renderfx & RF_HZM_PIPONLY ) || tr.viewParms.hzmPip ) {
+			if ( R_HzmPipSkipEntity( ent ) ) {
+				continue;
+			}
+		}
 
 		if (tr.viewParms.isPortalSky) {
 			// Expecting a sky entity in a sky portal

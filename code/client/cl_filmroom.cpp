@@ -684,6 +684,221 @@ static void FR_Pov_f( void )
 
 /*
 =================================================================
+picture-in-picture (demo editor #7)
+
+  `demo_pip <slot | next | prev | toggle | off>` puts a second, small view in a screen corner: another
+  player's own eyes (whole-map demos; the recorded player's eyes are always there, e.g. under the free
+  camera). Each frame, before the cgame draws, this publishes the watched player's eye - origin +
+  viewheight and view angles, interpolated between the snapshots around cl.serverTime exactly as the
+  cgame interpolates the world - and the corner, in the ROM cvar demo_pip:
+      "slot  x y z  pitch yaw roll  fov  rx ry rw rh"   (rect: fractions of the screen, from top left)
+  The gl2 renderer draws that view of the same scene into its own buffer and tone-maps it into the
+  corner after the main post chain (tr_hzm_demopip.c), so no lens / scope / injury state of the main
+  view ever reaches it. The cgame draws the frame and the name (cg_demopip.c).
+  demo_pipCorner 0-3 (top left, top right, bottom left, bottom right), demo_pipSize (width, 0.15-0.5).
+=================================================================
+*/
+static struct {
+	int     slot;           // -1 = off
+	cvar_t *cv, *corner, *size;
+	int     missMs;         // real time the watched player was last found
+} pip = { -1 };
+
+static const playerState_t *FR_PipPs( int messageNum, const clSnapshot_t *s, int slot )
+{
+	const frSnapX_t *sx;
+	int              i;
+
+	if ( s->ps.clientNum == slot ) {
+		return &s->ps;
+	}
+	sx = &xps.snap[messageNum & PACKET_MASK];
+	if ( sx->messageNum != messageNum ) {
+		return NULL;
+	}
+	for ( i = 0; i < sx->count; i++ ) {
+		if ( sx->client[i] == slot ) {
+			return &sx->ps[i];
+		}
+	}
+	return NULL;
+}
+
+// the players whose eyes this snapshot carries, sorted: the recorded player + the extension block
+static int FR_PipCandidates( int *out )
+{
+	const frSnapX_t *sx = &xps.snap[cl.snap.messageNum & PACKET_MASK];
+	int              n = 0, i, j, t;
+
+	if ( !cl.snap.valid ) {
+		return 0;
+	}
+	out[n++] = cl.snap.ps.clientNum;
+	if ( sx->messageNum == cl.snap.messageNum ) {
+		for ( i = 0; i < sx->count && n < MAX_CLIENTS; i++ ) {
+			if ( sx->client[i] != cl.snap.ps.clientNum ) {
+				out[n++] = sx->client[i];
+			}
+		}
+	}
+	for ( i = 1; i < n; i++ ) {
+		for ( j = i; j > 0 && out[j - 1] > out[j]; j-- ) {
+			t = out[j]; out[j] = out[j - 1]; out[j - 1] = t;
+		}
+	}
+	return n;
+}
+
+static void FR_PipOff( void )
+{
+	pip.slot = -1;
+	if ( pip.cv && pip.cv->string[0] ) {
+		Cvar_Set( "demo_pip", "" );
+	}
+}
+
+void CL_FR_PipFrame( void )
+{
+	const clSnapshot_t  *a = NULL, *b = NULL, *s;
+	const playerState_t *pa, *pb;
+	int                  ma = -1, mb = -1, k, m, i, corner;
+	float                f = 0.0f, fov, rw, rh, rx, ry, aspect;
+	vec3_t               eye, eb, ang;
+
+	if ( !pip.cv ) {
+		return;
+	}
+	if ( !clc.demoplaying ) {
+		if ( pip.slot >= 0 || pip.cv->string[0] ) {
+			FR_PipOff();
+		}
+		return;
+	}
+	if ( pip.slot < 0 || !cl.snap.valid ) {
+		if ( pip.cv->string[0] ) {
+			Cvar_Set( "demo_pip", "" );
+		}
+		return;
+	}
+	// the snapshot at or before the cgame's time (a) and the one after it (b)
+	for ( k = 0; k < PACKET_BACKUP; k++ ) {
+		m = cl.snap.messageNum - k;
+		s = &cl.snapshots[m & PACKET_MASK];
+		if ( !s->valid || s->messageNum != m ) {
+			continue;
+		}
+		if ( s->serverTime > cl.serverTime ) {
+			b = s; mb = m;
+			continue;
+		}
+		a = s; ma = m;
+		break;
+	}
+	if ( !a ) {
+		a = b; ma = mb; b = NULL;
+	}
+	pa = a ? FR_PipPs( ma, a, pip.slot ) : NULL;
+	pb = b ? FR_PipPs( mb, b, pip.slot ) : NULL;
+	if ( !pa ) {
+		pa = pb; pb = NULL;
+	}
+	if ( !pa ) {
+		// not in these snapshots (left, or the demo has only the recorded player's view): hide, keep the choice
+		if ( pip.cv->string[0] && Sys_Milliseconds() - pip.missMs > 250 ) {
+			Cvar_Set( "demo_pip", "" );
+		}
+		return;
+	}
+	pip.missMs = Sys_Milliseconds();
+	VectorCopy( pa->origin, eye );
+	eye[2] += pa->viewheight;
+	VectorCopy( pa->viewangles, ang );
+	fov = pa->fov;
+	if ( pb && b->serverTime > a->serverTime ) {
+		f = (float)( cl.serverTime - a->serverTime ) / (float)( b->serverTime - a->serverTime );
+		f = f < 0.0f ? 0.0f : ( f > 1.0f ? 1.0f : f );
+		VectorCopy( pb->origin, eb );
+		eb[2] += pb->viewheight;
+		if ( Distance( eye, eb ) < 128.0f ) {   // farther = a respawn / teleport: no sweep across the map
+			for ( i = 0; i < 3; i++ ) {
+				eye[i] += ( eb[i] - eye[i] ) * f;
+				ang[i] = LerpAngle( ang[i], pb->viewangles[i], f );
+			}
+			fov += ( pb->fov - fov ) * f;
+		}
+	}
+	if ( fov < 10.0f || fov > 160.0f ) {
+		fov = 80.0f;
+	}
+
+	// the corner: demo_pipSize of the screen width, the screen's own aspect, a small margin
+	rw = pip.size->value;
+	rw = rw < 0.15f ? 0.15f : ( rw > 0.5f ? 0.5f : rw );
+	rh = rw;   // fractions of width and height alike = the screen's aspect
+	aspect = cls.glconfig.vidHeight > 0 ? (float)cls.glconfig.vidWidth / (float)cls.glconfig.vidHeight : 16.0f / 9.0f;
+	corner = pip.corner->integer & 3;
+	rx = ( corner & 1 ) ? 1.0f - rw - 0.015f : 0.015f;
+	ry = ( corner & 2 ) ? 1.0f - rh - 0.015f * aspect : 0.015f * aspect;
+	Cvar_Set( "demo_pip", va( "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.4f %.4f %.4f %.4f", pip.slot, eye[0], eye[1], eye[2],
+	                          ang[0], ang[1], ang[2], fov, rx, ry, rw, rh ) );
+}
+
+static void FR_Pip_f( void )
+{
+	int         c[MAX_CLIENTS], n, i, cur, main, dir;
+	const char *a;
+
+	if ( !clc.demoplaying ) {
+		Com_Printf( "demo_pip: only while a demo plays\n" );
+		return;
+	}
+	if ( Cmd_Argc() < 2 ) {
+		Com_Printf( "demo_pip <slot | next | prev | toggle | off> - another player's eyes in a corner (demo_pipCorner 0-3, demo_pipSize)\n" );
+		return;
+	}
+	a    = Cmd_Argv( 1 );
+	n    = FR_PipCandidates( c );
+	main = xps.pov >= 0 ? xps.pov : cl.snap.ps.clientNum;   // whose eyes the main view is
+	if ( !Q_stricmp( a, "off" ) || !Q_stricmp( a, "-1" ) || ( !Q_stricmp( a, "toggle" ) && pip.slot >= 0 ) ) {
+		FR_PipOff();
+		Com_Printf( "^~^~^ FRPIP slot=-1\n" );
+		return;
+	}
+	if ( !Q_stricmp( a, "next" ) || !Q_stricmp( a, "prev" ) || !Q_stricmp( a, "toggle" ) ) {
+		dir = Q_stricmp( a, "prev" ) ? 1 : -1;
+		cur = -1;
+		for ( i = 0; i < n; i++ ) {
+			if ( c[i] == pip.slot ) {
+				cur = i;
+			}
+		}
+		pip.slot = -1;
+		// the next player after the current one, wrapping; the main view's own player only when there is nobody else
+		for ( i = 1; i <= n; i++ ) {
+			int j = cur < 0 ? ( dir > 0 ? i - 1 : n - i ) : ( ( cur + dir * i ) % n + n ) % n;
+			if ( c[j] != main ) {
+				pip.slot = c[j];
+				break;
+			}
+		}
+		if ( pip.slot < 0 && n > 0 ) {
+			pip.slot = c[0];
+		}
+	} else {
+		pip.slot = atoi( a );
+		if ( pip.slot < 0 || pip.slot >= MAX_CLIENTS ) {
+			pip.slot = -1;
+		}
+	}
+	pip.missMs = Sys_Milliseconds();
+	if ( pip.slot >= 0 && n <= 1 && pip.slot != cl.snap.ps.clientNum ) {
+		Com_Printf( "demo_pip: this demo has only the recording player's own view (record it as host for all of them)\n" );
+	}
+	Com_Printf( "^~^~^ FRPIP slot=%d\n", pip.slot );
+}
+
+/*
+=================================================================
 clips
 =================================================================
 */
@@ -979,6 +1194,7 @@ void CL_FR_DemoStopped( void )
 {
 	FR_ClipClear();
 	xps.pov = -1;
+	FR_PipOff();   // [demo-pip]
 }
 
 void CL_FR_Init( void )
@@ -986,6 +1202,10 @@ void CL_FR_Init( void )
 	cl_replay = Cvar_Get( "cl_replay", "120", CVAR_ARCHIVE );
 	Cmd_AddCommand( "savereplay", FR_SaveReplay_f );
 	Cmd_AddCommand( "demo_pov", FR_Pov_f );
+	pip.cv     = Cvar_Get( "demo_pip", "", CVAR_ROM );          // [demo-pip] published each frame, read by cgame + gl2
+	pip.corner = Cvar_Get( "demo_pipCorner", "1", CVAR_ARCHIVE );
+	pip.size   = Cvar_Get( "demo_pipSize", "0.3", CVAR_ARCHIVE );
+	Cmd_AddCommand( "demo_pip", FR_Pip_f );
 	Cmd_AddCommand( "demo_markin", FR_MarkIn_f );
 	Cmd_AddCommand( "demo_markout", FR_MarkOut_f );
 	Cmd_AddCommand( "demo_export", FR_Export_f );

@@ -1850,6 +1850,12 @@ static void R_AddEntitySurface (int entityNum)
 	if ( (ent->e.renderfx & RF_FIRST_PERSON) && (tr.viewParms.flags & VPF_NOVIEWMODEL)) {
 		return;
 	}
+	// HZM coop [demo-pip] the corner view leaves out the watched player himself; its stand-in bodies stay out of every other view
+	if ( ( ent->e.renderfx & RF_HZM_PIPONLY ) || ( tr.viewParms.flags & VPF_HZMPIP ) ) {
+		if ( R_HzmPipSkipEntity( ent ) ) {
+			return;
+		}
+	}
 	// HZM coop [scopes1025] the rifle layer: nothing but the first-person (view weapon / arms) entities
 	if ( (tr.viewParms.flags & VPF_ONLYVIEWMODEL) && !(ent->e.renderfx & RF_FIRST_PERSON)) {
 		return;
@@ -2554,7 +2560,7 @@ void R_RenderPshadowMaps(const refdef_t *fd)
 	{
 		trRefEntity_t *ent = &tr.refdef.entities[i];
 
-		if((ent->e.renderfx & (RF_FIRST_PERSON | RF_NOSHADOW)))
+		if((ent->e.renderfx & (RF_FIRST_PERSON | RF_NOSHADOW | RF_HZM_PIPONLY)))   // [demo-pip] a corner-view-only body casts nothing
 			continue;
 
 		//if((ent->e.renderfx & RF_THIRD_PERSON))
@@ -3307,7 +3313,7 @@ void R_RenderDlightShadowMaps(const refdef_t *fd)
 			vec3_t         diff;
 			float          radius, d;
 
-			if ( ent->e.renderfx & ( RF_FIRST_PERSON | RF_NOSHADOW | RF_DEPTHHACK | RF_SKYENTITY ) ) {
+			if ( ent->e.renderfx & ( RF_FIRST_PERSON | RF_NOSHADOW | RF_DEPTHHACK | RF_SKYENTITY | RF_HZM_PIPONLY ) ) {
 				continue;
 			}
 

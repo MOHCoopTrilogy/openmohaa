@@ -974,6 +974,10 @@ void RE_RenderScene( const refdef_t *fd ) {
 
 	// HZM coop [scopes1025] picture-in-picture scope: the magnified lens scene first (a no-op unless cgame published a lens fov), so
 	// tr.viewParms ends the frame as the MAIN view for the post cmd; same refdef origin/axes, own FBO, shares the scene lists
+	// HZM coop [demo-pip] the demo's corner view (another player's eyes): own FBO, same scene lists; first, like the lens view
+	if ( !( fd->rdflags & RDF_NOWORLDMODEL ) ) {
+		R_HzmPipRenderView( &parms );
+	}
 	if ( !( fd->rdflags & RDF_NOWORLDMODEL ) ) {
 		R_HzmLensRenderView( &parms );
 	}

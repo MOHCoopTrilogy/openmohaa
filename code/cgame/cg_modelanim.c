@@ -3162,6 +3162,8 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     qboolean       bThirdPerson = qfalse;
     qboolean       bCoopHideDraw = qfalse; // HZM coop - process commands/sounds but do not render [219]
     qboolean       bCoopFpBody   = qfalse; // HZM coop [bug-2569] full-body first-person copies built this frame
+    qboolean       bDemoPipBody  = qfalse; // HZM coop [demo-pip] the first-person player's body for the demo's corner view only
+    static refEntity_t s_demoPipBody;
     qboolean       bCoopHandGun  = qfalse; // [scopehold] this entity is the gun in the first-person hands (either weapon tag)
     qboolean       bCoopDustVeil = qfalse; // HZM coop [bug-2963] dust-storm veil: camera-locked in every view mode
     static refEntity_t s_coopFpBodyDraw;   // static: refEntity_t is large and CG_ModelAnim is not re-entrant
@@ -4766,6 +4768,7 @@ coopOthersDone:;
             // `model` is still the world model with the server's animation and the networked surface bits - the lines
             // below swap it to the arms-only _fps tiki and wipe those bits. Submitted after the rig; see there.
             bCoopFpBody = CoopFpBodyBuild(cent, &model, &s_coopFpBodyDraw, &s_coopFpBodyShadow);
+            bDemoPipBody = CG_DemoPipBody(cent, &model, &s_demoPipBody); // [demo-pip] seen from a teammate's eyes in the corner
 
             if (!cg.pLastPlayerWorldModel || cg.pLastPlayerWorldModel != model.tiki) {
                 qhandle_t hModel;
@@ -5186,6 +5189,9 @@ coopOthersDone:;
         // refEntity with this entity number (tr_scene.c:1038-1040) and CG_AttachEntity takes the weapon's tag pose from
         // it (:992-1000). Submitted first, the gun, the magazines and the parked sidearm would all attach to the WORLD
         // body and every row of s_adsGunTune would be wrong. Parent ENTITYNUM_NONE: neither copy is anyone's parent.
+        if (bDemoPipBody) {
+            cgi.R_AddRefEntityToScene(&s_demoPipBody, ENTITYNUM_NONE); // [demo-pip] RF_HZM_PIPONLY: the corner view only
+        }
         if (bCoopFpBody) {
             static cvar_t *pFpShadow = NULL;
             if (!pFpShadow) {
