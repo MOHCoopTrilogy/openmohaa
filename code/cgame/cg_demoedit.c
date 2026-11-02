@@ -241,7 +241,7 @@ static void CG_DemoEdDrawStatus(void)
     static const char *hint2 = // second line: the shot keys
         "KP- HUD    H clean shot    L letterbox    KP* / KP/ filter    I / O corner view    1 2 3 4 kill feed / chat / compass / objectives    PgUp / PgDn highlights    KP8 reel    Mouse timeline (free cam: hold RMB)";
     static const char *hint3 = // third line: v1.10.57 clip, caption and render keys (the other demo branches)
-        "[ ] in / out    \\ save clip    Y caption    Del removes selected    M render sound    J depth of field    K motion blur (Shift: strength)    B outlines    V path    N waypoint    U undo";
+        "[ ] in / out    \\ save clip    Y caption    Del removes selected    M render sound    J depth of field    K motion blur (Shift: strength)    B outlines    V path    N waypoint    U undo    F photo    R render preset";
     float w3, w4;
     fontheader_t *font = CG_DemoEdFont();
     float         W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;

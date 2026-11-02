@@ -3047,7 +3047,9 @@ void CL_Frame ( int msec ) {
 	// if recording an avi, lock to a fixed fps
 	if ( CL_VideoRecording( ) && cl_aviFrameRate->integer && msec) {
 		// save the current screen
-		if ( clc.state == CA_ACTIVE && !CL_DemoEd_KeepVideo( ) && CL_DemoFx_AviStep( &msec ) ) {
+		if ( clc.state == CA_ACTIVE && !CL_DemoEd_KeepVideo( ) && CL_DemoRender_AviStep( &msec ) ) {
+			// HZM coop [v1.10.59] a render preset bigger than the screen: tiles, then one video frame (cl_demorender.cpp)
+		} else if ( clc.state == CA_ACTIVE && !CL_DemoEd_KeepVideo( ) && CL_DemoFx_AviStep( &msec ) ) {
 			// HZM coop [demo-fx] F10 render with motion blur: sub-frames, every last one captured (cl_demofx.cpp)
 		} else if ( ( clc.state == CA_ACTIVE || cl_forceavidemo->integer ) && !CL_DemoEd_KeepVideo( ) ) { // HZM coop bug-10354
 			CL_TakeVideoFrame( );
@@ -4603,6 +4605,7 @@ void CL_Init( void ) {
 	CL_FR_Init(); // HZM coop [film room] savereplay, demo_pov, clips
 	CL_DemoFx_Init(); // HZM coop [demo-fx] demo depth of field, motion blur, outlines
 	CL_DemoPhoto_Init(); // HZM coop [v1.10.59] photo mode
+	CL_DemoRender_Init(); // HZM coop [v1.10.59] render presets + GIF
 	Cmd_AddCommand ("cinematic", CL_PlayCinematic_f);
 	Cmd_AddCommand ("stoprecord", CL_StopRecord_f);
 	Cmd_AddCommand ("connect", CL_Connect_f);

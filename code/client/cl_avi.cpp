@@ -370,6 +370,7 @@ qboolean CL_OpenAVIForWriting( const char *fileName )
   afd.framePeriod = (int)( 1000000.0f / afd.frameRate );
   afd.width = cls.glconfig.vidWidth;
   afd.height = cls.glconfig.vidHeight;
+  CL_DemoRender_Open( &afd.width, &afd.height ); // HZM coop [v1.10.59] a render preset bigger than the screen: tiled
 
   if( cl_aviMotionJpeg->integer )
     afd.motionJpeg = qtrue;
@@ -475,15 +476,62 @@ static qboolean CL_CheckFileSize( int bytesToAdd )
 CL_WriteAVIVideoFrame
 ===============
 */
+static void AVI_WriteFrameChunk( const byte *imageBuffer, int size );
+
 void CL_WriteAVIVideoFrame( const byte *imageBuffer, int size )
+{
+  if( CL_DemoPhoto_TakeFrame( imageBuffer, size ) ) // HZM coop [v1.10.59] a photo tile, not a video frame
+    return;
+  if( CL_DemoRender_TileFrame( imageBuffer, size ) ) // HZM coop [v1.10.59] one tile of a big video frame
+    return;
+  AVI_WriteFrameChunk( imageBuffer, size );
+}
+
+/*
+===============
+CL_AviWriteBigFrame - HZM coop [v1.10.59] a stitched frame (RGB, bottom-up, no padding) as one video frame
+===============
+*/
+void CL_AviWriteBigFrame( byte *rgb, int w, int h )
+{
+  size_t n;
+
+  if( !afd.fileOpen || w != afd.width || h != afd.height )
+    return;
+  if( afd.motionJpeg && re.SaveJPGToBuffer )
+  {
+    int q = Cvar_VariableIntegerValue( "r_aviMotionJpegQuality" );
+    n = re.SaveJPGToBuffer( afd.eBuffer, (size_t)w * h * 4, q > 0 ? q : 90, w, h, rgb, 0 );
+    AVI_WriteFrameChunk( afd.eBuffer, (int)n );
+  }
+  else
+  {
+    int line = w * 3, pad = PAD( line, 4 ), y, x;
+    for( y = 0; y < h; y++ )
+    {
+      const byte *s = rgb + (size_t)y * line;
+      byte       *d = afd.eBuffer + (size_t)y * pad;
+      for( x = 0; x < w; x++, s += 3, d += 3 )
+      {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+      }
+      Com_Memset( afd.eBuffer + (size_t)y * pad + line, 0, pad - line );
+    }
+    AVI_WriteFrameChunk( afd.eBuffer, pad * h );
+  }
+  if( afd.audio )
+    CL_AviAudio_TakeFrame( ); // this frame's share of the mix (once per video frame, not per tile)
+}
+
+static void AVI_WriteFrameChunk( const byte *imageBuffer, int size )
 {
   int   chunkOffset = afd.fileSize - afd.moviOffset - 8;
   int   chunkSize = 8 + size;
   int   paddingSize = PAD( size, 2 ) - size;
   byte  padding[ 4 ] = { 0 };
 
-  if( CL_DemoPhoto_TakeFrame( imageBuffer, size ) ) // HZM coop [v1.10.59] a photo tile, not a video frame
-    return;
   if( !afd.fileOpen )
     return;
 
@@ -668,6 +716,7 @@ qboolean CL_CloseAVI( void )
 
   Z_Free( afd.cBuffer );
   Z_Free( afd.eBuffer );
+  CL_DemoRender_Close( ); // HZM coop [v1.10.59]
   FS_FCloseFile( afd.f );
 
   Com_Printf( "Wrote %d:%d frames to %s\n", afd.numVideoFrames, afd.numAudioFrames, afd.fileName );

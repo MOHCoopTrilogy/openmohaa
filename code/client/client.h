@@ -194,6 +194,19 @@ qboolean    CL_DemoPhoto_TakeFrame(const byte *buf, int size);
 // HZM coop [v1.10.59] extra ffmpeg jobs (cl_avi_mp4.cpp): in -> out, the input removed on success if asked
 enum { MP4K_MP4, MP4K_JPG, MP4K_GIF, MP4K_MONTAGE };
 void        CL_AviMp4_QueueJob(int kind, const char *inQ, const char *outQ, qboolean removeIn);
+void        CL_AviMp4_QueueJobEx(int kind, const char *inQ, const char *outQ, qboolean removeIn, const char *extra);
+// HZM coop [v1.10.59] render presets + GIF (cl_demorender.cpp)
+void        CL_DemoRender_Init(void);
+void        CL_DemoRender_Open(int *w, int *h);
+void        CL_DemoRender_Close(void);
+qboolean    CL_DemoRender_AviStep(int *msec);
+qboolean    CL_DemoRender_TileFrame(const byte *buf, int size);
+qboolean    CL_DemoRender_Tiling(void);
+qboolean    CL_DemoRender_TileOrigin(float *ox, float *oy, float *bigW, float *bigH);
+const char *CL_DemoRender_Vf(void);
+qboolean    CL_DemoRender_Gif(char *extra, int size);
+qboolean    CL_DemoRender_Key(int key, qboolean down, qboolean shift);
+void        CL_AviWriteBigFrame(byte *rgb, int w, int h);
 qboolean    CL_DemoEd_HoldAtEnd(void);
 void        CL_DemoEd_SetFile(const char *name);
 void        CL_DemoEd_MessageRead(void);            // after each demo message: rewind checkpoints     // the demo file that is playing (the timeline scans it)

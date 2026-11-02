@@ -230,7 +230,7 @@ static int MP4_BuildArgs(const char *ffmpeg, const mp4Job_t *j, int attempt, con
     argv[n++] = "-b:a";
     argv[n++] = "192k";
     argv[n++] = "-vf";
-    argv[n++] = "scale=trunc(iw/2)*2:trunc(ih/2)*2"; // 4:2:0 needs even sizes (a windowed mode can be odd)
+    argv[n++] = j->extra[0] ? j->extra : "scale=trunc(iw/2)*2:trunc(ih/2)*2"; // 4:2:0 needs even sizes; [v1.10.59] or the render preset's
     if (attempt == 0) {
         argv[n++] = "-c:v";
         argv[n++] = "libx264";
@@ -583,6 +583,7 @@ static void MP4_Queue(const char *aviQ, qboolean removeAvi)
     Q_strncpyz(j->mp4OS, FS_BuildOSPath(home, game, j->mp4Q), sizeof(j->mp4OS));
     Com_sprintf(j->logOS, sizeof(j->logOS), "%s.log", j->mp4OS);
     j->removeAvi = removeAvi;
+    Q_strncpyz(j->extra, CL_DemoRender_Vf(), sizeof(j->extra)); // [v1.10.59] the render preset's size / crop
     s_queued++;
 
     if (!CL_VideoRecording()) {
@@ -640,6 +641,19 @@ CL_AviMp4_Queue - cl_avi.cpp, once an AVI is closed (aviQ is the game path it wa
 */
 void CL_AviMp4_Queue(const char *aviQ)
 {
+    char extra[64];
+    if (CL_DemoRender_Gif(extra, sizeof(extra))) { // [v1.10.59] the GIF preset: a GIF instead of an MP4
+        char   gq[MAX_QPATH];
+        size_t n;
+        Q_strncpyz(gq, aviQ, sizeof(gq));
+        n = strlen(gq);
+        if (n > 4 && !Q_stricmp(gq + n - 4, ".avi")) {
+            gq[n - 4] = 0;
+        }
+        Q_strcat(gq, sizeof(gq), ".gif");
+        CL_AviMp4_QueueJobEx(MP4K_GIF, aviQ, gq, (cl_aviMp4 && cl_aviMp4->integer == 1) ? qtrue : qfalse, extra);
+        return;
+    }
     if (!cl_aviMp4 || !cl_aviMp4->integer) {
         return;
     }

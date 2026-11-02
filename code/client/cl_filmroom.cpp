@@ -768,7 +768,7 @@ void CL_FR_PipFrame( void )
 	if ( !pip.cv ) {
 		return;
 	}
-	if ( CL_DemoPhoto_Active( ) ) { // HZM coop [v1.10.59] a photo: no corner view in its tiles
+	if ( CL_DemoPhoto_Active( ) || CL_DemoRender_Tiling( ) ) { // HZM coop [v1.10.59] a photo / tiled render: no corner view in its tiles
 		if ( pip.cv->string[0] ) {
 			Cvar_Set( "demo_pip", "" );
 		}

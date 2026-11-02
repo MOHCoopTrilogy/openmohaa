@@ -28,7 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 extern "C" {
 #endif
 
-#define	REF_API_VERSION		14
+#define	REF_API_VERSION		15 // HZM coop [v1.10.59] 15: SaveJPGToBuffer
 
 typedef struct dtiki_s dtiki_t;
 typedef struct skelAnimFrame_s skelAnimFrame_t;
@@ -190,6 +190,8 @@ typedef struct {
     void (*ClearRagdoll)(int entityNumber);
     void (*ClearAllRagdolls)(void);
     void (*GoreKillSplash)(int entityNumber); // bug-780: killing blow -> corpse blood splashes
+    // HZM coop [v1.10.59] the JPEG encoder, for tiled demo renders (RGB, bottom-up rows, `padding` bytes per row)
+    size_t (*SaveJPGToBuffer)(byte *buffer, size_t bufSize, int quality, int image_width, int image_height, byte *image_buffer, int padding);
 } refexport_t;
 
 //

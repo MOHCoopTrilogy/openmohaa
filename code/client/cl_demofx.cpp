@@ -223,7 +223,7 @@ void CL_DemoFx_Frame(void)
     if (!demo_fx) {
         return;
     }
-    if (!DF_Playing() || (!demo_dof->integer && (!demo_mblur->integer || CL_DemoPhoto_Active()))) {
+    if (!DF_Playing() || (!demo_dof->integer && (!demo_mblur->integer || CL_DemoPhoto_Active() || CL_DemoRender_Tiling()))) {
         if (demo_fx->string[0]) {
             Cvar_Set("demo_fx", "");
         }
@@ -239,7 +239,7 @@ void CL_DemoFx_Frame(void)
         n   = s_subN;
     }
     Cvar_Set("demo_fx", va("%d %.2f %.1f %d %.2f %d %d %d %.1f %.1f %.1f", demo_dof->integer ? 1 : 0, demo_dofStrength->value,
-                           demo_dofFocus->value, demo_mblur->integer && !CL_DemoPhoto_Active() ? 1 : 0, demo_mblurStrength->value, sub, n, have ? 1 : 0,
+                           demo_dofFocus->value, demo_mblur->integer && !CL_DemoPhoto_Active() && !CL_DemoRender_Tiling() ? 1 : 0, demo_mblurStrength->value, sub, n, have ? 1 : 0,
                            tgt[0], tgt[1], tgt[2]));
 }
 

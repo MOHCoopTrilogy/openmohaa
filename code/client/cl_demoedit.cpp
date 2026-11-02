@@ -2062,6 +2062,10 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
         }
         return qtrue;
     }
+    // HZM coop [v1.10.59] R = next render preset, Shift+R = GIF of the clip range (cl_demorender.cpp)
+    if (CL_DemoRender_Key(key, down, keys[K_SHIFT].down)) {
+        return qtrue;
+    }
     // HZM coop [v1.10.59] F = photo (cl_demophoto.cpp)
     if (key == 'f' || key == 'F') {
         if (down) {
@@ -2214,8 +2218,8 @@ int CL_DemoEd_HudMode(void)
     if (clc.state != CA_ACTIVE) {
         return 0;
     }
-    if (clc.demoplaying && CL_DemoPhoto_Active()) {
-        return 2; // [v1.10.59] a photo: nothing 2D in the tiles
+    if (clc.demoplaying && (CL_DemoPhoto_Active() || CL_DemoRender_Tiling())) {
+        return 2; // [v1.10.59] a photo or a tiled render: nothing 2D in the tiles
     }
     // HZM coop [v1.10.58] the F1 menu's panel is see-through: while it is open in a demo the player's HUD
     // is hidden as in "none" (bug-10371) and given back on close. demo_hud itself is not changed;
@@ -3666,9 +3670,13 @@ static float TL_TextW(const char *t, float scale)
     return f ? (float)CL_FontStringWidth(f, t, -1) * scale : 0.0f;
 }
 
+static float s_2dOx, s_2dOy; // [v1.10.59] a tiled render's tile origin, while the captions draw
+
 static void TL_Text(const char *t, float x, float y, float scale, const float *rgba)
 {
     fontheader_t *font = TL_Font();
+    x += s_2dOx;
+    y += s_2dOy;
     vec2_t        sc;
     vec4_t        shadow = {0, 0, 0, rgba[3] * 0.8f};
     if (!font) {
@@ -3685,7 +3693,7 @@ static void TL_Text(const char *t, float x, float y, float scale, const float *r
 static void TL_Box(float x, float y, float w, float h, const float *rgba)
 {
     re.SetColor(rgba);
-    re.DrawBox(x, y, w, h);
+    re.DrawBox(x + s_2dOx, y + s_2dOy, w, h);
 }
 
 static void TL_TimeText(char *out, int size)
@@ -6286,8 +6294,14 @@ static void TL_CutDrawTrack(const tlLayout_t *L)
 static void TL_CapDrawOne(const char *text, float alpha, int slot, int cursor, qboolean box)
 {
     fontheader_t *font = TL_Font();
-    float         H = (float)cls.glconfig.vidHeight, W = (float)cls.glconfig.vidWidth;
-    float         k = H / 720.0f, sc = 1.9f * k, tw, th, bw, bh, bx, by;
+    float         H = (float)cls.glconfig.vidHeight, W = (float)cls.glconfig.vidWidth, ox, oy;
+    float         k, sc, tw, th, bw, bh, bx, by;
+    if (CL_DemoRender_TileOrigin(&ox, &oy, &W, &H)) {
+        s_2dOx = ox; // [v1.10.59] laid out on the whole stitched frame, drawn into this tile
+        s_2dOy = oy;
+    }
+    k  = H / 720.0f;
+    sc = 1.9f * k;
     vec4_t        bg = {0.02f, 0.02f, 0.03f, 0.62f * alpha}, fg = {1.0f, 0.97f, 0.90f, alpha};
     vec4_t        edge = {1.0f, 0.86f, 0.52f, 0.9f * alpha}, caret = {1.0f, 0.86f, 0.52f, alpha};
     if (!font) {
@@ -6312,6 +6326,7 @@ static void TL_CapDrawOne(const char *text, float alpha, int slot, int cursor, q
         TL_Box(cx, by + 7.0f * k, 2.0f * k, th, caret);
     }
     re.SetColor(NULL);
+    s_2dOx = s_2dOy = 0;
 }
 
 // HZM coop [v1.10.57] the captions (in every render too) and the caption text box (cl_uiview3d Draw2D)
@@ -6903,6 +6918,22 @@ void CL_DemoEd_DrawPath(void)
     re.SetColor(NULL);
 }
 
+// demo_render_go: start a render of the marked range (or of the whole demo from its start) - demo_gif uses it
+static void DE_RenderGo_f(void)
+{
+    if (!DE_Ready() || CL_VideoRecording()) {
+        return;
+    }
+    if (s_cut.in >= 0 && s_cut.out > s_cut.in) {
+        Cvar_Set("demo_renderRange", "1");
+        Cbuf_AddText("video\n");
+    } else {
+        TL_Seek(0, "render");
+        Cbuf_AddText("video\n");
+    }
+    Com_Printf("^~^~^ DEMORENDER go %d %d\n", s_cut.in, s_cut.out);
+}
+
 static void PE_Init(void)
 {
     static const demoMenuItem_t items[] = {
@@ -6920,6 +6951,7 @@ static void PE_Init(void)
     Cvar_Get("demo_wpSelNow", "-", CVAR_ROM);
     Cvar_Get("demo_undoNow", "0 / 0", CVAR_ROM);
     Cmd_AddCommand("demo_wp", PE_Wp_f);
+    Cmd_AddCommand("demo_render_go", DE_RenderGo_f); // [v1.10.59] demo_gif
     Cmd_AddCommand("demo_undo", PE_Undo_f);
     Cmd_AddCommand("demo_redo", PE_Redo_f);
     for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {

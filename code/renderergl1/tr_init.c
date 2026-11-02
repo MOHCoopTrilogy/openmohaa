@@ -2086,6 +2086,7 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 	re.inPVS = R_inPVS;
 
 	re.TakeVideoFrame = RE_TakeVideoFrame;
+	re.SaveJPGToBuffer = RE_SaveJPGToBuffer; // HZM coop [v1.10.59]
 
 	//
 	// After ioquake3 imports
