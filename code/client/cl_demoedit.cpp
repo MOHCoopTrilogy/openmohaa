@@ -2788,6 +2788,7 @@ static struct {
     int            pkills, booms, vehs;
     // HZM coop [v1.10.59] the stats overlay: the recorded player's shots and hits, sampled over the demo
     int            shots, hits, numShotSamp;
+    int            clipChanges, clipMax, cgmHits;   // the print's diagnostics
     int            shotSamp[4096][3];  // display ms, shots so far, hits so far (a row when either changes)
 } tl;
 static char s_tlModel[MAX_MODELS][64]; // CS_MODELS of the level being scanned
@@ -3413,6 +3414,12 @@ static void TL_ReadSnapshot(msg_t *m, int seq)
     tl.decoded++;
     {
         int clip = tl.ps[slot].stats[STAT_CLIPAMMO];
+        if (clip != tl.lastClip) {
+            tl.clipChanges++;
+        }
+        if (clip > tl.clipMax) {
+            tl.clipMax = clip;
+        }
         if (clip < tl.lastClip) {
             tl.lastFireMs = tl.curMs; // the clip went down: they fired
             if (tl.lastClip - clip <= 3) {
@@ -7392,7 +7399,7 @@ static const char *WX_Override(int index)
             int      dist = 1, col = ver15 ? 5 : 2;
             if (w == WX_FOG) {
                 v[0]          = 0; // cull off: the far plane does not cut the world at the fog
-                v[dist]       = 1400;
+                v[dist]       = 800; // close enough to read as fog in a skirmish-sized shot
                 v[col + 0]    = 0.62f;
                 v[col + 1]    = 0.64f;
                 v[col + 2]    = 0.67f;
@@ -7896,6 +7903,8 @@ static void ST_Stats_f(void)
             ST_Compute(0x7fffffff, &o);
             Com_Printf("^~^~^ DEMOSTATS %s kills %d deaths %d shots %d hits %d multis %d best %d vehs %d objs %d done %d\n",
                        o.name, o.kills, o.deaths, o.shots, o.hits, o.multis, o.best, o.vehs, o.objs, tl.done);
+            Com_Printf("^~^~^ DEMOSTATS scan: clip changes %d, clip max %d, kill confirmations %d\n", tl.clipChanges, tl.clipMax,
+                       tl.cgmKills);
         }
         return;
     } else {
@@ -8092,7 +8101,10 @@ static int FW_Candidates(int *ents, int *kinds, int max)
         score[n] = -DotProduct(d, fwd) + len * 0.00002f; // most in front, then nearer
         n++;
     }
-    if (cl.snap.ps.clientNum >= 0 && (!want || want == FWK_SOLDIER) && n < max && !(cl.snap.ps.pm_flags & PMF_SPECTATING)) {
+    for (i = 0; i < n && ents[i] != cl.snap.ps.clientNum; i++) {
+    }
+    if (i == n && cl.snap.ps.clientNum >= 0 && (!want || want == FWK_SOLDIER) && n < max
+        && !(cl.snap.ps.pm_flags & PMF_SPECTATING)) {
         VectorSubtract(cl.snap.ps.origin, de.camOrg, d); // the recorded player (not in the entity list)
         VectorNormalize(d);
         ents[n]  = cl.snap.ps.clientNum;
@@ -8233,6 +8245,22 @@ static void FW_Apply(float dtSec)
                 VectorMA(pos, dist, off, want);
             }
             want[2] = pos[2] + dist * 0.35f;
+        }
+        // a wall between the target and the spot: the camera stays on the target's side of it (the
+        // auto-director's recipe, DE_DirectorFrame)
+        if (!fw.impact) {
+            static vec3_t mins = {-6, -6, -6}, maxs = {6, 6, 6};
+            trace_t       tr;
+            vec3_t        from, d2;
+            VectorCopy(pos, from);
+            if (fw.kind != FWK_PROJECTILE) {
+                from[2] += 8.0f;
+            }
+            CM_BoxTrace(&tr, from, want, mins, maxs, 0, CONTENTS_SOLID, qfalse);
+            if (tr.fraction < 1.0f) {
+                VectorSubtract(want, from, d2);
+                VectorMA(from, tr.fraction * 0.85f, d2, want);
+            }
         }
         // ease toward it (frame-rate independent); a projectile cam sticks tight
         {
