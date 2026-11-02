@@ -804,7 +804,7 @@ qboolean CG_HzmScopeDraw2D(void)
 }
 
 /*
-[bug-10401] CG_HzmScopeCorner - the demo's corner view (cg_demopip.c) while the watched player looks through a scope: the same opaque
+[bug-10403] CG_HzmScopeCorner - the demo's corner view (cg_demopip.c) while the watched player looks through a scope: the same opaque
 black housing and reticle the scope draws full screen, inside the corner rect (x y w h, pixels). The optic is the recorded player's
 rifle when he is the one watched; anyone else gets the ZF4's plain post-and-crosshair. qfalse = the scopes pak is missing.
 */

@@ -28,7 +28,7 @@ FBO_t   *FBO_Create(const char *name, int width, int height);
 #define PIP_MAX_FRAC 0.5f   // the FBO is allocated once at this fraction of the scene; the view uses part of it
 
 static cvar_t  *s_pipCv;
-static cvar_t  *s_pipLiteCv;   // [bug-10400] r_hzmPipLite (also read by tr_backend.c)
+static cvar_t  *s_pipLiteCv;   // [bug-10402] r_hzmPipLite (also read by tr_backend.c)
 #define s_pipFbo   tr.hzmPipFbo     // in tr: cleared with everything else on a renderer restart
 #define s_pipColor tr.hzmPipColor
 #define s_pipDepth tr.hzmPipDepth
@@ -124,7 +124,7 @@ void R_HzmPipRenderView(const viewParms_t *mainParms)
 		s_pip.slot = -1;
 		return;
 	}
-	// [bug-10400] the corner at DISPLAY resolution: it was sized from the scene, so r_renderScale 2 (3440x1440 -> a 6880x2880 scene) rendered a
+	// [bug-10402] the corner at DISPLAY resolution: it was sized from the scene, so r_renderScale 2 (3440x1440 -> a 6880x2880 scene) rendered a
 	// 0.3-wide corner at 2064x864 for a 1032-pixel box - four times the pixels the screen shows. A smaller render scale keeps the scene's size.
 	// r_hzmPipLite 0 = as before
 	{

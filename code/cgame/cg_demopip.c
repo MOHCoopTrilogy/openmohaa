@@ -46,7 +46,7 @@ static void CG_DemoPipParse(void)
 }
 
 /*
-[bug-10401] the watched player looks through a rifle scope (his fov at the retail scope threshold, 30, or under): the corner
+[bug-10403] the watched player looks through a rifle scope (his fov at the retail scope threshold, 30, or under): the corner
 was a bare magnified picture - no housing, no reticle, nothing that said "scoped". It gets the scope's own opaque black
 housing and reticle (cg_hzmscope.c CG_HzmScopeCorner), a clean scoped view in the corner. demo_pipScope 0 = the bare picture.
 */
