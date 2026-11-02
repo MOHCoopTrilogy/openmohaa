@@ -977,6 +977,9 @@ void SkipRestOfLine ( char **data ) {
 	int		c;
 
 	p = *data;
+	if ( !p ) {
+		return; // HZM coop (bug-10356): COM_ParseExt leaves the pointer NULL at the end of the text
+	}
 	while ( (c = *p++) != 0 ) {
 		if ( c == '\n' ) {
 			com_lines++;

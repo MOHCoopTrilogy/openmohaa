@@ -705,7 +705,16 @@ static void DE_LoadCam(void)
             if (w->fov < 10 || w->fov > 160) {
                 w->fov = 90;
             }
-            tok      = COM_ParseExt(&p, qfalse);
+            // the speed is optional (v1 files end the line at the fov): only read it when this same line has
+            // another word. COM_ParseExt would step over the newline first, and SkipRestOfLine below would then
+            // throw the NEXT waypoint away - or, on the last line, run off the end of the text (bug-10356)
+            {
+                const char *q = p;
+                while (q && (*q == ' ' || *q == '\t')) {
+                    q++;
+                }
+                tok = (q && *q && *q != '\n' && *q != '\r') ? COM_ParseExt(&p, qfalse) : (char *)"";
+            }
             w->speed = tok[0] ? atof(tok) : 1.0f; // v1 files: 1x everywhere
             if (w->speed < 0.05f || w->speed > 16.0f) {
                 w->speed = 1.0f;
