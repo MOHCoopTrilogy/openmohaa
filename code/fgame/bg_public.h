@@ -329,6 +329,7 @@ movement on the server game.
         // client predictor (always 1 - it only ever predicts a human).
         int       coopCoverGlide;
         int       coopCoverDbg; // out: why the last command did / did not use the cover move (probe only)
+        float     coopCoverX;   // out: body centre vs the open edge along the open side (<0 inside, >0 past) - probe
 
         int framecount;
 
@@ -404,6 +405,7 @@ movement on the server game.
     //     edgeQ    distance from the body centre to the open side's edge, 0..62 units, 63 = none / far
 #define COOPCOVER_TYPE_WALL 1
 #define COOPCOVER_TYPE_LOW  2
+#define COOPCOVER_TYPE_EXIT 3 // pack code only, PMF_COOP_COVER off: "still stepping away from this wall" (S held)
 #define COOPCOVER_EDGE_NONE 63
     typedef struct {
         vec3_t normal; // flat, unit
@@ -416,6 +418,8 @@ movement on the server game.
     qboolean BG_CoopCoverUnpack(const playerState_t *ps, coopCoverState_t *cs);
     void     BG_CoopCoverPack(playerState_t *ps, const coopCoverState_t *cs);
     void     BG_CoopCoverTangent(const coopCoverState_t *cs, vec3_t t);
+    float    BG_CoopCoverLateral(const coopCoverState_t *cs, const usercmd_t *cmd); // cover-frame strafe -1..1 along +T
+    qboolean BG_CoopCoverExitInput(const usercmd_t *cmd);                          // S / stick back = leave cover
     // blind fire from cover: bend the view direction into the open sector so rounds never go into the
     // cover itself, and move the fire origin to the corner (wall edge) / over the top (low). Shared by
     // Weapon::Shoot and the cgame 3P crosshair so the reticle shows where blind rounds really go.

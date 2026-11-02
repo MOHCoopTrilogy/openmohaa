@@ -1326,36 +1326,36 @@ Works in the usercmd frame: world yaw = cl.viewangles + delta_angles (the brace 
 ==============
 */
 static void CL_CoopCoverSteer( void ) {
-	static cvar_t *pMode = NULL, *pAvoid = NULL, *pTo = NULL, *pArc = NULL, *pRate = NULL;
-	float          world, off, lim, dt, step, d;
+	// v3.2: mode 1 = ease to coop_coverSteerTo while the mouse rests (600 ms after the last look input),
+	//       mode 2 = fast turn to it (the RMB pop-out). World frame -> usercmd frame via delta_angles.
+	static cvar_t *pMode = NULL, *pTo = NULL, *pRate = NULL;
+	static int     lastLookT = 0;
+	static float   lastYaw = 0.0f;
+	float          world, d, dt, k;
 
 	if ( !pMode ) {
-		pMode  = Cvar_Get( "coop_coverSteerMode", "0", 0 );
-		pAvoid = Cvar_Get( "coop_coverSteerAvoid", "0", 0 );
-		pTo    = Cvar_Get( "coop_coverSteerTo", "0", 0 );
-		pArc   = Cvar_Get( "coop_coverSteerArc", "60", CVAR_ARCHIVE );
-		pRate  = Cvar_Get( "coop_coverSteerRate", "420", CVAR_ARCHIVE );
+		pMode = Cvar_Get( "coop_coverSteerMode", "0", 0 );
+		pTo   = Cvar_Get( "coop_coverSteerTo", "0", 0 );
+		pRate = Cvar_Get( "coop_coverSteerRate", "4", CVAR_ARCHIVE );
 	}
-	if ( !pMode->integer || !cl.snap.valid ) {
-		return;
+	// any look input this frame (mouse or pad) restarts the rest timer
+	if ( fabs( AngleNormalize180( cl.viewangles[YAW] - lastYaw ) ) > 0.01f ) {
+		lastLookT = cls.realtime;
 	}
-	dt    = cls.frametime * 0.001f;
-	world = cl.viewangles[YAW] + SHORT2ANGLE( cl.snap.ps.delta_angles[YAW] );
-	if ( pMode->integer == 2 ) {
-		d    = AngleNormalize180( pTo->integer * 0.1f - world );
-		step = d * ( ( dt * 9.0f > 1.0f ) ? 1.0f : dt * 9.0f );
-		cl.viewangles[YAW] += step;
-		world += step;
+	if ( pMode->integer && cl.snap.valid ) {
+		dt    = cls.frametime * 0.001f;
+		world = cl.viewangles[YAW] + SHORT2ANGLE( cl.snap.ps.delta_angles[YAW] );
+		d     = AngleNormalize180( pTo->integer * 0.1f - world );
+		k     = 0.0f;
+		if ( pMode->integer == 2 ) {
+			k = dt * 14.0f;
+		} else if ( cls.realtime - lastLookT > 600 ) {
+			k = dt * pRate->value;
+		}
+		if ( k > 1.0f ) { k = 1.0f; }
+		cl.viewangles[YAW] += d * k;
 	}
-	off = AngleNormalize180( world - pAvoid->integer * 0.1f );
-	lim = pArc->value;
-	if ( off > -lim && off < lim ) {
-		float need = ( off >= 0.0f ) ? ( lim - off ) : ( -lim - off );
-		float maxs = pRate->value * dt;
-		if ( need > maxs ) { need = maxs; }
-		if ( need < -maxs ) { need = -maxs; }
-		cl.viewangles[YAW] += need;
-	}
+	lastYaw = cl.viewangles[YAW];
 }
 
 usercmd_t CL_CreateCmd( void ) {

@@ -2441,6 +2441,13 @@ Player::Player()
     m_iCoopBraceAvailSent = -1;
     m_iCoopBraceYawSent   = -9999;
     m_bCoopBfShotDone = false;
+    m_bCoopBfPending  = false;
+    m_iCoopBfPendNum  = 0;
+    m_eCoopBfPendMode = FIRE_PRIMARY;
+    m_fCoopBfPendT    = 0.0f;
+    m_fCoopBfEdgeT    = -99.0f;
+    m_fCoopBfPoseT    = -99.0f;
+    m_bCoopBfLogged   = false;
     m_bCoopNavRec     = false;
     m_bCoopNavFull    = false;
     m_iCoopNavCount   = 0;
@@ -2499,7 +2506,12 @@ Player::Player()
     m_fCoopCoverBodyYaw   = 0.0f;
     m_bCoopCoverYawOn     = false;
     m_iCoopCoverDbg       = 0;
+    m_fCoopCoverX         = 0.0f;
     m_fCoopBfOffhandUntil = 0.0f;
+    m_fCoopCoverVaultT    = -99.0f;
+    m_fCoopCoverExitUntil = -99.0f;
+    m_fCoopCoverLeanW     = 0.0f;
+    m_vCoopCoverVaultDir  = vec_zero;
     m_fCoopVehTurretTime = -10.0f; // HZM coop - vehicle-turret manning stamp [219]
     m_bCoopTurretLow        = false; // HZM coop [low gun]
     m_fCoopTurretSaveMaxsZ  = 94.0f;
@@ -4257,6 +4269,7 @@ void Player::GetMoveInfo(pmove_t *pm)
 {
     moveresult = pm->moveresult;
     m_iCoopCoverDbg = pm->coopCoverDbg; // HZM coop cover v3 probe
+    m_fCoopCoverX   = pm->coopCoverX;
 
     if (!deadflag || (g_gametype->integer != GT_SINGLE_PLAYER && IsSpectator())) {
         v_angle[0] = pm->ps->viewangles[0];
@@ -17403,6 +17416,40 @@ void Player::ApplyCoopBoneOffsets()
             }
         }
 
+        // HZM coop [cover v3.2, user 2026-11-02] ORIENT TO THE CORNER. "at an edge his head, shoulders and gun
+        // turn or lean toward the open corner: left edge = looks/leans left, right edge = looks/leans right."
+        // Blended by the edge distance exactly like the camera's peek-out (64u reach, smoothstep) and eased,
+        // through the networked bone controllers so every observer sees it. Off while aiming (the pop-out
+        // turns the whole body) and in low cover. coop_coverLean3p scales it (0 = off).
+        {
+            static cvar_t *pLn = NULL;
+            float          fTgt = 0.0f, fStep;
+
+            if (!pLn) { pLn = gi.Cvar_Get("coop_coverLean3p", "1", CVAR_ARCHIVE); }
+            if (m_bCoopCoverWall && !m_bCoopCoverPeek && m_iCoopCoverSide != 0 && m_fCoopCoverEdge > 0.0f
+                && m_fCoopCoverEdge < 64.0f) {
+                float w = 1.0f - m_fCoopCoverEdge / 64.0f;
+                fTgt    = w * w * (3.0f - 2.0f * w) * (float)m_iCoopCoverSide;
+            } else if (m_bCoopCoverWall && !m_bCoopCoverPeek && m_iCoopCoverSide != 0 && m_fCoopCoverEdge <= 0.0f) {
+                fTgt = (float)m_iCoopCoverSide; // at (or past) the edge
+            }
+            fStep = 5.0f * level.frametime;
+            if (fTgt > m_fCoopCoverLeanW + fStep) {
+                m_fCoopCoverLeanW += fStep;
+            } else if (fTgt < m_fCoopCoverLeanW - fStep) {
+                m_fCoopCoverLeanW -= fStep;
+            } else {
+                m_fCoopCoverLeanW = fTgt;
+            }
+            if (pLn->value != 0.0f && m_fCoopCoverLeanW != 0.0f) {
+                float l = m_fCoopCoverLeanW * pLn->value;
+
+                vHead[1]  += 45.0f * l; // look round the corner
+                vTorso[1] += 20.0f * l; // shoulders follow
+                vArms[1]  += 12.0f * l; // the gun comes round with them
+            }
+        }
+
         {
             float fMir = m_bCoopSupine ? -1.0f : 1.0f;
             vHead[0]  += m_fCoopHeadPitch;
@@ -19243,11 +19290,85 @@ void Player::SendCoopCoverView()
 // STATE was not enough - the COVER_*_FIRE clips carry several "fire" frame commands each, so one
 // click still produced a G43 triple-tap and emptied a revolver. Full-auto weapons are unaffected;
 // they keep firing for as long as the trigger is held.
+// [cover v3.2] in the blind-fire POSE: the legs machine is playing a cover fire clip (COVER_WALL_FIRE /
+// COVER_LOW_FIRE). The flag m_bCoopBlindfire is only the request - for a semi-auto it is true for ONE command
+// (the press edge) while the clip and its "fire" frames run on for ~0.5 s - so the gate keys on the state.
+bool Player::CoopBfInPose() const
+{
+    const char *s;
+
+    if (!currentState_Legs) {
+        return false;
+    }
+    s = currentState_Legs->getName();
+    return s && !Q_stricmpn(s, "COVER_", 6) && strstr(s, "_FIRE") != NULL;
+}
+
+// Is the gun round the corner (wall cover at an edge) / over the top (low cover) yet? Measured from the real
+// barrel tag of the current anim frame (Weapon::GetMuzzlePosition's vBarrelPos). *pPast = how far past the line
+// (u, >0 clear); *pKind 0 = no gate (mid-wall / not covered), 1 = corner, 2 = low.
+// Corner: lateral reach along the open side >= min(edge, coop_bfGateReach) - a body standing 40u back from the
+// edge can never put the muzzle past it, so the line is capped at what the clips reach (measured, see buglog).
+bool Player::CoopBfMuzzleClear(float *pPast, int *pKind)
+{
+    coopCoverState_t cs;
+    Weapon          *weapon = GetActiveWeapon(WEAPON_MAIN);
+    vec3_t           pos, barrel, tv;
+
+    *pPast = 0.0f;
+    *pKind = 0;
+    if (!weapon || !client || !BG_CoopCoverUnpack(&client->ps, &cs)) {
+        return true;
+    }
+    weapon->GetMuzzlePosition(pos, barrel, NULL, NULL, NULL);
+    if (cs.type == COOPCOVER_TYPE_WALL) {
+        static cvar_t *pReach = NULL;
+        float          lat, need;
+
+        if (cs.side == 0 || cs.edge >= COOPCOVER_EDGE_NONE) {
+            return true;
+        }
+        if (!pReach) { pReach = gi.Cvar_Get("coop_bfGateReach", "14", CVAR_ARCHIVE); }
+        BG_CoopCoverTangent(&cs, tv);
+        VectorScale(tv, (float)cs.side, tv);
+        lat    = (barrel[0] - origin[0]) * tv[0] + (barrel[1] - origin[1]) * tv[1];
+        need   = (float)cs.edge;
+        if (need > pReach->value) {
+            need = pReach->value;
+        }
+        *pKind = 1;
+        *pPast = lat - need;
+        return *pPast > 0.0f;
+    }
+    if (cs.type == COOPCOVER_TYPE_LOW) {
+        trace_t tr;
+        Vector  s, e;
+
+        // the obstacle's top: straight down in front of the body
+        s = origin;
+        s -= Vector(cs.normal[0], cs.normal[1], 0) * 28.0f;
+        s.z += 80.0f;
+        e = s;
+        e.z = origin.z;
+        tr = G_Trace(s, vec_zero, vec_zero, e, this, MASK_SOLID, qfalse, "CoopBfTop");
+        *pKind = 2;
+        if (tr.fraction >= 1.0f || tr.startsolid) {
+            return true;
+        }
+        *pPast = barrel[2] - tr.endpos[2];
+        return *pPast > 0.0f;
+    }
+    return true;
+}
+
 bool Player::CoopBlindfireAllowShot()
 {
     Weapon *weapon;
 
-    if (!m_bCoopBlindfire) {
+    // [cover v3.2] the POSE, not the request flag: for a semi-auto m_bCoopBlindfire is true for the press-edge
+    // command only, so the clip's later "fire" frames saw "not blind firing" and a click fired 4 rounds
+    // (measured: Colt / Garand / G43 4 shots per tap in low cover, bug-10407)
+    if (!m_bCoopBlindfire && !CoopBfInPose()) {
         return true;   // not blind firing - never interfere
     }
 
@@ -19544,8 +19665,20 @@ void Player::TickCoopCover()
         return;
     }
 
+    // [v3.2] the step-away pack lives while S is held (max 2 s); while it does, the walk is AWAY from the wall,
+    // so it must not count as "walked into a wall" either
+    bool bExitHold = false;
+    if (client && !(client->ps.pm_flags & (PMF_COOP_COVER | PMF_CAMERA_VIEW))
+        && (int)floor(client->ps.camera_posofs[2] + 0.5f) == COOPCOVER_TYPE_EXIT) {
+        if (last_ucmd.forwardmove >= -40 || level.time > m_fCoopCoverExitUntil) {
+            VectorClear(client->ps.camera_posofs);
+        } else {
+            bExitHold = true;
+        }
+    }
+
     // remember which way the player last walked: auto WALL cover only grabs a wall he walked INTO
-    {
+    if (!bExitHold) {
         Vector vW = CoopCoverWish(last_ucmd, GetViewAngles());
 
         if (vW.length() > 0.5f) {
@@ -19608,6 +19741,15 @@ void Player::TickCoopCover()
         }
     }
 
+    // [cover v3.2] JUMP IN LOW COVER = VAULT OVER IT. The jump still ends cover (below); the vault code reads this
+    // stamp and carries the player over the obstacle he was facing, standing still or not.
+    if (m_bCoopCoverLow && current_ucmd && current_ucmd->upmove > 0) {
+        m_fCoopCoverVaultT  = level.time;
+        m_vCoopCoverVaultDir = Vector(0, 0, 0) - m_vCoopCoverNormal;
+        m_vCoopCoverVaultDir[2] = 0;
+        m_vCoopCoverVaultDir.normalize();
+    }
+
     // hard cancels - things that end cover instantly (the statemap "!" exits fire this frame)
     if (deadflag || IsSpectator() || m_bCoopProne || m_bCoopBraceMounted || m_pVehicle || m_pTurret || m_pLadder
         || level.playerfrozen || m_bFrozen || (flags & FL_IMMOBILE) || last_ucmd.upmove > 0
@@ -19625,10 +19767,20 @@ void Player::TickCoopCover()
     } else if (m_bCoopCoverWall || m_bCoopCoverLow) {
         // leaving by intent: push away from the cover (the SAME test pmove uses to hand the move back to
         // the walk code, so the step away is predicted), or sprint
-        Vector vW = CoopCoverWish(last_ucmd, GetViewAngles());
+        // [v3.2] cover-frame input (bg_pmove BG_CoopCoverExitInput): S / stick back = step away and leave
+        if (BG_CoopCoverExitInput(&last_ucmd) || m_bCoopSprinting) {
+            coopCoverState_t csX;
+            bool             bWallX = m_bCoopCoverWall && BG_CoopCoverUnpack(&client->ps, &csX)
+                         && csX.type == COOPCOVER_TYPE_WALL && BG_CoopCoverExitInput(&last_ucmd);
 
-        if ((vW.length() > 0.5f && DotProduct(vW, m_vCoopCoverNormal) > 0.6f) || m_bCoopSprinting) {
             CoopCoverClear(0.9f);
+            if (bWallX && !(client->ps.pm_flags & PMF_CAMERA_VIEW)) {
+                // keep the wall normal for the step away (bg_pmove PM_CoopCoverExitPush)
+                client->ps.camera_posofs[0] = floor(csX.normal[0] * 256.0f + 0.5f) * 0.25f;
+                client->ps.camera_posofs[1] = floor(csX.normal[1] * 256.0f + 0.5f) * 0.25f;
+                client->ps.camera_posofs[2] = (float)COOPCOVER_TYPE_EXIT;
+                m_fCoopCoverExitUntil       = level.time + 2.0f;
+            }
             return;
         }
     }
@@ -19804,12 +19956,22 @@ void Player::TickCoopCover()
         && m_iCoopCoverMoveDir == 0) {
         Weapon *weapon = GetActiveWeapon(WEAPON_MAIN);
 
+        // [cover v3.2] every BULLET gun blind fires - the shotgun is class "heavy" and was left out; rocket
+        // launchers stay out on purpose (a projectile fired blind round a corner is a self-kill, and no
+        // stock clip holds a tube one-handed)
         if (weapon
-            && (weapon->GetWeaponClass() & (WEAPON_CLASS_PISTOL | WEAPON_CLASS_RIFLE | WEAPON_CLASS_SMG | WEAPON_CLASS_MG))) {
+            && ((weapon->GetWeaponClass() & (WEAPON_CLASS_PISTOL | WEAPON_CLASS_RIFLE | WEAPON_CLASS_SMG | WEAPON_CLASS_MG))
+                || ((weapon->GetWeaponClass() & WEAPON_CLASS_HEAVY) && weapon->GetFireType(FIRE_PRIMARY) == FT_BULLET))) {
             if (!weapon->HasAmmoInClip(FIRE_PRIMARY)) {
                 m_bCoopBlindfire = false;
             } else if (weapon->IsSemiAuto()) {
                 if (!(m_iCoopBfButtons & BUTTON_ATTACKLEFT)) {
+                    m_bCoopBlindfire = true;
+                    m_fCoopBfEdgeT   = level.time;
+                } else if (!m_bCoopBfShotDone && !CoopBfInPose() && level.time - m_fCoopBfEdgeT < 0.3f) {
+                    // [cover v3.2, bug-10407] hold the press until the legs machine has seen it: this runs
+                    // per usercmd and the statemap per server frame, so a one-command edge was lost at random
+                    // (measured: 6 of 16 semi-auto taps never entered the fire pose)
                     m_bCoopBlindfire = true;
                 }
             } else {
@@ -19817,10 +19979,31 @@ void Player::TickCoopCover()
             }
         }
     }
-    if (!(last_ucmd.buttons & BUTTON_ATTACKLEFT)) {
+    // [cover v3.2, bug-10407] re-arm only once the fire clip is over: its trailing "fire" frames ran after a short
+    // tap's release and each re-armed press fired again (measured 2-3 rounds per semi-auto tap)
+    if (!(last_ucmd.buttons & BUTTON_ATTACKLEFT) && !CoopBfInPose()) {
         m_bCoopBfShotDone = false;
     }
     m_iCoopBfButtons = last_ucmd.buttons;
+
+    // [cover v3.2] pose-gated blind fire: start the clock on entering the fire pose; fire a held round the
+    // moment the barrel clears; leaving the pose drops nothing else (a release returns normally)
+    {
+        bool bPose = CoopBfInPose();
+
+        if (!bPose) {
+            m_fCoopBfPoseT   = level.time;
+            m_bCoopBfLogged  = false;
+            m_bCoopBfPending = false;
+        } else if (m_bCoopBfPending) {
+            float past;
+            int   kind;
+
+            if (CoopBfMuzzleClear(&past, &kind) || level.time - m_fCoopBfPoseT > 1.0f) {
+                FireWeapon(m_iCoopBfPendNum, m_eCoopBfPendMode);
+            }
+        }
+    }
 
     // HZM coop [235] - script-visible stamps for the XP system
     {
@@ -19851,12 +20034,12 @@ void Player::TickCoopCover()
             BG_CoopCoverUnpack(&client->ps, &cs);
             gi.Printf(
                 "^~^~^ COVER t=%.2f type=%s side=%d bside=%d edge=%d lost=%d nyaw=%.1f org=%.1f %.1f %.1f "
-                "vt=%.1f vn=%.1f peek=%d bf=%d move=%d body=%.1f view=%.1f lean=%.1f auto=%d pm=%d fm=%d rm=%d\n",
+                "vt=%.1f vn=%.1f peek=%d bf=%d move=%d body=%.1f view=%.1f lean=%.1f auto=%d pm=%d fm=%d rm=%d clean=%.2f x=%.1f vh=%.0f\n",
                 level.time, m_bCoopCoverWall ? "wall" : (m_bCoopCoverLow ? "low" : "none"), cs.side,
                 m_iCoopCoverSide, cs.edge, cs.lost, vectoyaw(m_vCoopCoverNormal), origin[0], origin[1], origin[2],
                 DotProduct(velocity, vT), DotProduct(velocity, m_vCoopCoverNormal), (int)m_bCoopCoverPeek,
                 (int)m_bCoopBlindfire, m_iCoopCoverMoveDir, m_fCoopCoverBodyYaw, GetViewAngles()[YAW],
-                client->ps.fLeanAngle, (int)m_bCoopCoverAutoReq, m_iCoopCoverDbg, last_ucmd.forwardmove, last_ucmd.rightmove
+                client->ps.fLeanAngle, (int)m_bCoopCoverAutoReq, m_iCoopCoverDbg, last_ucmd.forwardmove, last_ucmd.rightmove, m_fCoopCoverLeanW, m_fCoopCoverX, (float)client->ps.viewheight
             );
         }
     }
@@ -20034,6 +20217,38 @@ void Player::FireWeapon(int number, firemode_t mode)
     // which is the EV_Weapon_Shoot event used by scripted/AI fire - the player's cover burst never
     // goes through it, so the revolver still emptied and the G43 still triple-tapped. Only ONE gate
     // may exist: two would each consume the single-shot allowance and suppress the round entirely.
+    if (CoopBfInPose()) {
+        float past;
+        int   kind;
+        bool  bClear = CoopBfMuzzleClear(&past, &kind);
+        // a gun that never clears (an odd clip / a body far back from the edge) still fires after 1 s - logged
+        bool  bLate  = (level.time - m_fCoopBfPoseT) > 1.0f;
+
+        if (!bClear && !bLate) {
+            if (!m_bCoopBfPending) {
+                m_bCoopBfPending  = true;
+                m_iCoopBfPendNum  = number;
+                m_eCoopBfPendMode = mode;
+                m_fCoopBfPendT    = level.time;
+            }
+            return; // held: TickCoopCover fires it the moment the barrel clears
+        }
+        m_bCoopBfPending = false;
+        if (!m_bCoopBfLogged) {
+            static cvar_t *pPr = NULL;
+            Weapon        *w   = GetActiveWeapon(WEAPON_MAIN);
+
+            if (!pPr) { pPr = gi.Cvar_Get("coop_coverProbe", "0", 0); }
+            m_bCoopBfLogged = true;
+            if (pPr->integer) {
+                gi.Printf("^~^~^ COVERBFGATE wpn=\"%s\" class=%d kind=%d press_to_shot=%.2f past=%.1f clear=%d late=%d legs=%s\n",
+                          w ? w->getName().c_str() : "?", w ? w->GetWeaponClass() : 0, kind,
+                          level.time - m_fCoopBfPoseT, past, bClear ? 1 : 0, bLate ? 1 : 0,
+                          currentState_Legs ? currentState_Legs->getName() : "?");
+            }
+        }
+    }
+
     if (!CoopBlindfireAllowShot()) {
         return;
     }
@@ -20676,8 +20891,12 @@ void Player::Postthink(void)
             && current_ucmd->upmove > 0 && client->ps.clientNum < MAX_CLIENTS
             && level.time >= s_fVaultOk[client->ps.clientNum]) {
             Vector vFwd;
+            bool   bCoverVault = (level.time - m_fCoopCoverVaultT) < 0.25f; // [cover v3.2] from low cover
             AngleVectors(Vector(0, GetViewAngles().y, 0), vFwd, NULL, NULL);
-            if ((velocity * vFwd) > 40.0f) {
+            if (bCoverVault) {
+                vFwd = m_vCoopCoverVaultDir;
+            }
+            if ((velocity * vFwd) > 40.0f || bCoverVault) {
                 trace_t trKnee = G_Trace(
                     origin + Vector(0, 0, 20), vec_zero, vec_zero, origin + Vector(0, 0, 20) + vFwd * 46.0f, this,
                     MASK_PLAYERSOLID, qfalse, "coop_vault_knee");

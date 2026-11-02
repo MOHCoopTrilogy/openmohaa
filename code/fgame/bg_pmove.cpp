@@ -1403,7 +1403,7 @@ walk move and the server drops cover on the same test, so the exit itself is pre
 #define COOPCOVER_POP_REACH 44.0f // ...only when the edge is at most this far away
 #define COOPCOVER_POP_BACK  -12.0f // released: back to this far inside the cover
 #define COOPCOVER_POP_SPEED 150.0f
-#define COOPCOVER_SPEED_WALL 0.50f // fraction of the stance speed while sliding along cover
+#define COOPCOVER_SPEED_WALL 0.92f // [v3.2] ~148 u/s = the stand walk_left/right cycle speed (150): feet track the glide
 #define COOPCOVER_SPEED_LOW  0.75f
 #define COOPCOVER_EXIT_DOT  0.6f  // input this far OUT of the cover = leaving it
 
@@ -1474,6 +1474,30 @@ void BG_CoopCoverTangent(const coopCoverState_t *cs, vec3_t t)
     t[2] = 0.0f;
 }
 
+// keep a direction's pitch inside [zMin, zMax] (sine of pitch) without changing its heading
+static void BG_CoopClampPitch(vec3_t f, float zMin, float zMax, const vec3_t fallbackFlat)
+{
+    float z = f[2], h, s;
+
+    if (z >= zMin && z <= zMax) {
+        return;
+    }
+    z = (z < zMin) ? zMin : zMax;
+    h = sqrt(f[0] * f[0] + f[1] * f[1]);
+    if (h < 0.01f) {
+        f[0] = fallbackFlat[0];
+        f[1] = fallbackFlat[1];
+        h    = sqrt(f[0] * f[0] + f[1] * f[1]);
+        if (h < 0.01f) {
+            return;
+        }
+    }
+    s    = sqrt(1.0f - z * z) / h;
+    f[0] *= s;
+    f[1] *= s;
+    f[2] = z;
+}
+
 void BG_CoopBlindfireAim(
     const coopCoverState_t *cs, const vec3_t bodyOrigin, const vec3_t fwdIn, vec3_t fwdOut, vec3_t muzzleIo
 )
@@ -1521,6 +1545,7 @@ void BG_CoopBlindfireAim(
             VectorMA(f, 0.35f - d, s, f);
             VectorNormalize(f);
         }
+        BG_CoopClampPitch(f, -0.1f, 0.35f, s);
         if (muzzleIo) {
             VectorCopy(bodyOrigin, o);
             o[2] = muzzleIo[2];
@@ -1532,12 +1557,18 @@ void BG_CoopBlindfireAim(
         return;
     }
 
+    // [v3.2] wall blind fire stays roughly level: an un-aimed gun held round a corner or out from a wall does
+    // not point at your own feet (harness: a resting view pitched 40 down put mid-wall rounds into the ground
+    // 126u away)
+    BG_CoopClampPitch(f, -0.1f, 0.35f, cs->normal);
+
     // middle of a wall, no edge in reach: the only open direction is OUT, away from the wall
     d = DotProduct(f, cs->normal);
     if (d < 0.2f) {
         VectorMA(f, 0.2f - d, cs->normal, f);
         VectorNormalize(f);
     }
+    BG_CoopClampPitch(f, -0.1f, 0.35f, cs->normal);
     VectorCopy(f, fwdOut);
 }
 
@@ -1648,11 +1679,78 @@ static float PM_CoopCoverEdgeCoord(const coopCoverState_t *cs, const vec3_t dir,
     return 999.0f; // nothing behind or beside the body at all
 }
 
+// HZM coop [cover v3.2, user 2026-11-02] COVER INPUT IS IN THE COVER'S FRAME. With the wall-hug camera in front
+// of the soldier the view no longer says anything about the screen, so view-relative WASD sent A/D into the
+// wall (harness "polish": +moveleft at a wall moved nothing). Now, like every wall-hug game:
+//   strafe (A/D, stick X) = along the cover, screen-relative to the front camera:
+//       wall: D (right on screen) = +T (the soldier's left - he faces the camera)
+//       low : D = -T (the camera looks at him from beyond the obstacle, he faces it)
+//   back (S, stick down)  = step away from the cover = leave it (both types)
+//   forward (W)           = into the cover = nothing
+// Returns the signed lateral input -1..1 along +T. The same function decides the exit, so the server
+// (TickCoopCover) and the predictor agree on it.
+float BG_CoopCoverLateral(const coopCoverState_t *cs, const usercmd_t *cmd)
+{
+    float f = (float)cmd->rightmove / 127.0f;
+
+    if (f > 1.0f) {
+        f = 1.0f;
+    } else if (f < -1.0f) {
+        f = -1.0f;
+    }
+    return (cs->type == COOPCOVER_TYPE_LOW) ? -f : f;
+}
+
+qboolean BG_CoopCoverExitInput(const usercmd_t *cmd)
+{
+    return (cmd->forwardmove < -40) ? qtrue : qfalse;
+}
+
+// [v3.2] THE STEP AWAY. In wall cover the aim faces OUT of the wall and the camera sits in front, so S (screen
+// down, toward the camera) means "away from the wall" - but the walk code reads S as view-relative backward,
+// which is INTO the wall: measured, the S exit walked him back into the wall and auto cover re-took it.
+// While the server holds the exit pack (type EXIT, the wall normal kept, cleared when S is released) the walk
+// move gets S as +N and A/D as along the wall in the same cover frame. Shared code, so it is predicted.
+static void PM_CoopCoverExitPush(void)
+{
+    vec3_t n, t, wish, f, r;
+    float  yaw, fm, rm;
+    int    code;
+
+    if ((pm->ps->pm_flags & (PMF_COOP_COVER | PMF_CAMERA_VIEW)) || !pm->coopCoverGlide) {
+        return;
+    }
+    code = (int)floor(pm->ps->camera_posofs[2] + 0.5f);
+    if (code != COOPCOVER_TYPE_EXIT || pm->cmd.forwardmove >= -40) {
+        return;
+    }
+    n[0] = pm->ps->camera_posofs[0] / 64.0f;
+    n[1] = pm->ps->camera_posofs[1] / 64.0f;
+    n[2] = 0.0f;
+    if (VectorNormalize(n) < 0.5f) {
+        return;
+    }
+    t[0] = -n[1];
+    t[1] = n[0];
+    t[2] = 0.0f;
+    VectorScale(n, -(float)pm->cmd.forwardmove, wish);
+    VectorMA(wish, (float)pm->cmd.rightmove, t, wish);
+    yaw  = DEG2RAD(pm->ps->viewangles[YAW]);
+    f[0] = cos(yaw);
+    f[1] = sin(yaw);
+    r[0] = sin(yaw);
+    r[1] = -cos(yaw);
+    fm   = wish[0] * f[0] + wish[1] * f[1];
+    rm   = wish[0] * r[0] + wish[1] * r[1];
+    if (fm > 127.0f) { fm = 127.0f; } else if (fm < -127.0f) { fm = -127.0f; }
+    if (rm > 127.0f) { rm = 127.0f; } else if (rm < -127.0f) { rm = -127.0f; }
+    pm->cmd.forwardmove = (signed char)fm;
+    pm->cmd.rightmove   = (signed char)rm;
+}
+
 // Should this command use the cover move? (false = the normal walk move, which is also the predicted exit)
 static qboolean PM_CoopCoverWanted(coopCoverState_t *cs)
 {
-    float  fmove, smove;
-    vec3_t wish;
 
     if (!pm->coopCoverGlide || !pml.walking || pm->ps->pm_type != PM_NORMAL) {
         pm->coopCoverDbg = !pm->coopCoverGlide ? 1 : (!pml.walking ? 2 : 3);
@@ -1666,16 +1764,48 @@ static qboolean PM_CoopCoverWanted(coopCoverState_t *cs)
         pm->coopCoverDbg = 5;
         return qfalse; // jump = leave
     }
-    PM_GetMove(&fmove, &smove);
-    wish[0] = pml.flat_forward[0] * fmove - pml.flat_left[0] * smove;
-    wish[1] = pml.flat_forward[1] * fmove - pml.flat_left[1] * smove;
-    wish[2] = 0.0f;
-    if (VectorNormalize(wish) > 0.0f && DotProduct(wish, cs->normal) > COOPCOVER_EXIT_DOT) {
+    if (BG_CoopCoverExitInput(&pm->cmd)) {
         pm->coopCoverDbg = 6;
         return qfalse; // pushing away from the cover = leave it (the server drops it on the same test)
     }
     pm->coopCoverDbg = 9;
     return qtrue;
+}
+
+// [v3.2] DOORWAY POP. A doorway is an edge with a far jamb close past it. Measured at m3l2 door3: popping to the
+// corner rule (+16 past the near jamb) left the over-the-shoulder camera beside the FAR jamb, which filled half
+// the frame. Probe at the wall's depth across the opening from just past the edge: a hit inside 96u is a
+// doorway of that width, and the pop goes to its middle so he and the camera look straight through it.
+// Returns the pop target (body centre past the edge). Shared, so the client predicts the same step.
+static float PM_CoopCoverPopTarget(const coopCoverState_t *cs, const vec3_t t, float x)
+{
+    trace_t tr;
+    vec3_t  start, end, sd;
+    float   g;
+    int     mask = pm->tracemask & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP | CONTENTS_NOBOTCLIP);
+
+    VectorScale(t, (float)cs->side, sd);
+    VectorMA(pm->ps->origin, 2.0f - x, sd, start);
+    VectorMA(start, -(COOPCOVER_HUG + 10.0f), cs->normal, start);
+    start[2] += 40.0f;
+    VectorMA(start, 96.0f, sd, end);
+    pm->trace(&tr, start, vec3_origin, vec3_origin, end, pm->ps->clientNum, mask, qfalse, qfalse);
+    if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f) {
+        return COOPCOVER_POP_OUT;
+    }
+    g = 2.0f + tr.fraction * 96.0f; // the opening's width
+    if (g < 44.0f) {
+        // too narrow for a person: a bent / rounded corner, not a doorway (m2l1: a wall that turned 45 degrees
+        // read as a 38u "doorway", the pop went to 19u and lost the cover)
+        return COOPCOVER_POP_OUT;
+    }
+    g *= 0.5f;
+    if (g < COOPCOVER_POP_OUT) {
+        g = COOPCOVER_POP_OUT;
+    } else if (g > 28.0f) {
+        g = 28.0f;
+    }
+    return g;
 }
 
 static void PM_CoopCoverMove(coopCoverState_t *cs)
@@ -1686,18 +1816,19 @@ static void PM_CoopCoverMove(coopCoverState_t *cs)
     qboolean  bCentre;
     int       i;
 
-    PM_GetMove(&fmove, &smove);
-    cmd   = pm->cmd;
-    scale = PM_CmdScale(&cmd);
-    for (i = 0; i < 3; i++) {
-        wishvel[i] = pml.flat_forward[i] * fmove - pml.flat_left[i] * smove;
-    }
-    wishvel[2] = 0.0f;
-    VectorCopy(wishvel, wishdir);
-    wishspeed = VectorNormalize(wishdir) * scale;
-
     BG_CoopCoverTangent(cs, t);
     VectorScale(t, -1.0f, tn);
+    (void)fmove; (void)smove; (void)cmd; (void)scale; (void)wishvel;
+    {
+        float lat = BG_CoopCoverLateral(cs, &pm->cmd);
+
+        // aiming owns the body (pop-out / step-out): no lateral glide under the aim
+        if (pm->cmd.buttons & BUTTON_COOPADS) {
+            lat = 0.0f;
+        }
+        VectorScale(t, (lat >= 0.0f) ? 1.0f : -1.0f, wishdir);
+        wishspeed = fabs(lat) * (float)pm->ps->speed * pm_strafespeed;
+    }
 
     // 1. cover behind the body (with the same crack tolerance as the edge scan: +/-4u)
     dist    = COOPCOVER_HUG;
@@ -1744,13 +1875,14 @@ static void PM_CoopCoverMove(coopCoverState_t *cs)
     if (cs->edge > 62) {
         cs->edge = (cs->side != 0) ? 62 : COOPCOVER_EDGE_NONE;
     }
+    pm->coopCoverX = x;
 
     // 3. tangent velocity
     vt = 0.0f;
     if (cs->type == COOPCOVER_TYPE_WALL && cs->side != 0 && (pm->cmd.buttons & BUTTON_COOPADS)
         && x > -COOPCOVER_POP_REACH && !cs->lost) {
         // aim from cover at an edge: out past the corner (x is measured along the open side)
-        vt = (COOPCOVER_POP_OUT - x) * 8.0f * (float)cs->side;
+        vt = (PM_CoopCoverPopTarget(cs, t, x) - x) * 8.0f * (float)cs->side;
     } else if (!bCentre && cs->side != 0 && !cs->lost) {
         // released (or never aimed) while out past the corner: back behind it
         vt = (COOPCOVER_POP_BACK - x) * 8.0f * (float)cs->side;
@@ -1793,10 +1925,17 @@ static void PM_CoopCoverMove(coopCoverState_t *cs)
         vt = -COOPCOVER_POP_SPEED * 1.5f;
     }
 
-    // 4. magnet
+    // 4. magnet. Mid-wall AIM (no edge in reach) = a short step forward off the wall into the aim, the
+    // MGS/GTA "step out" that has no corner to lean round; release = back to the wall.
     vn = 0.0f;
     if (bCentre) {
-        vn = (COOPCOVER_HUG - dist) * 10.0f;
+        float fHug = COOPCOVER_HUG;
+
+        if (cs->type == COOPCOVER_TYPE_WALL && (pm->cmd.buttons & BUTTON_COOPADS)
+            && !(cs->side != 0 && x > -COOPCOVER_POP_REACH)) {
+            fHug += 14.0f;
+        }
+        vn = (fHug - dist) * 10.0f;
         if (vn > 120.0f) {
             vn = 120.0f;
         } else if (vn < -120.0f) {
@@ -2035,6 +2174,7 @@ void PmoveSingle(pmove_t *pmove)
         if (PM_CoopCoverWanted(&coopCover)) {
             PM_CoopCoverMove(&coopCover); // HZM coop [user 2026-11-01] cover v3 glide
         } else {
+            PM_CoopCoverExitPush();
             PM_WalkMove();
         }
     } else {
