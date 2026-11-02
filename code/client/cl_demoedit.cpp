@@ -568,8 +568,11 @@ static const char *WX_Filter(int index, const char *s);
 static qboolean    ST_HoldForCard(void); // [v1.10.59] the stats end card
 static void        FW_Apply(float dtSec);                // [v1.10.59] follow anything
 static void        FW_Reset(void);
+static qboolean    DC_Frame(void); // [v1.10.60] the death camera (bug-10392)
+static qboolean    DC_Active(void);
+static void        DC_Reset(void);
 static qboolean    FW_PickAt(float x, float y);
-static void        WX_Raw(void);
+static void        WX_Raw(qboolean recorded);
 
 const char *CL_DemoEd_FilterConfigstring(int index, const char *s)
 {
@@ -840,6 +843,7 @@ static void DE_StuffForget(void);
 
 void CL_DemoEd_Reset(void)
 {
+    DC_Reset(); // [v1.10.60]
     FW_Reset(); // HZM coop [v1.10.59] follow anything: entity numbers belong to one demo play
     DE_TacticalOff();   // HZM coop [film room] give the near clip plane back
     DE_StuffResetAll(); // give back what the demo's stufftexts changed
@@ -898,7 +902,7 @@ void CL_DemoEd_GamestateParsed(void)
         }
     }
     DE_ApplyAllAliasesRaw(qfalse); // the cgame is not up yet: it reads them in CG_Init
-    WX_Raw();                      // [v1.10.59] the weather override on the recorded strings
+    WX_Raw(qtrue);                 // [v1.10.59] the weather override on the recorded strings
 }
 
 /*
@@ -1431,7 +1435,7 @@ static void DE_SeekTo(int target)
             // from the nearest checkpoint (also a long jump forward: no need to read the gap)
             DE_CpRestore(cp);
             DE_ApplyAllAliasesRaw(qfalse);
-            WX_Raw(); // [v1.10.59] the weather override on the restored strings
+            WX_Raw(qfalse); // [v1.10.59] a checkpoint's strings may hold an earlier override: keep the originals (bug-10393)
             rewound  = 2;
             de.atEnd = qfalse;
         } else if (back) {
@@ -1443,7 +1447,7 @@ static void DE_SeekTo(int target)
             // back to just after the gamestate: the next message is the first, non-delta snapshot
             DE_LevelStartRewind();
             DE_ApplyAllAliasesRaw(qfalse);
-            WX_Raw(); // [v1.10.59] the weather override on the restored strings
+            WX_Raw(qtrue); // [v1.10.59] the level start's recorded strings: the originals, then the override
             rewound  = qtrue;
             de.atEnd = qfalse;
         } else {
@@ -1467,7 +1471,7 @@ static void DE_SeekTo(int target)
                 cp      = NULL;
                 DE_LevelStartRewind();
                 DE_ApplyAllAliasesRaw(qfalse);
-                WX_Raw(); // [v1.10.59] the weather override on the restored strings
+                WX_Raw(qtrue); // [v1.10.59] the level start's recorded strings: the originals, then the override
                 rewound = qtrue;
                 applied = clc.serverCommandSequence;
                 continue;
@@ -1651,10 +1655,10 @@ static void DE_Publish(void)
     char buf[256];
     char tb[32];
 
-    if (de.freecam) {
+    if (de.freecam || DC_Active()) {
         Com_sprintf(
             buf, sizeof(buf), "%.2f %.2f %.2f %.3f %.3f %.3f %.2f", de.camOrg[0], de.camOrg[1], de.camOrg[2],
-            de.camAng[0], de.camAng[1], de.camAng[2], de.pathPlaying ? s_pathFov : demo_fov->value
+            de.camAng[0], de.camAng[1], de.camAng[2], de.pathPlaying ? s_pathFov : (de.freecam ? demo_fov->value : 90.0f)
         );
     } else {
         buf[0] = 0;
@@ -1668,7 +1672,7 @@ static void DE_Publish(void)
     Com_sprintf(
         buf, sizeof(buf), "%s  %s%s%s%s  wp %d%s", tb, TL_HoldLabel()[0] ? "" : (de.atEnd ? "END  " : (de.paused ? "PAUSED  " : "")),
         TL_HoldLabel()[0] ? TL_HoldLabel() : va("%gx", floor(de.speed * (de.pathPlaying ? de.pathRate : 1.0f) * 100.0f + 0.5f) / 100.0f),
-        de.freecam ? (DE_DirectorOn() ? "  DIRECTOR" : "  FREECAM") : "", de.pathPlaying ? "  PATH" : "", de.numWp,
+        de.freecam ? (DE_DirectorOn() ? "  DIRECTOR" : "  FREECAM") : (DC_Active() ? "  DEATH CAM" : ""), de.pathPlaying ? "  PATH" : "", de.numWp,
         de.pathRealtime && de.numWp > 1 ? " (timed)" : ""
     );
     if (CL_VideoRecording()) {
@@ -1766,6 +1770,7 @@ void CL_DemoEd_SetTime(void)
         DE_MoveFreecam(dtSec);
         FW_Apply(dtSec); // HZM coop [v1.10.59] a followed soldier / vehicle / projectile
     }
+    DC_Frame(); // HZM coop [v1.10.60] the watched player is dead and we look through his eyes: the death camera
 
     cl.serverTime = (int)de.demoTime;
     if (cl.serverTime < cl.oldServerTime) {
@@ -1848,7 +1853,9 @@ static void DE_ToggleFreecam(void)
 {
     DE_TacticalOff();
     if (!de.freecam) {
-        DE_PlayerEye(de.camOrg, de.camAng);
+        if (!DC_Active()) { // [v1.10.60] from the death camera: start where it is
+            DE_PlayerEye(de.camOrg, de.camAng);
+        }
         de.camAng[ROLL] = 0;
         de.freecam      = qtrue;
     } else {
@@ -7479,11 +7486,12 @@ static const char *WX_Filter(int index, const char *s)
     return o ? o : s;
 }
 
-// the gamestate's strings were just parsed or restored (raw, recorded): take them as the originals, override
-static void WX_Raw(void)
+// the gamestate's strings were just parsed or restored: recorded ones (a gamestate from the file, the level
+// start) are the originals; a checkpoint's were saved with whatever override was on then, so they are not
+static void WX_Raw(qboolean recorded)
 {
     int i;
-    for (i = WX_FIRST; i <= WX_LAST; i++) {
+    for (i = WX_FIRST; i <= WX_LAST && recorded; i++) {
         if (WX_Mine(i)) {
             const char *cur = DE_CS(i), *o = WX_Override(i);
             if (!o || strcmp(cur, o)) {
@@ -8382,6 +8390,110 @@ static void FW_Init(void)
     }
 }
 
+/*
+===========================================================================
+HZM coop [v1.10.60] the death camera (bug-10392)
+
+Watching through the recorded player's eyes (no free camera), the view stayed inside the corpse while he
+was dead. Now, while the watched player (the recorded one, or demo_pov's) is dead, the editor's camera takes
+over: pulled back from the body, a little above it, turning slowly around it, kept out of walls; on respawn
+the view is his eyes again. It is worked out from the snapshot on screen, so seeking into or out of a death
+does the right thing, and a render records it too. A downed (DBNO) player is alive: his own downed view
+stays, as in the game. The free camera, a camera path, the director and the tactical view are untouched;
+KP0 from the death camera starts the free camera where it is. demo_deathCam 0 turns it off.
+===========================================================================
+*/
+static cvar_t *demo_deathCam;
+static struct {
+    qboolean active;
+    double   since;   // demo ms the death camera started
+    float    yaw0;
+    vec3_t   body;
+} dc;
+
+static qboolean DC_Active(void)
+{
+    return dc.active;
+}
+
+static void DC_Reset(void)
+{
+    dc.active = qfalse;
+}
+
+static qboolean DC_WatchedDead(vec3_t body, float *yaw)
+{
+    playerState_t ps = cl.snap.ps;
+    if (!cl.snap.valid) {
+        return qfalse;
+    }
+    CL_FR_PovSnapshot(cl.snap.messageNum, &ps); // demo_pov's player, when one is watched
+    if (ps.stats[STAT_HEALTH] > 0 || (ps.pm_flags & PMF_SPECTATING)) {
+        return qfalse;
+    }
+    VectorCopy(ps.origin, body);
+    *yaw = ps.viewangles[YAW];
+    return qtrue;
+}
+
+static qboolean DC_Frame(void)
+{
+    vec3_t body, want, d, ang;
+    float  yaw, t, dist, k;
+
+    if (!demo_deathCam || !demo_deathCam->integer || de.freecam || s_tactical || !de.started
+        || !DC_WatchedDead(body, &yaw)) {
+        if (dc.active) {
+            dc.active = qfalse;
+            Com_Printf("^~^~^ DEMODEATHCAM off at %.1f s\n", DE_DisplayMs() / 1000.0);
+        }
+        return qfalse;
+    }
+    if (!dc.active || Distance(body, dc.body) > 256.0f || de.demoTime < dc.since) {
+        dc.active = qtrue;
+        dc.since  = de.demoTime;
+        dc.yaw0   = yaw + 180.0f; // start behind where he was looking
+        Com_Printf("^~^~^ DEMODEATHCAM on at %.1f s, body %.0f %.0f %.0f\n", DE_DisplayMs() / 1000.0, body[0], body[1],
+                   body[2]);
+    }
+    VectorCopy(body, dc.body);
+    t    = (float)((de.demoTime - dc.since) / 1000.0);
+    k    = t < 0.8f ? t / 0.8f : 1.0f;
+    k    = k * k * (3.0f - 2.0f * k); // eased pull-back
+    dist = 40.0f + 150.0f * k;
+    VectorSet(ang, 0, dc.yaw0 + t * 10.0f, 0);
+    AngleVectors(ang, d, NULL, NULL);
+    body[2] += 20.0f;
+    VectorMA(body, -dist, d, want);
+    want[2] += 30.0f + 50.0f * k;
+    {
+        static vec3_t mins = {-8, -8, -8}, maxs = {8, 8, 8};
+        trace_t       tr;
+        CM_BoxTrace(&tr, body, want, mins, maxs, 0, CONTENTS_SOLID, qfalse);
+        if (tr.fraction < 1.0f) {
+            vec3_t dd;
+            VectorSubtract(want, body, dd);
+            VectorMA(body, tr.fraction * 0.85f, dd, want);
+        }
+    }
+    VectorCopy(want, de.camOrg);
+    VectorSubtract(body, want, d);
+    vectoangles(d, ang);
+    de.camAng[PITCH] = AngleNormalize180(ang[PITCH]);
+    de.camAng[YAW]   = AngleNormalize180(ang[YAW]);
+    de.camAng[ROLL]  = 0;
+    return qtrue;
+}
+
+static void DC_Init(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Camera", "Death camera (when the player you watch dies)", "", DMK_TOGGLE, "demo_deathCam", NULL, 0, 0, 0, NULL},
+    };
+    demo_deathCam = Cvar_Get("demo_deathCam", "1", CVAR_ARCHIVE);
+    CL_DemoMenu_Add(&items[0]);
+}
+
 // demo_render_go: start a render of the marked range (or of the whole demo from its start) - demo_gif uses it
 static void DE_RenderGo_f(void)
 {
@@ -8492,5 +8604,6 @@ void CL_DemoEd_Init(void)
     WX_Init();   // HZM coop [v1.10.59] weather / time of day
     ST_Init();   // HZM coop [v1.10.59] stats overlay / end card
     FW_Init();   // HZM coop [v1.10.59] follow anything
+    DC_Init();   // HZM coop [v1.10.60] the death camera
     CL_DemoEd_Reset();
 }
