@@ -662,6 +662,10 @@ qboolean CL_CloseAVI( void )
 
   Com_Printf( "Wrote %d:%d frames to %s\n", afd.numVideoFrames, afd.numAudioFrames, afd.fileName );
 
+  // HZM coop [demo mode #6]: an MP4 of it, when ffmpeg is on this PC (cl_avi_mp4.cpp; the AVI is the fallback)
+  if( afd.numVideoFrames > 0 )
+    CL_AviMp4_Queue( afd.fileName );
+
   return qtrue;
 }
 
