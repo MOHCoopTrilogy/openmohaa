@@ -2499,6 +2499,7 @@ Player::Player()
     m_fCoopCoverBodyYaw   = 0.0f;
     m_bCoopCoverYawOn     = false;
     m_iCoopCoverDbg       = 0;
+    m_fCoopBfOffhandUntil = 0.0f;
     m_fCoopVehTurretTime = -10.0f; // HZM coop - vehicle-turret manning stamp [219]
     m_bCoopTurretLow        = false; // HZM coop [low gun]
     m_fCoopTurretSaveMaxsZ  = 94.0f;
@@ -19454,7 +19455,7 @@ static bool CoopCoverFace(Entity *self, const Vector& vOrg, const Vector& vDir, 
 {
     Vector vS = vOrg + Vector(0, 0, fZ);
 
-    tr = G_Trace(vS, vec_zero, vec_zero, vS + vDir * fReach, self, MASK_PLAYERSOLID & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP),
+    tr = G_Trace(vS, vec_zero, vec_zero, vS + vDir * fReach, self, MASK_PLAYERSOLID & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP | CONTENTS_NOBOTCLIP),
                  false, "Player::TickCoopCover face");
     if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f) {
         return false;
@@ -19465,8 +19466,51 @@ static bool CoopCoverFace(Entity *self, const Vector& vOrg, const Vector& vDir, 
     return DotProduct(tr.plane.normal, vDir) < -0.5f; // faces back along the probe
 }
 
+// HZM coop cover v3 [user 2026-11-02] RIGHT-CORNER BLIND FIRE, LEFT HAND. Every right-side cornering fire clip
+// (mp44_wall_blindfire_right and friends) is authored with the gun in the LEFT hand - the AI's TIKI moves it there
+// with "weaponcommand mainhand attachtohand offhand" - which a player never did, so the gun stayed on
+// tag_weapon_right and pointed at the ceiling (bug-310). The old answer was to play the overhead crate spray at
+// right corners instead. Now the gun really changes hands, ENGINE-side and reconciled every think rather than
+// paired in statemap entry/exit commands: any path out (release, death, cover drop, weapon switch, map change)
+// puts it back, because the next think sees "not wanted" and restores whatever it moved. A body without
+// tag_weapon_left never moves the gun and the statemap keeps the crate spray for it (COOP_COVER_BFOFFHAND).
+extern Event EV_Weapon_AttachToHand; // weapon.cpp
+
+bool Player::CoopCoverHasOffhandTag()
+{
+    return edict && edict->tiki && gi.Tag_NumForName(edict->tiki, "tag_weapon_left") >= 0;
+}
+
+void Player::CoopCoverOffhandTick()
+{
+    Weapon *w    = GetActiveWeapon(WEAPON_MAIN);
+    bool    bFire = currentState_Legs && !Q_stricmp(currentState_Legs->getName(), "COVER_WALL_FIRE");
+    bool    bWant;
+
+    if (bFire && m_bCoopCoverWall && m_iCoopCoverSide < 0) {
+        m_fCoopBfOffhandUntil = level.time + 0.35f; // bridge the clip's ping-pong back through COVER_WALL
+    }
+    bWant = !deadflag && m_bCoopCoverWall && m_iCoopCoverSide < 0 && level.time < m_fCoopBfOffhandUntil
+         && CoopCoverHasOffhandTag();
+
+    if (m_pCoopBfOffhand && (!bWant || m_pCoopBfOffhand != w)) {
+        Event *ev = new Event(EV_Weapon_AttachToHand);
+        ev->AddString("mainhand");
+        m_pCoopBfOffhand->ProcessEvent(ev);
+        m_pCoopBfOffhand = NULL;
+    }
+    if (bWant && w && !m_pCoopBfOffhand) {
+        Event *ev = new Event(EV_Weapon_AttachToHand);
+        ev->AddString("offhand");
+        w->ProcessEvent(ev);
+        m_pCoopBfOffhand = w;
+    }
+}
+
 void Player::TickCoopCover()
 {
+    CoopCoverOffhandTick();
+
     // HZM coop [user 2026-11-01] COVER v3. "finally figure out how to make the cover system seamless ...
     // Seamless moving left and right when against the wall or in crouched cover using our auto cover
     // system. It needs to be able to detect doorways and the camera needs to behave as it would in a modern
@@ -19665,7 +19709,7 @@ void Player::TickCoopCover()
 
                 if (CoopCoverFace(this, origin, vFwd, fLowD, 36.0f, trace)) {
                     trace_t tHead = G_Trace(vHead, vec_zero, vec_zero, vHead + vFwd * fLowD, this,
-                                            MASK_PLAYERSOLID & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP), false,
+                                            MASK_PLAYERSOLID & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP | CONTENTS_NOBOTCLIP), false,
                                             "Player::TickCoopCover head");
                     if (!tHead.startsolid && tHead.fraction >= 1.0f) {
                         lowValid = qtrue;

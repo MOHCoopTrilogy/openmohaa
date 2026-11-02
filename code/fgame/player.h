@@ -599,7 +599,9 @@ public:
     float  m_fCoopCoverAutoWishT; // ...and when
     float  m_fCoopCoverBodyYaw;   // eased body yaw while covered / handing back after
     bool   m_bCoopCoverYawOn;
-    int    m_iCoopCoverDbg;       // last pmove cover-move verdict (probe)     // body yaw is owned by cover (until it has caught up with the view)
+    int    m_iCoopCoverDbg;
+    SafePtr<Weapon> m_pCoopBfOffhand;  // cover v3: the weapon moved to the left hand for right-corner blind fire
+    float  m_fCoopBfOffhandUntil;      // ...held until this time (bridges the fire clip's ping-pong through COVER_WALL)       // last pmove cover-move verdict (probe)     // body yaw is owned by cover (until it has caught up with the view)
     float  m_fCoopVehTurretTime; // level.time stamp while manning a VEHICLE turret (jeep .30cal pose) [219]
     // HZM coop [2026-10-12, low gun] on a ground turret whose gun is low he crouches behind it: the hull and
     // the two view heights he had when he took the gun, put back exactly when he leaves it (ExitTurret)
@@ -806,7 +808,8 @@ public:
     qboolean CondCoopShoulderAim(Conditional& condition);    // HZM coop - 3P shoulder-aim stage live [231]
     qboolean CondCoopCoverOpenRight(Conditional& condition); // HZM coop - opening is RIGHT of the wall pose [215]
     qboolean CondCoopCoverMoveLeft(Conditional& condition);  // HZM coop cover v3 - sliding to the body's left
-    qboolean CondCoopCoverMoveRight(Conditional& condition); // HZM coop cover v3 - sliding to the body's right
+    qboolean CondCoopCoverMoveRight(Conditional& condition);
+    qboolean CondCoopCoverBfOffhand(Conditional& condition); // HZM coop cover v3 - the model has tag_weapon_left // HZM coop cover v3 - sliding to the body's right
     qboolean CondCoopTurretLow(Conditional& condition);       // HZM coop - on a ground turret whose gun is low (crouched manning pose)
     qboolean CondCoopOnTurret(Conditional& condition);        // HZM coop - raw m_pTurret check (manning pose; vanilla edges need !HAS_WEAPON) [216]
     qboolean CondCoopBlindfire(Conditional& condition); // HZM coop - covered + fire held -> blind-fire states
@@ -1311,6 +1314,8 @@ public:
     void  TickCoopCover();
     void  CoopCoverClear(float fRetryDelay); // HZM coop cover v3 - drop every cover flag + the pack
     void  CoopCoverBodyYaw(vec3_t vAngles);  // HZM coop cover v3 - body to the wall, view stays free
+    void  CoopCoverOffhandTick();            // HZM coop cover v3 - right-corner blind fire: gun to the left hand and back
+    bool  CoopCoverHasOffhandTag();
     // HZM coop - BOT COMBAT DRIVE (dev/test, coop_botInput): overwrite this frame's usercmd (aim +
     // fire + advance on the nearest visible German) so a connected client fights unattended. No-op
     // unless coop_botInput is set; never enabled in shipped cfgs.
