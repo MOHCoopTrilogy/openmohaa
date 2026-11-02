@@ -1263,7 +1263,9 @@ void CL_FirstSnapshot( void ) {
 	// this is to allow scripting a timedemo to start right
 	// after loading
 	if ( cl_activeAction->string[0] ) {
-		Cbuf_AddText( cl_activeAction->string );
+		// HZM coop (bug-10342): its own line - without the newline, the demo's first stufftexts (same frame)
+		// were appended to it ("video" + "set coop_..."), so F10 / Film Room renders never started
+		Cbuf_AddText( va( "%s\n", cl_activeAction->string ) );
 		Cvar_Set( "activeAction", "" );
 	}
 
