@@ -1420,9 +1420,12 @@ void UI_PrintConsole(const char *msg)
             }
             */
 
-            if (bDMMessage || bDeathMessage) {
+            // HZM coop [v1.10.57] demo overlay toggles: the kill feed (1) and the chat (2) each on their own
+            if ((bDMMessage && CL_DemoEd_OverlayOn(1)) || (bDeathMessage && !bDMMessage && CL_DemoEd_OverlayOn(0))) {
                 dmbox->Print(msg);
                 bPrintedDMBox = qtrue;
+            } else if (bDMMessage || bDeathMessage) {
+                bPrintedDMBox = qtrue; // hidden, not moved to the game message box
             }
         }
 
@@ -7947,4 +7950,12 @@ void ScoreboardListItem::SetTitleItem(qboolean bSet)
 qboolean ScoreboardListItem::IsHeaderEntry(void) const
 {
     return bTitleItem;
+}
+
+// HZM coop [v1.10.57] demo overlay toggles: the kill feed / chat box empties when either is turned off
+void UI_DemoEdClearDMBox(void)
+{
+    if (dmbox) {
+        dmbox->Clear();
+    }
 }

@@ -180,6 +180,10 @@ qboolean    CL_DemoEd_CursorMouse(int dx, int dy);   // the timeline cursor take
 void        CL_DemoEd_DrawTimeline(void);
 void        CL_DemoEd_DrawCaptions(void);         // HZM coop [v1.10.57] captions + their text box
 qboolean    CL_DemoEd_CaptionChar(int ch);        // the caption text box takes typed characters
+void        UI_DemoEdClearDMBox(void); // HZM coop [v1.10.57] cl_ui.cpp
+qboolean    CL_DemoEd_KeepVideo(void); // HZM coop bug-10354: a render survives the editor's own demo reload
+qboolean    CL_DemoEd_OverlayOn(int n); // HZM coop [v1.10.57] 0 kill feed, 1 chat, 2 compass, 3 objectives
+#include "cl_demomenu.h"
 
 /*
 =============================================================================

@@ -84,17 +84,11 @@ int CG_DemoCamView(void)
     float           fovX, fovY, ratio, x;
     int             contents;
 
-    // the recorded player's lens effects belong to his eyes, not to this camera: neutral once on entry
-    if (!s_neutral || (cg.time & 1023) < 20) {
-        cgi.Cvar_Set("r_ppBlood", "0");
-        cgi.Cvar_Set("r_ppHit", "0");
-        cgi.Cvar_Set("r_ppSuppress", "0");
-        cgi.Cvar_Set("r_ppHeat", "0");
-        cgi.Cvar_Set("r_ppMuzzleAs", "0");
-        cgi.Cvar_Set("r_ppMuzzleHeat", "0");
-        cgi.Cvar_Set("r_ppHealthFrac", "1");
-        cgi.Cvar_Set("r_ppRainWet", "0");
-        cgi.Cvar_Set("r_ppUnderwaterAir", "0");
+    // the recorded player's lens effects belong to his eyes, not to this camera. Every frame, BEFORE the scene
+    // is rendered (bug-10344): a server stufftext run at the top of the frame (coop_dbnoView = the downed red
+    // wash) was read by the renderer before the end-of-2D neutralise could undo it, tinting the free camera
+    CG_DemoEdNeutralLens();
+    if (!s_neutral) {
         cgi.Cvar_Set("r_weaponfovx", "0");
         s_neutral = qtrue;
     }
@@ -228,10 +222,12 @@ static void CG_DemoEdDrawNames(void)
 static void CG_DemoEdDrawStatus(void)
 {
     static const char *hint =
-        "KP0 free cam    KP4 / KP6  -5 s / +5 s (hold: scrub)    KP5 step    Del pause    KP1 2 3 7 9 speed    KP Enter waypoint    KP+ path";
+        "F1 MENU (every tool)    KP0 free cam    KP4 / KP6  -5 s / +5 s (hold: scrub)    KP5 step    Del pause    KP1 2 3 7 9 speed    KP Enter waypoint    KP+ path    G director    Z / X zoom    , / . tilt";
     static const char *hint2 = // second line: the shot keys
-        "KP- HUD    KP* / KP/ filter    H clean shot    L letterbox    I / O corner view    PgUp / PgDn highlights    KP8 reel    Mouse timeline (free cam: hold RMB)";
-    float w3;
+        "KP- HUD    H clean shot    L letterbox    KP* / KP/ filter    I / O corner view    1 2 3 4 kill feed / chat / compass / objectives    PgUp / PgDn highlights    KP8 reel    Mouse timeline (free cam: hold RMB)";
+    static const char *hint3 = // third line: v1.10.57 clip, caption and render keys (the other demo branches)
+        "[ ] in / out    \\ save clip    Y caption    Del removes selected    M render sound    J depth of field    K motion blur (Shift: strength)    B outlines";
+    float w3, w4;
     fontheader_t *font = CG_DemoEdFont();
     float         W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;
     float         s1 = H / 720.0f, s2, w1, w2, pw, ph, px, py;
@@ -252,15 +248,19 @@ static void CG_DemoEdDrawStatus(void)
     w1   = (float)cgi.UI_FontStringWidth(font, line, -1) * s1;
     w2   = (float)cgi.UI_FontStringWidth(font, hint, -1) * s2;
     w3   = (float)cgi.UI_FontStringWidth(font, hint2, -1) * s2;
+    w4   = (float)cgi.UI_FontStringWidth(font, hint3, -1) * s2;
     if (w3 > w2) {
         w2 = w3;
+    }
+    if (w4 > w2) {
+        w2 = w4;
     }
     if (w2 > W - 40.0f) {
         s2 *= (W - 40.0f) / w2;
         w2 = W - 40.0f;
     }
     pw = (w1 > w2 ? w1 : w2) + 36.0f * s1;
-    ph = 46.0f * s1 + 17.0f * s2; // + the second hint line
+    ph = 46.0f * s1 + 34.0f * s2; // + the second and third hint lines
     px = (W - pw) * 0.5f;
     py = H - ph - 14.0f * s1;
     cgi.R_SetColor(bg);
@@ -271,6 +271,7 @@ static void CG_DemoEdDrawStatus(void)
     CG_DemoEdText(line, W * 0.5f, py + 5.0f * s1, s1, gold, qtrue);
     CG_DemoEdText(hint, W * 0.5f, py + 27.0f * s1, s2, dim, qtrue);
     CG_DemoEdText(hint2, W * 0.5f, py + 27.0f * s1 + 17.0f * s2, s2, dim, qtrue);
+    CG_DemoEdText(hint3, W * 0.5f, py + 27.0f * s1 + 34.0f * s2, s2, dim, qtrue);
 }
 
 /*
@@ -295,7 +296,8 @@ void CG_DemoEdNeutralLens(void)
 {
     static qboolean s_was = qfalse;
     static char     s_dbno[32];
-    cvar_t         *d;
+    static int      s_dbnoMod = -1; // coop_dbnoView's modificationCount after our own reset
+    cvar_t         *d = cgi.Cvar_Get("coop_dbnoView", "0", 0);
 
     if (!CG_DemoCamActive()) {
         if (s_was) {
@@ -304,10 +306,14 @@ void CG_DemoEdNeutralLens(void)
         }
         return;
     }
+    // bug-10344: the server stuffs coop_dbnoView (the downed red bleed-out view) while the free camera is up -
+    // remember its latest value for when the camera goes off. Anything that changed the cvar since our own
+    // reset is the server's.
     if (!s_was) {
         s_was = qtrue;
-        d     = cgi.Cvar_Get("coop_dbnoView", "0", 0);
         Q_strncpyz(s_dbno, d ? d->string : "0", sizeof(s_dbno));
+    } else if (d && d->modificationCount != s_dbnoMod) {
+        Q_strncpyz(s_dbno, d->string, sizeof(s_dbno));
     }
     CG_DemoEdSetIf("r_ppHealthFrac", "1");
     CG_DemoEdSetIf("r_ppHit", "0");
@@ -321,6 +327,7 @@ void CG_DemoEdNeutralLens(void)
     CG_DemoEdSetIf("r_dofBlur", "0");
     CG_DemoEdSetIf("r_ppScopeState", "0");
     CG_DemoEdSetIf("coop_dbnoView", "0");
+    s_dbnoMod = d ? d->modificationCount : -1;
 }
 
 /*
@@ -328,6 +335,8 @@ void CG_DemoEdNeutralLens(void)
 CG_DemoEdDraw2D - names-only / no-HUD modes: qtrue when it drew the whole 2D frame
 ==================
 */
+static void CG_DemoEdDrawToast(void);
+
 qboolean CG_DemoEdDraw2D(void)
 {
     int mode;
@@ -338,6 +347,9 @@ qboolean CG_DemoEdDraw2D(void)
     mode = CG_DemoHudMode();
     if (mode == 1 && cg.demoPlayback) {
         CG_DemoEdDrawNames();
+    }
+    if (mode != 0) {
+        CG_DemoEdDrawToast(); // [v1.10.57] the zoom / tilt / director readouts show in the clean modes too
     }
     return mode != 0 ? qtrue : qfalse;
 }
@@ -428,8 +440,87 @@ static void CG_DemoEdDrawFilterLabel(void)
 }
 
 // end of the full-HUD CG_Draw2D: name tags while the free camera is up, and the status line
+/*
+==================
+v1.10.57: overlay toggles (1-4) and the editor's toasts (zoom / tilt / director / overlay readouts)
+==================
+*/
+// 0 kill feed, 1 chat (both client side), 2 compass, 3 objectives - always on outside demo playback
+qboolean CG_DemoEdOverlayOn(int n)
+{
+    static cvar_t *cv[4];
+    static const char *names[4] = {"demo_ovKillfeed", "demo_ovChat", "demo_ovCompass", "demo_ovObjectives"};
+    if (n < 0 || n > 3 || !cg.demoPlayback) {
+        return qtrue;
+    }
+    if (!cv[n]) {
+        cv[n] = cgi.Cvar_Get(names[n], "1", CVAR_ARCHIVE);
+    }
+    return cv[n]->integer ? qtrue : qfalse;
+}
+
+// the coop objective card (135-142) and objectives panel (156-215) script HUD slots (coop_mod/objectives.scr)
+qboolean CG_DemoEdHudSlotHidden(int i)
+{
+    if (CG_DemoEdOverlayOn(3)) {
+        return qfalse;
+    }
+    return ((i >= 135 && i <= 142) || (i >= 156 && i <= 215)) ? qtrue : qfalse;
+}
+
+// demo_toast "n|text" (cl_demoedit.cpp DE_Toast): shown for a moment in any HUD mode; the client never sets it
+// while F10 renders
+static void CG_DemoEdDrawToast(void)
+{
+    static cvar_t *t = NULL;
+    static int     s_mod = -1, s_until = 0;
+    fontheader_t  *font = CG_DemoEdFont();
+    float          W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;
+    float          s = H / 720.0f, w, pw, ph, px, py, a;
+    int            now = cgi.Milliseconds();
+    const char    *line;
+    vec4_t         bg = {0.04f, 0.04f, 0.05f, 0.62f}, edge = {1.0f, 0.86f, 0.52f, 0.55f}, gold = {1.0f, 0.86f, 0.52f, 1.0f};
+
+    if (!t) {
+        t = cgi.Cvar_Get("demo_toast", "", CVAR_ROM);
+    }
+    if (!cg.demoPlayback) {
+        return;
+    }
+    if (t->modificationCount != s_mod) {
+        if (s_mod != -1 && t->string[0]) {
+            s_until = now + 1600;
+        }
+        s_mod = t->modificationCount;
+    }
+    if (now >= s_until || !font || !t->string[0]) {
+        return;
+    }
+    line = strchr(t->string, '|');
+    line = line ? line + 1 : t->string;
+    a    = (s_until - now) < 400 ? (s_until - now) / 400.0f : 1.0f;
+    if (s < 0.8f) {
+        s = 0.8f;
+    }
+    w  = (float)cgi.UI_FontStringWidth(font, line, -1) * s;
+    pw = w + 40.0f * s;
+    ph = 26.0f * s;
+    px = (W - pw) * 0.5f;
+    py = H * 0.20f;
+    bg[3] *= a;
+    edge[3] *= a;
+    gold[3] *= a;
+    cgi.R_SetColor(bg);
+    cgi.R_DrawBox(px, py, pw, ph);
+    cgi.R_SetColor(edge);
+    cgi.R_DrawBox(px, py + ph - 2.0f, pw, 2.0f);
+    cgi.R_SetColor(NULL);
+    CG_DemoEdText(line, W * 0.5f, py + 5.0f * s, s, gold, qtrue);
+}
+
 void CG_DemoEdDraw2DTail(void)
 {
+    CG_DemoEdDrawToast();
     if (cg.snap && CG_DemoHudMode() == 0) {
         CG_DemoEdDrawFilterLabel();
     }

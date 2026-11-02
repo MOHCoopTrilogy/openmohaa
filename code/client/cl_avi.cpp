@@ -520,7 +520,7 @@ void CL_WriteAVIAudioFrame( const byte *pcmBuffer, int size )
   static byte pcmCaptureBuffer[ PCM_BUFFER_SIZE ] = { 0 };
   static int  bytesInBuffer = 0;
 
-  if( !afd.audio )
+  if( !afd.audio || CL_DemoEd_KeepVideo( ) ) // HZM coop bug-10354: no sound while the editor reloads mid-render
     return;
 
   if( !afd.fileOpen )

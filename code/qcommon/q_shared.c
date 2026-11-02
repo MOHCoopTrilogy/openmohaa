@@ -977,10 +977,8 @@ void SkipRestOfLine ( char **data ) {
 	int		c;
 
 	p = *data;
-	// HZM coop [bug-10356] COM_ParseExt sets *data to NULL at the end of the text: an optional last token on
-	// the last line (a v1 .cam waypoint has no speed) left NULL here, and opening that demo crashed
 	if ( !p ) {
-		return;
+		return; // HZM coop (bug-10356): COM_ParseExt leaves the pointer NULL at the end of the text
 	}
 	while ( (c = *p++) != 0 ) {
 		if ( c == '\n' ) {
