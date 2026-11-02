@@ -658,12 +658,15 @@ void CG_PredictPlayerState(void)
             if (!pLeanMax) { pLeanMax = cgi.Cvar_Get("coop_coverLeanMax", "28", CVAR_ARCHIVE); }
             if (!pSide)    { pSide    = cgi.Cvar_Get("coop_coverSide",    "0",  0); }
 
+            // [user 2026-11-01] COVER v3: the lean is retired on BOTH halves (player.cpp SetMoveInfo says why).
+            // This half leaned whenever a side was known while the server leaned only on a peek, so the
+            // predicted view tilted and snapped back on every snapshot in cover. The cvars stay registered so
+            // an archived value does not resurrect anything.
+            (void)pLean;
+            (void)pLeanMax;
+            (void)pSide;
             cg_pmove.coopCoverLeanSide = 0;
             cg_pmove.coopCoverLeanMax  = 0.0f;
-            if (pLean->integer > 0 && (cg.snap->ps.pm_flags & PMF_COOP_COVER) && pSide->integer != 0) {
-                cg_pmove.coopCoverLeanSide = pSide->integer;
-                cg_pmove.coopCoverLeanMax  = pLeanMax->value;
-            }
         }
     } else {
         cg_pmove.alwaysAllowLean = qtrue;
@@ -679,6 +682,9 @@ void CG_PredictPlayerState(void)
         cg_pmove.leanSpeed = 4.f;
     }
 
+    // HZM coop [user 2026-11-01] cover v3: predict the cover glide exactly as the server runs it (bg_pmove.cpp
+    // PM_CoopCoverMove). Always 1 here - the predictor only ever runs for the local human.
+    cg_pmove.coopCoverGlide = 1;
     cg_pmove.protocol = cg_protocol;
 
     // save the state before the pmove so we can detect transitions

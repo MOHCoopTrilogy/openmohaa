@@ -1199,6 +1199,19 @@ qboolean Player::CondCoopCoverOpenRight(Conditional& condition)
     return (m_iCoopCoverSide < 0);
 }
 
+// HZM coop [user 2026-11-01] cover v3 - sliding along cover, BODY-relative (the body faces the wall's
+// out-normal in wall cover and the obstacle in low cover, so the view-relative STRAFE_* conditions say
+// nothing useful here). Hysteresis lives in TickCoopCover (25 u/s on, 10 off).
+qboolean Player::CondCoopCoverMoveLeft(Conditional& condition)
+{
+    return (m_bCoopCoverWall || m_bCoopCoverLow) && m_iCoopCoverMoveDir > 0;
+}
+
+qboolean Player::CondCoopCoverMoveRight(Conditional& condition)
+{
+    return (m_bCoopCoverWall || m_bCoopCoverLow) && m_iCoopCoverMoveDir < 0;
+}
+
 // HZM coop [216] - manning a turret (ground MG42 or vehicle .30cal), weapon inventory irrelevant.
 // The vanilla TURRET_START edges require !HAS_WEAPON, which a coop player never satisfies - this
 // condition keys the COOP_TURRET_MAN pose off the ground truth instead.
@@ -2336,6 +2349,8 @@ Condition<Player> Player::m_conditions[] = {
     {"COOP_COVER_PEEK",                 &Player::CondCoopCoverPeek           }, // HZM coop - take cover: RMB peek-aim active [215]
     {"COOP_SHOULDERAIM",                &Player::CondCoopShoulderAim         }, // HZM coop - 3P shoulder-aim stage live [231]
     {"COOP_COVER_OPENRIGHT",            &Player::CondCoopCoverOpenRight      }, // HZM coop - take cover: opening is on the RIGHT [215]
+    {"COOP_COVER_MOVE_LEFT",            &Player::CondCoopCoverMoveLeft       }, // HZM coop cover v3 - sliding to the body's left
+    {"COOP_COVER_MOVE_RIGHT",           &Player::CondCoopCoverMoveRight      }, // HZM coop cover v3 - sliding to the body's right
     {"COOP_TURRET_LOW",                 &Player::CondCoopTurretLow           }, // HZM coop - the gun he mans is low: crouched pose
     {"COOP_ON_TURRET",                  &Player::CondCoopOnTurret            }, // HZM coop - manning any turret (m_pTurret set) [216]
     {"COOP_BLINDFIRE",                  &Player::CondCoopBlindfire           }, // HZM coop - take cover: blind-fire (covered + fire held) [214]

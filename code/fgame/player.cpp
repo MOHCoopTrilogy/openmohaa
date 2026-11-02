@@ -2491,6 +2491,14 @@ Player::Player()
     m_iCoopCoverSide   = 0;        // HZM coop - 0 = NONE. Never assume a side (bug-2028)
     m_iCoopCoverSideSent  = -99;   // impossible value: forces one send on first evaluation
     m_bCoopCoverPeek   = false;    // HZM coop - RMB peek-aim from cover [215]
+    m_bCoopCoverAutoReq   = false; // HZM coop cover v3
+    m_iCoopCoverSideW     = 0;
+    m_iCoopCoverMoveDir   = 0;
+    m_vCoopCoverAutoWish  = vec_zero;
+    m_fCoopCoverAutoWishT = -99.0f;
+    m_fCoopCoverBodyYaw   = 0.0f;
+    m_bCoopCoverYawOn     = false;
+    m_iCoopCoverDbg       = 0;
     m_fCoopVehTurretTime = -10.0f; // HZM coop - vehicle-turret manning stamp [219]
     m_bCoopTurretLow        = false; // HZM coop [low gun]
     m_fCoopTurretSaveMaxsZ  = 94.0f;
@@ -4247,6 +4255,7 @@ void Player::TouchStuff(pmove_t *pm)
 void Player::GetMoveInfo(pmove_t *pm)
 {
     moveresult = pm->moveresult;
+    m_iCoopCoverDbg = pm->coopCoverDbg; // HZM coop cover v3 probe
 
     if (!deadflag || (g_gametype->integer != GT_SINGLE_PLAYER && IsSpectator())) {
         v_angle[0] = pm->ps->viewangles[0];
@@ -4317,6 +4326,9 @@ void Player::SetMoveInfo(pmove_t *pm, usercmd_t *ucmd)
 
     // set up for pmove
     memset(pm, 0, sizeof(pmove_t));
+    // HZM coop [user 2026-11-01] cover v3 glide in pmove for humans (every protocol); bots keep the v2 rule
+    // (any move releases cover) - see TickCoopCover
+    pm->coopCoverGlide = G_IsBot(edict) ? 0 : 1;
 
     velocity.copyTo(client->ps.velocity);
 
@@ -4594,34 +4606,14 @@ void Player::SetMoveInfo(pmove_t *pm, usercmd_t *ucmd)
         pm->leanRecoverSpeed = 8.5f;
         pm->leanSpeed        = 2.f;
 
-        // HZM coop [user 2026-08-22] WALL-COVER LEAN (Phase 2), server half. MUST stay paired
-        // with the identical block in cg_predict.c - if the two disagree the predictor and the
-        // server produce different fLeanAngle and the view judders. Ships behind
-        // coop_coverLean, DEFAULT 0: the plan gates Phase 2 on a Phase 1 playtest that has not
-        // happened yet, and this touches SHARED pmove, so a mistake here would affect every
-        // player rather than only those using cover.
-        {
-            static cvar_t *pLean = NULL, *pLeanMax = NULL;
-
-            if (!pLean)    { pLean    = // [user 2026-08-23] SHIPS ON. "I am good with coop lean cover on." It defaulted to 0, so the
-        // lean out of wall cover reached nobody but the one machine that had it archived at 1 -
-        // which meant even a working side solver would have produced no lean for any player.
-        // Found by the config-fossil sweep (docs/tools/config_fossils.py), not by testing.
-        gi.Cvar_Get("coop_coverLean",    "1",  CVAR_ARCHIVE); }
-            if (!pLeanMax) { pLeanMax = gi.Cvar_Get("coop_coverLeanMax", "28", CVAR_ARCHIVE); }
-
-            pm->coopCoverLeanSide = 0;
-            pm->coopCoverLeanMax  = 0.0f;
-            if (pLean->integer > 0 && m_bCoopCoverWall && m_bCoopCoverPeek && m_iCoopCoverSide != 0) {
-                pm->coopCoverLeanSide = m_iCoopCoverSide;
-                // scale the lean by the edge we measured - a shallow jamb leans less, so the
-                // silhouette never swings past cover that is not there
-                pm->coopCoverLeanMax = pLeanMax->value;
-                if (m_fCoopCoverEdge > 0.0f && m_fCoopCoverEdge < 48.0f) {
-                    pm->coopCoverLeanMax = pLeanMax->value * (m_fCoopCoverEdge / 48.0f);
-                }
-            }
-        }
+        // HZM coop [user 2026-11-01] COVER v3: the wall-cover LEAN is retired. It existed because nothing
+        // could move the body past a corner without the bug-463 setOrigin fight; the shared pmove cover move
+        // now does exactly that, predicted. Leaving the lean on would stack a 28-degree tilt on top of a
+        // real step-out - and its two halves never agreed anyway: the server leaned only while peeking, the
+        // client predictor whenever a side was known, so the predicted view leaned and snapped back on every
+        // snapshot (bug-2171's sibling). Both halves now send 0. The bg plumbing stays (harmless at 0).
+        pm->coopCoverLeanSide = 0;
+        pm->coopCoverLeanMax  = 0.0f;
     } else {
         pm->alwaysAllowLean = qtrue;
         if (g_gametype->integer != GT_SINGLE_PLAYER) {
@@ -9083,6 +9075,8 @@ void Player::PlayerAngles(void)
     // HZM coop - P1 prone fluidity: MUST run before ApplyCoopBoneOffsets so the aim-lead below
     // reads this frame's eased body yaw.
     CoopProneBodyYaw(angles);
+    // HZM coop [user 2026-11-01] cover v3 - same seam: the covered body turns to the wall, the view stays free
+    CoopCoverBodyYaw(angles);
 
     // HZM coop [user 2026-08-25] - MUST be immediately after the call above. PmoveAdjustAngleSettings
     // owns all four player bone controllers and rewrites them with VectorCopy every frame, so any
@@ -14249,6 +14243,7 @@ void Player::TickCoopBleed(void)
 void Player::EventCoopSetCover(Event *ev)
 {
     m_bCoopCoverRequested = ev->GetInteger(1) ? true : false;
+    m_bCoopCoverAutoReq   = false; // HZM coop cover v3 - the key is a deliberate request
     m_fCoopCoverBadTime   = 0.0f;
 
     TickCoopCover();
@@ -17119,11 +17114,10 @@ void Player::TickCoopBrace()
         // cover was not triggering there). Re-asserting every frame is the server half; the !COOP_BRACED
         // guard on those two statemap rows is the client half. Both, because either alone leaves a frame
         // where the two systems disagree about who owns the pose.
-        if (m_bCoopBraceMounted) {
-            m_bCoopCoverRequested = false;
-            m_bCoopCoverWall      = false;
-            m_bCoopCoverLow       = false;
-            m_bCoopBlindfire      = false;
+        if (m_bCoopBraceMounted && (m_bCoopCoverRequested || m_bCoopCoverWall || m_bCoopCoverLow)) {
+            // [cover v3] through CoopCoverClear: the pm flag and the cover pack must drop with the flags, or
+            // pmove keeps gliding a body the server says is no longer in cover
+            CoopCoverClear(0.0f);
         }
 
         qboolean bUseNow = (current_ucmd && (current_ucmd->buttons & BUTTON_USE)) ? qtrue : qfalse;
@@ -17160,12 +17154,7 @@ void Player::TickCoopBrace()
                 // that offset the instant you mounted and locked the cone somewhere you never aimed.
                 m_fCoopBraceYaw = client->cmd_angles[YAW];
                 // stand cover down the moment the mount is taken - one pose owns the body at a time
-                m_bCoopCoverRequested = false;
-                m_bCoopCoverWall      = false;
-                m_bCoopCoverLow       = false;
-                m_bCoopBlindfire      = false;
-                m_bCoopCoverPeek      = false;
-                SendCoopCoverView();
+                CoopCoverClear(0.0f); // [cover v3] flags + pm flag + pack together
             }
         }
         m_bCoopBraceUsePrev = bUseNow;
@@ -19413,727 +19402,369 @@ void Player::TickCoopNavRec(void)
     }
 }
 
+// HZM coop [user 2026-11-01] COVER v3 - drop every cover flag (one place, so no exit path can forget one
+// of them - SendCoopCoverView on every exit was bug-class enough to earn a comment of its own).
+void Player::CoopCoverClear(float fRetryDelay)
+{
+    if (m_bCoopCoverRequested && fRetryDelay > 0.0f) {
+        m_fCoopCoverAutoDwell = 0.0f;
+        m_fCoopCoverAutoRetry = level.time + fRetryDelay;
+    }
+    m_bCoopCoverRequested = false;
+    m_bCoopCoverAutoReq   = false;
+    m_bCoopCoverWall      = false;
+    m_bCoopCoverLow       = false;
+    m_bCoopBlindfire      = false;
+    m_bCoopCoverPeek      = false;
+    m_fCoopCoverBadTime   = 0.0f;
+    m_iCoopCoverSide      = 0;
+    m_iCoopCoverSideW     = 0;
+    m_fCoopCoverEdge      = 0.0f;
+    m_iCoopCoverMoveDir   = 0;
+    if (client) {
+        if (client->ps.pm_flags & PMF_COOP_COVER) {
+            client->ps.pm_flags &= ~PMF_COOP_COVER;
+            if (!(client->ps.pm_flags & PMF_CAMERA_VIEW)) {
+                VectorClear(client->ps.camera_posofs); // the cover pack; a scripted camera owns it otherwise
+            }
+        }
+    }
+    SendCoopCoverView();
+}
+
+// The world-space move the player is ASKING for this command (unit, flat), from the same input pmove reads.
+// Zero vector when there is no move input.
+static Vector CoopCoverWish(const usercmd_t& cmd, const Vector& viewAng)
+{
+    Vector vF, vR, vWish;
+
+    AngleVectors(Vector(0, viewAng[YAW], 0), vF, vR, NULL);
+    vWish = vF * (float)cmd.forwardmove + vR * (float)cmd.rightmove;
+    vWish[2] = 0;
+    if (vWish.length() < 1.0f) {
+        return vec_zero;
+    }
+    vWish.normalize();
+    return vWish;
+}
+
+// Does this body position have cover of the given type behind/ahead of it along -vN? Same heights and
+// tolerance as pmove's probe (bg_pmove.cpp PM_CoopCoverProbe), with the server trace.
+static bool CoopCoverFace(Entity *self, const Vector& vOrg, const Vector& vDir, float fReach, float fZ, trace_t& tr)
+{
+    Vector vS = vOrg + Vector(0, 0, fZ);
+
+    tr = G_Trace(vS, vec_zero, vec_zero, vS + vDir * fReach, self, MASK_PLAYERSOLID & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP),
+                 false, "Player::TickCoopCover face");
+    if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f) {
+        return false;
+    }
+    if (tr.plane.normal[2] >= 0.7f || tr.plane.normal[2] <= -0.7f) {
+        return false;
+    }
+    return DotProduct(tr.plane.normal, vDir) < -0.5f; // faces back along the probe
+}
+
 void Player::TickCoopCover()
 {
+    // HZM coop [user 2026-11-01] COVER v3. "finally figure out how to make the cover system seamless ...
+    // Seamless moving left and right when against the wall or in crouched cover using our auto cover
+    // system. It needs to be able to detect doorways and the camera needs to behave as it would in a modern
+    // cover system."
+    //
+    // WHAT CHANGED, AND WHY IT IS A REWRITE AND NOT ANOTHER PATCH. v1/v2 treated cover as a POSE that any
+    // WASD input cancelled, decided everything here on the server with view-relative traces, turned the
+    // player by writing the VIEW (the 180-degree spin on entry - bug-2094 and three before it), and then
+    // stuffed a side to the client so the camera and the lean predictor could guess at what the server had
+    // decided (bug-2171: they guessed differently). Fourteen bugs (303-329, 2055-2094) were each a seam
+    // between those pieces.
+    //
+    // v3 has ONE cover state, in the playerstate: PMF_COOP_COVER + the cover pack in ps->camera_posofs
+    // (normal, type, open side, edge distance - see bg_public.h). This function decides only ENTRY and EXIT.
+    // Everything that happens while covered - sliding along the wall, following bends, stopping at the
+    // cover's end, popping out past a corner on ADS - is the shared pmove's cover move (bg_pmove.cpp), so
+    // the client predicts it exactly, and the cgame camera reads the same pack. The VIEW is never written:
+    // the body turns to the wall in PlayerAngles (CoopCoverBodyYaw), the mouse stays the player's.
+    //
+    // Exits: the cover key, input pointing AWAY from the cover (pmove falls back to the walk move on the
+    // same test, so the step away is predicted), sprint, jump, prone, mounts, death, and losing the cover
+    // (pmove sets the pack's lost bit; coop_coverGrace rides out a brief gap).
     qboolean wallValid = qfalse;
     qboolean lowValid  = qfalse;
+    bool     bBot      = G_IsBot(edict);
 
     // HZM MP - Take Cover OFF (host realism toggle). MP only; inert in coop (CoopMpRealismOff is 0 there).
-    // Clear every cover flag and bail before either entry path (the manual bus-26 request that reaches here
-    // via EventCoopSetCover, or the auto-cover dwell below), so the wall/low pose can never engage. Coop's
-    // cover is structurally untouched: the bit is never set on a coop server and the coop-loaded backstop
-    // guards it. Mirrors the hard-cancel clear a few lines down.
     if (CoopMpRealismOff(MPREALISM_NOCOVER)) {
-        m_bCoopCoverRequested = false;
-        m_bCoopCoverWall      = false;
-        m_bCoopCoverLow       = false;
-        m_bCoopBlindfire      = false;
-        m_bCoopCoverPeek      = false;
-        m_fCoopCoverBadTime   = 0.0f;
         m_fCoopCoverAutoDwell = 0.0f;
-        SendCoopCoverView();
+        CoopCoverClear(0.0f);
         return;
     }
 
+    // remember which way the player last walked: auto WALL cover only grabs a wall he walked INTO
+    {
+        Vector vW = CoopCoverWish(last_ucmd, GetViewAngles());
+
+        if (vW.length() > 0.5f) {
+            m_vCoopCoverAutoWish = vW;
+            m_fCoopCoverAutoWishT = level.time;
+        }
+    }
+
     if (!m_bCoopCoverRequested) {
-        // HZM coop [user 2026-08-09] AUTO COVER. The user's ask verbatim: "crouch behind cover and
-        // after a second it will automatically put you behind cover like modern games do". While
-        // crouched, still, alive and unmounted, a dwell timer runs; when it matures we set the
-        // SAME request flag the bus-26 bind sets and fall through - the existing validation either
-        // locks the LOW pose or clears the request again, silently (the "No cover here" feedback is
-        // script-side and only fires on the manual bind). A failed attempt retries every 0.4s while
-        // the player keeps holding position; every hard-cancel below pushes a backoff so a
-        // DELIBERATE exit (moving away) does not re-grab the wall the player just left.
-        // coop_coverAuto 0 disables; coop_coverAutoDelay tunes the dwell (default 0.9s).
+        // HZM coop [user 2026-08-09] AUTO COVER. "crouch behind cover and after a second it will
+        // automatically put you behind cover like modern games do". [user 2026-11-01] and now walls too:
+        // "auto cover snaps the back to the wall (standing)". Crouched + still -> low cover (or a wall you
+        // are crouched against stays a no: it would stand you up). Standing + still -> wall cover, but
+        // ONLY a wall you just walked into (or backed into) - standing idle beside a wall you walked along
+        // must never grab you, or every wait at a door becomes a forced third-person cover pose.
+        // coop_coverAuto 0 disables; coop_coverAutoDelay / coop_coverAutoWallDelay tune the dwell.
         static cvar_t *s_coopCoverAuto      = NULL;
         static cvar_t *s_coopCoverAutoDelay = NULL;
+        static cvar_t *s_coopCoverAutoWall  = NULL;
         if (!s_coopCoverAuto) {
             s_coopCoverAuto      = gi.Cvar_Get("coop_coverAuto", "1", 0);
             s_coopCoverAutoDelay = gi.Cvar_Get("coop_coverAutoDelay", "0.9", 0);
+            s_coopCoverAutoWall  = gi.Cvar_Get("coop_coverAutoWallDelay", "0.5", 0);
         }
-        if (s_coopCoverAuto->integer && !deadflag && !IsSpectator() && !m_pVehicle && !m_pTurret && !m_bCoopProne // [pass4] a lying player is not a wall-cover candidate
-            && !m_bCoopBraceMounted // [user 2026-08-27] mounted first = mounted wins; cover stays out
-            && !m_pLadder && !level.playerfrozen && !m_bFrozen && !(flags & FL_IMMOBILE)
-            && (client->ps.pm_flags & PMF_DUCKED) && !last_ucmd.forwardmove && !last_ucmd.rightmove
-            && last_ucmd.upmove <= 0) {
-            // [bug-3560] ELAPSED time, not level.frametime: this runs once per USERCMD (TRAPS), so at
-            // com_maxfps 200 against sv_fps 40 the advertised 0.9 s dwell matured in 0.18 s - ahead of
-            // the 0.5 s prone hold, and five times faster for one player than for another on the same
-            // server. Clamped so a hitch cannot mature it in one step.
+        if (s_coopCoverAuto->integer && !deadflag && !IsSpectator() && !m_pVehicle && !m_pTurret && !m_bCoopProne
+            && !m_bCoopBraceMounted && !m_pLadder && !level.playerfrozen && !m_bFrozen && !(flags & FL_IMMOBILE)
+            && !last_ucmd.forwardmove && !last_ucmd.rightmove && last_ucmd.upmove <= 0
+            && groundentity && !m_bCoopSprinting) {
+            bool  bDucked = (client->ps.pm_flags & PMF_DUCKED) ? true : false;
+            float fNeed   = bDucked ? s_coopCoverAutoDelay->value : s_coopCoverAutoWall->value;
+            // [bug-3560] ELAPSED time, not level.frametime: this runs once per USERCMD (TRAPS).
             float fCovDt = level.time - m_fCoopCoverAutoLast;
 
             if (fCovDt < 0.0f) { fCovDt = 0.0f; }
             if (fCovDt > 0.1f) { fCovDt = 0.1f; }
             m_fCoopCoverAutoLast   = level.time;
             m_fCoopCoverAutoDwell += fCovDt;
-            if (m_fCoopCoverAutoDwell >= s_coopCoverAutoDelay->value && level.time >= m_fCoopCoverAutoRetry) {
+            // standing: only right after walking into something (the wish is <= 1.5 s old)
+            if (!bDucked && level.time - m_fCoopCoverAutoWishT > 1.5f + fNeed) {
+                m_fCoopCoverAutoDwell = 0.0f;
+            }
+            if (m_fCoopCoverAutoDwell >= fNeed && level.time >= m_fCoopCoverAutoRetry) {
                 m_bCoopCoverRequested = true; // speculative - validation below is the judge
+                m_bCoopCoverAutoReq   = true;
                 m_fCoopCoverAutoRetry = level.time + 0.4f;
             }
         } else {
             m_fCoopCoverAutoDwell = 0.0f;
-            m_fCoopCoverAutoLast  = level.time; // [bug-3560] the first dwell step measures from here
+            m_fCoopCoverAutoLast  = level.time;
         }
         if (!m_bCoopCoverRequested) {
-            m_bCoopCoverWall    = false;
-            m_bCoopCoverLow     = false;
-            m_bCoopBlindfire    = false;
-            m_bCoopCoverPeek    = false;
-            m_fCoopCoverBadTime = 0.0f;
-            SendCoopCoverView();
+            if (m_bCoopCoverWall || m_bCoopCoverLow || (client->ps.pm_flags & PMF_COOP_COVER)) {
+                CoopCoverClear(0.0f);
+            } else {
+                m_bCoopBlindfire = false;
+                m_bCoopCoverPeek = false;
+                SendCoopCoverView();
+            }
             return;
         }
     }
 
     // hard cancels - things that end cover instantly (the statemap "!" exits fire this frame)
-    if (deadflag || IsSpectator() || m_bCoopProne /*[pass4]*/ || m_bCoopBraceMounted /*[user 08-27]*/ || m_pVehicle || m_pTurret || m_pLadder || level.playerfrozen || m_bFrozen
-        || (flags & FL_IMMOBILE) || last_ucmd.forwardmove || last_ucmd.rightmove || last_ucmd.upmove > 0) {
-        m_bCoopCoverRequested = false;
-        // HZM coop [user 2026-08-09] auto-cover backoff: a deliberate exit must not re-grab
-        m_fCoopCoverAutoDwell = 0.0f;
-        m_fCoopCoverAutoRetry = level.time + 0.9f;
-        m_bCoopCoverWall      = false;
-        m_bCoopCoverLow       = false;
-        m_bCoopBlindfire      = false;
-        m_bCoopCoverPeek      = false;
-        m_fCoopCoverBadTime   = 0.0f;
-        SendCoopCoverView();
+    if (deadflag || IsSpectator() || m_bCoopProne || m_bCoopBraceMounted || m_pVehicle || m_pTurret || m_pLadder
+        || level.playerfrozen || m_bFrozen || (flags & FL_IMMOBILE) || last_ucmd.upmove > 0
+        || (client->ps.pm_flags & PMF_CAMERA_VIEW)) {
+        CoopCoverClear(0.9f);
         return;
+    }
+    if (bBot) {
+        // bots keep the v2 rule - their cover brain (playerbot.cpp) steers into a peek spot and expects
+        // any move to release the pose; pmove's cover move is off for them (SetMoveInfo)
+        if (last_ucmd.forwardmove || last_ucmd.rightmove) {
+            CoopCoverClear(0.9f);
+            return;
+        }
+    } else if (m_bCoopCoverWall || m_bCoopCoverLow) {
+        // leaving by intent: push away from the cover (the SAME test pmove uses to hand the move back to
+        // the walk code, so the step away is predicted), or sprint
+        Vector vW = CoopCoverWish(last_ucmd, GetViewAngles());
+
+        if ((vW.length() > 0.5f && DotProduct(vW, m_vCoopCoverNormal) > 0.6f) || m_bCoopSprinting) {
+            CoopCoverClear(0.9f);
+            return;
+        }
     }
 
     {
         cvar_t *pWallD = gi.Cvar_Get("coop_coverWallDist", "40", CVAR_ARCHIVE);
         cvar_t *pLowD  = gi.Cvar_Get("coop_coverLowDist", "48", CVAR_ARCHIVE);
-        cvar_t *pLowH  = gi.Cvar_Get("coop_coverLowHeight", "72", CVAR_ARCHIVE); // HZM coop [user 07-19]: head-clear height, was hardcoded 58 - raised so slightly-taller crates/cover register as low cover (tunable)
+        cvar_t *pLowH  = gi.Cvar_Get("coop_coverLowHeight", "72", CVAR_ARCHIVE);
         cvar_t *pGrace = gi.Cvar_Get("coop_coverGrace", "0.5", CVAR_ARCHIVE);
+        // the entry reach is capped below pmove's 40u probe so the first cover-move command is sure to
+        // find the same face (an entry the glide cannot sustain is a pop in and straight back out)
         float   fWallD = pWallD ? pWallD->value : 40.0f;
         float   fLowD  = pLowD ? pLowD->value : 48.0f;
         float   fLowH  = pLowH ? pLowH->value : 72.0f;
         float   fGrace = pGrace ? pGrace->value : 0.5f;
-        Vector  vFwd   = yaw_forward; // flat view yaw (same source CondSolidForward uses)
+        Vector  vFwd   = yaw_forward;
         trace_t trace;
 
-        // WALL: standing chest height (48u). ENTRY is what the player FACES (walk up to a wall,
-        // press cover, the character TURNS and puts their back to it); the wall OUT normal is
-        // ANCHORED (m_vCoopCoverNormal) so the SUSTAIN check is view-independent: the mouse can
-        // orbit (free-look) and the RMB peek can aim anywhere without breaking the pose - only
-        // physically leaving the wall (or moving) drops it.
-        // [user 2026-08-22] WALL COVER RE-ENABLED (was `if (false)`). The two faults named in the
-        // old tombstone are both gone rather than re-hidden: the peek step-out setOrigin is
-        // DELETED (see below), and the entry view-snap is NOT restored - the normal is anchored
-        // and the view is left alone, so nothing yanks the camera on entry. The side probe is
-        // replaced by a solver with a real NONE state (bug-2028).
-        {
-            Vector vStart = origin + Vector(0, 0, 48);
+        if (fWallD > 34.0f) { fWallD = 34.0f; }
+        if (m_bCoopCoverAutoReq && fWallD > 28.0f) { fWallD = 28.0f; }
 
-            if (m_bCoopCoverWall) {
-                // sustain: the ANCHORED wall must still be behind the POSE POSITION - while the peek
-                // step-out displaces the body toward the corner (often past the wall edge!), the check
-                // runs from the stored base so peeking can never drop the cover
-                Vector vSusStart = vStart;
+        if (m_bCoopCoverWall || m_bCoopCoverLow) {
+            // SUSTAIN: pmove owns the cover now. Read back what it found this command.
+            coopCoverState_t cs;
 
-                if (m_fCoopPeekFrac > 0.01f) {
-                    vSusStart = m_vCoopCoverBaseOrg + Vector(0, 0, 48);
-                }
-                trace = G_Trace(
-                    vSusStart, vec_zero, vec_zero, vSusStart - m_vCoopCoverNormal * fWallD, this, MASK_SOLID, false,
-                    "Player::TickCoopCover wall"
-                );
-                if (!trace.startsolid && trace.fraction < 1.0f && trace.plane.normal[2] < 0.7f
-                    && trace.plane.normal[2] > -0.7f && DotProduct(trace.plane.normal, m_vCoopCoverNormal) > 0.5f) {
-                    wallValid = qtrue;
-                }
-            } else {
-                // entry: wall we are FACING - snap our back onto it (face along its normal)
-                trace = G_Trace(
-                    vStart, vec_zero, vec_zero, vStart + vFwd * fWallD, this, MASK_SOLID, false,
-                    "Player::TickCoopCover wall-enter"
-                );
-                if (!trace.startsolid && trace.fraction < 1.0f && trace.plane.normal[2] < 0.7f
-                    && trace.plane.normal[2] > -0.7f && DotProduct(trace.plane.normal, vFwd) < -0.5f) {
-                    // [user 2026-08-22, bug-2056] BACK TO THE WALL. Removing the entry view-snap
-                    // (note below) left the player FACING the wall, which is not what taking cover
-                    // looks like and is not what any downstream code assumed. User: "when I take
-                    // cover I am facing the wall, not back against the wall".
-                    // Turn the BODY only - setAngles, never SetViewAngles - so the pose is right
-                    // and the mouse stays the player's. Taking the VIEW is what "fights free-look"
-                    // meant. One-time, on entry, behind a switch so it can be dropped live.
-                    // [user 2026-08-23, bug-2055] THE PER-FRAME setAngles THAT USED TO SIT HERE IS
-                    // REMOVED. It was bug-2056's attempt at "back to the wall", written to the rule
-                    // "turn the BODY only, never the view" - but a player's body yaw is re-derived
-                    // from their own command angles every frame, so a bare setAngles is overwritten
-                    // before it is ever drawn. It was a per-frame NO-OP that read as a working
-                    // feature, which is worse than nothing: it is what a reader checks, finds
-                    // present, and concludes is not the problem.
-                    // The turn now happens ONCE on the rising edge of wall cover, further down,
-                    // and moves body AND view together the way this codebase actually rotates a
-                    // player (player.cpp:6201, :6277).
-                    // [user 2026-08-22] NO ENTRY VIEW-SNAP. The original yanked the yaw to the
-                    // wall normal on entry; it was half the reported "crash-prone" feel and it
-                    // fights free-look. The normal is ANCHORED instead, so the pose is
-                    // view-independent and the mouse stays the player's.
-                    m_vCoopCoverNormal  = Vector(trace.plane.normal);
-                    m_vCoopCoverBaseOrg = origin;
-                    wallValid           = qtrue;
+            if (!BG_CoopCoverUnpack(&client->ps, &cs)) {
+                CoopCoverClear(0.9f);
+                return;
+            }
+            VectorCopy(cs.normal, m_vCoopCoverNormal);
+            m_iCoopCoverSideW = cs.side;
+            m_fCoopCoverEdge  = (cs.edge < COOPCOVER_EDGE_NONE) ? (float)cs.edge : 0.0f;
+            // body frame for the statemap: wall cover faces OUT (N), so +T is the body's LEFT; low cover
+            // faces the obstacle (-N), so +T is the body's RIGHT
+            m_iCoopCoverSide = m_bCoopCoverWall ? cs.side : -cs.side;
+            if (bBot) {
+                // bots do not run the cover move, so nothing re-probes for them: keep the v2 anchored check
+                if (m_bCoopCoverWall) {
+                    wallValid = CoopCoverFace(this, origin, Vector(0, 0, 0) - m_vCoopCoverNormal, fWallD + 12.0f, 48.0f, trace) ? qtrue : qfalse;
                 } else {
-                    // fallback: already standing back-to-wall
-                    trace = G_Trace(
-                        vStart, vec_zero, vec_zero, vStart - vFwd * fWallD, this, MASK_SOLID, false,
-                        "Player::TickCoopCover wall"
-                    );
-                    if (!trace.startsolid && trace.fraction < 1.0f && trace.plane.normal[2] < 0.7f
-                        && trace.plane.normal[2] > -0.7f && DotProduct(trace.plane.normal, vFwd) > 0.5f) {
-                        m_vCoopCoverNormal  = Vector(trace.plane.normal);
-                        m_vCoopCoverBaseOrg = origin;
-                        wallValid           = qtrue;
+                    lowValid = CoopCoverFace(this, origin, Vector(0, 0, 0) - m_vCoopCoverNormal, fLowD, 36.0f, trace) ? qtrue : qfalse;
+                }
+            } else if (!cs.lost) {
+                wallValid = m_bCoopCoverWall ? qtrue : qfalse;
+                lowValid  = m_bCoopCoverLow ? qtrue : qfalse;
+            }
+        } else {
+            // ENTRY. WALL: a tall face ahead (walk up, press, turn your back to it) or behind (backed into
+            // it) - chest AND head height, so a waist-high wall is never mistaken for a tall one. LOW: a
+            // face ahead at crouched chest height with the head line clear over it.
+            Vector vN;
+            bool   bDucked = (client->ps.pm_flags & PMF_DUCKED) ? true : false;
+            int    k;
+
+            for (k = 0; k < 2 && !wallValid; k++) {
+                Vector vDir = (k == 0) ? vFwd : (Vector(0, 0, 0) - vFwd);
+
+                if (CoopCoverFace(this, origin, vDir, fWallD, 48.0f, trace)) {
+                    trace_t tHead;
+
+                    vN = Vector(trace.plane.normal);
+                    vN[2] = 0;
+                    vN.normalize();
+                    if (CoopCoverFace(this, origin, Vector(0, 0, 0) - vN, fWallD + 8.0f, 70.0f, tHead)) {
+                        wallValid = qtrue;
                     }
                 }
             }
-
-            // [user 2026-08-22] OPEN-SIDE SOLVER. "It needs to be smart enough to know which side
-            // you are wanting to blindfire and pop out of cover from... think of a doorway, you
-            // could be in cover on either side."
-            //
-            // The old probe took ONE 44u sample per side, accepted the first hit, let LEFT win
-            // every tie, and had no way to say "neither" - so in a doorway (both sides open) it
-            // always answered LEFT, and against unbroken wall it kept whatever it last said.
-            // Combined with an init of 1 and writers that only ran here, that is bug-2028: a side
-            // that was permanently "LEFT" and would have steered blindfire into the wall.
-            //
-            // Three changes: SCAN outward (the edge can be at any distance, and that distance is
-            // worth knowing - it scales the lean and the muzzle slide), check HEAD height too (a
-            // waist-high recess is not something you can pop out of), and allow NONE.
-            if (wallValid) {
-                static cvar_t *pScanMin = NULL, *pScanMax = NULL, *pScanStep = NULL;
-                static cvar_t *pHeadZ = NULL, *pDead = NULL, *pCommit = NULL, *pMaxDelta = NULL;
-                // [user 2026-08-22, bug-2056] PLAYER'S LEFT, NOT THE WALL'S. This was derived
-                // purely from the wall normal, which is consistent in WORLD terms (it always
-                // points away from the wall) but says nothing about which way the PLAYER is
-                // facing. There are two entry paths and they leave the player facing opposite
-                // ways: entering while facing the wall (player.cpp ~13890, dot(normal,fwd)<-0.5)
-                // leaves forward roughly -normal, while backing in (dot>+0.5) leaves it +normal.
-                // So a wall-derived "left" was the player's left only when they had backed in -
-                // and mirrored when they walked up facing it, which is the normal way anyone
-                // takes cover. User: "when I take cover I am facing the wall, not back against
-                // the wall... I think lean technically works... but its leaning the wrong side."
-                // The lean and the blindfire offset are BODY actions, so the side has to be
-                // expressed relative to the body. Compute the opening in world space as before,
-                // then flip it into the player's frame.
-                Vector   vWallLeft = Vector(0.0f - m_vCoopCoverNormal[1], m_vCoopCoverNormal[0], 0);
-                Vector   vLeft     = vWallLeft;
-                {
-                    Vector vBodyFwd, vBodyRight;
-
-                    AngleVectors(GetViewAngles(), vBodyFwd, vBodyRight, NULL);
-                    vBodyFwd[2] = 0;
-                    vBodyFwd.normalize();
-                    // MOHAA's AngleVectors right vector points to the player's RIGHT, so the
-                    // player's left is -right. If the wall-derived left disagrees with the body's
-                    // left, the player entered facing the wall and every side is mirrored.
-                    vBodyRight[2] = 0;
-                    vBodyRight.normalize();
-                    if (DotProduct(vWallLeft, vBodyRight) > 0.0f) {
-                        vLeft = vWallLeft * -1.0f;
-                    }
+            if (wallValid && m_bCoopCoverAutoReq) {
+                // auto wall cover only for a wall the player walked (or backed) INTO
+                if (level.time - m_fCoopCoverAutoWishT > 1.5f + 1.0f
+                    || DotProduct(m_vCoopCoverAutoWish, Vector(0, 0, 0) - vN) < 0.5f) {
+                    wallValid = qfalse;
                 }
-                Vector   vFwdFlat, vSideDir;
-                float    fEdge[2];
-                qboolean bOpen[2];
-                qboolean bSweepSolid[2];   // [bug-2055] did the hull sweep START in contact?
-                float    fSweepFrac[2];    // [bug-2055] ...and if not, how far did it get?
-                int      iSideOf[2] = {1, -1}; // index 0 = LEFT, 1 = RIGHT
-                int      k, iWant;
-                float    fIntent, fYawNow, fYawDelta;
+            }
+            {
+                Vector vHead = origin + Vector(0, 0, fLowH);
 
-                if (!pScanMin)  { pScanMin  = gi.Cvar_Get("coop_coverSideScanMin",    "16",   CVAR_ARCHIVE); }
-                if (!pScanMax)  { pScanMax  = gi.Cvar_Get("coop_coverSideScanMax",    "72",   CVAR_ARCHIVE); }
-                if (!pScanStep) { pScanStep = gi.Cvar_Get("coop_coverSideScanStep",   "14",   CVAR_ARCHIVE); }
-                if (!pHeadZ)    { pHeadZ    = gi.Cvar_Get("coop_coverSideHeadZ",      "62",   CVAR_ARCHIVE); }
-                if (!pDead)     { pDead     = gi.Cvar_Get("coop_coverSideIntentDead", "0.25", CVAR_ARCHIVE); }
-                if (!pCommit)   { pCommit   = gi.Cvar_Get("coop_coverSideCommitMs",   "180",  CVAR_ARCHIVE); }
-                if (!pMaxDelta) { pMaxDelta = gi.Cvar_Get("coop_coverSideMaxDelta",   "10",   CVAR_ARCHIVE); }
-
-                // ---- STEP 1+2: find the edge, then prove the silhouette can clear it ----------
-                for (k = 0; k < 2; k++) {
-                    float d;
-
-                    fEdge[k]       = -1.0f;
-                    bOpen[k]       = qfalse;
-                    bSweepSolid[k] = qfalse;
-                    fSweepFrac[k]  = -1.0f;   // -1 = the sweep never ran (no edge found)
-                    vSideDir = vLeft * (float)iSideOf[k];
-
-                    for (d = pScanMin->value; d <= pScanMax->value; d += pScanStep->value) {
-                        Vector  vBase = origin + vSideDir * d;
-                        Vector  vChestFrom = vBase + Vector(0, 0, 48);
-                        trace_t tChest = G_Trace(
-                            vChestFrom, vec_zero, vec_zero,
-                            vChestFrom - m_vCoopCoverNormal * (fWallD + 24), this, MASK_SOLID, false,
-                            "Player::TickCoopCover side-scan-chest"
-                        );
-
-                        if (tChest.startsolid) {
-                            break; // jammed laterally - that is not an edge, it is a corner we are in
-                        }
-                        if (tChest.fraction >= 1.0f) {
-                            Vector  vHeadFrom = vBase + Vector(0, 0, pHeadZ->value);
-                            trace_t tHead     = G_Trace(
-                                vHeadFrom, vec_zero, vec_zero,
-                                vHeadFrom - m_vCoopCoverNormal * (fWallD + 24), this, MASK_SOLID, false,
-                                "Player::TickCoopCover side-scan-head"
-                            );
-
-                            if (tHead.fraction >= 1.0f) {
-                                fEdge[k] = d; // wall gone at BOTH heights = a real opening
-                            }
-                            break;
+                if (CoopCoverFace(this, origin, vFwd, fLowD, 36.0f, trace)) {
+                    trace_t tHead = G_Trace(vHead, vec_zero, vec_zero, vHead + vFwd * fLowD, this,
+                                            MASK_PLAYERSOLID & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP), false,
+                                            "Player::TickCoopCover head");
+                    if (!tHead.startsolid && tHead.fraction >= 1.0f) {
+                        lowValid = qtrue;
+                        if (!wallValid || bDucked) {
+                            vN = Vector(trace.plane.normal);
+                            vN[2] = 0;
+                            vN.normalize();
                         }
                     }
-
-                    if (fEdge[k] >= 0.0f) {
-                        // full player hull, laterally: a gap the body cannot fit through is
-                        // scenery, not a pop-out
-                        // [bug-2055] START OFF THE WALL. 4864 of 6271 measured samples read
-                        // `edgeL=44 edgeR=58 openL=0 openR=0` - both edges FOUND, both judged
-                        // unfittable, because the sweep began at the player's own origin while he
-                        // was pressed against the wall and started in contact. With no side,
-                        // blindfire has no direction: "blindfire occurred on the wrong side".
-                        Vector  vFrom  = origin + m_vCoopCoverNormal * 12.0f;
-                        Vector  vWant  = vFrom + vSideDir * (fEdge[k] + 8.0f);
-                        trace_t tSweep = G_Trace(
-                            vFrom, mins, maxs, vWant, this, MASK_PLAYERSOLID, false,
-                            "Player::TickCoopCover side-sweep"
-                        );
-
-                        bOpen[k] = (!tSweep.startsolid && tSweep.fraction >= 0.70f) ? qtrue : qfalse;
-                        // [bug-2055 phase 1] RECORD WHY, NOT JUST WHETHER. startsolid and
-                        // "swept but not far enough" are different failures with different fixes
-                        // (move the start point vs relax the fraction), and the probe could not
-                        // tell them apart - so the previous pass had to guess. It guessed the
-                        // start point, shipped the 12u normal offset above, and was never
-                        // re-measured. These two fields make the next playtest decide it.
-                        bSweepSolid[k] = tSweep.startsolid ? qtrue : qfalse;
-                        fSweepFrac[k]  = tSweep.fraction;
-                    }
                 }
+            }
+            // ducked picks LOW; a crouched auto request never stands the player up onto a wall
+            if (wallValid && lowValid) {
+                if (bDucked) { wallValid = qfalse; } else { lowValid = qfalse; }
+            }
+            if (wallValid && bDucked && m_bCoopCoverAutoReq) {
+                wallValid = qfalse;
+            }
+            if (wallValid || lowValid) {
+                coopCoverState_t cs;
 
-                // ---- STEP 3: score ------------------------------------------------------------
-                AngleVectors(GetViewAngles(), vFwdFlat, NULL, NULL);
-                vFwdFlat[2] = 0;
-                vFwdFlat.normalize();
-                fIntent = DotProduct(vFwdFlat, vLeft); // + = looking left, - = looking right
-
-                if (bOpen[0] && !bOpen[1]) {
-                    iWant = 1;
-                } else if (bOpen[1] && !bOpen[0]) {
-                    iWant = -1;
-                } else if (!bOpen[0] && !bOpen[1]) {
-                    iWant = 0; // NONE - the value that never existed
-                } else {
-                    // the doorway: both jambs are poppable, so the player's LOOK is the intent
-                    if (fIntent > pDead->value) {
-                        iWant = 1;
-                    } else if (fIntent < 0.0f - pDead->value) {
-                        iWant = -1;
-                    } else if (fEdge[0] + 8.0f < fEdge[1]) {
-                        iWant = 1; // no intent expressed: nearer edge wins
-                    } else if (fEdge[1] + 8.0f < fEdge[0]) {
-                        iWant = -1;
-                    } else {
-                        iWant = m_iCoopCoverSide; // dead heat: do not change
-                    }
-                }
-                m_iCoopCoverSideWant = iWant;
-
-                // ---- STEP 4: commit, with hysteresis ------------------------------------------
-                // The side drives an ANIMATION and (Phase 2) the camera shoulder. Flipping either
-                // mid-burst or mid-peek strobes, so both states LATCH it.
-                fYawNow   = GetViewAngles()[YAW];
-                fYawDelta = AngleSubtract(fYawNow, m_fCoopCoverLastYaw);
-                if (fYawDelta < 0.0f) {
-                    fYawDelta = 0.0f - fYawDelta;
-                }
-                m_fCoopCoverLastYaw = fYawNow;
-
-                if (iWant == m_iCoopCoverSide) {
-                    m_fCoopCoverSideDwell = 0.0f;
-                } else if (m_iCoopCoverSide == 0 && iWant != 0) {
-                    // [user 2026-08-23, bug-2055] FIRST ACQUISITION IS IMMEDIATE - no hysteresis.
-                    // The dwell exists to stop the side FLIP-FLOPPING between two real sides
-                    // mid-burst, which strobes an animation and the camera. Coming from NONE there
-                    // is nothing to strobe, and making the first acquisition wait 180ms broke the
-                    // feature outright: the cover ENTRY turn reads this side to decide which way to
-                    // face, and it runs on the rising edge - when the side was still 0. So the
-                    // player was always turned straight out of the wall and never toward the
-                    // opening. User: "camera is still facing away from the opening... I have to
-                    // move my mouse around to the opening."
-                    // It was self-reinforcing, too: the entry turn swings the view, that yaw delta
-                    // exceeds coop_coverSideMaxDelta, and the delta RESETS the dwell - so the turn
-                    // pushed away the very value it needed.
-                    m_iCoopCoverSide      = iWant;
-                    m_fCoopCoverSideDwell = 0.0f;
-                } else if (m_bCoopBlindfire || m_fCoopPeekFrac > 0.01f) {
-                    m_fCoopCoverSideDwell = 0.0f; // latched mid-action
-                } else {
-                    m_fCoopCoverSideDwell += level.frametime;
-                    if (fYawDelta > pMaxDelta->value) {
-                        m_fCoopCoverSideDwell = 0.0f; // still swinging - wait for a decision
-                    }
-                    if (m_fCoopCoverSideDwell >= pCommit->value * 0.001f) {
-                        m_iCoopCoverSide      = iWant;
-                        m_fCoopCoverSideDwell = 0.0f;
-                    }
-                }
-
-                if (m_iCoopCoverSide == 1) {
-                    m_fCoopCoverEdge = fEdge[0];
-                } else if (m_iCoopCoverSide == -1) {
-                    m_fCoopCoverEdge = fEdge[1];
-                } else {
-                    m_fCoopCoverEdge = 0.0f;
-                }
-                if (m_fCoopCoverEdge < 0.0f) {
-                    m_fCoopCoverEdge = 0.0f;
-                }
-
-                // ---- publish the side to this client (change-only) -----------------------------
-                // The predictor needs the side to synthesise the lean, and there is NO free pmove
-                // bit to carry it (0..15 are all allocated and net_pm_flags is a hard 16-bit
-                // netfield). Same per-client change-only stufftext pattern as coop_vaultView:
-                // sending only on change costs nothing per frame, and a dropped command
-                // self-corrects on the next change instead of sticking.
-                if (m_iCoopCoverSide != m_iCoopCoverSideSent) {
-                    m_iCoopCoverSideSent = m_iCoopCoverSide;
-                    gi.SendServerCommand(edict - g_entities,
-                                         "stufftext \"set coop_coverSide %d\"", m_iCoopCoverSide);
-                }
-
-                // ---- probe P1/P2 --------------------------------------------------------------
-                {
-                    static cvar_t *pPr = NULL;
-                    static float   s_nextPr = 0.0f;
-
-                    if (!pPr) {
-                        // [bug-2055 phase 1] DEFAULT ON. Left at 0 it was not armed for the one playtest that
-                        // mattered - the user took cover, reported it broken, and the log held ZERO
-                        // COVERSIDE samples, so the only distribution we have is from a build two
-                        // fixes ago. Same failure as the gun-visibility probe (bug-2048). Flags 0,
-                        // never CVAR_ARCHIVE, so it cannot fossilise into a saved config (TRAPS T7).
-                        pPr = gi.Cvar_Get("coop_coverProbe", "0", 0);
-                    }
-                    // [bug-2072] RATE-LIMITED, because this ships. GUNVIS could default ON safely
-                    // because it is EDGE-triggered - a handful of lines a session. This one is
-                    // per-tick by design (the 78%-both-closed distribution is the whole point), so
-                    // unbounded it would put a debug print in every player's console for as long as
-                    // they hold cover. 4/sec keeps the distribution readable and the volume sane.
-                    // Same staleness reseed as the wall=0 line: level.time restarts on map load.
-                    if (level.time < s_nextPr) { s_nextPr = 0.0f; }
-                    if (pPr->integer && level.time >= s_nextPr) {
-                        s_nextPr = level.time + 0.25f;
-                        gi.Printf(
-                            "^~^~^ COVERSIDE wall=1 want=%d have=%d edgeL=%.0f edgeR=%.0f "
-                            "openL=%d openR=%d ssL=%d ssR=%d frL=%.2f frR=%.2f "
-                            "intent=%.2f dwell=%.2f\n",
-                            iWant, m_iCoopCoverSide, fEdge[0], fEdge[1], (int)bOpen[0], (int)bOpen[1],
-                            (int)bSweepSolid[0], (int)bSweepSolid[1], fSweepFrac[0], fSweepFrac[1],
-                            fIntent, m_fCoopCoverSideDwell
-                        );
-                    }
-                }
-            } else {
-                // no valid wall pose = no side. Never leave a stale one standing (bug-2028).
-                m_iCoopCoverSide = 0;
-                m_fCoopCoverEdge = 0.0f;
-                // [bug-2055 phase 1] SILENCE WAS AMBIGUOUS. The probe only ever printed from
-                // inside the wallValid branch, so "no COVERSIDE lines" could mean the solver is
-                // fine and no wall was ever detected, OR the wall detect never succeeded at all -
-                // two opposite diagnoses. bug-2055 hit exactly that and had to reason around it.
-                // A wall=0 line makes the distinction free. Rate-limited because this branch runs
-                // every tick the player is in cover without a wall.
-                {
-                    static cvar_t *pPrNo   = NULL;
-                    static float   s_nextNo = 0.0f;
-
-                    if (!pPrNo) { pPrNo = gi.Cvar_Get("coop_coverProbe", "0", 0); }
-                    // level.time restarts at 0 on every map load while this static does not, so a
-                    // stale future stamp would silence the probe for up to the PREVIOUS map's
-                    // length - the same staleness trap the camera/sprint/vault reseeds all carry.
-                    if (level.time < s_nextNo) { s_nextNo = 0.0f; }
-                    if (pPrNo->integer && level.time >= s_nextNo) {
-                        s_nextNo = level.time + 0.5f;
-                        gi.Printf("^~^~^ COVERSIDE wall=0 (no valid wall pose this tick)\n");
-                    }
-                }
+                memset(&cs, 0, sizeof(cs));
+                VectorCopy(vN, cs.normal);
+                cs.type = wallValid ? COOPCOVER_TYPE_WALL : COOPCOVER_TYPE_LOW;
+                cs.side = 0;
+                cs.edge = COOPCOVER_EDGE_NONE;
+                BG_CoopCoverPack(&client->ps, &cs);
+                BG_CoopCoverUnpack(&client->ps, &cs); // pmove reads the quantised normal: so do we
+                m_vCoopCoverNormal  = vN;
+                m_vCoopCoverBaseOrg = origin;
+                m_fCoopCoverBodyYaw = angles[YAW]; // the body turns from where it is, never a snap
+                m_bCoopCoverYawOn   = true;
+                client->ps.pm_flags |= PMF_COOP_COVER; // this think's pmove already moves in cover
             }
         }
 
-        // LOW: crouch-chest height (36u) forward must HIT, head height (coop_coverLowHeight, default
-        // 72u - raised from 58 so slightly-taller crates/cover register) forward must be CLEAR.
-        // The obstacle OUT normal is anchored on entry too, so peeking (RMB aim over the top)
-        // does not break the tuck.
-        {
-            Vector vChest = origin + Vector(0, 0, 36);
-            Vector vHead  = origin + Vector(0, 0, fLowH);
-            Vector vProbe = vFwd;
-
-            if (m_bCoopCoverLow) {
-                vProbe = Vector(0, 0, 0) - m_vCoopCoverNormal;
-            }
-
-            trace = G_Trace(
-                vChest, vec_zero, vec_zero, vChest + vProbe * fLowD, this, MASK_SOLID, false,
-                "Player::TickCoopCover low"
-            );
-            if (!trace.startsolid && trace.fraction < 1.0f && trace.plane.normal[2] < 0.7f
-                && trace.plane.normal[2] > -0.7f && DotProduct(trace.plane.normal, vProbe) < -0.5f) {
-                trace = G_Trace(
-                    vHead, vec_zero, vec_zero, vHead + vProbe * fLowD, this, MASK_SOLID, false,
-                    "Player::TickCoopCover head"
-                );
-                if (!trace.startsolid && trace.fraction >= 1.0f) {
-                    if (!m_bCoopCoverLow) {
-                        m_vCoopCoverNormal  = Vector(0, 0, 0) - vProbe; // out = back toward the player
-                        m_vCoopCoverBaseOrg = origin;
-                    }
-                    lowValid = qtrue;
-                }
-            }
-        }
-
-        // geometry grace: brief invalid gaps (stance morph, clipping a doorway edge while turning)
-        // keep the request; a sustained miss drops it so the toggle can't go stale out in the open
+        // geometry grace: brief invalid gaps keep the request; a sustained miss drops it
         if (!wallValid && !lowValid) {
-            if (m_fCoopCoverBadTime <= 0.0f) {
-                m_fCoopCoverBadTime = level.time;
-            } else if (level.time - m_fCoopCoverBadTime > fGrace) {
-                m_bCoopCoverRequested = false;
+            if (m_bCoopCoverWall || m_bCoopCoverLow) {
+                if (m_fCoopCoverBadTime <= 0.0f) {
+                    m_fCoopCoverBadTime = level.time;
+                } else if (level.time - m_fCoopCoverBadTime > fGrace) {
+                    CoopCoverClear(0.9f);
+                    return;
+                }
+                // still inside the grace: hold the established pose
+                wallValid = m_bCoopCoverWall ? qtrue : qfalse;
+                lowValid  = m_bCoopCoverLow ? qtrue : qfalse;
+            } else {
+                // nothing to enter: a manual press gets its "No cover here" read-back, an auto try retries
+                CoopCoverClear(0.0f);
+                return;
             }
         } else {
             m_fCoopCoverBadTime = 0.0f;
         }
     }
 
+    m_bCoopCoverWall = wallValid ? true : false;
+    m_bCoopCoverLow  = (lowValid && !wallValid) ? true : false;
+    if (!(client->ps.pm_flags & PMF_COOP_COVER)) {
+        client->ps.pm_flags |= PMF_COOP_COVER;
+    }
+
+    // PEEK = aim from cover (RMB / ADS). Wall cover at an edge: pmove pops the body out past the corner.
+    // Low cover: the statemap stands the body up over the top (COVER_LOW_PEEK). Releasing settles back.
+    m_bCoopCoverPeek = (last_ucmd.buttons & BUTTON_COOPADS) ? true : false;
+
+    // body-relative slide direction for the statemap move states (COOP_COVER_MOVE_LEFT / _RIGHT)
     {
-        bool bWasPeek = m_bCoopCoverPeek;
+        float  fYaw = DEG2RAD(m_fCoopCoverBodyYaw);
+        Vector vLeft(-sin(fYaw), cos(fYaw), 0);
+        float  fSide = velocity[0] * vLeft[0] + velocity[1] * vLeft[1];
 
-        // [user 2026-08-23, bug-2055] WALL AND LOW ARE MUTUALLY EXCLUSIVE, AND THE TYPE LATCHES.
-        // "I think its triggering standing wall cover when I am in crouch wall cover and then hold
-        // right mouse to aim over shoulder." Correct, and the mechanism is this pair of lines:
-        // both flags were computed independently from the same request, so BOTH could be true.
-        // Peeking from low cover raises you to standing height (COVER_LOW_PEEK entry is
-        // modheight "stand"), which makes the standing wall test start passing MID-SESSION - so
-        // crouch cover silently promoted itself to wall cover the moment you aimed.
-        // Whichever type you established is now held until you actually leave cover; when neither
-        // is established yet and both are geometrically valid, being crouched picks LOW.
-        bool bWallOk = (m_bCoopCoverRequested && wallValid);
-        bool bLowOk  = (m_bCoopCoverRequested && lowValid);
-
-        if (m_bCoopCoverLow && bLowOk) {
-            bWallOk = false;                 // already in low - wall may not take over
-        } else if (m_bCoopCoverWall && bWallOk) {
-            bLowOk = false;                  // already at a wall - low may not take over
-        } else if (bWallOk && bLowOk) {
-            if (client->ps.pm_flags & PMF_DUCKED) { bWallOk = false; }  // fresh + crouched -> LOW
-            else                                  { bLowOk  = false; }
+        if (m_iCoopCoverMoveDir == 0) {
+            m_iCoopCoverMoveDir = (fSide > 25.0f) ? 1 : ((fSide < -25.0f) ? -1 : 0);
+        } else if (m_iCoopCoverMoveDir > 0 ? (fSide < 10.0f) : (fSide > -10.0f)) {
+            m_iCoopCoverMoveDir = 0;
         }
-
-        // [user 2026-08-23, bug-2055] TURN THE PLAYER ONCE, ON ENTRY - BODY AND VIEW TOGETHER.
-        // User: "my characters body is still facing the wall though, not up against the wall, both
-        // when first getting behind cover and when aiming. I do not lean when I aim, I just aim
-        // straight into the wall in front of where my character is facing."
-        //
-        // bug-2056 tried to fix this with setAngles() alone, on the rule "turn the BODY only,
-        // never the view". That rule cannot work for a PLAYER: the body yaw is re-derived from the
-        // client's own command angles every frame, so a bare setAngles is overwritten immediately.
-        // It is an ACTOR technique. The two places this codebase actually rotates a player
-        // (player.cpp:6201, :6277) both do `setAngles(); v_angle.y = ...; SetViewAngles();` - body
-        // and view together - and that is the only thing that sticks.
-        //
-        // So do it deliberately and exactly ONCE, on the rising edge of wall cover. Pressing the
-        // cover key is an explicit act and a turn there reads as taking cover; the same turn on
-        // RMB release read as the camera being stolen, which is what was just removed. Skipped
-        // when already roughly back-to-wall (within 60 degrees) so it never snaps for no reason.
-        if (bWallOk && !m_bCoopCoverWall) {
-            static cvar_t *pSnapIn = NULL;
-
-            if (!pSnapIn) { pSnapIn = gi.Cvar_Get("coop_coverSnapBody", "1", CVAR_ARCHIVE); }
-            if (pSnapIn->integer) {
-                Vector vOut  = m_vCoopCoverNormal;   // points OUT of the wall, toward the player
-                Vector vFwdN;
-
-                AngleVectors(GetViewAngles(), vFwdN, NULL, NULL);
-                vFwdN[2] = 0; vFwdN.normalize();
-                vOut[2]  = 0; vOut.normalize();
-
-                // [user 2026-08-23] FACE THE OPENING, NOT STRAIGHT OUT FROM THE WALL.
-                // User, and the geometry is theirs: "if your back is up against a wall and you use
-                // lean into the doorway, you're not going to be leaning into the opening, you're
-                // going to be physically leaning AWAY from the opening. That's due to the fact
-                // that your back is to the wall to begin with."
-                //
-                // Exactly right, and it falls out of how the lean is built: the eye-shift rotates
-                // about the FORWARD axis (cg_view.c, pivot 28.7u below the eye), so the lateral
-                // travel is always perpendicular to where you are LOOKING. Facing straight out of
-                // the wall, leaning slides your eye along the wall face - more wall. Facing ALONG
-                // the wall toward the opening, the same lean swings your eye past the jamb, which
-                // is a peek.
-                //
-                // So bias the entry yaw toward the open side the solver found. coop_coverFaceOpen
-                // is the blend: 0 = straight out of the wall (old behaviour), 1 = fully along the
-                // wall at the opening. Default 0.65 - angled out AND down the wall, so you can see
-                // the room you are in and still lean into the doorway.
-                {
-                    static cvar_t *pFace = NULL;
-                    Vector         vAim = vOut;
-
-                    // [user 2026-08-24] DEFAULT 0.65 -> 0. THIS WAS THE REPORTED DEFECT.
-                    // User: "Anytime I hit the key my camera is looking at the direction of the
-                    // opening and my character faces the door. The whole point is for the character
-                    // to stay back against the wall."
-                    //
-                    // At 0.65 the entry yaw was blended 65% toward vAlong - along the wall, at the
-                    // opening - which IS "face the door". vOut points out of the wall toward the
-                    // player, so 0 means face straight out = back flat against the wall, which is
-                    // what was asked for and what a modern cover system does.
-                    //
-                    // NOTE: the comment previously here claimed the default was already 0 and that
-                    // "the per-frame wall pin below replaces it". Both were false - the registered
-                    // default was 0.65 and NO wall pin exists anywhere in this file (grep it). A
-                    // comment asserting a default it does not set is the cg_adsLeanRoll fossil
-                    // again: the reader checks, believes it, and rules out the real cause.
-                    // (Its "[bug-2089]" anchor is also a collision - 2089 is the stale-plan-header
-                    // entry filed 2026-08-24.)
-                    if (!pFace) { pFace = gi.Cvar_Get("coop_coverFaceOpen", "0", CVAR_ARCHIVE); }
-
-                    // m_iCoopCoverSide: +1 = opening LEFT, -1 = opening RIGHT (0 = none yet)
-                    if (m_iCoopCoverSide != 0 && pFace->value > 0.0f) {
-                        Vector vAlong;
-
-                        // along the wall = up x out, done by hand (CrossProduct here is the
-                        // 3-argument C macro, not a returning function)
-                        vAlong[0] = -vOut[1];
-                        vAlong[1] =  vOut[0];
-                        vAlong[2] =  0.0f;
-
-                        // [user 2026-08-23, bug-2086] RECONCILE THE FRAMES BEFORE USING THE SIGN.
-                        // vAlong is built from the wall NORMAL, so it is WORLD-space wall-left. But
-                        // m_iCoopCoverSide is deliberately expressed in the player's BODY frame -
-                        // see the flip at the top of the solver, which mirrors it when the player
-                        // walked up FACING the wall, because lean and blindfire are body actions.
-                        // Applying a body-frame sign to a world-frame vector is a 180 when those
-                        // two disagree, which is every normal approach: you walk at a wall, so you
-                        // face it, so the frames are opposite - and the entry turn spun the player
-                        // AWAY from the opening. Measured: probe reported edgeL=30 edgeR=-1 openL=1
-                        // (opening genuinely left, wire correct), and the user still ended up facing
-                        // "the opposite direction of the opening". Redo the same flip test here so
-                        // the sign means the same thing as the vector it multiplies.
-                        {
-                            Vector vbF, vbR;
-
-                            AngleVectors(GetViewAngles(), vbF, vbR, NULL);
-                            vbR[2] = 0.0f;
-                            vbR.normalize();
-                            if (DotProduct(vAlong, vbR) > 0.0f) { vAlong = vAlong * -1.0f; }
-                        }
-                        if (m_iCoopCoverSide < 0) { vAlong = vAlong * -1.0f; }
-                        vAlong.normalize();
-                        vAim = vOut * (1.0f - pFace->value) + vAlong * pFace->value;
-                        vAim[2] = 0;
-                        if (vAim.length() > 0.01f) { vAim.normalize(); } else { vAim = vOut; }
-                    }
-
-                    // only turn if we are not already facing that way (dot < 0.5 == >~60 deg off)
-                    AngleVectors(GetViewAngles(), vFwdN, NULL, NULL);
-                    vFwdN[2] = 0; vFwdN.normalize();
-                    if (DotProduct(vFwdN, vAim) < 0.5f) {
-                        Vector vNew = angles;
-
-                        vNew[YAW]   = vectoyaw(vAim);
-                        vNew[PITCH] = 0;
-                        vNew[ROLL]  = 0;
-                        setAngles(vNew);
-                        v_angle.y = vNew[YAW];
-                        SetViewAngles(v_angle);
-                    }
-                }
-            }
-        }
-
-        m_bCoopCoverWall = bWallOk;
-        m_bCoopCoverLow  = bLowOk;
-        // PEEK (RMB while covered): pop out and AIM for real - the torso leaves COVER_TORSO for
-        // the normal aim chain (statemap COOP_COVER_PEEK edge), the cgame shoulder-ADS camera
-        // engages on the same button, and the anchored sustain above keeps the cover alive while
-        // the view swings. Releasing RMB snaps the facing back onto the wall pose.
-        m_bCoopCoverPeek =
-            ((m_bCoopCoverWall || m_bCoopCoverLow) && (last_ucmd.buttons & BUTTON_COOPADS)) ? true : false;
-        if (bWasPeek && !m_bCoopCoverPeek && (m_bCoopCoverWall || m_bCoopCoverLow)) {
-            // [user 2026-08-23, bug-2055] TURN THE BODY, NEVER THE VIEW.
-            // This used to SetViewAngles() on RMB release, which yanked the player's camera round
-            // to the wall normal. User, live: "let go and now the camera faces the opposite
-            // direction (away from the wall)... the camera is facing the wrong way entirely."
-            // A 180 degree view snap, and it takes the mouse off the player for that frame.
-            //
-            // The correct rule was already written down 350 lines up, in the cover body-snap:
-            // "Turn the BODY only - setAngles, never SetViewAngles - so the pose is right and the
-            // mouse stays the player's. Taking the VIEW is what fights free-look." It was applied
-            // there and not here - one entry point gated, the feature not gated (TRAPS T3).
-            //
-            // Body only now. The pose returns to the wall; where you are LOOKING stays yours.
-            Vector vBody = angles;
-
-            if (m_bCoopCoverWall) {
-                vBody[YAW] = vectoyaw(m_vCoopCoverNormal); // back to the wall, facing out
-            } else {
-                Vector vIn  = Vector(0, 0, 0) - m_vCoopCoverNormal;
-                vBody[YAW]  = vectoyaw(vIn); // face the low obstacle again
-            }
-            vBody[PITCH] = 0;
-            vBody[ROLL]  = 0;
-            setAngles(vBody);
+        if (m_bCoopCoverPeek) {
+            m_iCoopCoverMoveDir = 0; // the pop-out is a sidestep under the aim, not a shuffle
         }
     }
 
-    // [user 2026-08-22] THE PEEK STEP-OUT IS DELETED, not disabled.
-    //
-    // It was the real cause of bug-463: a per-frame server setOrigin() easing the collision hull
-    // toward the corner while the client predictor pushed back, which is what shoved players into
-    // geometry. The `if (false)` above hid it for three days by making m_bCoopCoverWall
-    // unreachable; the code stayed live and would have re-armed the instant the guard came off.
-    //
-    // Phase 2 replaces displacement with ps->fLeanAngle - already replicated, already
-    // client-predicted in shared pmove, and structurally UNABLE to move the collision hull.
-    // Lean, do not teleport. m_fCoopPeekFrac survives as the pure 0..1 envelope.
-    {
-        float fTgt  = (m_bCoopCoverPeek && m_bCoopCoverWall) ? 1.0f : 0.0f;
-        float fRate = 6.0f * level.frametime;
-
-        if (fRate > 1.0f) {
-            fRate = 1.0f;
-        }
-        m_fCoopPeekFrac += (fTgt - m_fCoopPeekFrac) * fRate;
-        if (m_fCoopPeekFrac < 0.01f && fTgt == 0.0f) {
-            m_fCoopPeekFrac = 0.0f;
-        }
-    }
-
-    // BLIND FIRE: covered + fire held + a gun that makes sense poked over/around cover - but
-    // NOT while peek-aiming (RMB = real aimed fire at full accuracy instead)
-    // [user 2026-08-07] FIRE MODE now follows the weapon, not the animation:
-    //   full-auto (SMG/MG/auto rifle) - blindfires for as long as the trigger is held
-    //   semi-auto, bolt, shotgun, rocket - one press, one burst; holding does nothing more
-    // and it STOPS on an empty clip so the reload can play instead of the anim dry-firing into
-    // the cover. IsSemiAuto() is the weapon's own declaration, so every gun classifies itself.
+    // BLIND FIRE: covered + fire held + a gun that makes sense poked over/around cover - but NOT while
+    // aiming (RMB = real aimed fire at full accuracy instead). Direction and origin are bent into the open
+    // sector in Weapon::Shoot (BG_CoopBlindfireAim), so rounds never go into the cover.
+    // [user 2026-08-07] FIRE MODE follows the weapon: full-auto holds, semi-auto one press one shot, and it
+    // STOPS on an empty clip so the reload can play instead of the anim dry-firing into the cover.
     m_bCoopBlindfire = false;
-    if ((m_bCoopCoverWall || m_bCoopCoverLow) && !m_bCoopCoverPeek && (last_ucmd.buttons & BUTTON_ATTACKLEFT)) {
+    if ((m_bCoopCoverWall || m_bCoopCoverLow) && !m_bCoopCoverPeek && (last_ucmd.buttons & BUTTON_ATTACKLEFT)
+        && m_iCoopCoverMoveDir == 0) {
         Weapon *weapon = GetActiveWeapon(WEAPON_MAIN);
 
         if (weapon
             && (weapon->GetWeaponClass() & (WEAPON_CLASS_PISTOL | WEAPON_CLASS_RIFLE | WEAPON_CLASS_SMG | WEAPON_CLASS_MG))) {
             if (!weapon->HasAmmoInClip(FIRE_PRIMARY)) {
-                m_bCoopBlindfire = false;   // dry - drop out so the reload can run
+                m_bCoopBlindfire = false;
             } else if (weapon->IsSemiAuto()) {
-                // press EDGE only: rearming needs the trigger released first
                 if (!(m_iCoopBfButtons & BUTTON_ATTACKLEFT)) {
                     m_bCoopBlindfire = true;
                 }
@@ -20143,13 +19774,11 @@ void Player::TickCoopCover()
         }
     }
     if (!(last_ucmd.buttons & BUTTON_ATTACKLEFT)) {
-        m_bCoopBfShotDone = false;   // trigger released - rearm the single shot
+        m_bCoopBfShotDone = false;
     }
     m_iCoopBfButtons = last_ucmd.buttons;
 
-    // HZM coop [235] - script-visible stamps for the XP system (xp.scr xp_ai_killed reads
-    // self.coop_incover for the +3 covered-kill bonus and self.coop_bf_t, a level.time stamp
-    // refreshed every blind-firing frame, for the +5 blindfire-kill bonus).
+    // HZM coop [235] - script-visible stamps for the XP system
     {
         int iCov = (m_bCoopCoverWall || m_bCoopCoverLow) ? 1 : 0;
         if (iCov != m_iCoopVarCoverLast) {
@@ -20161,8 +19790,73 @@ void Player::TickCoopCover()
         }
     }
 
+    // ---- probe (coop_coverProbe 1): one machine-parseable line, 4/sec ------------------------------
+    {
+        static cvar_t *pPr = NULL;
+        static float   s_nextPr = 0.0f;
+
+        if (!pPr) { pPr = gi.Cvar_Get("coop_coverProbe", "0", 0); }
+        // reseed only a stamp from a PREVIOUS map (level.time restarts on load); "< s_nextPr" alone reset the
+        // limiter on every call and the probe printed every think
+        if (s_nextPr > level.time + 1.0f) { s_nextPr = 0.0f; }
+        if (pPr->integer && level.time >= s_nextPr) {
+            coopCoverState_t cs;
+            Vector           vT(-m_vCoopCoverNormal[1], m_vCoopCoverNormal[0], 0);
+
+            s_nextPr = level.time + 0.25f;
+            BG_CoopCoverUnpack(&client->ps, &cs);
+            gi.Printf(
+                "^~^~^ COVER t=%.2f type=%s side=%d bside=%d edge=%d lost=%d nyaw=%.1f org=%.1f %.1f %.1f "
+                "vt=%.1f vn=%.1f peek=%d bf=%d move=%d body=%.1f view=%.1f lean=%.1f auto=%d pm=%d fm=%d rm=%d\n",
+                level.time, m_bCoopCoverWall ? "wall" : (m_bCoopCoverLow ? "low" : "none"), cs.side,
+                m_iCoopCoverSide, cs.edge, cs.lost, vectoyaw(m_vCoopCoverNormal), origin[0], origin[1], origin[2],
+                DotProduct(velocity, vT), DotProduct(velocity, m_vCoopCoverNormal), (int)m_bCoopCoverPeek,
+                (int)m_bCoopBlindfire, m_iCoopCoverMoveDir, m_fCoopCoverBodyYaw, GetViewAngles()[YAW],
+                client->ps.fLeanAngle, (int)m_bCoopCoverAutoReq, m_iCoopCoverDbg, last_ucmd.forwardmove, last_ucmd.rightmove
+            );
+        }
+    }
 
     SendCoopCoverView();
+}
+
+// HZM coop [user 2026-11-01] COVER v3 - THE BODY TURNS, THE VIEW NEVER DOES.
+// Called from PlayerAngles right after PmoveAdjustAngleSettings has set body yaw = view yaw. While covered
+// the body eases to the cover facing - wall: back to the wall (face N); low: facing the obstacle (-N) - and
+// the mouse keeps aiming the camera freely. Aiming (peek) hands the body back to the view so the gun points
+// where you look. On exit the body eases back to the view instead of snapping. Same recipe as the prone
+// body yaw (CoopProneBodyYaw): server-only is enough because the player's own 3P model takes its angles
+// from the networked entity state.
+void Player::CoopCoverBodyYaw(vec3_t vAngles)
+{
+    bool  bCovered = (m_bCoopCoverWall || m_bCoopCoverLow);
+    float fTarget, fDelta, fStep, fRate;
+
+    if (!m_bCoopCoverYawOn) {
+        m_fCoopCoverBodyYaw = vAngles[YAW];
+        return;
+    }
+    if (bCovered && !m_bCoopCoverPeek) {
+        fTarget = m_bCoopCoverWall ? vectoyaw(m_vCoopCoverNormal) : vectoyaw(Vector(0, 0, 0) - m_vCoopCoverNormal);
+        fRate   = 400.0f; // 180 degrees in ~0.45 s: a turn you see, not a snap
+    } else {
+        fTarget = vAngles[YAW];
+        fRate   = bCovered ? 900.0f : 720.0f;
+    }
+    fDelta = AngleSubtract(fTarget, m_fCoopCoverBodyYaw);
+    fStep  = fRate * level.frametime;
+    if (fDelta > fStep) {
+        fDelta = fStep;
+    } else if (fDelta < -fStep) {
+        fDelta = -fStep;
+    }
+    m_fCoopCoverBodyYaw = AngleMod(m_fCoopCoverBodyYaw + fDelta);
+    if (!bCovered && fabs(AngleSubtract(vAngles[YAW], m_fCoopCoverBodyYaw)) < 2.0f) {
+        m_bCoopCoverYawOn = false; // caught up with the view: hand the body back to vanilla
+        m_fCoopCoverBodyYaw = vAngles[YAW];
+        return;
+    }
+    vAngles[YAW] = m_fCoopCoverBodyYaw;
 }
 //====
 

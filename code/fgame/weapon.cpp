@@ -2274,83 +2274,56 @@ void Weapon::Shoot(Event *ev)
                     ownerPtr                    = turretGun->GetRemoteOwner();
                 }
 
-                // HZM coop - WALL BLIND FIRE steering [215]: swing the burst AROUND the corner
-                // toward the detected opening (rounds were going straight into the wall the
-                // character leans on) and push the muzzle out past the edge so they clear it.
-                // Peek-aiming (RMB) never gets here - blindfire is disabled while peeking.
+                // HZM coop [user 2026-11-01] COVER v3 BLIND FIRE AIM: "the gun points along the open side,
+                // never into the wall". Bent by the SAME shared function the cgame crosshair projects with
+                // (BG_CoopBlindfireAim), from the cover pack pmove maintains - wall at an edge: the round
+                // leaves from the corner itself into the open sector past it; wall without an edge: out
+                // from the wall only; low: forward over the top, never down into it. Gated on the POSE (not
+                // the blindfire flag) for the same reason as the low-cover muzzle raise: the cover-fire
+                // clip's trailing "fire" frames run after the trigger lifts. Peek (RMB) is real aimed fire
+                // and never gets here. Replaces the v2 50-degree swing, which steered from a side the
+                // client could not see and so could never be shown on the crosshair.
                 if (ownerPtr && ownerPtr->IsSubclassOfPlayer()) {
-                    Player *pBf = static_cast<Player *>(ownerPtr.Pointer());
+                    Player          *pBf = static_cast<Player *>(ownerPtr.Pointer());
+                    coopCoverState_t cs;
 
-                    // [user 2026-08-22, bug-2028] MANDATORY SIDE GUARD. GetCoopCoverSide() can now
-                    // report 0 = NONE (no reachable opening on either flank), and 0 must mean "do
-                    // not steer" - not "treat as LEFT", which is exactly what the old
-                    // (side < 0) ? -1 : +1 collapse did with a value that was permanently 1. That
-                    // swung the burst 50 degrees and pushed the muzzle 20u INTO the wall the
-                    // player is leaning on, which is what bug-305 was filed for.
-                    if (pBf->IsCoopBlindfiring() && pBf->IsCoopCoverWall()
-                        && pBf->GetCoopCoverSide() != 0) {
-                        cvar_t *pYawC = gi.Cvar_Get("coop_blindfireYaw", "50", CVAR_ARCHIVE);
-                        cvar_t *pOutC = gi.Cvar_Get("coop_blindfireOut", "20", CVAR_ARCHIVE);
-                        float   fSide = (pBf->GetCoopCoverSide() < 0) ? -1.0f : 1.0f;
-                        // never push the muzzle further out than the edge we actually measured -
-                        // a flat 20u on a 10u-deep jamb is a muzzle inside the masonry
-                        float   fEdgeLim = pBf->GetCoopCoverEdge() + 6.0f;
-                        // [user 2026-08-23, bug-2055] STEER TOWARD THE MEASURED OPENING, DO NOT
-                        // ADD A FIXED OFFSET TO WHEREVER THE PLAYER HAPPENS TO BE LOOKING.
-                        // "blind fire doesnt actually shoot through the opening either."
-                        // The fixed 50 degrees assumed the player faces straight OUT of the wall
-                        // and needs a full correction to reach the opening. Cover entry now turns
-                        // them most of the way there already (coop_coverFaceOpen), so the two
-                        // double-counted and the burst swung past the jamb into the return wall.
-                        // Compute the angle to the along-wall direction and rotate by THAT, capped
-                        // at coop_blindfireYaw. Self-correcting: face the opening squarely and the
-                        // steering does nothing; face straight out and it does the full turn.
-                        float   fYawCap = (pYawC ? pYawC->value : 50.0f);
-                        float   fWant;
-                        {
-                            Vector vN     = pBf->GetCoopCoverNormal();
-                            Vector vAlong = Vector(0.0f - vN[1], vN[0], 0.0f);   // up x out = LEFT
-                            Vector vFwdFlat;
+                    if ((pBf->IsCoopCoverWall() || pBf->IsCoopCoverLow()) && !pBf->IsCoopCoverPeek() && pBf->client
+                        && BG_CoopCoverUnpack(&pBf->client->ps, &cs)) {
+                        vec3_t vF, vP, vO;
+                        Vector vNewR, vNewU;
 
-                            if (fSide < 0.0f) { vAlong = vAlong * -1.0f; }       // side -1 = RIGHT
-                            vAlong.normalize();
-                            vFwdFlat = Vector(forward[0], forward[1], 0.0f);
-                            if (vFwdFlat.length() > 0.01f) { vFwdFlat.normalize(); }
-
-                            // signed angle from current aim to the opening direction
-                            fWant = AngleSubtract(vectoyaw(vAlong), vectoyaw(vFwdFlat));
-                            if (fWant >  fYawCap) { fWant =  fYawCap; }
-                            if (fWant < -fYawCap) { fWant = -fYawCap; }
+                        forward.copyTo(vF);
+                        pos.copyTo(vP);
+                        pBf->origin.copyTo(vO);
+                        BG_CoopBlindfireAim(&cs, vO, vF, vF, vP);
+                        forward = Vector(vF);
+                        vNewR   = Vector(vF[1], -vF[0], 0); // flat right of the new aim
+                        if (vNewR.length() < 0.01f) {
+                            vNewR = right;
                         }
-
-                        float   fRad  = DEG2RAD(fWant);
-                        float   fCos  = cos(fRad);
-                        float   fSin  = sin(fRad);
-                        vec3_t  vTmp;
-                        Vector  vSideDir;
-
-                        // rotate the aim basis around Z toward the open side (+yaw = left)
-                        vTmp[0] = forward[0] * fCos - forward[1] * fSin;
-                        vTmp[1] = forward[0] * fSin + forward[1] * fCos;
-                        vTmp[2] = forward[2];
-                        VectorCopy(vTmp, forward);
-                        vTmp[0] = right[0] * fCos - right[1] * fSin;
-                        vTmp[1] = right[0] * fSin + right[1] * fCos;
-                        vTmp[2] = right[2];
-                        VectorCopy(vTmp, right);
-
-                        // slide the fire origin toward the corner so rounds clear the wall edge
-                        vSideDir = Vector(0.0f - pBf->GetCoopCoverNormal()[1], pBf->GetCoopCoverNormal()[0], 0);
-                        {
-                            float fOut = (pOutC ? pOutC->value : 20.0f);
-                            // clamp to the edge we actually measured: a flat 20u on a shallow
-                            // jamb puts the muzzle inside the masonry
-                            if (fOut > fEdgeLim) {
-                                fOut = fEdgeLim;
-                            }
-                            pos += vSideDir * (fSide * fOut);
+                        vNewR.normalize();
+                        vNewU = Vector(vNewR[1] * vF[2] - vNewR[2] * vF[1], vNewR[2] * vF[0] - vNewR[0] * vF[2],
+                                       vNewR[0] * vF[1] - vNewR[1] * vF[0]);
+                        if (vNewU[2] < 0) {
+                            vNewU = vNewU * -1.0f;
                         }
-                        pos += pBf->GetCoopCoverNormal() * 8;
+                        right = vNewR;
+                        up    = vNewU;
+                        if (!(Vector(vP) == pos)) {
+                            pos     = Vector(vP);
+                            vBarrel = pos; // the tracer leaves from the corner too
+                        }
+                        // coop_coverProbe 1: one line per blind round - where it left from, where it hit, and how
+                        // far that hit is in front of the cover face (< ~4 would be a round into the wall itself)
+                        if (gi.Cvar_Get("coop_coverProbe", "0", 0)->integer) {
+                            trace_t tb = G_Trace(pos, vec_zero, vec_zero, pos + forward * 4096.0f, pBf, MASK_SHOT, false,
+                                                 "coop blindfire probe");
+                            float   fN = DotProduct(Vector(tb.endpos) - pBf->origin, Vector(cs.normal)) + 17.0f;
+                            gi.Printf("^~^~^ COVERBF type=%d side=%d edge=%d org=%.0f %.0f %.0f dir=%.2f %.2f %.2f "
+                                      "hit=%.0f %.0f %.0f dist=%.0f faceN=%.1f\n",
+                                      cs.type, cs.side, cs.edge, pos[0], pos[1], pos[2], forward[0], forward[1], forward[2],
+                                      tb.endpos[0], tb.endpos[1], tb.endpos[2], tb.fraction * 4096.0f, fN);
+                        }
                     }
                 }
 

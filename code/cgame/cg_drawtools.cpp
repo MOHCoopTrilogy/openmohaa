@@ -2005,16 +2005,25 @@ void CG_DrawCrosshair()
                 // Vertical only. Wall blind-fire also swings the DIRECTION by coop_blindfireYaw (50
                 // degrees around the corner); matching that needs the cover side and normal, which
                 // the client does not have, so it is deliberately left alone.
+                // [user 2026-11-01] COVER v3: the crosshair shows the BLIND-FIRE round, not the view ray.
+                // The raise applies to LOW cover only (the server's GetMuzzlePosition raises nothing at a
+                // wall - the old coop_coverView gate lifted the wall crosshair 26u off the real shot), and
+                // the direction/origin are bent by the same BG_CoopBlindfireAim Weapon::Shoot uses, from
+                // the same predicted cover pack - so the reticle sits on the corner shot, the over-the-top
+                // shot or the out-from-the-wall shot exactly. Aiming (ADS) is real aimed fire: untouched.
                 {
-                    static cvar_t *pCoverV = NULL;
-                    static cvar_t *pBfRaise = NULL;
-                    if (!pCoverV)  { pCoverV  = cgi.Cvar_Get("coop_coverView",       "0",  0); }
-                    if (!pBfRaise) { pBfRaise = cgi.Cvar_Get("coop_blindfireRaise", "26", CVAR_ARCHIVE); }
-                    if (pCoverV->integer) {
-                        vEye[2] += pBfRaise->value;
+                    static cvar_t   *pBfRaise = NULL;
+                    coopCoverState_t cs;
+
+                    if (!pBfRaise) { pBfRaise = cgi.Cvar_Get("coop_blindfireRaise", "32", CVAR_ARCHIVE); }
+                    AngleVectorsLeft(cg.predicted_player_state.viewangles, vFwd, NULL, NULL);
+                    if (BG_CoopCoverUnpack(&cg.predicted_player_state, &cs) && !CG_AimingDownSights()) {
+                        if (cs.type == COOPCOVER_TYPE_LOW) {
+                            vEye[2] += pBfRaise->value;
+                        }
+                        BG_CoopBlindfireAim(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye);
                     }
                 }
-                AngleVectorsLeft(cg.predicted_player_state.viewangles, vFwd, NULL, NULL);
                 VectorMA(vEye, 8192, vFwd, vAimEnd);
                 CG_Trace(
                     &trAim, vEye, vec3_origin, vec3_origin, vAimEnd, cg.snap->ps.clientNum, MASK_SHOT,

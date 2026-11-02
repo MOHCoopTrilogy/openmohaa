@@ -3188,7 +3188,7 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     // [user 2026-08-20] cover must not outrank the ADS first-person handoff - lockstep with the
     // matching change in cg_view.c (turret-camera-regression rule 2: if the camera goes first
     // person and the body draw does not, the camera sits inside the drawn head).
-    if ((cg.snap->ps.pm_flags & PMF_COOP_COVER) && !CG_AdsForceFirstPerson()) { bThirdPerson = qtrue; }
+    if (CG_CoopCoverForce3P()) { bThirdPerson = qtrue; } // [cover v3] the camera's own decider (lockstep)
     // Fixed in OPM
     //  Draw world model body when in camera
     bThirdPerson |= (cg.snap->ps.pm_flags & PMF_CAMERA_VIEW && !(cg.snap->ps.pm_flags & PMF_TURRET));

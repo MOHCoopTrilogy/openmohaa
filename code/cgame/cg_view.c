@@ -833,6 +833,154 @@ CG_OffsetThirdPersonView
 */
 #define CAMERA_MINIMUM_DISTANCE 40
 
+/*
+=================================================================================================
+HZM coop [user 2026-11-01] COVER v3 CAMERA. "the camera needs to behave as it would in a modern cover
+system ... Shoulder-side switching follows the open side, smooth easing and no snapping, camera collision
+so it never clips into the wall, a slight pull-back when hugging cover, a tight shoulder view when aiming.
+Mouse look still works."
+
+Everything is read from the PREDICTED cover pack (BG_CoopCoverUnpack - normal, type, open side), so the
+camera knows exactly what pmove knows, with no stufftext in the loop (v2 guessed from a stuffed coop_coverSide
+that changed on a different clock than the pose). The mouse still aims; nothing here touches the view
+angles (the "no orbit capture while covered" model stands - DECISIONS.md, cover v3).
+  * s_coverEnv eases the cover framing in and out (no cut). A FIRST-person player gets the same envelope as
+    a fly-out from the eyes on entry and a fly-in back to them on exit, instead of the old 1P/3P cut.
+  * Shoulder: the camera goes to the side the cover OPENS to, judged against where you are looking - the
+    preferred open direction is out of the wall plus toward the open side's edge (D = N + 1.5 * T * side),
+    and the shoulder is whichever camera side points at D. Looking along the wall it is the side away from
+    the wall, looking out it is the edge side, peeking round a corner it is the corner side. Hysteresis
+    (|dot| > 0.25) and the existing arc ease do the move; MOUSE3 still latches a manual pick per session.
+  * Wall: the requested camera position is kept in front of the wall face before the collision trace, so
+    the trace never collapses the camera onto your head, and the stock "pitch up over the player" fallback
+    is skipped while covered (that fallback is what made a camera behind a wall look straight down).
+=================================================================================================
+*/
+static float            s_coverEnv     = 0.0f; // 0 = normal camera, 1 = full cover framing
+static coopCoverState_t s_coverCs;             // last valid pack, held through the exit ease
+static int              s_coverHave    = 0;
+static float            s_coverSideTgt = 0.0f; // the cover's shoulder proposal: +1 right, -1 left, 0 none
+static float            s_coverLiftEnv = 0.0f; // eased 0..1 for the low-cover eye lift (CG_CoopCoverViewLift)
+
+static void CG_UpdateCoverCam(void)
+{
+    coopCoverState_t cs;
+    qboolean         bCovered = BG_CoopCoverUnpack(&cg.predicted_player_state, &cs);
+    float            dt       = (cg.frametime > 0) ? (float)cg.frametime / 1000.0f : 0.0f;
+    float            tgt      = bCovered ? 1.0f : 0.0f;
+    float            step     = dt * (bCovered ? 4.5f : 6.0f); // ~0.6 s in: the cover framing was a visible lurch at 7 (harness fc_entry_08->09)
+
+    if (bCovered) {
+        s_coverCs   = cs;
+        s_coverHave = 1;
+    }
+    // coop_coverProbe 1: the PREDICTION check while covered. A predicted glide that the server disagrees with
+    // shows up as a frame where the view origin moves differently from what its own velocity says - count
+    // those (> 2u) and print a per-second tally, so a ping test has a number instead of an impression.
+    {
+        static cvar_t *pPr     = NULL;
+        static vec3_t  s_last;
+        static int     s_have = 0, s_frames = 0, s_jumps = 0, s_nextT = 0;
+        static float   s_maxErr = 0.0f;
+
+        if (!pPr) { pPr = cgi.Cvar_Get("coop_coverProbe", "0", 0); }
+        if (pPr->integer && bCovered && dt > 0.0f) {
+            if (s_have) {
+                vec3_t d;
+                float  err;
+
+                VectorSubtract(cg.predicted_player_state.origin, s_last, d);
+                VectorMA(d, -dt, cg.predicted_player_state.velocity, d);
+                d[2] = 0.0f;
+                err = VectorLength(d);
+                s_frames++;
+                if (err > 2.0f) {
+                    s_jumps++;
+                }
+                if (err > s_maxErr) {
+                    s_maxErr = err;
+                }
+            }
+            VectorCopy(cg.predicted_player_state.origin, s_last);
+            s_have = 1;
+            if (cg.time >= s_nextT) {
+                if (s_frames) {
+                    cgi.Printf("^~^~^ COVERCL t=%d frames=%d jumps=%d maxErr=%.2f side=%d edge=%d vel=%.0f\n", cg.time,
+                               s_frames, s_jumps, s_maxErr, cs.side, cs.edge, VectorLength(cg.predicted_player_state.velocity));
+                }
+                s_frames = s_jumps = 0;
+                s_maxErr = 0.0f;
+                s_nextT  = cg.time + 1000;
+            }
+        } else {
+            s_have = 0;
+        }
+    }
+    if (step > 1.0f) {
+        step = 1.0f;
+    }
+    s_coverEnv += (tgt - s_coverEnv) * step;
+    if (s_coverEnv > tgt - 0.004f && s_coverEnv < tgt + 0.004f) {
+        s_coverEnv = tgt;
+    }
+    // [cover v3] the over-the-cover eye lift EASES in and out. It used to arrive as a 16u step on the frame
+    // the stuffed coop_coverView flipped - a visible camera pop on every cover entry, exit and peek (harness
+    // frames cv_corner_entry_06 -> _07). Low cover only: at a wall there is nothing to see over.
+    {
+        static cvar_t *pCv = NULL;
+        float          lt;
+
+        if (!pCv) { pCv = cgi.Cvar_Get("coop_coverView", "0", 0); }
+        lt = (bCovered && cs.type == COOPCOVER_TYPE_LOW && pCv->integer && !CG_AimingDownSights()) ? 1.0f : 0.0f;
+        s_coverLiftEnv += (lt - s_coverLiftEnv) * ((dt * 8.0f > 1.0f) ? 1.0f : dt * 8.0f);
+        if (s_coverLiftEnv > lt - 0.004f && s_coverLiftEnv < lt + 0.004f) {
+            s_coverLiftEnv = lt;
+        }
+    }
+    if (!bCovered && s_coverEnv <= 0.0f) {
+        s_coverHave    = 0;
+        s_coverSideTgt = 0.0f;
+        return;
+    }
+    if (bCovered) {
+        vec3_t f, r, u, tv, d;
+        float  dd;
+
+        AngleVectors(cg.predicted_player_state.viewangles, f, r, u);
+        BG_CoopCoverTangent(&s_coverCs, tv);
+        VectorClear(d);
+        if (s_coverCs.type == COOPCOVER_TYPE_WALL) {
+            VectorCopy(s_coverCs.normal, d);
+        }
+        if (s_coverCs.side != 0) {
+            VectorMA(d, 1.5f * (float)s_coverCs.side, tv, d);
+        }
+        if (VectorNormalize(d) > 0.01f) {
+            dd = DotProduct(r, d);
+            if (dd > 0.25f) {
+                s_coverSideTgt = 1.0f;
+            } else if (dd < -0.25f) {
+                s_coverSideTgt = -1.0f;
+            }
+        }
+    }
+}
+
+// The one decider for "cover wants a third-person view this frame" - camera (CG_CalcViewValues) AND own-body
+// draw (cg_modelanim.c) both call it, from the SAME predicted source, so they cannot disagree for a frame
+// (bug-2049's lockstep rule; v2 read cg.snap on one side and the predicted state on the other).
+qboolean CG_CoopCoverForce3P(void)
+{
+    if (CG_AdsForceFirstPerson()) {
+        return qfalse;
+    }
+    if (cg.predicted_player_state.pm_flags & PMF_COOP_COVER) {
+        return qtrue;
+    }
+    // the fly-in back to the eyes after cover, for a first-person player
+    return (s_coverEnv > 0.05f && !cg_3rd_person->integer) ? qtrue : qfalse;
+}
+
 // HZM coop [user 2026-08-07] COVER CAMERA LIFT - shared by both view paths.
 // The crouched cover eye sits level with the obstacle, so the crosshair points into the cover and
 // the player has to tilt up to place shots. coop_coverView is mirrored from the server (change-only
@@ -849,7 +997,7 @@ float CG_CoopCoverViewLift(void)
     if (!pCoverRaise) { pCoverRaise = cgi.Cvar_Get("coop_coverViewRaise", "16", CVAR_ARCHIVE); }
 
     {
-        float lift = pCoverView->integer ? pCoverRaise->value : 0.0f;
+        float lift = pCoverRaise->value * s_coverLiftEnv; // [cover v3] eased, low cover only (CG_UpdateCoverCam)
 
         // [user 2026-08-21] "when ads from behind cover you don't actually look down the sights
         // like you do when you actually go ADS."
@@ -984,6 +1132,30 @@ static void CG_OffsetThirdPersonView(void)
         fCamHeight += (0.0f - fCamHeight) * s_adsFpEnv;
         fCamVert   += (0.0f - fCamVert)   * s_adsFpEnv;
     }
+    // HZM coop [user 2026-11-01] COVER v3 framing: a slight pull-back and a wider shoulder while hugging
+    // cover, easing out as the aim (shoulder ADS) takes over. A FIRST-person player's cover camera grows out
+    // of the eyes on entry and flies back into them on exit, on the same envelope. Live-tunable, archived.
+    if (s_coverHave && s_coverEnv > 0.001f) {
+        static cvar_t *pPull = NULL, *pPullLow = NULL, *pSide = NULL;
+        float          w;
+
+        if (!pPull)    { pPull    = cgi.Cvar_Get("coop_coverCamPull",    "14", CVAR_ARCHIVE); }
+        if (!pPullLow) { pPullLow = cgi.Cvar_Get("coop_coverCamPullLow", "8",  CVAR_ARCHIVE); }
+        if (!pSide)    { pSide    = cgi.Cvar_Get("coop_coverCamSide",    "30", CVAR_ARCHIVE); }
+        w = s_coverEnv * (1.0f - s_adsShoulderEnv) * (1.0f - s_adsFpEnv);
+        fCamDist += ((s_coverCs.type == COOPCOVER_TYPE_WALL) ? pPull->value : pPullLow->value) * w;
+        fCamSide += (pSide->value * s_shoulderSideSign - fCamSide) * w;
+        if (!cg_3rd_person->integer) {
+            // smoothstep, starting a third of the way out: a camera flown from the eye itself passes through
+            // the head model for a frame or two (harness p_entry_06), so the 1P/3P cut happens clear of it
+            float e = 0.35f + 0.65f * s_coverEnv * s_coverEnv * (3.0f - 2.0f * s_coverEnv);
+
+            fCamDist   = 2.0f + (fCamDist - 2.0f) * e;
+            fCamSide   *= e;
+            fCamHeight *= e;
+            fCamVert   *= e;
+        }
+    }
 
     if (bTurret3p) {
         // chase the GUN's aim: the turret camera angles track the barrel exactly
@@ -1096,6 +1268,46 @@ VectorMA(target_position, -fCamDist, forward, new_vieworg);
     // HZM coop - shift the camera to the right shoulder (over-the-shoulder third person)
     VectorMA(new_vieworg, fCamSide, right, new_vieworg);
 
+    // HZM coop [user 2026-11-01] COVER v3: never ask for a camera INSIDE the wall you are hugging. The chase
+    // position for a view looking out of the wall lies behind the wall face; traced as-is the camera would
+    // collapse onto the head (and then the pitch-up fallback below would look straight down at it). Keep the
+    // request coop_coverCamGap in front of the face instead - the camera slides along the wall to the
+    // shoulder side, and the collision trace that follows still has the final say.
+    if (s_coverHave && s_coverCs.type == COOPCOVER_TYPE_WALL && s_coverEnv > 0.001f) {
+        static cvar_t *pGap = NULL;
+        vec3_t         rel;
+        float          dFace;
+
+        if (!pGap) { pGap = cgi.Cvar_Get("coop_coverCamGap", "10", CVAR_ARCHIVE); }
+        VectorSubtract(new_vieworg, cg.predicted_player_state.origin, rel);
+        dFace = DotProduct(rel, s_coverCs.normal) + 17.0f; // in front of the face (pmove hugs at 17u)
+        if (dFace < pGap->value) {
+            VectorMA(new_vieworg, (pGap->value - dFace) * s_coverEnv, s_coverCs.normal, new_vieworg);
+        }
+        // ...and never let that clamp park the camera IN the head. Looking straight out of the wall, the
+        // clamped position lands a few units behind the eye (harness cv_k0_exit_02: the helmet filled the
+        // screen). Keep it at least coop_coverCamMinSide to the shoulder side, along the wall, so the view
+        // becomes a tight over-the-shoulder shot instead of a shot from inside the helmet.
+        {
+            static cvar_t *pMin = NULL;
+            vec3_t         rh, tv;
+            float          lat, fSign, fNeed;
+
+            if (!pMin) { pMin = cgi.Cvar_Get("coop_coverCamMinSide", "26", CVAR_ARCHIVE); }
+            VectorSubtract(new_vieworg, cg.playerHeadPos, rh);
+            rh[2] = 0.0f;
+            BG_CoopCoverTangent(&s_coverCs, tv);
+            lat   = DotProduct(rh, tv);
+            fSign = (DotProduct(right, tv) * s_shoulderSideSign >= 0.0f) ? 1.0f : -1.0f;
+            if (fabs(DotProduct(rh, forward)) < pMin->value && fabs(lat) < pMin->value) {
+                fNeed = fSign * pMin->value - lat;
+                if ((fSign > 0.0f && fNeed > 0.0f) || (fSign < 0.0f && fNeed < 0.0f)) {
+                    VectorMA(new_vieworg, fNeed * s_coverEnv, tv, new_vieworg);
+                }
+            }
+        }
+    }
+
     // Create a bounding box for our camera
 
     min[0] = -5;
@@ -1163,6 +1375,9 @@ VectorMA(target_position, -fCamDist, forward, new_vieworg);
         fWant  = VectorLength(vWant) * 0.9f;
         fLimit = (fWant < CAMERA_MINIMUM_DISTANCE) ? fWant : (float)CAMERA_MINIMUM_DISTANCE;
         bMinDistTrip = (VectorLength(delta) < fLimit) ? qtrue : qfalse;
+    }
+    if (bMinDistTrip && s_coverEnv > 0.5f) {
+        bMinDistTrip = qfalse; // [cover v3] keep the traced position; a jump to looking down from above is a pop
     }
     if (bMinDistTrip) {
         VectorNormalize(delta);
@@ -6567,11 +6782,14 @@ static void CG_UpdateAdsStage(void)
                 }
             }
 
-            if (pCovAuto->integer && bCovered && !s_coverManual && iSide != 0
-                && s_adsShoulderEnv <= 0.003f && s_adsFpEnv <= 0.003f) {
-                // side +1 = opening on the LEFT  -> put the camera on the LEFT shoulder  (-1)
-                // side -1 = opening on the RIGHT -> put the camera on the RIGHT shoulder (+1)
-                fSignTgt = -(float)iSide;
+            // [user 2026-11-01] COVER v3: the proposal comes from the predicted cover geometry against the
+            // live view (CG_UpdateCoverCam), not from the stuffed side, which v3 no longer sends. Re-targeting
+            // stays forbidden MID-transition (rule 2) but is allowed with the shoulder aim fully up, so
+            // swinging the aim round a corner moves the camera to the corner side instead of into the wall.
+            (void)iSide;
+            if (pCovAuto->integer && bCovered && !s_coverManual && s_coverSideTgt != 0.0f
+                && (s_adsShoulderEnv <= 0.003f || s_adsShoulderEnv >= 0.997f) && s_adsFpEnv <= 0.003f) {
+                fSignTgt = s_coverSideTgt;
             }
         }
 
@@ -9005,6 +9223,7 @@ static int CG_CalcViewValues(void)
     {
         static cvar_t *pDbnoV = NULL;
         if (!pDbnoV) { pDbnoV = cgi.Cvar_Get("coop_dbnoView", "0", 0); }
+        CG_UpdateCoverCam(); // HZM coop cover v3 - envelope + shoulder proposal (BEFORE the stage reads it)
         CG_UpdateAdsStage(); // advance the shoulder/first-person envelopes + handle the release reset
         CG_UpdateFreecam();  // HZM coop - free-cam orbit: decide mouse capture + ease the orbit envelope
         CG_UpdateDbnoCam();  // HZM coop [user 07-29] - ease the downed-camera envelope
@@ -9039,7 +9258,7 @@ static int CG_CalcViewValues(void)
         // to first person - never got the same treatment. CG_AdsForceFirstPerson is documented
         // as the single decider the camera AND the own-model draw must both use, so the mirror
         // of this line in cg_modelanim.c changes with it (turret-camera-regression rule 2).
-        if ((ps->pm_flags & PMF_COOP_COVER) && !CG_AdsForceFirstPerson()) { cg.renderingThirdPerson = qtrue; }
+        if (CG_CoopCoverForce3P()) { cg.renderingThirdPerson = qtrue; } // [cover v3] one decider, + the 1P fly-in
         // HZM coop [237] - NATIVE ZOOM IS FINAL: re-assert first person AFTER every 3P force above.
         // The cover force-3P ran after the zoom force, so scoping while covered/peeking left the
         // camera in third person with the scope overlay drawn over the back of your own head
