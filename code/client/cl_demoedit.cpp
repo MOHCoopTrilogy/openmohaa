@@ -566,6 +566,9 @@ static void DE_CleanName(const char *in, char *out, int size)
 // HZM coop [v1.10.59] weather / time of day (the WX block, after the path editing)
 static const char *WX_Filter(int index, const char *s);
 static qboolean    ST_HoldForCard(void); // [v1.10.59] the stats end card
+static void        FW_Apply(float dtSec);                // [v1.10.59] follow anything
+static void        FW_Reset(void);
+static qboolean    FW_PickAt(float x, float y);
 static void        WX_Raw(void);
 
 const char *CL_DemoEd_FilterConfigstring(int index, const char *s)
@@ -837,6 +840,7 @@ static void DE_StuffForget(void);
 
 void CL_DemoEd_Reset(void)
 {
+    FW_Reset(); // HZM coop [v1.10.59] follow anything: entity numbers belong to one demo play
     DE_TacticalOff();   // HZM coop [film room] give the near clip plane back
     DE_StuffResetAll(); // give back what the demo's stufftexts changed
     // keep the rewind buffers allocated, drop everything per-demo
@@ -1760,6 +1764,7 @@ void CL_DemoEd_SetTime(void)
         DE_DirectorFrame(dtSec); // HZM coop [v1.10.57] the auto-director owns the camera
     } else if (de.freecam) {
         DE_MoveFreecam(dtSec);
+        FW_Apply(dtSec); // HZM coop [v1.10.59] a followed soldier / vehicle / projectile
     }
 
     cl.serverTime = (int)de.demoTime;
@@ -4243,6 +4248,9 @@ static qboolean TL_MouseKey(int key, qboolean down)
         }
         return qtrue;
     }
+    if (!tlc.hoverPanel && de.freecam && FW_PickAt(tlc.x, tlc.y)) {
+        return qtrue; // [v1.10.59] a soldier / vehicle / projectile under the cursor: follow it
+    }
     if (!tlc.hoverPanel) {
         // a click in the picture: pause / play, as in a video player
         de.paused = !de.paused;
@@ -5472,6 +5480,8 @@ static qboolean PE_Key(int key, qboolean down);
 static void     TH_Frame(void);
 static void     WX_Frame(void);
 static void     ST_Frame(void);
+static qboolean FW_Key(int key, qboolean down);
+static void     FW_DrawMarker(void);
 static qboolean ST_Key(int key, qboolean down);
 static qboolean ST_HoldForCard(void);
 static qboolean WX_Key(int key, qboolean down);
@@ -6046,7 +6056,7 @@ static qboolean TL_CutKey(int key, qboolean down, qboolean boxOnly)
         }
         return qtrue;
     }
-    if (TH_Key(key, down) || WX_Key(key, down) || ST_Key(key, down)) {
+    if (TH_Key(key, down) || WX_Key(key, down) || ST_Key(key, down) || FW_Key(key, down)) {
         return qtrue;
     }
     return PE_Key(key, down);
@@ -6912,6 +6922,7 @@ void CL_DemoEd_DrawPath(void)
     int              i, k;
 
     PE_PublishSel();
+    FW_DrawMarker(); // [v1.10.59] the followed target
     if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started || !demo_pathShow || !demo_pathShow->integer
         || !de.freecam || de.pathPlaying || s_hudMode != 0 || CL_VideoRecording() || de.numWp <= 0
         || !s_peView.valid || cls.framecount - s_peView.frame > 1) {
@@ -7917,6 +7928,422 @@ static void ST_Init(void)
     }
 }
 
+/*
+===========================================================================
+HZM coop [v1.10.59] follow anything
+
+The free camera can lock onto any soldier (players and AI), vehicle or projectile in flight (grenade,
+rocket, tank shell). Q picks the next target - the one nearest the middle of the picture first, then the
+next nearest each press - from the kinds demo_followKinds allows (all / soldiers / vehicles / projectiles);
+a click in the picture (with the cursor up: hold the right button) picks the one under it. Shift+Q stops.
+
+  aim      (demo_followStyle 0) the camera stays where it is (WASD still moves it) and turns to keep the
+           target in the middle
+  chase    (1) the camera rides behind and above the target, along its direction of travel
+  a projectile always gets the projectile cam: close behind it, looking along its flight; when it bursts
+           (it leaves the snapshot) the camera holds on the impact point for 3 s of demo time, then lets go.
+
+Everything runs on demo time, so slow motion (KP1 / KP2, waypoint speed ramps) slows the ride with it. The
+target is also the path's aim lock, so a playing camera path keeps it in the middle (demo_waypoint ... ).
+===========================================================================
+*/
+enum { FWK_ALL, FWK_SOLDIER, FWK_VEHICLE, FWK_PROJECTILE };
+static cvar_t *demo_followStyle, *demo_followKinds, *demo_followDist;
+static struct {
+    int      ent;      // -1 none
+    int      kind;     // FWK_*
+    vec3_t   last, vel, dir;
+    double   lastSeen; // demo ms the target was last in a snapshot
+    qboolean impact;   // a projectile burst: holding on its last point
+    double   impactAt;
+    vec3_t   chaseOff;
+} fw = {-1};
+
+static void FW_Lerp(const vec3_t a, const vec3_t b, float f, vec3_t out)
+{
+    out[0] = a[0] + (b[0] - a[0]) * f;
+    out[1] = a[1] + (b[1] - a[1]) * f;
+    out[2] = a[2] + (b[2] - a[2]) * f;
+}
+
+static void FW_Reset(void)
+{
+    fw.ent    = -1;
+    fw.impact = qfalse;
+}
+
+static int FW_KindOf(const entityState_t *es)
+{
+    const char *m = (es->modelindex > 0 && es->modelindex < MAX_MODELS) ? DE_CS(CS_MODELS + es->modelindex) : "";
+    if (es->eType == ET_PLAYER) {
+        return (es->eFlags & EF_DEAD) ? -1 : FWK_SOLDIER;
+    }
+    if (es->eType == ET_VEHICLE || Q_stristr(m, "vehicles/")) {
+        return FWK_VEHICLE;
+    }
+    if (Q_stristr(m, "projectile") || Q_stristr(m, "grenade") || Q_stristr(m, "rocket") || Q_stristr(m, "shell")
+        || Q_stristr(m, "bazooka") || Q_stristr(m, "panzerschreck")) {
+        if (Q_stristr(m, "weapons/") && !Q_stristr(m, "projectile")) {
+            return -1; // a grenade lying in a holster / pickup, not one in flight
+        }
+        return FWK_PROJECTILE;
+    }
+    if ((es->eType == ET_MODELANIM || es->eType == ET_MODELANIM_SKEL) && (es->eFlags & (EF_AXIS | EF_ALLIES))) {
+        return (es->eFlags & EF_DEAD) ? -1 : FWK_SOLDIER;
+    }
+    return -1;
+}
+
+static const char *FW_KindName(int k)
+{
+    return k == FWK_SOLDIER ? "soldier" : k == FWK_VEHICLE ? "vehicle" : k == FWK_PROJECTILE ? "projectile" : "-";
+}
+
+static void FW_Label(int ent, int kind, char *out, int size)
+{
+    if (ent >= 0 && ent < MAX_CLIENTS && de.origName[ent][0]) {
+        Com_sprintf(out, size, "%s", de.alias[ent][0] ? de.alias[ent] : de.origName[ent]);
+    } else {
+        const entityState_t *es = NULL;
+        int                  k;
+        for (k = 0; k < cl.snap.numEntities; k++) {
+            const entityState_t *e = &cl.parseEntities[(cl.snap.parseEntitiesNum + k) & (MAX_PARSE_ENTITIES - 1)];
+            if (e->number == ent) {
+                es = e;
+                break;
+            }
+        }
+        if (es && kind == FWK_SOLDIER) {
+            Com_sprintf(out, size, "%s soldier #%d", (es->eFlags & EF_AXIS) ? "Axis" : "Allied", ent);
+        } else if (es && es->modelindex > 0 && es->modelindex < MAX_MODELS) {
+            char m[64];
+            COM_StripExtension(COM_SkipPath((char *)DE_CS(CS_MODELS + es->modelindex)), m, sizeof(m));
+            Com_sprintf(out, size, "%s (%s #%d)", m, FW_KindName(kind), ent);
+        } else {
+            Com_sprintf(out, size, "%s #%d", FW_KindName(kind), ent);
+        }
+    }
+}
+
+static void FW_Stop(const char *why)
+{
+    if (fw.ent < 0) {
+        return;
+    }
+    fw.ent    = -1;
+    fw.impact = qfalse;
+    if (de.lockMode == DE_LOCK_FOLLOW) {
+        de.lockMode = DE_LOCK_OFF;
+    }
+    DE_Mirror("demo_followName", "-");
+    DE_Toast("FOLLOW   off%s%s", why ? "   " : "", why ? why : "");
+    Com_Printf("^~^~^ DEMOFOLLOW off %s\n", why ? why : "");
+}
+
+static void FW_Start(int ent, int kind)
+{
+    char lb[96];
+    if (!de.freecam) {
+        DE_PlayerEye(de.camOrg, de.camAng);
+        de.camAng[ROLL] = 0;
+        de.freecam      = qtrue;
+    }
+    DE_TacticalOff();
+    DE_SetDirector(qfalse);
+    fw.ent      = ent;
+    fw.kind     = kind;
+    fw.impact   = qfalse;
+    fw.lastSeen = de.demoTime;
+    VectorClear(fw.vel);
+    VectorClear(fw.dir);
+    DE_FollowTarget(ent, de.demoTime, fw.last);
+    VectorSubtract(de.camOrg, fw.last, fw.chaseOff);
+    de.lockMode = DE_LOCK_FOLLOW; // a playing path aims at it too
+    de.lockSlot = ent;
+    FW_Label(ent, kind, lb, sizeof(lb));
+    DE_Mirror("demo_followName", lb);
+    DE_Toast("FOLLOW   %s   (%s)   Shift+Q stops", lb, kind == FWK_PROJECTILE ? "projectile cam" : demo_followStyle->integer ? "chase" : "aim");
+    Com_Printf("^~^~^ DEMOFOLLOW %d %s %s\n", ent, FW_KindName(kind), lb);
+}
+
+// the candidates in this snapshot, nearest the middle of the picture first
+static int FW_Candidates(int *ents, int *kinds, int max)
+{
+    vec3_t fwd, d;
+    float  score[256];
+    int    n = 0, k, i, j, want = demo_followKinds->integer;
+
+    AngleVectors(de.camAng, fwd, NULL, NULL);
+    for (k = 0; k < cl.snap.numEntities && n < max && n < 256; k++) {
+        const entityState_t *es = &cl.parseEntities[(cl.snap.parseEntitiesNum + k) & (MAX_PARSE_ENTITIES - 1)];
+        int                  kind = FW_KindOf(es);
+        float                len;
+        if (kind < 0 || (want && kind != want)) {
+            continue;
+        }
+        VectorSubtract(es->origin, de.camOrg, d);
+        len = VectorNormalize(d);
+        ents[n]  = es->number;
+        kinds[n] = kind;
+        score[n] = -DotProduct(d, fwd) + len * 0.00002f; // most in front, then nearer
+        n++;
+    }
+    if (cl.snap.ps.clientNum >= 0 && (!want || want == FWK_SOLDIER) && n < max && !(cl.snap.ps.pm_flags & PMF_SPECTATING)) {
+        VectorSubtract(cl.snap.ps.origin, de.camOrg, d); // the recorded player (not in the entity list)
+        VectorNormalize(d);
+        ents[n]  = cl.snap.ps.clientNum;
+        kinds[n] = FWK_SOLDIER;
+        score[n] = -DotProduct(d, fwd);
+        n++;
+    }
+    for (i = 1; i < n; i++) { // insertion sort by score
+        for (j = i; j > 0 && score[j] < score[j - 1]; j--) {
+            float s = score[j];
+            int   e = ents[j], q = kinds[j];
+            score[j]     = score[j - 1];
+            ents[j]      = ents[j - 1];
+            kinds[j]     = kinds[j - 1];
+            score[j - 1] = s;
+            ents[j - 1]  = e;
+            kinds[j - 1] = q;
+        }
+    }
+    return n;
+}
+
+static void FW_Next(void)
+{
+    int ents[256], kinds[256], n, i, pick = 0;
+    n = FW_Candidates(ents, kinds, 256);
+    if (!n) {
+        DE_Toast("FOLLOW   nothing to follow here (%s)", demo_followKinds->integer ? FW_KindName(demo_followKinds->integer) : "any kind");
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        if (ents[i] == fw.ent) {
+            pick = (i + 1) % n;
+            break;
+        }
+    }
+    FW_Start(ents[pick], kinds[pick]);
+}
+
+static qboolean FW_PickAt(float x, float y)
+{
+    int   ents[256], kinds[256], n, i, best = -1;
+    float bd = 48.0f * cls.glconfig.vidHeight / 1080.0f;
+    n = FW_Candidates(ents, kinds, 256);
+    for (i = 0; i < n; i++) {
+        vec3_t p;
+        float  sx, sy, dd;
+        if (!DE_FollowTarget(ents[i], de.demoTime, p) || !PE_Project(p, &sx, &sy)) {
+            continue;
+        }
+        dd = sqrt((sx - x) * (sx - x) + (sy - y) * (sy - y));
+        if (dd < bd) {
+            bd   = dd;
+            best = i;
+        }
+    }
+    if (best < 0) {
+        return qfalse;
+    }
+    FW_Start(ents[best], kinds[best]);
+    return qtrue;
+}
+
+static void FW_Apply(float dtSec)
+{
+    vec3_t pos, d, ang, want;
+    float  speed, dist;
+
+    if (fw.ent < 0 || de.pathPlaying) {
+        return;
+    }
+    if (DE_FollowTarget(fw.ent, de.demoTime, pos) && !fw.impact) {
+        if (de.demoTime > fw.lastSeen + 1) {
+            float  dtD = (float)((de.demoTime - fw.lastSeen) / 1000.0);
+            vec3_t v;
+            VectorSubtract(pos, fw.last, v);
+            if (dtD > 0.0005f && VectorLength(v) < 2000.0f) {
+                VectorScale(v, 1.0f / dtD, v);
+                FW_Lerp(fw.vel, v, 0.25f, fw.vel); // smoothed
+            }
+        }
+        VectorCopy(pos, fw.last);
+        fw.lastSeen = de.demoTime;
+    } else if (!fw.impact) {
+        if (de.demoTime - fw.lastSeen > 150) {
+            if (fw.kind == FWK_PROJECTILE) {
+                fw.impact   = qtrue; // it burst: hold on the impact point
+                fw.impactAt = de.demoTime;
+                Com_Printf("^~^~^ DEMOFOLLOW impact %.0f %.0f %.0f\n", fw.last[0], fw.last[1], fw.last[2]);
+            } else if (de.demoTime - fw.lastSeen > 3000) {
+                FW_Stop("(the target is gone)");
+                return;
+            }
+        }
+        VectorCopy(fw.last, pos);
+    } else {
+        VectorCopy(fw.last, pos);
+        if (de.demoTime - fw.impactAt > 3000 || de.demoTime < fw.impactAt - 100) {
+            FW_Stop("(impact)");
+            return;
+        }
+    }
+    speed = VectorLength(fw.vel);
+    if (speed > 30.0f) {
+        vec3_t n;
+        VectorScale(fw.vel, 1.0f / speed, n);
+        FW_Lerp(fw.dir, n, 0.15f, fw.dir);
+    }
+    if (fw.kind == FWK_PROJECTILE || demo_followStyle->integer) {
+        if (fw.kind == FWK_PROJECTILE && !fw.impact) {
+            dist = 48.0f; // close behind, looking along the flight
+            if (VectorLength(fw.dir) > 0.3f) {
+                VectorMA(pos, -dist, fw.dir, want);
+                want[2] += 10.0f;
+            } else {
+                VectorAdd(pos, fw.chaseOff, want);
+            }
+        } else if (fw.kind == FWK_PROJECTILE) {
+            VectorCopy(de.camOrg, want); // the impact: stay, look at it
+        } else {
+            dist = demo_followDist->value > 40.0f ? demo_followDist->value : 40.0f;
+            if (fw.kind == FWK_VEHICLE) {
+                dist *= 2.2f;
+            }
+            if (VectorLength(fw.dir) > 0.3f && speed > 30.0f) {
+                vec3_t flat;
+                VectorCopy(fw.dir, flat);
+                flat[2] = 0;
+                VectorNormalize(flat);
+                VectorMA(pos, -dist, flat, want);
+            } else {
+                vec3_t off;
+                VectorCopy(fw.chaseOff, off); // standing still: keep the side the camera is on
+                off[2] = 0;
+                if (VectorNormalize(off) < 1.0f) {
+                    off[0] = 1;
+                }
+                VectorMA(pos, dist, off, want);
+            }
+            want[2] = pos[2] + dist * 0.35f;
+        }
+        // ease toward it (frame-rate independent); a projectile cam sticks tight
+        {
+            float f = 1.0f - expf(-dtSec * (fw.kind == FWK_PROJECTILE ? 30.0f : 6.0f));
+            if (Distance(de.camOrg, want) > 1500.0f) {
+                f = 1.0f;
+            }
+            FW_Lerp(de.camOrg, want, f, de.camOrg);
+        }
+        VectorSubtract(de.camOrg, pos, fw.chaseOff);
+    }
+    VectorSubtract(pos, de.camOrg, d);
+    if (VectorLength(d) > 1.0f) {
+        vectoangles(d, ang);
+        de.camAng[PITCH] = AngleNormalize180(ang[PITCH]);
+        de.camAng[YAW]   = AngleNormalize180(ang[YAW]);
+    }
+}
+
+// the followed target's bracket in the picture (editing only: never in a render)
+static void FW_DrawMarker(void)
+{
+    vec3_t p;
+    float  x, y, s = cls.glconfig.vidHeight / 720.0f, r = 14.0f * s;
+    vec4_t c = {1.0f, 0.86f, 0.52f, 0.9f};
+    if (fw.ent < 0 || !de.freecam || CL_VideoRecording() || s_hudMode != 0 || !s_peView.valid || !PE_Project(fw.last, &x, &y)) {
+        return;
+    }
+    (void)p;
+    TL_Box(x - r, y - r, r * 0.6f, 2.0f * s, c);
+    TL_Box(x - r, y - r, 2.0f * s, r * 0.6f, c);
+    TL_Box(x + r - r * 0.6f, y - r, r * 0.6f, 2.0f * s, c);
+    TL_Box(x + r - 2.0f * s, y - r, 2.0f * s, r * 0.6f, c);
+    TL_Box(x - r, y + r - 2.0f * s, r * 0.6f, 2.0f * s, c);
+    TL_Box(x - r, y + r - r * 0.6f, 2.0f * s, r * 0.6f, c);
+    TL_Box(x + r - r * 0.6f, y + r - 2.0f * s, r * 0.6f, 2.0f * s, c);
+    TL_Box(x + r - 2.0f * s, y + r - r * 0.6f, 2.0f * s, r * 0.6f, c);
+    re.SetColor(NULL);
+}
+
+static qboolean FW_Key(int key, qboolean down)
+{
+    if (key != 'q' && key != 'Q') {
+        return qfalse;
+    }
+    if (down) {
+        if (keys[K_SHIFT].down) {
+            FW_Stop(NULL);
+        } else {
+            FW_Next();
+        }
+    }
+    return qtrue;
+}
+
+// demo_follow next | stop | <entity number> | style [aim|chase] | kinds [all|soldiers|vehicles|projectiles]
+static void FW_Follow_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!a[0] || !Q_stricmp(a, "next")) {
+        FW_Next();
+    } else if (!Q_stricmp(a, "stop") || !Q_stricmp(a, "off")) {
+        FW_Stop(NULL);
+    } else if (!Q_stricmp(a, "style")) {
+        const char *b = Cmd_Argv(2);
+        Cvar_Set("demo_followStyle", !b[0] ? (demo_followStyle->integer ? "0" : "1") : (!Q_stricmp(b, "chase") || !strcmp(b, "1")) ? "1" : "0");
+        DE_Toast("FOLLOW STYLE   %s", demo_followStyle->integer ? "chase" : "aim");
+    } else if (!Q_stricmp(a, "kinds")) {
+        const char *b = Cmd_Argv(2);
+        int         k = !b[0] ? (demo_followKinds->integer + 1) % 4
+                      : !Q_stricmpn(b, "sold", 4) ? 1 : !Q_stricmpn(b, "veh", 3) ? 2 : !Q_stricmpn(b, "proj", 4) ? 3 : atoi(b);
+        Cvar_Set("demo_followKinds", va("%d", k & 3));
+        DE_Toast("FOLLOW   %s", demo_followKinds->integer ? FW_KindName(demo_followKinds->integer) : "any kind");
+    } else if (!Q_stricmp(a, "list")) {
+        int ents[256], kinds[256], n = FW_Candidates(ents, kinds, 256), i;
+        for (i = 0; i < n; i++) {
+            char lb[96];
+            FW_Label(ents[i], kinds[i], lb, sizeof(lb));
+            Com_Printf("^~^~^ DEMOFOLLOW cand %d %s %s\n", ents[i], FW_KindName(kinds[i]), lb);
+        }
+    } else if (a[0] >= '0' && a[0] <= '9') {
+        int      e = atoi(a), k, kind = FWK_SOLDIER;
+        for (k = 0; k < cl.snap.numEntities; k++) {
+            const entityState_t *es = &cl.parseEntities[(cl.snap.parseEntitiesNum + k) & (MAX_PARSE_ENTITIES - 1)];
+            if (es->number == e) {
+                kind = FW_KindOf(es) < 0 ? FWK_SOLDIER : FW_KindOf(es);
+            }
+        }
+        FW_Start(e, kind);
+    }
+}
+
+static void FW_Init(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Camera", "Follow next target", "Q", DMK_ACTION, "demo_followName", "demo_follow next", 0, 0, 0, NULL},
+        {"Camera", "Stop following", "Shift+Q", DMK_ACTION, NULL, "demo_follow stop", 0, 0, 0, NULL},
+        {"Camera", "Follow style (0 aim / 1 chase)", "", DMK_VALUE, "demo_followStyle", NULL, 0, 1, 1, "%.0f"},
+        {"Camera", "Follow kinds (all / soldiers / vehicles / projectiles)", "", DMK_VALUE, "demo_followKinds", NULL, 0, 3, 1, "%.0f"},
+        {"Camera", "Chase distance", "", DMK_VALUE, "demo_followDist", NULL, 60, 600, 20, "%.0f"},
+    };
+    int i;
+    demo_followStyle = Cvar_Get("demo_followStyle", "0", CVAR_ARCHIVE);
+    demo_followKinds = Cvar_Get("demo_followKinds", "0", CVAR_ARCHIVE);
+    demo_followDist  = Cvar_Get("demo_followDist", "160", CVAR_ARCHIVE);
+    Cvar_Get("demo_followName", "-", CVAR_ROM);
+    Cmd_AddCommand("demo_follow", FW_Follow_f);
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+        CL_DemoMenu_Add(&items[i]);
+    }
+}
+
 // demo_render_go: start a render of the marked range (or of the whole demo from its start) - demo_gif uses it
 static void DE_RenderGo_f(void)
 {
@@ -8026,5 +8453,6 @@ void CL_DemoEd_Init(void)
     TH_Init();   // HZM coop [v1.10.59] timeline hover preview
     WX_Init();   // HZM coop [v1.10.59] weather / time of day
     ST_Init();   // HZM coop [v1.10.59] stats overlay / end card
+    FW_Init();   // HZM coop [v1.10.59] follow anything
     CL_DemoEd_Reset();
 }
