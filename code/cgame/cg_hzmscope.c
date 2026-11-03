@@ -804,6 +804,56 @@ qboolean CG_HzmScopeDraw2D(void)
 }
 
 /*
+[bug-10403] CG_HzmScopeCorner - the demo's corner view (cg_demopip.c) while the watched player looks through a scope: the same opaque
+black housing and reticle the scope draws full screen, inside the corner rect (x y w h, pixels). The optic is the recorded player's
+rifle when he is the one watched; anyone else gets the ZF4's plain post-and-crosshair. qfalse = the scopes pak is missing.
+*/
+qboolean CG_HzmScopeCorner(float x, float y, float w, float h, int slot)
+{
+    float     clip[4], cx, cy, R, hl, th;
+    int       o = HO_ZF4, q;
+    qhandle_t hRet;
+    vec4_t    col;
+    static const float ofs[4][2] = {{1.0f, 0.0f}, {-1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, -1.0f}};
+
+    if (!CG_HzmScopeOn() || !s_hAperture) {
+        return qfalse;
+    }
+    if (cg.snap && slot == cg.snap->ps.clientNum && cg.snap->ps.activeItems[1] >= 0) {
+        int k = CG_HzmScopeWeaponOptic(CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]));
+        if (k >= 0) {
+            o = k;
+        }
+    }
+    clip[0] = x;
+    clip[1] = y;
+    clip[2] = x + w;
+    clip[3] = y + h;
+    cx      = x + w * 0.5f;
+    cy      = y + h * 0.5f;
+    R       = (h < w ? h : w) * 0.46f;
+    VectorSet4(col, 0.0f, 0.0f, 0.0f, 1.0f);
+    cgi.R_SetColor(col);
+    CG_HzmMask(cx, cy, R, s_hAperture, clip);
+    hRet = CG_HzmScopeReticle(o);
+    if (hRet) {
+        hl = (float)cgs.glconfig.vidHeight / 720.0f;
+        th = 0.6f * hl;
+        VectorSet4(col, 1.0f, 1.0f, 1.0f, 0.4f);   // a light halo, then the black lines: it reads on dark foliage too
+        cgi.R_SetColor(col);
+        for (q = 0; q < 4; q++) {
+            cgi.R_DrawStretchPic(cx - R + ofs[q][0] * hl, cy - R + ofs[q][1] * hl, 2.0f * R, 2.0f * R, 0.0f, 0.0f, 1.0f, 1.0f, hRet);
+        }
+        VectorSet4(col, 0.0f, 0.0f, 0.0f, 1.0f);
+        cgi.R_SetColor(col);
+        cgi.R_DrawStretchPic(cx - R, cy - R, 2.0f * R, 2.0f * R, 0.0f, 0.0f, 1.0f, 1.0f, hRet);
+        cgi.R_DrawStretchPic(cx - R + th, cy - R, 2.0f * R, 2.0f * R, 0.0f, 0.0f, 1.0f, 1.0f, hRet);
+    }
+    cgi.R_SetColor(NULL);
+    return qtrue;
+}
+
+/*
 CG_HzmScopeDrawReticle - every frame while a scoped rifle with the live lens is held: the optic's reticle, drawn in the rifle's real glass (centre = the projected ocular,
 radius = the glass radius). Black lines with a thin light halo; hidden while the glass is too small to carry it.
 */

@@ -28,9 +28,19 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 // HZM coop [scopes1025] the scope picture-in-picture's two auxiliary colour views (the magnified lens scene, the rifle layer) render into their own
 // targets: they skip the scene-depth copies, the sun-ray mask and the flare tests that belong to the main view
+// HZM coop [demo-pip bug-10402] the demo's corner view is one too: it ran the depth prepass, two full-scene depth copies, the sun-ray
+// mask, the sun flare query and the light flares a second time each frame (r_hzmPipLite 0 = as before)
+static cvar_t *r_hzmPipLite;
+static qboolean RB_IsPipLiteView(void)
+{
+	if (!r_hzmPipLite) {
+		r_hzmPipLite = ri.Cvar_Get("r_hzmPipLite", "1", 0);
+	}
+	return (backEnd.viewParms.targetFbo != NULL && backEnd.viewParms.targetFbo == tr.hzmPipFbo && r_hzmPipLite->integer) ? qtrue : qfalse;
+}
 static qboolean RB_IsScopeAuxView(void)
 {
-	return (backEnd.viewParms.targetFbo != NULL && backEnd.viewParms.targetFbo == tr.hzmLensFbo) ? qtrue : qfalse;
+	return (backEnd.viewParms.targetFbo != NULL && backEnd.viewParms.targetFbo == tr.hzmLensFbo) || RB_IsPipLiteView() ? qtrue : qfalse;
 }
 
 backEndData_t	*backEndData;
@@ -1764,7 +1774,8 @@ const void	*RB_DrawSurfs( const void *data ) {
 	// the depth-fill pass AND the shadowmask resolve below; with r_depthPrepass archived to 0
 	// the mask is never generated no matter how many cascades were rendered.
 	if (glRefConfig.framebufferObject && !(backEnd.refdef.rdflags & RDF_NOWORLDMODEL)
-	    && (r_depthPrepass->integer || isShadowView || R_CharShadowsActive()))
+	    && (r_depthPrepass->integer || isShadowView || R_CharShadowsActive())
+	    && !RB_IsPipLiteView())   // [bug-10402] the corner view receives no shadows: its prepass only cost a geometry pass
 	{
 		FBO_t *oldFbo = glState.currentFBO;
 		vec4_t viewInfo;
