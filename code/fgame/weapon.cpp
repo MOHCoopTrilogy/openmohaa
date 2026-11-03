@@ -4019,6 +4019,39 @@ qboolean Weapon::IsSecondaryWeapon(void)
 //======================
 //Weapon::PickupWeapon
 //======================
+// HZM coop [user 2026-11-03] "We need a weapon pickup noise to play when you pick up a weapon off the ground be it one we place or one
+// an enemy drops so there is confirmation". The stock pickup cue is the weapon's own tik alias (pickupsound <prefix>_snd_pickup,
+// ammopickupsound <prefix>_snd_pickup_ammo), but in the DROPPED-gun branch of PickupWeapon it was played on the GUN after the gun had
+// been hidden, moved to (0 0 0) and put in the inventory - so it sounded at the map origin and nobody heard it (a loot tap and a touch
+// pickup of an enemy's gun both take that branch). Played on the taker instead, CHAN_ITEM, at the alias's own soundparms (160 / 1000:
+// the taker hears it, a player close by a little), as CoopLootTakeAmmo and Ammo::Pickup already do. A weapon whose alias is not loaded
+// on this map falls back to the generic one (ubersound/coop_pickup.scr loads every pickup alias on every coop map).
+static void s_hzmPickupSound(Sentient *pTaker, Weapon *pWeap, const str& sAlias, const char *pszFallback)
+{
+    static cvar_t   *s_probe = NULL;
+    AliasListNode_t *pNode   = NULL;
+    const char      *pszUse  = sAlias.c_str();
+
+    if (!pTaker) {
+        return;
+    }
+    if (!sAlias.length() || !gi.GlobalAlias_FindRandom(sAlias.c_str(), &pNode) || !pNode) {
+        pszUse = pszFallback;
+    }
+    pTaker->Sound(pszUse, CHAN_ITEM);
+    if (!s_probe) {
+        s_probe = gi.Cvar_Get("coop_lootProbe", "0", 0);
+    }
+    if (s_probe->integer) {
+        pNode = NULL;
+        gi.Printf(
+            "^~^~^ PICKSND e=%d gun=%d name=%s alias=%s played=%s resolved=%d\n", pTaker->entnum, pWeap ? pWeap->entnum : -1,
+            pWeap ? pWeap->getName().c_str() : "-", sAlias.c_str(), pszUse,
+            gi.GlobalAlias_FindRandom(pszUse, &pNode) && pNode ? 1 : 0
+        );
+    }
+}
+
 void Weapon::PickupWeapon(Event *ev)
 {
     Sentient *sen;
@@ -4154,7 +4187,7 @@ void Weapon::PickupWeapon(Event *ev)
             bLootNew                   = true;
         }
 
-        Sound(sPickupSound);
+        s_hzmPickupSound(sen, this, sPickupSound, "snd_pickup");
     } else {
         bool bSameAmmo[MAX_FIREMODES] = {false};
 
@@ -4215,7 +4248,7 @@ void Weapon::PickupWeapon(Event *ev)
             PostEvent(EV_Remove, 0);
         }
 
-        Sound(m_sAmmoPickupSound);
+        s_hzmPickupSound(sen, this, m_sAmmoPickupSound, "coop_snd_pickup_ammo");
     }
 
     // bOneMag can legitimately reach here with startammo zeroed - the branch above clears it when
@@ -4442,7 +4475,7 @@ int Weapon::CoopLootTakeAmmo(Sentient *pTaker)
         gi.SendServerCommand(pTaker->edict - g_entities, "print \"" HUD_MESSAGE_YELLOW "%s\n\"", sMessage.c_str());
     }
     // on the taker, not on this gun: it is removed before the next snapshot and its sound would go with it
-    pTaker->Sound(m_sAmmoPickupSound, CHAN_ITEM);
+    s_hzmPickupSound(pTaker, this, m_sAmmoPickupSound, "coop_snd_pickup_ammo");
 
     setSolidType(SOLID_NOT);
     hideModel();
