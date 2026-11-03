@@ -3130,6 +3130,7 @@ static void CG_CompassBarCvars(void)
     // HZM-MP-END(mp_compass_reg)
     s_cbExe     = cgi.Cvar_Get("coop_compassBarExe", "", 0); // an old exe never registers it: "" reads 0
     s_cbProbe   = cgi.Cvar_Get("coop_compassProbe", "0", 0);
+    cgi.Cvar_Get("coop_emoteU", "", 0); // [emotes] the Tab wheel's padlocks (coop_mod/emotes.scr) - eager, flags 0, never archived
 }
 
 static void CG_CompassBarReset(void)
@@ -3140,6 +3141,7 @@ static void CG_CompassBarReset(void)
     cgi.Cvar_Set("coop_mpCompass", "0"); // clean slate each map; re-set on MP spawn
     // HZM-MP-END(mp_compass_reset)
     cgi.Cvar_Set("coop_compassBarLive", "0");
+    cgi.Cvar_Set("coop_emoteU", ""); // [emotes] a new server re-publishes its own; until then only the free emote shows unlocked
 }
 
 void CG_CompassBarInit(void)
