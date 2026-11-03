@@ -394,6 +394,11 @@ static void CG_HzmScopeFrame(float camFov)
             hs.frac = 0.0f;
         }
     }
+    if (cg.demoPlayback && dt <= 0.0f) {
+        // HZM coop [v1.10.61] a demo seek (the clock jumps) or a pause (it stands still) gives no time to ease in: the
+        // scope stayed where it was before the seek - a black lens on a rifle that is already up. Land on the end state.
+        hs.frac = zoomed ? 1.0f : 0.0f;
+    }
     if (hs.frac > 1.0f) {
         hs.frac = 1.0f;
     }
@@ -801,6 +806,32 @@ qboolean CG_HzmScopeDraw2D(void)
     }
     cgi.R_SetColor(NULL);
     return qtrue;
+}
+
+/*
+HZM coop [v1.10.61] CG_HzmScopeCornerFov - the scoped corner's world fov, published in demo_pipScopeFov for the renderer
+(tr_hzm_demopip.c): the optic's own magnification, like the main view (the corner was at the tik's 4x against the scope's
+2.5x). -1 = no scoped corner (0). Change-only.
+*/
+void CG_HzmScopeCornerFov(int slot)
+{
+    static float last = -1.0f;
+    float        f    = 0.0f;
+    int          o    = HO_ZF4, k;
+
+    if (slot >= 0 && CG_HzmScopeOn() && cg_scopeTrueMag && cg_scopeTrueMag->integer) {
+        if (cg.snap && slot == cg.snap->ps.clientNum && cg.snap->ps.activeItems[1] >= 0) {
+            k = CG_HzmScopeWeaponOptic(CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]));
+            if (k >= 0) {
+                o = k;
+            }
+        }
+        f = 2.0f * RAD2DEG(atan(tan(DEG2RAD(40.0f)) / s_hzmOptics[o].mag));
+    }
+    if (f != last) {
+        last = f;
+        cgi.Cvar_Set("demo_pipScopeFov", va("%.2f", f));
+    }
 }
 
 /*

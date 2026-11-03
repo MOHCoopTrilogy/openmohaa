@@ -157,6 +157,17 @@ void R_HzmPipRenderView(const viewParms_t *mainParms)
 	pip.viewportWidth  = w;
 	pip.viewportHeight = h;
 	// the player's fov is a 4:3 horizontal one, widened for the view's aspect exactly as the cgame widens cg_fov
+	{
+		// HZM coop [v1.10.61] a scoped corner zooms like the main scope: the cgame publishes the optic's own magnification
+		// as a fov (cg_demopip.c CG_DemoPipScope), the server's tik zoom fov (20 = 4x) is only what the server uses
+		static cvar_t *scopeFov;
+		if (!scopeFov) {
+			scopeFov = ri.Cvar_Get("demo_pipScopeFov", "0", 0);
+		}
+		if (fov <= 30.0f && scopeFov->value > 0.0f) {
+			fov = scopeFov->value;
+		}
+	}
 	ratio = (float)w / (float)h * (3.0f / 4.0f);
 	fovX  = (float)(atan(tan(fov * (M_PI / 360.0)) * ratio) * (360.0 / M_PI));
 	x     = (float)w / (float)tan(fovX * (M_PI / 360.0));

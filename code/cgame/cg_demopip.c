@@ -58,9 +58,11 @@ static void CG_DemoPipScope(float x, float y, float w, float h)
         cv = cgi.Cvar_Get("demo_pipScope", "1", CVAR_ARCHIVE);
     }
     if (!cv->integer || s_pipFov <= 0.0f || s_pipFov > 30.0f || !CG_HZM_RendererIsGl2()) {   // gl1 draws no corner picture
+        CG_HzmScopeCornerFov(-1);
         return;
     }
     CG_HzmScopeCorner(x, y, w, h, s_pipSlot);
+    CG_HzmScopeCornerFov(s_pipSlot);
 }
 
 int CG_DemoPipSlot(void)
@@ -116,9 +118,12 @@ void CG_DemoPipDraw2D(void)
     float                W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;
     float                x, y, w, h, t, s;
     const char          *name;
+    char                 nb[MAX_NAME_LENGTH * 2];
+    char                *cut;
     vec2_t               sc;
 
     if (CG_DemoPipSlot() < 0) {
+        CG_HzmScopeCornerFov(-1);
         return;
     }
     x = s_pipRect[0] * W;
@@ -146,6 +151,14 @@ void CG_DemoPipDraw2D(void)
     if (!font || !name || !name[0]) {
         return;
     }
+    // HZM coop [v1.10.61] the mod's key-bind bus appends " ,<code>" to the player's name for a moment (bind ->
+    // playerNameCommand -> restored). A paused seek can land inside that moment and hold it: "Sgt.Host ,hn43".
+    Q_strncpyz(nb, name, sizeof(nb));
+    cut = strstr(nb, " ,");
+    if (cut) {
+        *cut = 0;
+    }
+    name = nb;
     s     = H / 720.0f < 0.8f ? 0.8f : H / 720.0f;
     sc[0] = sc[1] = s * 0.8f;
     cgi.R_SetColor(shadow);
