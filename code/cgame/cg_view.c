@@ -1254,11 +1254,41 @@ static void CG_CoopCoverHugCam(void)
         float          k2;
 
         if (!pEm) {
-            pEm = cgi.Cvar_Get("coop_coverHugEdgeMode", "1", CVAR_ARCHIVE);
+            pEm = cgi.Cvar_Get("coop_coverHugEdgeMode", "2", CVAR_ARCHIVE); // 2 past the corner, 1 along the wall, 0 front
             pEb = cgi.Cvar_Get("coop_coverHugEdgeBack", "56", CVAR_ARCHIVE); // behind his shoulder, along the wall
             pEo = cgi.Cvar_Get("coop_coverHugEdgeOut", "30", CVAR_ARCHIVE);  // out from his centre, off the wall
         }
-        if (pEm->integer) {
+        if (pEm->integer >= 2) {
+            // [v3.2, user 2026-11-02 #3] "You're not actually viewing around the corner": the along-the-wall view
+            // only showed the space IN FRONT of the corner line. EdgeMode 2 (default): the camera sits PAST the
+            // corner - E + t*coop_coverHugEdgePast + n*coop_coverHugEdgeOut, at eye height - and its forward is
+            // the tangent turned coop_coverHugEdgeAround degrees toward -n, into the region the corner hides
+            // (behind the perpendicular face). Resting at the edge only: RMB still hands over to the shoulder.
+            static cvar_t *pPast = NULL, *pAr = NULL;
+            vec3_t         E, fw;
+            float          ar;
+
+            if (!pPast) {
+                pPast = cgi.Cvar_Get("coop_coverHugEdgePast", "45", CVAR_ARCHIVE);
+                pAr   = cgi.Cvar_Get("coop_coverHugEdgeAround", "40", CVAR_ARCHIVE);
+            }
+            VectorMA(cg.predicted_player_state.origin, (float)s_coverCs.edge, sv, E);
+            VectorMA(E, pPast->value, sv, epos);
+            VectorMA(epos, pEo->value, s_coverCs.normal, epos);
+            epos[2] = head[2] + 4.0f;
+            ar    = DEG2RAD(pAr->value);
+            fw[0] = sv[0] * cos(ar) - s_coverCs.normal[0] * sin(ar);
+            fw[1] = sv[1] * cos(ar) - s_coverCs.normal[1] * sin(ar);
+            fw[2] = 0.0f;
+            VectorMA(epos, 400.0f, fw, elook);
+            elook[2] = epos[2] - 24.0f; // a slight downward pitch
+            k2 = w;
+            for (int i = 0; i < 3; i++) {
+                want[i] += (epos[i] - want[i]) * k2;
+                look[i] += (elook[i] - look[i]) * k2;
+            }
+            s_hugEdgeW = k2;
+        } else if (pEm->integer) {
             VectorMA(head, -pEb->value, sv, epos);
             VectorMA(epos, pEo->value, s_coverCs.normal, epos);
             epos[2] = head[2] + 6.0f;
@@ -1369,6 +1399,38 @@ static void CG_CoopCoverHugCam(void)
                 ct = RAD2DEG(acos(Q_clamp_float(DotProduct(cf2, sv), -1.0f, 1.0f)));
                 cgi.Printf("^~^~^ COVERVIS side=%d edge=%d hug=%d/10 chase=%d/10 shoulder=%.2f camTan=%.1f edgeW=%.2f\n",
                            s_coverCs.side, s_coverCs.edge, nHug, nChase, s_shoulderSideSign, ct, s_hugEdgeW);
+            }
+        }
+    }
+
+    {
+        static cvar_t *pHt = NULL;
+        static int     s_nextH = 0;
+
+        if (!pHt) { pHt = cgi.Cvar_Get("coop_coverHidTgt", "", 0); }
+        if (pHt->string[0] && w > 0.5f && cg.time >= s_nextH) {
+            vec3_t  T, d2, f2, r2, u2, zero = {0, 0, 0}, ang;
+            trace_t th;
+            float   fx, fy, fz, sx, sy;
+            int     inView;
+
+            s_nextH = cg.time + 500;
+            if (sscanf(pHt->string, "%f %f %f", &T[0], &T[1], &T[2]) == 3) {
+                VectorSubtract(s_hugCamLook, s_hugCamPos, f2);
+                vectoangles(f2, ang);
+                AngleVectors(ang, f2, r2, u2);
+                VectorSubtract(T, s_hugCamPos, d2);
+                fx = DotProduct(d2, f2);
+                fy = DotProduct(d2, r2);
+                fz = DotProduct(d2, u2);
+                sx = (fx > 1.0f) ? fy / fx : 99.0f;
+                sy = (fx > 1.0f) ? fz / fx : 99.0f;
+                CG_Trace(&th, s_hugCamPos, zero, zero, T, cg.snap->ps.clientNum, MASK_SOLID, qfalse, qfalse, "CoverHid");
+                inView = (fx > 1.0f && fabs(sx) < tan(DEG2RAD(40.0f)) && fabs(sy) < tan(DEG2RAD(25.0f)) && th.fraction >= 0.999f);
+                cgi.Printf("^~^~^ COVERHID mode=%d edge=%d inView=%d clear=%d screenX=%.2f screenY=%.2f cam=%.0f %.0f %.0f yaw=%.1f\n",
+                           (int)cgi.Cvar_Get("coop_coverHugEdgeMode", "2", CVAR_ARCHIVE)->integer, s_coverCs.edge, inView,
+                           th.fraction >= 0.999f ? 1 : 0, sx / tan(DEG2RAD(40.0f)), sy / tan(DEG2RAD(25.0f)),
+                           s_hugCamPos[0], s_hugCamPos[1], s_hugCamPos[2], ang[YAW]);
             }
         }
     }

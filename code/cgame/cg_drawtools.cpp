@@ -1786,6 +1786,7 @@ static qboolean CG_CoopCineHudActive(void)
 // [2026-08-28] Hit-marker state. Declared HERE rather than beside CG_DrawHitMarker because
 // CG_DrawCrosshair - which is defined above it - writes the aim point every frame.
 static float s_coopAimX = -1.0f, s_coopAimY = -1.0f;
+static int s_coopBlindCue = -1; // [v3.2] cg.time the crosshair was drawn as the blind-fire cue
 static int   s_coopAimSet = 0;
 // HZM coop [user 2026-10-05] the bleed-out ring (cg_coopbleed.c) centres on the same real aim point
 qboolean CG_CoopAimPoint(float *pX, float *pY)
@@ -1990,6 +1991,7 @@ void CG_DrawCrosshair()
             if (!p3p) { p3p = cgi.Cvar_Get("cg_crosshair3p", "1", CVAR_ARCHIVE); }
             if (p3p->integer && cg.renderingThirdPerson) {
                 vec3_t  vEye, vFwd, vAimEnd, vDir;
+                qboolean bBlindCue = qfalse;
                 trace_t trAim;
                 float   f, r, u, tanx, tany;
 
@@ -2018,6 +2020,7 @@ void CG_DrawCrosshair()
                     if (!pBfRaise) { pBfRaise = cgi.Cvar_Get("coop_blindfireRaise", "32", CVAR_ARCHIVE); }
                     AngleVectorsLeft(cg.predicted_player_state.viewangles, vFwd, NULL, NULL);
                     if (BG_CoopCoverUnpack(&cg.predicted_player_state, &cs) && !CG_AimingDownSights()) {
+                        bBlindCue = qtrue;
                         if (cs.type == COOPCOVER_TYPE_LOW) {
                             vEye[2] += pBfRaise->value;
                         }
@@ -2040,6 +2043,23 @@ void CG_DrawCrosshair()
                     x    = (cgs.glconfig.vidWidth  * 0.5f) * (1.0f - (r / f) / tanx) - width * 0.5f;
                     y    = (cgs.glconfig.vidHeight * 0.5f) * (1.0f - (u / f) / tany) - height * 0.5f;
                     bProjected = qtrue;
+                    // [v3.2, user 2026-11-02] BLIND-FIRE AIM CUE: "how are you supposed to see what you are blind
+                    // firing at". In cover and not aiming, the reticle marks the blind-fire impact, drawn LOOSE -
+                    // larger, dimmer, wobbling a few pixels - because the shot is unaimed. coop_blindCue 0 = off.
+                    {
+                        static cvar_t *pCue = NULL;
+
+                        if (!pCue) { pCue = cgi.Cvar_Get("coop_blindCue", "1", CVAR_ARCHIVE); }
+                        if (bBlindCue && pCue->integer) {
+                            float s = 1.7f;
+
+                            x += width * 0.5f * (1.0f - s) + 7.0f * sin(cg.time * 0.0041f);
+                            y += height * 0.5f * (1.0f - s) + 5.0f * sin(cg.time * 0.0057f + 1.3f);
+                            width *= s;
+                            height *= s;
+                            s_coopBlindCue = cg.time;
+                        }
+                    }
                 }
             }
         }
@@ -2065,8 +2085,14 @@ void CG_DrawCrosshair()
         s_coopAimY = y + height * 0.5f;
         s_coopAimSet = cg.time;
 
-        cgi.R_SetColor(NULL);
+        if (s_coopBlindCue == cg.time) {
+            vec4_t cue = {1.0f, 0.95f, 0.8f, 0.45f};
+            cgi.R_SetColor(cue);
+        } else {
+            cgi.R_SetColor(NULL);
+        }
         cgi.R_DrawStretchPic(x, y, width * cgs.uiHiResScale[0], height * cgs.uiHiResScale[1], 0, 0, 1, 1, shader);
+        cgi.R_SetColor(NULL);
     }
 }
 
