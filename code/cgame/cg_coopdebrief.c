@@ -1,0 +1,1030 @@
+/*
+===========================================================================
+HZM coop [user 2026-11-03] END-OF-MISSION DEBRIEF, take two (v1.10.62/63, branch debrief2).
+
+"Can we do an overhaul of the progression at the end of each level, make a more visually appealing rank up bar,
+make sure the rank insignia look crisp. The unlock items would be nice if it came on screen one at a time with a
+picture of what it unlocked... like modern games do."
+
+The old card was ~20 script huddraw slots (xp.scr::xp_summary_card, 62-73 / 127-134): a 640x480 virtual layer, so a
+128 px emblem was stretched a third wider at 16:9, every animation step was a network message and the unlocks were
+a list of names. This one is drawn here, procedurally, at the client's frame rate, in pixels scaled by the screen
+HEIGHT only (u = vidHeight / 1080) and centred, so it is the same shape at 4:3, 16:9 and 21:9:
+
+  1. a service-record sheet slides up over a darkened screen (War Department form, typed);
+  2. the XP bar fills from the XP the player started the mission with to what he has now, bracket by bracket: every
+     rank crossed flashes, swaps the insignia with a small pop, plays the rank-up ping and thumps a red PROMOTED
+     stamp on the sheet; overflow carries into the next rank's bar;
+  3. the citation tally (kills, valor ...) is typed in line by line;
+  4. every new unlock (weapon, finish, headgear, uniform, gloves, perk, emote, medal, challenge, prestige) comes in
+     as its own card with its picture, kind, name and what it is, holds, and leaves; at most 6, then "+N more";
+  5. the sheet stays with a strip of everything earned until the server changes the map.
+USE or JUMP (keyboard Space / pad A) skips: the bar to its end, the tally to complete, the current card to the next.
+It is purely a view: the server's clock (coop_xpSummaryTime) decides when the next map loads, never this file.
+
+WIRE (coop_mod/debrief2.scr): per-player script prints, ~d<op>~<fields joined by "|">, guarded like the feed's ~f
+tags (only the two colour bytes a server script print uses). B begin, K rank row, T tally row, U unlock card, M more,
+G go. The capability is advertised in the userinfo (cg_hzmDebrief 1); an older cgame keeps the old script card.
+
+Client cvars: coop_debrief2Debug 1 (one ^~^~^ DB2 line per message and per phase, for the harness).
+Console: db2_test [ranks] [cards] stages a local debrief (QA only; draws, sends nothing).
+===========================================================================
+*/
+
+#include "cg_local.h"
+#include "../qcommon/alias.h" // AliasListNode_t (alias volume / streamed)
+
+#define DB_MAXRANK 24
+#define DB_MAXTALLY 6
+#define DB_MAXCARD 6
+#define DB_TEX "textures/hud/coop_db2/"
+
+typedef struct {
+    int  rank;
+    int  floor;
+    char name[48];
+} dbRank_t;
+
+typedef struct {
+    char label[32];
+    int  xp;
+} dbTally_t;
+
+typedef struct {
+    char      kind[32];
+    char      pic[96];
+    char      name[72];
+    char      desc[112];
+    qhandle_t h;
+    float     aspect;
+} dbCard_t;
+
+enum { DB_OFF, DB_LOADING, DB_IN, DB_FILL, DB_RANKUP, DB_TALLY, DB_CARDS, DB_SUMMARY };
+
+static struct {
+    int       phase;
+    int       hardcore, mapXP, rank0, rank1, xpFrom, xpTo;
+    char      mission[72];
+    dbRank_t  ranks[DB_MAXRANK];
+    int       nRanks;
+    dbTally_t tally[DB_MAXTALLY];
+    int       nTally;
+    dbCard_t  cards[DB_MAXCARD];
+    int       nCards, more;
+    // running state
+    int   t0, phaseT;
+    int   curRank;     // insignia / bar bracket shown
+    float shownXP;     // the XP the bar and counter show
+    float segFrom, segTo;
+    int   segDur;
+    int   flashT;      // cg.time of the last promotion moment (0 = never)
+    int   stampT;
+    int   tallyShown;
+    int   card, cardT, cardOut;
+    int   skipArmed, skipHeld;
+    int   promoted;
+} db;
+
+static cvar_t       *s_dbDebug;
+static fontheader_t *s_fType, *s_fHead, *s_fBody;
+static qhandle_t     s_hPaper, s_hFill, s_hTrack, s_hGlow, s_hVig, s_hShadow, s_hStamp, s_hPip;
+static int           s_dbInit;
+
+void CG_CoopDebriefInit(void)
+{
+    memset(&db, 0, sizeof(db));
+    s_dbDebug = cgi.Cvar_Get("coop_debrief2Debug", "0", 0);
+    // CAPABILITY in the userinfo (same pattern as cg_hzmFeed): the server may send the ~d tags to this cgame
+    cgi.Cvar_Get("cg_hzmDebrief", "1", CVAR_USERINFO | CVAR_ROM);
+    s_fType = s_fHead = s_fBody = NULL;
+    s_hPaper = 0;
+    s_dbInit = 1;
+}
+
+static void DB_Media(void)
+{
+    if (s_hPaper) {
+        return;
+    }
+    s_fType   = cgi.R_LoadFont("courier-20");
+    s_fHead   = cgi.R_LoadFont("facfont-20");
+    s_fBody   = cgi.R_LoadFont("verdana-14");
+    s_hPaper  = cgi.R_RegisterShaderNoMip(DB_TEX "db2_paper");
+    s_hFill   = cgi.R_RegisterShaderNoMip(DB_TEX "db2_fill");
+    s_hTrack  = cgi.R_RegisterShaderNoMip(DB_TEX "db2_track");
+    s_hGlow   = cgi.R_RegisterShaderNoMip(DB_TEX "db2_glow");
+    s_hVig    = cgi.R_RegisterShaderNoMip(DB_TEX "db2_vignette");
+    s_hShadow = cgi.R_RegisterShaderNoMip(DB_TEX "db2_shadow");
+    s_hStamp  = cgi.R_RegisterShaderNoMip(DB_TEX "db2_stamp_promoted");
+    s_hPip    = cgi.R_RegisterShaderNoMip(DB_TEX "db2_pip");
+}
+
+static qhandle_t DB_Insignia(int rank)
+{
+    static qhandle_t h[DB_MAXRANK];
+    char             name[64];
+
+    if (rank < 0) {
+        rank = 0;
+    }
+    if (rank >= DB_MAXRANK) {
+        rank = DB_MAXRANK - 1;
+    }
+    if (!h[rank]) {
+        Com_sprintf(name, sizeof(name), DB_TEX "rank_%02d", rank);
+        h[rank] = cgi.R_RegisterShaderNoMip(name);
+    }
+    return h[rank];
+}
+
+// ---------------------------------------------------------------------------------------------- wire
+static void DB_Field(const char **pp, char *out, int size)
+{
+    const char *p = *pp;
+    int         n = 0;
+
+    while (*p && *p != '|') {
+        if (n < size - 1) {
+            out[n++] = *p;
+        }
+        p++;
+    }
+    out[n] = 0;
+    if (*p == '|') {
+        p++;
+    }
+    *pp = p;
+}
+
+static int DB_IntField(const char **pp)
+{
+    char b[24];
+    DB_Field(pp, b, sizeof(b));
+    return atoi(b);
+}
+
+static void DB_Start(void);
+
+qboolean CG_CoopDebriefIntercept(const char *msg)
+{
+    const char *p = msg;
+    char        op;
+
+    if (!p) {
+        return qfalse;
+    }
+    // ONLY the two colour bytes a server script print uses (the feed's rule): chat can never forge a debrief
+    if ((unsigned char)*p != 1 && (unsigned char)*p != 3) {
+        return qfalse;
+    }
+    p++;
+    if (p[0] != '~' || p[1] != 'd' || !p[2] || p[3] != '~') {
+        return qfalse;
+    }
+    if (!s_dbInit) {
+        CG_CoopDebriefInit();
+    }
+    op = p[2];
+    p += 4;
+    if (s_dbDebug && s_dbDebug->integer) {
+        cgi.Printf("^~^~^ DB2 msg %c t=%d %s", op, cg.time, p);
+    }
+    switch (op) {
+    case 'B':
+        memset(&db, 0, sizeof(db));
+        db.phase    = DB_LOADING;
+        db.hardcore = DB_IntField(&p);
+        db.mapXP    = DB_IntField(&p);
+        db.rank0    = DB_IntField(&p);
+        db.rank1    = DB_IntField(&p);
+        db.xpFrom   = DB_IntField(&p);
+        db.xpTo     = DB_IntField(&p);
+        DB_Field(&p, db.mission, sizeof(db.mission));
+        {
+            // the print carries a trailing newline
+            int n = (int)strlen(db.mission);
+            while (n > 0 && (db.mission[n - 1] == '\n' || db.mission[n - 1] == '\r')) {
+                db.mission[--n] = 0;
+            }
+        }
+        break;
+    case 'K':
+        if (db.phase == DB_LOADING && db.nRanks < DB_MAXRANK) {
+            dbRank_t *r = &db.ranks[db.nRanks++];
+            r->rank     = DB_IntField(&p);
+            r->floor    = DB_IntField(&p);
+            DB_Field(&p, r->name, sizeof(r->name));
+            Q_strupr(r->name);
+        }
+        break;
+    case 'T':
+        if (db.phase == DB_LOADING && db.nTally < DB_MAXTALLY) {
+            dbTally_t *t = &db.tally[db.nTally++];
+            DB_Field(&p, t->label, sizeof(t->label));
+            t->xp = DB_IntField(&p);
+        }
+        break;
+    case 'U':
+        if (db.phase == DB_LOADING && db.nCards < DB_MAXCARD) {
+            dbCard_t *c = &db.cards[db.nCards++];
+            DB_Field(&p, c->kind, sizeof(c->kind));
+            DB_Field(&p, c->pic, sizeof(c->pic));
+            DB_Field(&p, c->name, sizeof(c->name));
+            Q_strupr(c->name);
+            DB_Field(&p, c->desc, sizeof(c->desc));
+            {
+                int n = (int)strlen(c->desc);
+                while (n > 0 && (c->desc[n - 1] == '\n' || c->desc[n - 1] == '\r')) {
+                    c->desc[--n] = 0;
+                }
+            }
+        }
+        break;
+    case 'M':
+        db.more = DB_IntField(&p);
+        break;
+    case 'G':
+        if (db.phase == DB_LOADING) {
+            DB_Start();
+        }
+        break;
+    case 'X':
+        db.phase = DB_OFF;
+        break;
+    default:
+        break;
+    }
+    return qtrue;
+}
+
+// ---------------------------------------------------------------------------------------------- rank table
+static const dbRank_t *DB_Rank(int rank)
+{
+    int i;
+    for (i = 0; i < db.nRanks; i++) {
+        if (db.ranks[i].rank == rank) {
+            return &db.ranks[i];
+        }
+    }
+    return NULL;
+}
+
+static int DB_Floor(int rank)
+{
+    const dbRank_t *r = DB_Rank(rank);
+    return r ? r->floor : 0;
+}
+
+// ceil of a bracket: the next rank's floor, or -1 at the top rank (the bar reads full)
+static int DB_Ceil(int rank)
+{
+    const dbRank_t *r = DB_Rank(rank + 1);
+    return r ? r->floor : -1;
+}
+
+static const char *DB_RankName(int rank)
+{
+    const dbRank_t *r = DB_Rank(rank);
+    return r ? r->name : "";
+}
+
+// ---------------------------------------------------------------------------------------------- sound
+static void DB_Sound(const char *alias, float vol, int chan)
+{
+    AliasListNode_t *node = NULL;
+    const char      *name;
+    sfxHandle_t      h;
+
+    if (!cg.snap) {
+        return;
+    }
+    name = cgi.Alias_FindRandom(alias, &node);
+    if (name && node) {
+        h = cgi.S_RegisterSound(name, node->streamed);
+        cgi.S_StartSound(NULL, cg.snap->ps.clientNum, chan, h, node->volume * vol, -1.0f, 1.0f, -1.0f, node->streamed);
+        return;
+    }
+    // a plain sound file (stock menu / item sounds have no alias)
+    h = cgi.S_RegisterSound(alias, qfalse);
+    cgi.S_StartSound(NULL, cg.snap->ps.clientNum, chan, h, vol, -1.0f, 1.0f, -1.0f, qfalse);
+}
+
+static void DB_TypeKey(void)
+{
+    static const char *keys[] = {"coop_type_key1", "coop_type_key2", "coop_type_key3", "coop_type_key4", "coop_type_key5", "coop_type_key6"};
+    DB_Sound(keys[rand() % 6], 0.55f, CHAN_MENU);
+}
+
+// ---------------------------------------------------------------------------------------------- phases
+static void DB_Phase(int ph)
+{
+    db.phase  = ph;
+    db.phaseT = cg.time;
+    if (s_dbDebug && s_dbDebug->integer) {
+        cgi.Printf("^~^~^ DB2 phase %d t=%d rank=%d xp=%.0f card=%d\n", ph, cg.time, db.curRank, db.shownXP, db.card);
+    }
+}
+
+// set up the fill of the bracket db.curRank, from db.shownXP toward the final total
+static qboolean DB_NextSegment(void)
+{
+    int   floor = DB_Floor(db.curRank), ceil = DB_Ceil(db.curRank);
+    float to    = (float)db.xpTo;
+    float frac;
+
+    if (db.shownXP < floor) {
+        db.shownXP = (float)floor;
+    }
+    if (ceil > 0 && to > ceil) {
+        to = (float)ceil;
+    }
+    if (to <= db.shownXP + 0.5f) {
+        return qfalse;
+    }
+    db.segFrom = db.shownXP;
+    db.segTo   = to;
+    frac       = (ceil > floor) ? (to - db.shownXP) / (float)(ceil - floor) : 1.0f;
+    // a full bracket takes ~1.9 s, a sliver at least 0.7 s: slow enough to watch, never a crawl
+    db.segDur = 700 + (int)(1200.0f * frac);
+    // many promotions in one mission: the whole bar stays within ~6.5 s so the unlock cards still get their turn
+    if (db.rank1 - db.rank0 >= 3) {
+        db.segDur = (int)(db.segDur * 0.55f);
+    }
+    DB_Phase(DB_FILL);
+    return qtrue;
+}
+
+static void DB_Start(void)
+{
+    int i;
+
+    DB_Media();
+    db.t0         = cg.time;
+    db.curRank    = db.rank0;
+    db.shownXP    = (float)db.xpFrom;
+    db.flashT     = 0;
+    db.stampT     = 0;
+    db.tallyShown = 0;
+    db.card       = 0;
+    db.skipArmed  = 0;
+    db.promoted   = 0;
+    for (i = 0; i < db.nCards; i++) {
+        dbCard_t *c = &db.cards[i];
+        int       w, h;
+        c->h      = c->pic[0] ? cgi.R_RegisterShaderNoMip(c->pic) : 0;
+        w         = c->h ? cgi.R_GetShaderWidth(c->h) : 0;
+        h         = c->h ? cgi.R_GetShaderHeight(c->h) : 0;
+        c->aspect = (w > 0 && h > 0) ? (float)w / (float)h : 2.0f;
+    }
+    DB_Phase(DB_IN);
+    DB_Sound("sound/items/Item_PaperPU_02.wav", 0.55f, CHAN_LOCAL_SOUND);
+}
+
+static void DB_Promote(void)
+{
+    if (db.curRank < db.rank1) {
+        db.curRank++;
+    }
+    db.flashT   = cg.time;
+    db.stampT   = cg.time;
+    db.promoted = 1;
+    // the rank-up ping (sound/coop/coop_rankup_cine.wav, the M1 ping with its tail reversed), at its alias level
+    DB_Sound("coop_rankup_cine", 1.4f, CHAN_ANNOUNCER);
+}
+
+static void DB_FinishBar(void)
+{
+    // skip: every bracket at once, one promotion moment if any rank was crossed on the way
+    qboolean crossed = (db.curRank < db.rank1);
+    db.curRank       = db.rank1;
+    db.shownXP       = (float)db.xpTo;
+    if (crossed) {
+        db.flashT   = cg.time;
+        db.stampT   = cg.time;
+        db.promoted = 1;
+        DB_Sound("coop_rankup_cine", 1.4f, CHAN_ANNOUNCER);
+    }
+    DB_Phase(DB_TALLY);
+}
+
+static qboolean DB_SkipPressed(void)
+{
+    usercmd_t cmd;
+    int       down = 0;
+
+    if (cgi.GetUserCmd(cgi.GetCurrentCmdNumber(), &cmd)) {
+        down = (cmd.buttons & BUTTON_USE) || cmd.upmove > 0;
+    }
+    // edge only, and armed only after everything was released once (a key held through the mission end is not a skip)
+    if (!down) {
+        db.skipArmed = 1;
+        db.skipHeld  = 0;
+        return qfalse;
+    }
+    if (!db.skipArmed || db.skipHeld) {
+        return qfalse;
+    }
+    db.skipHeld = 1;
+    if (s_dbDebug && s_dbDebug->integer) {
+        cgi.Printf("^~^~^ DB2 skip t=%d phase=%d card=%d use=%d jump=%d\n", cg.time, db.phase, db.card, (cmd.buttons & BUTTON_USE) ? 1 : 0, cmd.upmove > 0);
+    }
+    return qtrue;
+}
+
+#define DB_CARD_IN   420
+#define DB_CARD_HOLD 2300
+#define DB_CARD_OUT  320
+
+static void DB_Tick(void)
+{
+    int      t    = cg.time - db.phaseT;
+    qboolean skip = DB_SkipPressed();
+
+    switch (db.phase) {
+    case DB_IN:
+        if (t >= 650 || skip) {
+            if (!DB_NextSegment()) {
+                DB_Phase(DB_TALLY);
+            }
+        }
+        break;
+    case DB_FILL:
+        if (skip) {
+            DB_FinishBar();
+            break;
+        }
+        {
+            float k = (float)t / (float)db.segDur;
+            if (k > 1.0f) {
+                k = 1.0f;
+            }
+            k          = 1.0f - (1.0f - k) * (1.0f - k) * (1.0f - k); // ease out: fast start, settles on the value
+            db.shownXP = db.segFrom + (db.segTo - db.segFrom) * k;
+            if (t >= db.segDur) {
+                int ceil = DB_Ceil(db.curRank);
+                db.shownXP = db.segTo;
+                if (ceil > 0 && db.shownXP >= ceil && db.curRank < db.rank1) {
+                    DB_Promote();
+                    DB_Phase(DB_RANKUP);
+                } else {
+                    DB_Phase(DB_TALLY);
+                }
+            }
+        }
+        break;
+    case DB_RANKUP:
+        if (skip) {
+            DB_FinishBar();
+            break;
+        }
+        if (t >= (db.rank1 - db.rank0 >= 3 ? 750 : 1250)) {
+            if (!DB_NextSegment()) {
+                DB_Phase(DB_TALLY);
+            }
+        }
+        break;
+    case DB_TALLY:
+        if (skip) {
+            // every line at once, and straight on to the cards
+            db.tallyShown = db.nTally;
+            db.phaseT     = cg.time - (250 + db.nTally * 300 + 700);
+            t             = cg.time - db.phaseT;
+        }
+        if (db.tallyShown < db.nTally && t >= 250 + db.tallyShown * 300) {
+            db.tallyShown++;
+            DB_TypeKey();
+        }
+        if (db.tallyShown >= db.nTally && t >= 250 + db.nTally * 300 + 700) {
+            if (db.nCards > 0 || db.more > 0) {
+                db.card    = 0;
+                db.cardT   = cg.time;
+                db.cardOut = 0;
+                DB_Phase(DB_CARDS);
+                DB_Sound("sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL_SOUND);
+            } else {
+                DB_Phase(DB_SUMMARY);
+            }
+        }
+        break;
+    case DB_CARDS: {
+        int n  = db.nCards + (db.more > 0 ? 1 : 0);
+        int ct = cg.time - db.cardT;
+        if (skip && !db.cardOut && ct > 150) {
+            db.cardOut = cg.time;
+        }
+        if (!db.cardOut && ct >= DB_CARD_IN + DB_CARD_HOLD) {
+            db.cardOut = cg.time;
+        }
+        if (db.cardOut && cg.time - db.cardOut >= DB_CARD_OUT) {
+            db.card++;
+            if (s_dbDebug && s_dbDebug->integer) {
+                cgi.Printf("^~^~^ DB2 card %d/%d t=%d\n", db.card + 1, n, cg.time);
+            }
+            if (db.card >= n) {
+                DB_Phase(DB_SUMMARY);
+            } else {
+                db.cardT   = cg.time;
+                db.cardOut = 0;
+                DB_Sound((db.card & 1) ? "sound/items/Item_PaperPU_03.wav" : "sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL_SOUND);
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- drawing
+static float s_u, s_W, s_H;
+
+static void DB_Col(float r, float g, float b, float a)
+{
+    vec4_t c;
+    c[0] = r;
+    c[1] = g;
+    c[2] = b;
+    c[3] = a;
+    cgi.R_SetColor(c);
+}
+
+static void DB_Box(float x, float y, float w, float h, float r, float g, float b, float a)
+{
+    DB_Col(r, g, b, a);
+    cgi.R_DrawBox(x, y, w, h);
+}
+
+static void DB_Pic(float x, float y, float w, float h, qhandle_t sh, float a)
+{
+    if (!sh || w < 1.0f || h < 1.0f) {
+        return;
+    }
+    DB_Col(1, 1, 1, a);
+    cgi.R_DrawStretchPic(x, y, w, h, 0, 0, 1, 1, sh);
+}
+
+static float DB_TextW(fontheader_t *f, const char *s, float px)
+{
+    if (!f || !f->sgl[0] || f->sgl[0]->height <= 0) {
+        return 0;
+    }
+    if (f == s_fType) {
+        px *= 1.55f; // same scale DB_Text draws the typewriter face at
+    }
+    return (float)cgi.UI_FontStringWidth(f, s, -1) * px / f->sgl[0]->height;
+}
+
+// text with its cap height ~ px, drawn at a PIXEL position; align 0 left, 1 centre, 2 right
+static void DB_Text(fontheader_t *f, const char *s, float x, float y, float px, int align, const float *rgba, float shadow)
+{
+    vec2_t sc;
+    float  w;
+    vec4_t c;
+
+    if (!f || !f->sgl[0] || f->sgl[0]->height <= 0 || !s || !s[0]) {
+        return;
+    }
+    if (f == s_fType) {
+        px *= 1.55f;
+    }
+    sc[0] = sc[1] = px / f->sgl[0]->height;
+    w             = DB_TextW(f, s, px);
+    if (align == 1) {
+        x -= w * 0.5f;
+    } else if (align == 2) {
+        x -= w;
+    }
+    x = (float)(int)(x + 0.5f);
+    y = (float)(int)(y + 0.5f);
+    if (shadow > 0) {
+        c[0] = c[1] = c[2] = 0;
+        c[3]               = rgba[3] * shadow;
+        cgi.R_SetColor(c);
+        cgi.R_DrawString(f, s, (x + 1.0f + s_u) / sc[0], (y + 1.0f + s_u) / sc[1], -1, sc);
+    }
+    cgi.R_SetColor(rgba);
+    cgi.R_DrawString(f, s, x / sc[0], y / sc[1], -1, sc);
+    if (f == s_fType) {
+        // a typewriter's double strike: the thin courier strokes read as typed ink, not as hairlines
+        float d = s_u > 0.75f ? (float)(int)(s_u + 0.5f) : 1.0f;
+        cgi.R_DrawString(f, s, (x + d * 0.6f) / sc[0], y / sc[1], -1, sc);
+    }
+}
+
+static void DB_Commas(int v, char *out, int size)
+{
+    char raw[24];
+    int  n, i, j = 0, lead;
+
+    Com_sprintf(raw, sizeof(raw), "%d", v < 0 ? -v : v);
+    n    = (int)strlen(raw);
+    lead = n % 3;
+    if (v < 0 && j < size - 1) {
+        out[j++] = '-';
+    }
+    for (i = 0; i < n && j < size - 1; i++) {
+        if (i && ((i - lead) % 3) == 0 && j < size - 1) {
+            out[j++] = ',';
+        }
+        out[j++] = raw[i];
+    }
+    out[j] = 0;
+}
+
+static float DB_Ease(float k)
+{
+    if (k <= 0) {
+        return 0;
+    }
+    if (k >= 1) {
+        return 1;
+    }
+    return 1.0f - (1.0f - k) * (1.0f - k) * (1.0f - k);
+}
+
+// an image fitted into a box keeping its aspect (never stretched)
+static void DB_PicFit(float x, float y, float w, float h, qhandle_t sh, float aspect, float a)
+{
+    float dw = w, dh = w / aspect;
+    if (dh > h) {
+        dh = h;
+        dw = h * aspect;
+    }
+    DB_Pic(x + (w - dw) * 0.5f, y + (h - dh) * 0.5f, dw, dh, sh, a);
+}
+
+// paper with a double inked border, tiled at a fixed texel density so it never stretches
+static void DB_Paper(float x, float y, float w, float h, float a)
+{
+    float tile = 512.0f * s_u;
+    DB_Pic(x - 18 * s_u, y - 10 * s_u, w + 36 * s_u, h + 40 * s_u, s_hShadow, 0.8f * a);
+    DB_Col(1, 1, 1, a);
+    cgi.R_DrawStretchPic(x, y, w, h, 0, 0, w / tile, h / tile, s_hPaper);
+    {
+        float i = 14 * s_u, t = (float)(int)(2 * s_u + 0.5f), t2 = (float)(int)(1 * s_u + 0.5f);
+        float ink[3] = {0.20f, 0.16f, 0.11f};
+        if (t < 1) t = 1;
+        if (t2 < 1) t2 = 1;
+        DB_Box(x + i, y + i, w - 2 * i, t, ink[0], ink[1], ink[2], 0.75f * a);
+        DB_Box(x + i, y + h - i - t, w - 2 * i, t, ink[0], ink[1], ink[2], 0.75f * a);
+        DB_Box(x + i, y + i, t, h - 2 * i, ink[0], ink[1], ink[2], 0.75f * a);
+        DB_Box(x + w - i - t, y + i, t, h - 2 * i, ink[0], ink[1], ink[2], 0.75f * a);
+        i += 6 * s_u;
+        DB_Box(x + i, y + i, w - 2 * i, t2, ink[0], ink[1], ink[2], 0.45f * a);
+        DB_Box(x + i, y + h - i - t2, w - 2 * i, t2, ink[0], ink[1], ink[2], 0.45f * a);
+        DB_Box(x + i, y + i, t2, h - 2 * i, ink[0], ink[1], ink[2], 0.45f * a);
+        DB_Box(x + w - i - t2, y + i, t2, h - 2 * i, ink[0], ink[1], ink[2], 0.45f * a);
+    }
+}
+
+static const float INK[4]   = {0.16f, 0.13f, 0.09f, 1.0f};
+static const float INK2[4]  = {0.33f, 0.28f, 0.21f, 1.0f};
+static const float RED[4]   = {0.58f, 0.10f, 0.08f, 1.0f};
+static const float BRASS[4] = {0.98f, 0.84f, 0.48f, 1.0f};
+static const float CREAM[4] = {0.96f, 0.93f, 0.85f, 1.0f};
+
+static void DB_A(float *dst, const float *src, float a)
+{
+    dst[0] = src[0];
+    dst[1] = src[1];
+    dst[2] = src[2];
+    dst[3] = src[3] * a;
+}
+
+static void DB_DrawSheet(float px, float py, float pw, float ph, float a)
+{
+    float  u = s_u, c[4], x, y, bw, bx, by, bh, frac;
+    char   b1[48], b2[48], line[160];
+    int    floor, ceil, i;
+    float  flash = 0.0f;
+
+    DB_Paper(px, py, pw, ph, a);
+    x = px + 44 * u;
+    y = py + 34 * u;
+
+    // ---- header: the form line, typed
+    DB_A(c, INK2, a * 0.85f);
+    DB_Text(s_fType, "WAR DEPARTMENT  -  SERVICE RECORD  -  W.D., A.G.O. FORM 20", x, y, 15 * u, 0, c, 0);
+    if (db.hardcore) {
+        DB_A(c, RED, a);
+        DB_Text(s_fType, "HARDCORE", px + pw - 44 * u, y, 15 * u, 2, c, 0);
+    }
+    DB_Box(x, y + 26 * u, pw - 88 * u, (float)(int)(1.5f * u + 0.5f), INK[0], INK[1], INK[2], 0.6f * a);
+
+    // ---- title, mission, XP earned
+    DB_A(c, INK, a);
+    DB_Text(s_fHead, "MISSION DEBRIEF", x, y + 44 * u, 40 * u, 0, c, 0);
+    DB_A(c, INK2, a);
+    DB_Text(s_fType, db.mission, x, y + 96 * u, 20 * u, 0, c, 0);
+    {
+        int earned = (int)(db.shownXP - (float)db.xpFrom + 0.5f);
+        if (earned < 0) {
+            earned = 0;
+        }
+        DB_Commas(earned, b1, sizeof(b1));
+        Com_sprintf(line, sizeof(line), "+%s XP", b1);
+        DB_A(c, INK, a);
+        DB_Text(s_fHead, line, px + pw - 44 * u, y + 44 * u, 40 * u, 2, c, 0);
+        DB_A(c, INK2, a);
+        DB_Text(s_fType, "EARNED THIS MISSION", px + pw - 44 * u, y + 96 * u, 15 * u, 2, c, 0);
+    }
+
+    // ---- rank block
+    by = py + 196 * u;
+    if (db.flashT) {
+        float k = (cg.time - db.flashT) / 900.0f;
+        if (k < 1.0f) {
+            flash = 1.0f - k;
+        }
+    }
+    {
+        float isz = 176 * u, ix = x - 4 * u, iy = by - 6 * u, pop = 1.0f;
+        if (flash > 0) {
+            pop = 1.0f + 0.22f * flash * flash;
+            DB_Col(1.0f, 0.86f, 0.5f, 0.85f * flash * a);
+            cgi.R_DrawStretchPic(ix - 70 * u, iy - 70 * u, isz + 140 * u, isz + 140 * u, 0, 0, 1, 1, s_hGlow);
+        }
+        DB_Pic(ix + isz * 0.5f * (1 - pop), iy + isz * 0.5f * (1 - pop), isz * pop, isz * pop, DB_Insignia(db.curRank), a);
+    }
+    bx = x + 200 * u;
+    bw = pw - (bx - px) - 150 * u;
+    bh = 30 * u;
+    DB_A(c, INK2, a);
+    DB_Text(s_fType, "GRADE", bx, by + 8 * u, 14 * u, 0, c, 0);
+    DB_A(c, INK, a);
+    DB_Text(s_fHead, DB_RankName(db.curRank), bx, by + 36 * u, 32 * u, 0, c, 0);
+
+    floor = DB_Floor(db.curRank);
+    ceil  = DB_Ceil(db.curRank);
+    frac  = (ceil > floor) ? (db.shownXP - floor) / (float)(ceil - floor) : 1.0f;
+    if (frac < 0) frac = 0;
+    if (frac > 1) frac = 1;
+    if (db.phase == DB_RANKUP) {
+        // the bar was full at the moment of promotion: under the new insignia it drains back to empty, then the
+        // overflow fills the new bracket (a bar left full there read as "this rank is maxed")
+        float k = (cg.time - db.phaseT) / 380.0f;
+        frac    = k >= 1.0f ? 0.0f : 1.0f - k * k;
+    }
+    {
+        float ty = by + 94 * u, fw = bw * frac;
+        // recessed track with an inked frame, brass fill, ten ruled segments, a bright leading edge
+        DB_Box(bx - 3 * u, ty - 3 * u, bw + 6 * u, bh + 6 * u, INK[0], INK[1], INK[2], 0.85f * a);
+        DB_Pic(bx, ty, bw, bh, s_hTrack, a);
+        if (fw >= 1.0f) {
+            DB_Col(1, 1, 1, a);
+            cgi.R_DrawStretchPic(bx, ty, fw, bh, 0, 0, 1, 1, s_hFill);
+        }
+        for (i = 1; i < 10; i++) {
+            float tx = bx + bw * i / 10.0f;
+            DB_Box((float)(int)tx, ty, (float)(int)(2 * u + 0.5f) > 1 ? (float)(int)(2 * u + 0.5f) : 1.0f, bh, 0.10f, 0.08f, 0.05f, 0.55f * a);
+        }
+        if (fw >= 1.0f && frac < 1.0f && (db.phase == DB_FILL)) {
+            DB_Col(1.0f, 0.9f, 0.6f, 0.9f * a);
+            cgi.R_DrawStretchPic(bx + fw - 26 * u, ty - 22 * u, 52 * u, bh + 44 * u, 0, 0, 1, 1, s_hGlow);
+        }
+        if (flash > 0) {
+            DB_Box(bx, ty, bw, bh, 1.0f, 0.95f, 0.75f, 0.7f * flash * a); // a flat flash (a shaderless pic is not white in every renderer)
+        }
+        // numbers under the bar
+        if (ceil > 0) {
+            DB_Commas((int)(db.shownXP + 0.5f), b1, sizeof(b1));
+            DB_Commas(ceil, b2, sizeof(b2));
+            Com_sprintf(line, sizeof(line), "%s / %s XP", b1, b2);
+        } else {
+            DB_Commas((int)(db.shownXP + 0.5f), b1, sizeof(b1));
+            Com_sprintf(line, sizeof(line), "%s XP  -  HIGHEST GRADE", b1);
+        }
+        DB_A(c, INK2, a);
+        DB_Text(s_fType, line, bx, ty + bh + 14 * u, 17 * u, 0, c, 0);
+        if (ceil > 0 && DB_Rank(db.curRank + 1)) {
+            float nsz = 74 * u;
+            Com_sprintf(line, sizeof(line), "NEXT: %s", DB_RankName(db.curRank + 1));
+            DB_Text(s_fType, line, bx + bw, ty + bh + 14 * u, 17 * u, 2, c, 0);
+            DB_Pic(bx + bw + 30 * u, ty + bh * 0.5f - nsz * 0.5f, nsz, nsz, DB_Insignia(db.curRank + 1), 0.55f * a);
+        }
+    }
+    // the PROMOTED stamp thumps down on the sheet and stays
+    if (db.stampT) {
+        float k = (cg.time - db.stampT) / 170.0f, sc, sw = 300 * u, sh = 103 * u, sx, sy;
+        if (k > 1) k = 1;
+        sc = 1.0f + 0.9f * (1.0f - k) * (1.0f - k);
+        sx = px + pw - 70 * u - sw;
+        sy = py + 166 * u;
+        DB_Pic(sx + sw * 0.5f * (1 - sc), sy + sh * 0.5f * (1 - sc), sw * sc, sh * sc, s_hStamp, a * (0.25f + 0.75f * k));
+    }
+
+    // ---- citations (the old category tally), typed in one by one
+    y = py + 380 * u;
+    DB_A(c, INK2, a);
+    DB_Text(s_fType, "CITATIONS", x, y, 15 * u, 0, c, 0);
+    DB_Box(x, y + 24 * u, pw - 88 * u, (float)(int)(1 * u + 0.5f) > 1 ? (float)(int)(1 * u + 0.5f) : 1.0f, INK[0], INK[1], INK[2], 0.35f * a);
+    for (i = 0; i < db.tallyShown && i < db.nTally; i++) {
+        float colw = (pw - 88 * u - 60 * u) * 0.5f;
+        float tx = x + (i % 2) * (colw + 60 * u), tyy = y + 42 * u + (i / 2) * 44 * u;
+        char  dots[96];
+        float lw, vw, dw;
+        int   nd;
+        DB_Commas(db.tally[i].xp, b1, sizeof(b1));
+        Com_sprintf(b2, sizeof(b2), "+%s XP", b1);
+        DB_A(c, INK, a);
+        DB_Text(s_fType, db.tally[i].label, tx, tyy, 20 * u, 0, c, 0);
+        DB_Text(s_fType, b2, tx + colw, tyy, 20 * u, 2, c, 0);
+        lw = DB_TextW(s_fType, db.tally[i].label, 20 * u);
+        vw = DB_TextW(s_fType, b2, 20 * u);
+        dw = DB_TextW(s_fType, ".", 20 * u);
+        nd = dw > 0 ? (int)((colw - lw - vw - 24 * u) / dw) : 0;
+        if (nd > 90) nd = 90;
+        if (nd > 0) {
+            memset(dots, '.', nd);
+            dots[nd] = 0;
+            // the leaders end a space short of the value, measured as drawn (a run of dots is wider than n single dots)
+            while (nd > 0 && DB_TextW(s_fType, dots, 20 * u) > colw - lw - vw - 24 * u) {
+                dots[--nd] = 0;
+            }
+            DB_A(c, INK2, a * 0.6f);
+            DB_Text(s_fType, dots, tx + lw + 12 * u, tyy, 20 * u, 0, c, 0);
+        }
+    }
+
+    // ---- footer: the strip of everything earned (summary), the skip hint
+    y = py + ph - 140 * u;
+    if (db.phase == DB_SUMMARY && (db.nCards || db.more)) {
+        float k = DB_Ease((cg.time - db.phaseT) / 400.0f), tw = 150 * u, th = 76 * u, gap = 14 * u, tx;
+        int   n = db.nCards;
+        DB_A(c, INK2, a * k);
+        DB_Text(s_fType, "ADDED TO YOUR KIT", x, y - 4 * u, 15 * u, 0, c, 0);
+        tx = x;
+        for (i = 0; i < n; i++) {
+            DB_Box(tx, y + 22 * u, tw, th, 0.17f, 0.18f, 0.14f, 0.92f * a * k);
+            DB_PicFit(tx + 6 * u, y + 26 * u, tw - 12 * u, th - 8 * u, db.cards[i].h, db.cards[i].aspect, a * k);
+            tx += tw + gap;
+        }
+        if (db.more > 0) {
+            Com_sprintf(line, sizeof(line), "+%d MORE", db.more);
+            DB_A(c, INK, a * k);
+            DB_Text(s_fType, line, tx + 6 * u, y + 22 * u + th * 0.5f - 10 * u, 20 * u, 0, c, 0);
+        }
+    }
+    if (db.phase != DB_SUMMARY) {
+        DB_A(c, INK2, a * 0.75f);
+        DB_Text(s_fType, "USE / JUMP  -  SKIP", px + pw - 44 * u, py + ph - 52 * u, 14 * u, 2, c, 0);
+    }
+}
+
+static void DB_DrawCard(float a)
+{
+    int       n  = db.nCards + (db.more > 0 ? 1 : 0);
+    float     u  = s_u, cw = 940 * u, ch = 540 * u, cx, cy, k, off = 0, al, c[4];
+    int       ct = cg.time - db.cardT;
+    char      line[64];
+
+    if (db.card >= n) {
+        return;
+    }
+    if (cw > s_W * 0.92f) {
+        cw = s_W * 0.92f;
+    }
+    k = DB_Ease(ct / (float)DB_CARD_IN);
+    if (db.cardOut) {
+        float ko = (cg.time - db.cardOut) / (float)DB_CARD_OUT;
+        if (ko > 1) ko = 1;
+        off = -ko * ko * s_W * 0.35f;
+        al  = 1.0f - ko;
+    } else {
+        off = (1.0f - k) * s_W * 0.55f;
+        al  = k;
+    }
+    al *= a;
+    cx = s_W * 0.5f - cw * 0.5f + off;
+    cy = s_H * 0.5f - ch * 0.5f + 40 * u;
+    // the sheet behind dims while a card is up
+    DB_Box(0, 0, s_W, s_H, 0, 0, 0, 0.45f * a);
+    DB_Paper(cx, cy, cw, ch, al);
+
+    if (db.card < db.nCards) {
+        dbCard_t *cd = &db.cards[db.card];
+        float     plx = cx + 34 * u, ply = cy + 34 * u, plw = cw - 68 * u, plh = 300 * u;
+        // the dark photo plate the picture sits on (the loot silhouettes are cream: they need a dark ground)
+        DB_Box(plx, ply, plw, plh, 0.13f, 0.14f, 0.11f, 0.96f * al);
+        DB_Box(plx, ply, plw, 3 * u, 0, 0, 0, 0.5f * al);
+        DB_PicFit(plx + 30 * u, ply + 16 * u, plw - 60 * u, plh - 32 * u, cd->h, cd->aspect, al);
+        DB_Pic(plx + 14 * u, ply + 14 * u, 22 * u, 22 * u, s_hPip, al);
+        DB_A(c, CREAM, al * 0.9f);
+        DB_Text(s_fType, "NEW", plx + 44 * u, ply + 16 * u, 15 * u, 0, c, 0.6f);
+        Com_sprintf(line, sizeof(line), "%d / %d", db.card + 1, n);
+        DB_Text(s_fType, line, plx + plw - 16 * u, ply + 16 * u, 15 * u, 2, c, 0.6f);
+        DB_A(c, RED, al);
+        DB_Text(s_fType, cd->kind, cx + 40 * u, ply + plh + 22 * u, 17 * u, 0, c, 0);
+        DB_A(c, INK, al);
+        {
+            float px = 34 * u;
+            // a long name steps down until it fits the card
+            while (px > 20 * u && DB_TextW(s_fHead, cd->name, px) > cw - 80 * u) {
+                px -= 2 * u;
+            }
+            DB_Text(s_fHead, cd->name, cx + 40 * u, ply + plh + 48 * u, px, 0, c, 0);
+        }
+        DB_A(c, INK2, al);
+        DB_Text(s_fType, cd->desc, cx + 40 * u, ply + plh + 98 * u, 18 * u, 0, c, 0);
+    } else {
+        // "+N more": no picture, a typed line
+        DB_A(c, INK, al);
+        Com_sprintf(line, sizeof(line), "+%d MORE", db.more);
+        DB_Text(s_fHead, line, cx + cw * 0.5f, cy + ch * 0.5f - 40 * u, 44 * u, 1, c, 0);
+        DB_A(c, INK2, al);
+        DB_Text(s_fType, "All of it is in your Service Record", cx + cw * 0.5f, cy + ch * 0.5f + 22 * u, 18 * u, 1, c, 0);
+    }
+}
+
+void CG_DrawCoopDebrief(void)
+{
+    float pw, ph, px, py, a, k;
+
+    if (db.phase == DB_OFF || db.phase == DB_LOADING) {
+        return;
+    }
+    if (cg.time < db.t0 || cg.time - db.t0 > 120000) {
+        db.phase = DB_OFF; // a stale debrief (demo seek, a server that never changed the map) never sticks
+        return;
+    }
+    DB_Media();
+    DB_Tick();
+    s_W = (float)cgs.glconfig.vidWidth;
+    s_H = (float)cgs.glconfig.vidHeight;
+    s_u = s_H / 1080.0f;
+
+    k = DB_Ease((cg.time - db.t0) / 650.0f);
+    a = k;
+    // darken the world: a flat veil plus a vignette, so the sheet reads on snow and on night maps alike
+    DB_Box(0, 0, s_W, s_H, 0, 0, 0, 0.62f * a);
+    DB_Pic(0, 0, s_W, s_H, s_hVig, 0.9f * a);
+
+    pw = 1180 * s_u;
+    if (pw > s_W * 0.94f) {
+        pw = s_W * 0.94f;
+    }
+    ph = 720 * s_u;
+    px = s_W * 0.5f - pw * 0.5f;
+    py = s_H * 0.5f - ph * 0.5f + (1.0f - k) * 60 * s_u;
+    DB_DrawSheet(px, py, pw, ph, a);
+    if (db.phase == DB_CARDS) {
+        DB_DrawCard(1.0f);
+    }
+    cgi.R_SetColor(NULL);
+}
+
+// ---------------------------------------------------------------------------------------------- QA
+// db2_test [ranks crossed] [cards]: feeds a fake debrief through the same parser (local only, sends nothing)
+void CG_CoopDebriefTest_f(void)
+{
+    static const char *ranks[] = {"Private", "Private First Class", "Technician Fifth Grade", "Corporal", "Technician Fourth Grade",
+                                  "Sergeant", "Technician Third Grade", "Staff Sergeant", "Technical Sergeant", "First Sergeant",
+                                  "Master Sergeant", "Second Lieutenant", "First Lieutenant", "Captain", "Major", "Lieutenant Colonel",
+                                  "Colonel", "Brigadier General", "Major General", "Lieutenant General", "General", "General of the Army"};
+    static const int   xp[] = {0, 500, 1200, 2200, 3600, 5500, 8000, 11500, 16000, 22000, 30000, 41000, 55000, 73000, 95000,
+                               122000, 155000, 200000, 260000, 330000, 410000, 500000};
+    static const char *cards[] = {
+        "WEAPON|textures/hud/loot/w_m1garand|M1 Garand|Issued: pick it in the Armory",
+        "WEAPON FINISH|textures/hud/coop_db2/fin_gold|Gold|Apply it to your guns in the Armory",
+        "HEADGEAR|textures/hud/coop_db2/cat_helmet|1st Rangers Helmet (Sergeant)|Wear it from the Armory",
+        "MEDAL AWARDED|textures/hud/coop_sr/medal6|Bronze Star Medal|Complete every Combat challenge",
+        "CHALLENGE COMPLETE|textures/hud/coop_db2/cat_challenge|Lights Out|Commendation entered in your Service Record",
+        "EMOTE|textures/hud/coop_db2/cat_emote|Wave|Use it from the Tab wheel"};
+    char buf[256];
+    int  r0 = 2, up = 1, nc = 4, i, from, to;
+
+    if (cgi.Argc() > 1) {
+        up = atoi(cgi.Argv(1));
+    }
+    if (cgi.Argc() > 2) {
+        nc = atoi(cgi.Argv(2));
+    }
+    if (cgi.Argc() > 3) {
+        r0 = atoi(cgi.Argv(3));
+    }
+    if (r0 < 0) r0 = 0;
+    if (r0 > 21) r0 = 21;
+    if (up < 0) up = 0;
+    if (r0 + up > 21) up = 21 - r0;
+    from = xp[r0] + (r0 < 21 ? (xp[r0 + 1] - xp[r0]) * 6 / 10 : 0);
+    to   = (up > 0) ? xp[r0 + up] + (r0 + up < 21 ? (xp[r0 + up + 1] - xp[r0 + up]) * 3 / 10 : 0) : from + (r0 < 21 ? (xp[r0 + 1] - xp[r0]) / 4 : 300);
+    Com_sprintf(buf, sizeof(buf), "\x03~dB~0|%d|%d|%d|%d|%d|Operation Torch - Arzew\n", to - from, r0, r0 + up, from, to);
+    CG_CoopDebriefIntercept(buf);
+    for (i = r0; i <= r0 + up + 1 && i <= 21; i++) {
+        Com_sprintf(buf, sizeof(buf), "\x03~dK~%d|%d|%s\n", i, xp[i], ranks[i]);
+        CG_CoopDebriefIntercept(buf);
+    }
+    CG_CoopDebriefIntercept("\x03~dT~Kills|60\n");
+    CG_CoopDebriefIntercept("\x03~dT~Valor|35\n");
+    CG_CoopDebriefIntercept("\x03~dT~Objectives|40\n");
+    CG_CoopDebriefIntercept("\x03~dT~Mission|175\n");
+    for (i = 0; i < nc && i < 6; i++) {
+        Com_sprintf(buf, sizeof(buf), "\x03~dU~%s\n", cards[i]);
+        CG_CoopDebriefIntercept(buf);
+    }
+    if (nc > 6) {
+        Com_sprintf(buf, sizeof(buf), "\x03~dM~%d\n", nc - 6);
+        CG_CoopDebriefIntercept(buf);
+    }
+    CG_CoopDebriefIntercept("\x03~dG~\n");
+}

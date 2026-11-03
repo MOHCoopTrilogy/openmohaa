@@ -718,7 +718,10 @@ static void CG_HzmArmory_f(void)
     cgi.Cmd_Execute(EXEC_NOW, "pushmenu coop_loadout\n");
 }
 
+void CG_CoopDebriefTest_f(void); // HZM coop [user 2026-11-03] cg_coopdebrief.c: stage a local debrief (QA)
+
 static consoleCommand_t commands[] = {
+    {"db2_test",               &CG_CoopDebriefTest_f       }, // HZM coop [user 2026-11-03] end-of-mission debrief QA (local only)
     {"demoed_cs",              &CG_DemoEdCs_f              }, // HZM coop demo editor: a configstring changed in a seek
     {"demoed_reset",           &CG_DemoEdReset_f           }, // HZM coop demo editor: rebuild the snapshots after a seek
     {"footprintfill",          &CG_FootprintFill_f         }, // HZM coop footprints: QA/perf helper
