@@ -406,11 +406,11 @@ static void DB_Start(void)
         int   ups    = db.rank1 - db.rank0, pages = (db.nChal + 5) / 6, cards = db.nCards + (db.more > 0 ? 1 : 0);
         float fixed  = 0.65f + (ups == 0 ? 2.5f : (ups == 1 ? 4.5f : 6.5f)) + db.nTally * 0.3f + 1.0f + db.nChal * 0.35f
                     + pages * 0.75f + cards * 0.75f + 3.0f;
-        float budget = 37.0f - fixed;
+        float budget = 31.0f - fixed; // the next map's intermission screen came up ~36 s in (measured), so finish by ~31 s
         float want   = pages * 2.2f + cards * 2.3f;
         float k      = (want > 0.0f && budget < want) ? budget / want : 1.0f;
-        if (k < 0.57f) {
-            k = 0.57f;
+        if (k < 0.5f) {
+            k = 0.5f;
         }
         db.cardHold = (int)(2300 * k);
         db.chalHold = (int)(2200 * k);
