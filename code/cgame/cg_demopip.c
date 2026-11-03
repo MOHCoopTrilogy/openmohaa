@@ -18,6 +18,7 @@ static cvar_t *s_pipCv;
 static int     s_pipMod = -1;
 static int     s_pipSlot = -1;
 static float   s_pipRect[4];
+static float   s_pipFov;
 
 static void CG_DemoPipParse(void)
 {
@@ -39,8 +40,27 @@ static void CG_DemoPipParse(void)
            ) == 12
         && slot >= 0 && slot < MAX_CLIENTS) {
         s_pipSlot = slot;
+        s_pipFov  = v[6];
         memcpy(s_pipRect, r, sizeof(s_pipRect));
     }
+}
+
+/*
+[bug-10403] the watched player looks through a rifle scope (his fov at the retail scope threshold, 30, or under): the corner
+was a bare magnified picture - no housing, no reticle, nothing that said "scoped". It gets the scope's own opaque black
+housing and reticle (cg_hzmscope.c CG_HzmScopeCorner), a clean scoped view in the corner. demo_pipScope 0 = the bare picture.
+*/
+static void CG_DemoPipScope(float x, float y, float w, float h)
+{
+    static cvar_t *cv;
+
+    if (!cv) {
+        cv = cgi.Cvar_Get("demo_pipScope", "1", CVAR_ARCHIVE);
+    }
+    if (!cv->integer || s_pipFov <= 0.0f || s_pipFov > 30.0f || !CG_HZM_RendererIsGl2()) {   // gl1 draws no corner picture
+        return;
+    }
+    CG_HzmScopeCorner(x, y, w, h, s_pipSlot);
 }
 
 int CG_DemoPipSlot(void)
@@ -106,6 +126,8 @@ void CG_DemoPipDraw2D(void)
     w = s_pipRect[2] * W;
     h = s_pipRect[3] * H;
     t = H / 720.0f < 1.0f ? 1.0f : (float)(int)(H / 720.0f + 0.5f);   // a 1-2 px frame
+
+    CG_DemoPipScope(x, y, w, h);
 
     cgi.R_SetColor(edge);
     cgi.R_DrawBox(x - t, y - t, w + 2 * t, t);
