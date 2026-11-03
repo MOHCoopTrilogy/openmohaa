@@ -6188,6 +6188,24 @@ void ClientGameCommandManager::EventViewKick(Event *ev)
         cg.viewkickMaxDecay = 25.0;
     }
 
+    // HZM coop [mg-recoil, user 2026-11-02] "mg42 recoil when mounted is still crazy high". The v1.10.51 mount fix cut the
+    // SERVER aim kick (coop_braceKickMG) and the gun-model punch (coop_braceShoveMG), but THIS camera kick - the TIK's own
+    // viewkick, which on an MG42 adds 2.6 deg a round at ~14 rounds/s against a 25 deg/s recentre and so pins the camera at
+    // its 10 deg ceiling for the whole burst - was never told about the mount. Scaled here, at the source, so the clamps,
+    // scatter and recentre below all see the mounted value. Pitch only for 'V': its yaw multiplies the (already scaled)
+    // accumulated pitch, so scaling it too would square the cut.
+    {
+        float fVkScale = CG_CoopBraceViewKickScale();
+        if (fVkScale < 1.0f) {
+            vkmin[0] *= fVkScale;
+            vkmax[0] *= fVkScale;
+            if (sPattern == "T") {
+                vkmin[1] *= fVkScale;
+                vkmax[1] *= fVkScale;
+            }
+        }
+    }
+
     cg.viewkick[0] += vkmin[0] + random() * (vkmax[0] - vkmin[0]);
     if (sPattern == "T") {
         cg.viewkick[1] += vkmin[1] + random() * (vkmax[1] - vkmin[1]);

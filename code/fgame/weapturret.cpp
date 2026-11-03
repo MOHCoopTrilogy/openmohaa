@@ -2391,9 +2391,17 @@ bool TurretGun::IsFiring(void)
 void TurretGun::P_ApplyFiringViewJitter(Vector& vAng)
 {
     if (m_fCurrViewJitter > 0) {
-        vAng[0] += G_CRandom() * m_fCurrViewJitter;
-        vAng[1] += G_CRandom() * m_fCurrViewJitter;
-        vAng[2] += G_CRandom() * m_fCurrViewJitter * 0.8;
+        // HZM coop [mg-recoil, user 2026-11-02] coop_turretJitter scales the manned gun's camera shake (the TIK viewjitter,
+        // 0.75 deg on every MG42 / .30 cal emplacement, re-armed by every round, so a burst is a constant +-0.75 deg
+        // shake in pitch, yaw and roll). It never moved the aim - the bullets follow m_vUserViewAng - so this is purely
+        // how violent a sandbagged gun looks. One scale for TurretGun and VehicleTurretGun (both call this).
+        static cvar_t *pJit = NULL;
+        float          fJ;
+        if (!pJit) { pJit = gi.Cvar_Get("coop_turretJitter", "0.35", 0); }
+        fJ = m_fCurrViewJitter * Q_clamp_float(pJit->value, 0.0f, 2.0f);
+        vAng[0] += G_CRandom() * fJ;
+        vAng[1] += G_CRandom() * fJ;
+        vAng[2] += G_CRandom() * fJ * 0.8;
 
         // decrease the jittering over time
         m_fCurrViewJitter -= level.frametime * 6;

@@ -730,6 +730,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     float CG_CoopBrace(void);         // HZM coop - 0..1 gun-brace envelope (mirrored from the server)
     qboolean CG_CoopBraceAvail(void); // HZM coop - a mount is offered (prompt only, never effects)
     float CG_CoopBraceKick(void);     // HZM coop - mount-settle impulse 1..0
+    float CG_CoopBraceViewKickScale(void); // HZM coop [mg-recoil] 0..1 scale on the TIK camera viewkick while mounted
     float CoopGunHeft(void);          // HZM coop - 0..1 per-gun weight from the weapon class
     float CG_CoopDroopAngle(void);    // HZM coop - eased muzzle-droop degrees (applied at the grip)
     void  CG_CoopLagAngles(float *pYaw, float *pPitch); // HZM coop - rotational weapon lag, degrees at the grip
