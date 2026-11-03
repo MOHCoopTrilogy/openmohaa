@@ -1545,7 +1545,7 @@ void BG_CoopBlindfireAim(
             VectorMA(f, 0.35f - d, s, f);
             VectorNormalize(f);
         }
-        BG_CoopClampPitch(f, -0.1f, 0.35f, s);
+        BG_CoopClampPitch(f, -0.3f, 0.5f, s);
         if (muzzleIo) {
             VectorCopy(bodyOrigin, o);
             o[2] = muzzleIo[2];
@@ -1560,7 +1560,7 @@ void BG_CoopBlindfireAim(
     // [v3.2] wall blind fire stays roughly level: an un-aimed gun held round a corner or out from a wall does
     // not point at your own feet (harness: a resting view pitched 40 down put mid-wall rounds into the ground
     // 126u away)
-    BG_CoopClampPitch(f, -0.1f, 0.35f, cs->normal);
+    BG_CoopClampPitch(f, -0.3f, 0.5f, cs->normal);
 
     // middle of a wall, no edge in reach: the only open direction is OUT, away from the wall
     d = DotProduct(f, cs->normal);
@@ -1568,7 +1568,7 @@ void BG_CoopBlindfireAim(
         VectorMA(f, 0.2f - d, cs->normal, f);
         VectorNormalize(f);
     }
-    BG_CoopClampPitch(f, -0.1f, 0.35f, cs->normal);
+    BG_CoopClampPitch(f, -0.3f, 0.5f, cs->normal);
     VectorCopy(f, fwdOut);
 }
 
