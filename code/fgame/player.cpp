@@ -19665,6 +19665,27 @@ void Player::TickCoopCover()
         return;
     }
 
+    // [v3.2 harness] coop_coverProbe 1: the weapon actually in hand, on every change and once a second, so a film
+    // caption can be checked against the live value (coordinator QA 2026-11-02: clips showed the wrong gun)
+    {
+        static cvar_t *pWp = NULL;
+        static str     s_lastW;
+        static float   s_nextW = 0.0f;
+        Weapon        *wq;
+
+        if (!pWp) { pWp = gi.Cvar_Get("coop_coverProbe", "0", 0); }
+        wq = GetActiveWeapon(WEAPON_MAIN);
+        if (pWp->integer && !G_IsBot(edict)) {
+            str cur = wq ? wq->getName() : str("none");
+            if (cur != s_lastW || level.time >= s_nextW) {
+                gi.Printf("^~^~^ WPN t=%.2f name=\"%s\" ammo=%d\n", level.time, cur.c_str(),
+                          wq ? wq->ClipAmmo(FIRE_PRIMARY) : -1);
+                s_lastW = cur;
+                s_nextW = level.time + 1.0f;
+            }
+        }
+    }
+
     // [v3.2] the step-away pack lives while S is held (max 2 s); while it does, the walk is AWAY from the wall,
     // so it must not count as "walked into a wall" either
     bool bExitHold = false;
@@ -20034,12 +20055,13 @@ void Player::TickCoopCover()
             BG_CoopCoverUnpack(&client->ps, &cs);
             gi.Printf(
                 "^~^~^ COVER t=%.2f type=%s side=%d bside=%d edge=%d lost=%d nyaw=%.1f org=%.1f %.1f %.1f "
-                "vt=%.1f vn=%.1f peek=%d bf=%d move=%d body=%.1f view=%.1f lean=%.1f auto=%d pm=%d fm=%d rm=%d clean=%.2f x=%.1f vh=%.0f\n",
+                "vt=%.1f vn=%.1f peek=%d bf=%d move=%d body=%.1f view=%.1f lean=%.1f auto=%d pm=%d fm=%d rm=%d clean=%.2f x=%.1f vh=%.0f wpn=\"%s\"\n",
                 level.time, m_bCoopCoverWall ? "wall" : (m_bCoopCoverLow ? "low" : "none"), cs.side,
                 m_iCoopCoverSide, cs.edge, cs.lost, vectoyaw(m_vCoopCoverNormal), origin[0], origin[1], origin[2],
                 DotProduct(velocity, vT), DotProduct(velocity, m_vCoopCoverNormal), (int)m_bCoopCoverPeek,
                 (int)m_bCoopBlindfire, m_iCoopCoverMoveDir, m_fCoopCoverBodyYaw, GetViewAngles()[YAW],
-                client->ps.fLeanAngle, (int)m_bCoopCoverAutoReq, m_iCoopCoverDbg, last_ucmd.forwardmove, last_ucmd.rightmove, m_fCoopCoverLeanW, m_fCoopCoverX, (float)client->ps.viewheight
+                client->ps.fLeanAngle, (int)m_bCoopCoverAutoReq, m_iCoopCoverDbg, last_ucmd.forwardmove, last_ucmd.rightmove, m_fCoopCoverLeanW, m_fCoopCoverX, (float)client->ps.viewheight,
+                GetActiveWeapon(WEAPON_MAIN) ? GetActiveWeapon(WEAPON_MAIN)->getName().c_str() : "none"
             );
         }
     }
