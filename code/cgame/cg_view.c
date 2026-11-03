@@ -865,6 +865,8 @@ static float            s_coverLiftEnv = 0.0f; // eased 0..1 for the low-cover e
 // [v3.2] the open side is a DOORWAY (a far jamb within 96u past the edge, at the wall's depth) - the same probe
 // as bg_pmove PM_CoopCoverPopTarget. Judged while the edge is ahead of him; held while he is popped out.
 static int s_coverDoorway = 0;
+static float CG_CoopCoverRefYaw(const coopCoverState_t *cs, float w);
+static float s_hugRefW;
 static float s_hugEdgeW = 0.0f; // [v3.2] how far the along-the-wall edge camera is blended in
 
 static void CG_CoopCoverJudgeDoorway(const coopCoverState_t *cs)
@@ -982,7 +984,24 @@ static void CG_UpdateCoverCam(void)
     {
         static cvar_t *pSteerOn = NULL;
         static int     s_adsWas = 0, s_adsT = -100000, s_lastMode = -1, s_lastTo = -99999;
+        static int     s_faceUntil = 0, s_wasCovered = 0, s_wasEdge = 0, s_wasType = 0;
+        static cvar_t *pFace = NULL;
         int            mode = 0, to = 0, ads = CG_AimingDownSights() ? 1 : 0;
+
+        // [v1.10.62] the view is the player's: the cover aim is only eased in for coop_coverAutoFace ms after
+        // taking cover, reaching an edge or changing cover type (and only while the mouse/stick rests - the exe
+        // gate); after that the mouse/stick owns the view and the camera swivels with it
+        if (!pFace) { pFace = cgi.Cvar_Get("coop_coverAutoFace", "1000", CVAR_ARCHIVE); }
+        {
+            int edgeNow = (bCovered && cs.type == COOPCOVER_TYPE_WALL && s_hugRefW > 0.5f) ? 1 : 0;
+
+            if ((bCovered && !s_wasCovered) || (bCovered && edgeNow != s_wasEdge) || (bCovered && cs.type != s_wasType)) {
+                s_faceUntil = cg.time + pFace->integer;
+            }
+            s_wasCovered = bCovered ? 1 : 0;
+            s_wasEdge    = edgeNow;
+            s_wasType    = bCovered ? cs.type : 0;
+        }
 
         if (!pSteerOn) { pSteerOn = cgi.Cvar_Get("coop_coverSteer", "1", CVAR_ARCHIVE); }
         if (ads && !s_adsWas) {
@@ -1008,11 +1027,16 @@ static void CG_UpdateCoverCam(void)
                     VectorCopy(cs.normal, hd);
                 }
             }
-            to = (int)(AngleNormalize360(RAD2DEG(atan2(hd[1], hd[0]))) * 10.0f);
+            if (!ads) {
+                // the same reference the hug camera swivels around, so a faced view = the approved framing
+                to = (int)(AngleNormalize360(CG_CoopCoverRefYaw(&cs, s_hugRefW)) * 10.0f);
+            } else {
+                to = (int)(AngleNormalize360(RAD2DEG(atan2(hd[1], hd[0]))) * 10.0f);
+            }
             if (ads) {
                 mode = (cg.time - s_adsT < 300) ? 2 : 0;
             } else {
-                mode = 1;
+                mode = (cg.time < s_faceUntil) ? 1 : 0;
             }
         }
         if (mode != s_lastMode || to != s_lastTo) {
@@ -1140,6 +1164,36 @@ aim, the camera does not. A collision trace from the head keeps it out of the wa
 static vec3_t s_hugCamPos;
 static vec3_t s_hugCamLook;
 static int    s_hugCamValid = 0;
+
+// [v1.10.62, user] "you should be able to move your camera around to look around the corner and choose where you
+// wanted the blindfire shots to go". The hug framing (height + placement, EdgeMode 2 past the corner, the raised low
+// camera) is built around a REFERENCE AIM; the player's view is free, and the camera SWIVELS by the view's offset
+// from that reference. At rest the view sits on the reference (auto-faced on cover entry / edge arrival only), so
+// the framing is exactly the one the user approved; turning the mouse or stick turns the camera with it, and blind
+// fire (BG_CoopBlindfireAim bends the VIEW ray) goes where he looks, the loose cue on its impact.
+//   wall: out of the wall (N) mid-wall, blended by the edge weight to the corridor round the corner
+//         (-N + 0.35 * side * T; straight through a doorway);
+//   low : over the top (-N).
+static float CG_CoopCoverRefYaw(const coopCoverState_t *cs, float w)
+{
+    vec3_t tv, hd;
+    float  y0, y1;
+
+    if (cs->type == COOPCOVER_TYPE_LOW) {
+        return RAD2DEG(atan2(-cs->normal[1], -cs->normal[0]));
+    }
+    y0 = RAD2DEG(atan2(cs->normal[1], cs->normal[0]));
+    if (cs->side == 0 || w <= 0.0f) {
+        return y0;
+    }
+    BG_CoopCoverTangent(cs, tv);
+    VectorScale(cs->normal, -1.0f, hd);
+    VectorMA(hd, s_coverDoorway ? 0.0f : 0.35f * (float)cs->side, tv, hd);
+    y1 = RAD2DEG(atan2(hd[1], hd[0]));
+    return y0 + AngleNormalize180(y1 - y0) * (w > 1.0f ? 1.0f : w);
+}
+
+static float s_hugRefW = 0.0f; /* defined here, declared above */ // the edge weight the hug camera used this frame (shared with the steer publisher)
 
 static void CG_CoopCoverHugCam(void)
 {
@@ -1315,6 +1369,35 @@ static void CG_CoopCoverHugCam(void)
         if (pLl->value > 0.0f) {
             VectorMA(cg.predicted_player_state.origin, -pLl->value, s_coverCs.normal, look);
             look[2] = head[2] + pLu->value;
+        }
+    }
+
+    // [v1.10.62] FREE LOOK: swivel the framed camera by the view's offset from the reference aim (yaw clamped to
+    // coop_coverLookYaw, pitch to coop_coverLookPitch). The POSITION never moves, so the swivel cannot put the lens
+    // into the wall; only where it looks changes.
+    s_hugRefW = w;
+    {
+        static cvar_t *pLy = NULL, *pLp = NULL;
+        vec3_t         ld, la;
+        float          dy, dp, ref;
+
+        if (!pLy) {
+            pLy = cgi.Cvar_Get("coop_coverLookYaw", "60", CVAR_ARCHIVE);
+            pLp = cgi.Cvar_Get("coop_coverLookPitch", "25", CVAR_ARCHIVE);
+        }
+        ref = CG_CoopCoverRefYaw(&s_coverCs, w);
+        dy  = AngleNormalize180(cg.predicted_player_state.viewangles[YAW] - ref);
+        dp  = AngleNormalize180(cg.predicted_player_state.viewangles[PITCH]);
+        if (dy > pLy->value) { dy = pLy->value; } else if (dy < -pLy->value) { dy = -pLy->value; }
+        if (dp > pLp->value) { dp = pLp->value; } else if (dp < -pLp->value) { dp = -pLp->value; }
+        if (pLy->value > 0.0f) {
+            VectorSubtract(look, want, ld);
+            vectoangles(ld, la);
+            la[YAW] += dy;
+            la[PITCH] += dp;
+            if (la[PITCH] > 80.0f && la[PITCH] < 180.0f) { la[PITCH] = 80.0f; }
+            AngleVectors(la, ld, NULL, NULL);
+            VectorMA(want, 300.0f, ld, look);
         }
     }
 

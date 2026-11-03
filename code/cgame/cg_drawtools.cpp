@@ -2086,7 +2086,7 @@ void CG_DrawCrosshair()
         s_coopAimSet = cg.time;
 
         if (s_coopBlindCue == cg.time) {
-            vec4_t cue = {1.0f, 0.95f, 0.8f, 0.45f};
+            vec4_t cue = {1.0f, 0.45f, 0.1f, 0.8f}; // orange: readable on snow and sky alike
             cgi.R_SetColor(cue);
         } else {
             cgi.R_SetColor(NULL);
