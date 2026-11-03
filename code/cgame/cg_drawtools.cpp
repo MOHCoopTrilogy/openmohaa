@@ -1844,6 +1844,72 @@ static qboolean CG_HardcoreHudActive(void)
     return (CG_MpHardcoreActive() || CG_CoopHardcoreActive()) ? qtrue : qfalse;
 }
 
+// [v1.10.62, user] BLIND-FIRE AIM CUE, independent of the crosshair setting (the coop crosshair is off by default,
+// and the cue must show where unaimed fire goes). In cover, not aiming: trace the blind-fire round exactly as
+// Weapon::Shoot will fire it (BG_CoopBlindfireAim from the view, the low-cover raise) and draw a loose, dim,
+// wobbling orange ring at its impact on screen. coop_blindCue 0 = off.
+void CG_DrawCoopBlindCue(void)
+{
+    static cvar_t   *pCue = NULL, *pBfRaise = NULL;
+    coopCoverState_t cs;
+    vec3_t           vEye, vFwd, vEnd, vDir;
+    trace_t          tr;
+    float            f, r, u, tanx, tany, x, y, sz;
+    qhandle_t        sh;
+    vec4_t           col = {1.0f, 0.45f, 0.1f, 0.75f};
+
+    if (!pCue) {
+        pCue     = cgi.Cvar_Get("coop_blindCue", "1", CVAR_ARCHIVE);
+        pBfRaise = cgi.Cvar_Get("coop_blindfireRaise", "32", CVAR_ARCHIVE);
+    }
+    if (!pCue->integer || !cg.snap || !cg.renderingThirdPerson || CG_AimingDownSights()
+        || cg.snap->ps.stats[STAT_HEALTH] <= 0 || !BG_CoopCoverUnpack(&cg.predicted_player_state, &cs)) {
+        return;
+    }
+    VectorCopy(cg.predicted_player_state.origin, vEye);
+    vEye[2] += cg.predicted_player_state.viewheight;
+    AngleVectorsLeft(cg.predicted_player_state.viewangles, vFwd, NULL, NULL);
+    if (cs.type == COOPCOVER_TYPE_LOW) {
+        vEye[2] += pBfRaise->value;
+    }
+    BG_CoopBlindfireAim(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye);
+    VectorMA(vEye, 8192, vFwd, vEnd);
+    CG_Trace(&tr, vEye, vec3_origin, vec3_origin, vEnd, cg.snap->ps.clientNum, MASK_SHOT, qfalse, qtrue, "CoopBlindCue");
+    VectorSubtract(tr.endpos, cg.refdef.vieworg, vDir);
+    f = DotProduct(vDir, cg.refdef.viewaxis[0]);
+    if (f <= 1.0f) {
+        return; // the impact is behind the camera - nothing honest to draw
+    }
+    r    = DotProduct(vDir, cg.refdef.viewaxis[1]);
+    u    = DotProduct(vDir, cg.refdef.viewaxis[2]);
+    tanx = tan(DEG2RAD(((cg.refdef.fov_x > 1.0f) ? cg.refdef.fov_x : 90.0f) * 0.5f));
+    tany = tan(DEG2RAD(((cg.refdef.fov_y > 1.0f) ? cg.refdef.fov_y : 73.0f) * 0.5f));
+    x    = (cgs.glconfig.vidWidth * 0.5f) * (1.0f - (r / f) / tanx);
+    y    = (cgs.glconfig.vidHeight * 0.5f) * (1.0f - (u / f) / tany);
+    if (x < 0 || y < 0 || x > cgs.glconfig.vidWidth || y > cgs.glconfig.vidHeight) {
+        return;
+    }
+    x += 7.0f * sin(cg.time * 0.0041f);
+    y += 5.0f * sin(cg.time * 0.0057f + 1.3f);
+    // an orange dot inside a broken ring - drawn with *white so the colour shows (the crosshair art ignores tint)
+    sz = cgs.glconfig.vidHeight * 0.05f;
+    sh = cgi.R_RegisterShaderNoMip("*white");
+    if (!sh) {
+        return;
+    }
+    cgi.R_SetColor(col);
+    {
+        float d = 6.0f, b = sz * 0.28f, th = 3.0f, rr = sz * 0.5f;
+
+        cgi.R_DrawStretchPic(x - d * 0.5f, y - d * 0.5f, d, d, 0, 0, 1, 1, sh);            // the dot
+        cgi.R_DrawStretchPic(x - rr, y - b * 0.5f, th, b, 0, 0, 1, 1, sh);                  // left arc
+        cgi.R_DrawStretchPic(x + rr - th, y - b * 0.5f, th, b, 0, 0, 1, 1, sh);             // right arc
+        cgi.R_DrawStretchPic(x - b * 0.5f, y - rr, b, th, 0, 0, 1, 1, sh);                  // top arc
+        cgi.R_DrawStretchPic(x - b * 0.5f, y + rr - th, b, th, 0, 0, 1, 1, sh);             // bottom arc
+    }
+    cgi.R_SetColor(NULL);
+}
+
 void CG_DrawCrosshair()
 {
     centity_t *friendEnt;
@@ -2050,7 +2116,7 @@ void CG_DrawCrosshair()
                         static cvar_t *pCue = NULL;
 
                         if (!pCue) { pCue = cgi.Cvar_Get("coop_blindCue", "1", CVAR_ARCHIVE); }
-                        if (bBlindCue && pCue->integer) {
+                        if (0 && bBlindCue && pCue->integer) { // [v1.10.62] drawn by CG_DrawCoopBlindCue instead
                             float s = 1.7f;
 
                             x += width * 0.5f * (1.0f - s) + 7.0f * sin(cg.time * 0.0041f);
@@ -4408,6 +4474,7 @@ void CG_Draw2D(void)
     // never something short-circuited away.
     if (!CG_CoopCineHudActive() && !bDemoCam) {
         CG_DrawCrosshair();
+        CG_DrawCoopBlindCue();
         CG_DrawBracePip();      // HZM coop - gun-brace indicator, drawn over the crosshair
         CG_DrawHitMarker();     // HZM coop - hit/kill confirmation at the true aim point
         CG_DrawCoopBleed();     // HZM coop [user 2026-10-05] bleed-out ring + teammate medic icons (cg_coopbleed.c)
