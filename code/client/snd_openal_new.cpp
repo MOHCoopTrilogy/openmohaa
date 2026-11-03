@@ -4478,10 +4478,22 @@ void openal_channel::set_gain(float gain)
             float amt = (s_hzmCueDuckTier == 2) ? 0.75f : 0.30f;
             float w   = 1.0f;   // music + ambience take the full dip
             int   left;
+            static cvar_t *s_coopMusicNoDuck = NULL;
 
             if (!bMusic && !bLoop) {
                 // other SFX give way much less, so the firefight still reads underneath
                 w = (s_hzmCueDuckTier == 2) ? 0.55f : 0.15f;
+            }
+            // HZM coop [v1.10.61, user 2026-11-03] "this particular music track we put in shouldnt get ducked
+            // for supression/injury - its meant to build tension". In the Norway blizzard the injury / breath
+            // cues fire almost continuously, and each one dipped the score to ~40 %, so it was barely heard.
+            // The server sets coop_musicNoDuck 1 (not archived; coop_* passes the stufftext filter) for the
+            // length of that score: music then ignores the cue duck. Ambience and SFX behave as before.
+            if (!s_coopMusicNoDuck) {
+                s_coopMusicNoDuck = Cvar_Get("coop_musicNoDuck", "0", 0);
+            }
+            if (bMusic && s_coopMusicNoDuck->integer) {
+                w = 0.0f;
             }
 
             // linear release over the last 250ms so the level does not snap back audibly
