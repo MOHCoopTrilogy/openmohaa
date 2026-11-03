@@ -68,6 +68,12 @@ class UIScene3D : public UIWidget
         str       group;     // optional: models sharing a group name are alternatives - ONE is chosen at random when the world first draws (actor coin flip)
         bool      off;
         int       animStart;
+        // [v1.10.62 gramophone] runtime overrides set by scenemodelanim / scenemodelhide (globalwidgetcommand <scene> ...)
+        bool      hidden;    // scenemodelhide: not drawn (still registered, so showing it again does not hitch); separate from the choice-group `off`
+        str       ovSeq;     // scenemodelanim: comma list of anims played in order, each once; the LAST one loops (or holds with `once`). '' = the urc anim
+        bool      ovOnce;    // hold the last frame of the last anim instead of looping it
+        float     ovOffset;  // seconds into the sequence at the restart (e.g. a groove position along a long `play` anim)
+        int       ovStart;   // uid.time of the restart
     };
     struct sceneHot_t {
         str    name;
@@ -184,6 +190,10 @@ public:
     void SceneLabel(Event *ev);
     void SceneHotBox(Event *ev);
     void SceneLight(Event *ev);
+    void SceneModelAnim(Event *ev);
+    void SceneModelHide(Event *ev);
+    bool ModelMatches(int i, const sceneModel_t *m, const str& key) const;
+    float OverrideAnim(sceneModel_t *m, dtiki_t *tiki, int *idxOut);
     void OnClick(Event *ev);
     void Draw(void) override;
 
@@ -341,7 +351,29 @@ Event EV_Scene_Light
     "Scene3D: a dynamic light of the scene's fake light set (lights characters; baked models ignore it)."
 );
 
+Event EV_Scene_ModelAnim
+(
+    "scenemodelanim",
+    EV_DEFAULT,
+    "ssSF",
+    "model anims [loop|once] [startsec]",
+    "Scene3D: restart animation on scene model(s) - model = 1-based scenemodel index, the tik path, or its base name (hzm_gram_arm); every match is changed. "
+    "anims = comma list played in order, each once, the LAST one loops (or holds its last frame with `once`); 'default' = back to the urc anim. "
+    "startsec = seconds into the sequence to start at."
+);
+
+Event EV_Scene_ModelHide
+(
+    "scenemodelhide",
+    EV_DEFAULT,
+    "si",
+    "model hide",
+    "Scene3D: hide (1) or show (0) scene model(s) - model as for scenemodelanim."
+);
+
 CLASS_DECLARATION(UIWidget, UIScene3D, NULL) {
+    {&EV_Scene_ModelAnim, &UIScene3D::SceneModelAnim},
+    {&EV_Scene_ModelHide, &UIScene3D::SceneModelHide},
     {&EV_Scene_Model,  &UIScene3D::SceneModel},
     {&EV_Scene_Cam,    &UIScene3D::SceneCam  },
     {&EV_Scene_Fly,    &UIScene3D::SceneFly  },
@@ -417,7 +449,136 @@ void UIScene3D::SceneModel(Event *ev)
     m->off          = false;
     m->animStart    = 0;
     m->stage        = NULL;
+    m->hidden       = false;
+    m->ovOnce       = false;
+    m->ovOffset     = 0.0f;
+    m->ovStart      = 0;
     m_models.AddObject(m);
+}
+
+// a scene model is addressed by its 1-based scenemodel index, its tik path, or the tik's base name without folder / extension
+bool UIScene3D::ModelMatches(int i, const sceneModel_t *m, const str& key) const
+{
+    const char *k = key.c_str();
+    if (!*k) {
+        return false;
+    }
+    bool numeric = true;
+    for (const char *p = k; *p; p++) {
+        if (*p < '0' || *p > '9') {
+            numeric = false;
+            break;
+        }
+    }
+    if (numeric) {
+        return atoi(k) == i;
+    }
+    if (!str::icmp(m->name, key)) {
+        return true;
+    }
+    const char *base = m->name.c_str();
+    for (const char *p = base; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            base = p + 1;
+        }
+    }
+    const char  *dot = strrchr(base, '.');
+    const size_t n   = dot ? (size_t)(dot - base) : strlen(base);
+    return n == strlen(k) && !Q_stricmpn(base, k, (int)n);
+}
+
+void UIScene3D::SceneModelAnim(Event *ev)
+{
+    const str key   = ev->GetString(1);
+    const str anims = ev->GetString(2);
+    const str mode  = ev->NumArgs() >= 3 ? ev->GetString(3) : "";
+    const float off = ev->NumArgs() >= 4 ? ev->GetFloat(4) : 0.0f;
+    int       hits  = 0;
+    for (int i = 1; i <= m_models.NumObjects(); i++) {
+        sceneModel_t *m = m_models.ObjectAt(i);
+        if (!ModelMatches(i, m, key)) {
+            continue;
+        }
+        hits++;
+        if (!str::icmp(anims, "default")) {
+            m->ovSeq     = "";
+            m->animStart = uid.time;       // the urc anim restarts too
+        } else {
+            m->ovSeq = anims;
+        }
+        m->ovOnce   = !str::icmp(mode, "once");
+        m->ovOffset = off > 0.0f ? off : 0.0f;
+        m->ovStart  = uid.time;
+    }
+    if (!hits) {
+        Com_Printf("scenemodelanim: no scene model '%s'\n", key.c_str());
+    } else if (Cvar_VariableIntegerValue("ui_scene_debug")) {
+        Com_Printf("^~^~^ SCENE3D modelanim %s '%s' %s +%.2f (%d)\n", key.c_str(), anims.c_str(), mode.c_str(), off, hits);
+    }
+}
+
+void UIScene3D::SceneModelHide(Event *ev)
+{
+    const str key  = ev->GetString(1);
+    const bool hid = ev->GetInteger(2) != 0;
+    int        hits = 0;
+    for (int i = 1; i <= m_models.NumObjects(); i++) {
+        sceneModel_t *m = m_models.ObjectAt(i);
+        if (ModelMatches(i, m, key)) {
+            m->hidden = hid;
+            hits++;
+        }
+    }
+    if (!hits) {
+        Com_Printf("scenemodelhide: no scene model '%s'\n", key.c_str());
+    }
+}
+
+// frame of a scenemodelanim sequence: walk the comma list, each anim once; the last loops or (once) holds its last frame
+float UIScene3D::OverrideAnim(sceneModel_t *m, dtiki_t *tiki, int *idxOut)
+{
+    float       t = (uid.time - m->ovStart) * 0.001f / UIWidget::CamSlow() + m->ovOffset;
+    const char *p = m->ovSeq.c_str();
+    *idxOut       = -1;
+    while (*p) {
+        const char *e = strchr(p, ',');
+        size_t      n = e ? (size_t)(e - p) : strlen(p);
+        char        tok[96];
+        if (n >= sizeof(tok)) {
+            n = sizeof(tok) - 1;
+        }
+        memcpy(tok, p, n);
+        tok[n] = 0;
+        p += n + (e ? 1 : 0);
+        const int idx = DirResolve(tiki, str(tok));
+        if (idx < 0) {
+            continue;          // unknown name: skipped
+        }
+        const float len  = TIKI_Anim_Time(tiki, idx);
+        const bool  last = !*p;
+        *idxOut          = idx;
+        if (!last) {
+            if (t < len) {
+                return t;
+            }
+            t -= len;
+            continue;
+        }
+        if (len > 0.05f) {
+            if (!m->ovOnce) {
+                t = t - len * floor(t / len);
+            } else if (t > len) {
+                t = len - 0.001f;
+            }
+        }
+        return t < 0.0f ? 0.0f : t;
+    }
+    // the list ended on unknown names: hold the last known anim's final frame
+    if (*idxOut >= 0) {
+        const float len = TIKI_Anim_Time(tiki, *idxOut);
+        return len > 0.001f ? len - 0.001f : 0.0f;
+    }
+    return 0.0f;
 }
 
 void UIScene3D::SceneCam(Event *ev)
@@ -1233,8 +1394,8 @@ void UIScene3D::Draw(void)
                 Com_Printf("^~^~^ MODELBOUNDS %s mins %.1f %.1f %.1f maxs %.1f %.1f %.1f\n", m->name.c_str(), bmn[0], bmn[1], bmn[2], bmx[0], bmx[1], bmx[2]);
             }
         }
-        if (m->handle <= 0) {
-            continue;
+        if (m->handle <= 0 || m->hidden) {
+            continue;          // scenemodelhide: registered, not drawn
         }
         refEntity_t ent {};
         ent.scale        = 1.0f;
@@ -1278,7 +1439,20 @@ void UIScene3D::Draw(void)
         }
         AnglesToAxis(a, ent.axis);
         ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
-        if (m->anim.length() && staged && lifeOn) {
+        if (m->ovSeq.length() && !staged && !directed) {
+            // scenemodelanim: the exposure pull-down still follows the urc's anim field, so a prop does not change brightness when it starts moving
+            if (m->anim.length()) {
+                ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = 150;
+            }
+            int         idx = -1;
+            const float t   = OverrideAnim(m, ent.tiki, &idx);
+            if (idx >= 0) {
+                ent.frameInfo[0].index  = idx;
+                ent.frameInfo[0].time   = t;
+                ent.frameInfo[0].weight = 1.0f;
+                ent.actionWeight        = 1.0f;
+            }
+        } else if (m->anim.length() && staged && lifeOn) {
             stage_t *st = m->stage;
             ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = 150;
             const int idxC = DirResolve(ent.tiki, st->cur.alts);
