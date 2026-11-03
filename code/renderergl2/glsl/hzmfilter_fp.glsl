@@ -1,4 +1,4 @@
-// HZM coop - visual filters (r_ppFilter 1..10), flipped with KP* / KP/ or the filter command.
+// HZM coop - visual filters (r_ppFilter 1..13), flipped with KP* / KP/ or the filter command.
 // Runs last on the 3D scene only (the HUD is drawn afterwards). Shared look with gl1's FILTER_FS in
 // tr_postprocess_gl1.c - keep the two in step. Names live in code/qcommon/hzm_filters.h.
 //
@@ -34,10 +34,13 @@ void main()
 	float fr   = floor(t * 24.0); // film frame counter (24 fps)
 	vec2  fu   = (var_TexCoords + u_ViewInfo.xy) * u_ViewInfo.z; // the whole picture's coordinates (vignette, grain)
 
-	// old film: a little gate weave
+	// old film: a little gate weave; [v1.10.62] the newsreels a stronger one
 	if (mode == 8.0) {
 		uv.y += (h21(vec2(fr, 3.0)) - 0.5) * 0.0025;
 		uv.x += (h21(vec2(fr, 7.0)) - 0.5) * 0.0012;
+	} else if (mode == 11.0 || mode == 12.0) {
+		uv.y += (h21(vec2(fr, 3.0)) - 0.5) * 0.0040 + 0.0015 * sin(t * 1.7);
+		uv.x += (h21(vec2(fr, 7.0)) - 0.5) * 0.0018;
 	}
 
 	vec3  src = texture2D(u_TextureMap, var_TexCoords).rgb;
@@ -124,6 +127,34 @@ void main()
 				c = vec3(0.0);
 			}
 		}
+	} else if (mode == 11.0 || mode == 12.0) { // [v1.10.62] Newsreel 1944 / Sepia newsreel: weave, flicker, scratches, dust
+		l = clamp((l - 0.5) * 1.30 + 0.5, 0.0, 1.0);
+		l *= 1.0 + 0.10 * flick;
+		l += grain(fu, t) * 0.14;
+		c = (mode == 12.0) ? vec3(l) * vec3(1.07, 0.88, 0.66) + vec3(0.05, 0.025, 0.0) : vec3(l);
+		for (int i = 0; i < 3; i++) {
+			float fi = float(i);
+			if (h21(vec2(fr, 41.0 + fi)) > 0.50) {
+				float sx = h21(vec2(fr, 51.0 + fi));
+				float w  = 0.0006 + 0.0012 * h21(vec2(fr, 61.0 + fi));
+				float k  = 1.0 - smoothstep(0.0, w, abs(uv.x - sx));
+				c = mix(c, (i == 1) ? vec3(0.08) : vec3(0.94), k * 0.60);
+			}
+		}
+		{
+			vec2  cell = floor(uv * vec2(200.0, 112.0));
+			float d    = h21(cell + vec2(fr * 1.37, fr * 0.71));
+			if (d > 0.9985) {
+				c = (h21(cell + vec2(fr)) > 0.5) ? c * 0.15 : mix(c, vec3(0.95), 0.8);
+			}
+		}
+		c *= vignette(fu, 0.75);
+	} else if (mode == 13.0) {  // [v1.10.62] Kodachrome: warm, deep reds and blues, punchy, soft highlights
+		c = mix(vec3(l), c, 1.30);
+		c = c * vec3(1.06, 1.0, 0.94);
+		c = (c - 0.5) * 1.15 + 0.5;
+		c = c / (1.0 + 0.6 * max(c - 0.75, 0.0));
+		c *= vignette(fu, 0.20);
 	} else {
 		c = src;
 	}

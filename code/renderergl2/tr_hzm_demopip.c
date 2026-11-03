@@ -35,12 +35,50 @@ static cvar_t  *s_pipLiteCv;   // [bug-10402] r_hzmPipLite (also read by tr_back
 #define s_pipCapW  tr.hzmPipCapW
 #define s_pipCapH  tr.hzmPipCapH
 
-static struct {
+typedef struct {
 	qboolean valid;     // front end rendered it this frame; the back end consumes it
 	int      slot;
 	int      w, h;      // used part of the FBO
 	float    rect[4];   // rx ry rw rh (top-left fractions)
-} s_pip = { qfalse, -1 };
+	FBO_t   *fbo;
+} hzmPipView_t;
+static hzmPipView_t s_pip = { qfalse, -1 };
+
+/*
+HZM coop [v1.10.62] demo split screen: up to four players' eyes side by side, each a tile view like the corner one.
+The client publishes demo_split1 .. demo_split4 (cl_filmroom.cpp CL_FR_SplitFrame), each in demo_pip's format; the
+tiles cover the whole screen (the main view under them is not seen). Their FBOs are made the first time a split is
+used, at the display's size (half its width, all its height: the biggest tile), so nobody pays for them otherwise.
+*/
+#define HZM_SPLIT_MAX 4
+static hzmPipView_t s_split[HZM_SPLIT_MAX];
+static cvar_t      *s_splitCv[HZM_SPLIT_MAX];
+static int          s_skipSlot = -1; // the eye being drawn now: its own body stays out
+
+static qboolean R_HzmSplitEnsureFbo(int k)
+{
+	int w, h, fmt;
+
+	if (tr.hzmSplitFbo[k]) {
+		return qtrue;
+	}
+	if (!glRefConfig.framebufferObject || glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0) {
+		return qfalse;
+	}
+	w   = ((glConfig.vidWidth + 1) / 2) & ~1;
+	h   = glConfig.vidHeight & ~1;
+	fmt = (r_hdr->integer && glRefConfig.textureFloat) ? GL_RGBA16F_ARB : GL_RGBA8;
+	tr.hzmSplitColor[k] = R_CreateImage(va("*hzmSplit%d", k), NULL, w, h, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, fmt);
+	tr.hzmSplitDepth[k] = R_CreateImage(va("*hzmSplitDepth%d", k), NULL, w, h, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_DEPTH_COMPONENT24);
+	tr.hzmSplitFbo[k]   = FBO_Create(va("_hzmSplit%d", k), w, h);
+	FBO_AttachImage(tr.hzmSplitFbo[k], tr.hzmSplitColor[k], GL_COLOR_ATTACHMENT0, 0);
+	FBO_AttachImage(tr.hzmSplitFbo[k], tr.hzmSplitDepth[k], GL_DEPTH_ATTACHMENT, 0);
+	R_CheckFBO(tr.hzmSplitFbo[k]);
+	tr.hzmSplitCapW = w;
+	tr.hzmSplitCapH = h;
+	ri.Printf(PRINT_DEVELOPER, "^~^~^ DEMOSPLIT fbo %d %dx%d\n", k, w, h);
+	return qtrue;
+}
 
 static qboolean R_HzmPipEnsureFbo(void)
 {
@@ -76,15 +114,18 @@ qboolean R_HzmPipSkipEntity(const trRefEntity_t *ent)
 	int                  k, p;
 
 	if (ent->e.renderfx & RF_HZM_PIPONLY) {
+		if ((tr.viewParms.flags & VPF_HZMPIP) && s_skipSlot >= 0 && ent->e.entityNumber == s_skipSlot) {
+			return qtrue; // [v1.10.62] his own split-screen tile: the stand-in body would sit on the camera
+		}
 		return (tr.viewParms.flags & VPF_HZMPIP) ? qfalse : qtrue;
 	}
-	if (!(tr.viewParms.flags & VPF_HZMPIP) || s_pip.slot < 0) {
+	if (!(tr.viewParms.flags & VPF_HZMPIP) || s_skipSlot < 0) {
 		return qfalse;
 	}
 	// inside the watched player's head: his body, gun, helmet ... (anything whose parent chain reaches him)
 	e = ent;
 	for (k = 0; k < 4; k++) {
-		if (e->e.entityNumber == s_pip.slot) {
+		if (e->e.entityNumber == s_skipSlot) {
 			return qtrue;
 		}
 		p = e->e.parentEntity;
@@ -96,16 +137,32 @@ qboolean R_HzmPipSkipEntity(const trRefEntity_t *ent)
 	return qfalse;
 }
 
+static void R_HzmPipOneView(const viewParms_t *mainParms, hzmPipView_t *v, int slot, const vec3_t eye, const vec3_t ang, float fov,
+                            const float *rect, FBO_t *fbo, int capW, int capH);
+
 /*
 Front end. mainParms is the main view's (complete) parms; it is not changed.
 */
 void R_HzmPipRenderView(const viewParms_t *mainParms)
 {
-	viewParms_t pip;
-	vec3_t      eye, ang, saveOrg, saveAxis[3];
-	float       fov, rect[4], ratio, fovX, fovY, x;
-	byte        saveMask[MAX_MAP_AREA_BYTES];
-	int         slot, w, h;
+	vec3_t      eye, ang;
+	float       fov, rect[4];
+	int         slot, k;
+
+	// [v1.10.62] the split-screen tiles first (the corner view, if any, goes over them)
+	for (k = 0; k < HZM_SPLIT_MAX; k++) {
+		s_split[k].valid = qfalse;
+		if (!s_splitCv[k]) {
+			s_splitCv[k] = ri.Cvar_Get(va("demo_split%d", k + 1), "", CVAR_ROM);
+		}
+		if (!s_splitCv[k]->string[0]
+		    || sscanf(s_splitCv[k]->string, "%d %f %f %f %f %f %f %f %f %f %f %f", &slot, &eye[0], &eye[1], &eye[2], &ang[0], &ang[1], &ang[2],
+		              &fov, &rect[0], &rect[1], &rect[2], &rect[3]) != 12
+		    || rect[2] <= 0.0f || rect[3] <= 0.0f || rect[2] > 0.51f || rect[3] > 1.0f || !R_HzmSplitEnsureFbo(k)) {
+			continue;
+		}
+		R_HzmPipOneView(mainParms, &s_split[k], slot, eye, ang, fov, rect, tr.hzmSplitFbo[k], tr.hzmSplitCapW, tr.hzmSplitCapH);
+	}
 
 	s_pip.valid = qfalse;
 	if (!s_pipCv) {
@@ -124,6 +181,18 @@ void R_HzmPipRenderView(const viewParms_t *mainParms)
 		s_pip.slot = -1;
 		return;
 	}
+	R_HzmPipOneView(mainParms, &s_pip, slot, eye, ang, fov, rect, s_pipFbo, s_pipCapW, s_pipCapH);
+}
+
+static void R_HzmPipOneView(const viewParms_t *mainParms, hzmPipView_t *v, int slot, const vec3_t eye, const vec3_t ang, float fov,
+                            const float *rect, FBO_t *fbo, int capW, int capH)
+{
+	viewParms_t pip;
+	vec3_t      saveOrg, saveAxis[3];
+	float       ratio, fovX, fovY, x;
+	byte        saveMask[MAX_MAP_AREA_BYTES];
+	int         w, h;
+
 	// [bug-10402] the corner at DISPLAY resolution: it was sized from the scene, so r_renderScale 2 (3440x1440 -> a 6880x2880 scene) rendered a
 	// 0.3-wide corner at 2064x864 for a 1032-pixel box - four times the pixels the screen shows. A smaller render scale keeps the scene's size.
 	// r_hzmPipLite 0 = as before
@@ -140,13 +209,14 @@ void R_HzmPipRenderView(const viewParms_t *mainParms)
 		w = ((int)(rect[2] * bw + 0.5f)) & ~1;
 		h = ((int)(rect[3] * bh + 0.5f)) & ~1;
 	}
-	if (w > s_pipCapW) w = s_pipCapW;
-	if (h > s_pipCapH) h = s_pipCapH;
+	if (w > capW) w = capW;
+	if (h > capH) h = capH;
 	if (w < 32 || h < 32) {
-		s_pip.slot = -1;
+		v->slot = -1;
 		return;
 	}
-	s_pip.slot = slot;
+	v->slot    = slot;
+	s_skipSlot = slot;
 
 	pip = *mainParms;
 	VectorCopy(eye, pip.or.origin);
@@ -174,7 +244,7 @@ void R_HzmPipRenderView(const viewParms_t *mainParms)
 	fovY  = (float)(atan2((float)h, x) * (360.0 / M_PI));
 	pip.fovX           = fovX;
 	pip.fovY           = fovY;
-	pip.targetFbo      = s_pipFbo;
+	pip.targetFbo      = fbo;
 	pip.targetFboLayer = 0;
 	pip.targetFboCubemapIndex = 0;
 	pip.isPortal       = qfalse;
@@ -203,45 +273,56 @@ void R_HzmPipRenderView(const viewParms_t *mainParms)
 	Com_Memcpy(tr.refdef.areamask, saveMask, sizeof(saveMask));
 	tr.refdef.areamaskModified = qtrue;   // the main view marks its own leaves again
 
-	s_pip.w = w;
-	s_pip.h = h;
-	Com_Memcpy(s_pip.rect, rect, sizeof(rect));
-	s_pip.valid = qtrue;
+	s_skipSlot = -1;
+	v->w   = w;
+	v->h   = h;
+	v->fbo = fbo;
+	Com_Memcpy(v->rect, rect, sizeof(v->rect));
+	v->valid = qtrue;
 }
 
 /*
 Back end: the finished picture into the corner of dst (scene or display buffer), last of the post chain.
 toneMap: dst holds the main view after its tone stage, so the HDR picture takes the same tone map and exposure.
 */
-void RB_HzmPipComposite(FBO_t *dst, qboolean toneMap)
+static void RB_HzmPipCompositeOne(hzmPipView_t *v, FBO_t *dst, qboolean toneMap)
 {
 	ivec4_t srcBox, dstBox;
 	int     dw, dh;
 
-	if (!s_pip.valid) {
+	if (!v->valid) {
 		return;
 	}
-	s_pip.valid = qfalse;
-	if (!dst || !s_pipFbo || (backEnd.refdef.rdflags & RDF_NOWORLDMODEL)) {
+	v->valid = qfalse;
+	if (!dst || !v->fbo || (backEnd.refdef.rdflags & RDF_NOWORLDMODEL)) {
 		return;
 	}
 	dw = dst->width;
 	dh = dst->height;
 	srcBox[0] = 0;
 	srcBox[1] = 0;
-	srcBox[2] = s_pip.w;
-	srcBox[3] = s_pip.h;
-	dstBox[0] = (int)(s_pip.rect[0] * dw + 0.5f);
-	dstBox[2] = (int)(s_pip.rect[2] * dw + 0.5f);
-	dstBox[3] = (int)(s_pip.rect[3] * dh + 0.5f);
-	dstBox[1] = dh - (int)(s_pip.rect[1] * dh + 0.5f) - dstBox[3];   // GL boxes start at the bottom
+	srcBox[2] = v->w;
+	srcBox[3] = v->h;
+	dstBox[0] = (int)(v->rect[0] * dw + 0.5f);
+	dstBox[2] = (int)(v->rect[2] * dw + 0.5f);
+	dstBox[3] = (int)(v->rect[3] * dh + 0.5f);
+	dstBox[1] = dh - (int)(v->rect[1] * dh + 0.5f) - dstBox[3];   // GL boxes start at the bottom
 	if (dstBox[2] < 8 || dstBox[3] < 8) {
 		return;
 	}
 	if (toneMap && r_hdr->integer && (r_toneMap->integer || r_forceToneMap->integer)) {
 		// the main view measured the exposure this frame: use its levels, do not measure the corner
-		RB_ToneMap(s_pipFbo, srcBox, dst, dstBox, r_autoExposure->integer || r_forceAutoExposure->integer, qtrue);
+		RB_ToneMap(v->fbo, srcBox, dst, dstBox, r_autoExposure->integer || r_forceAutoExposure->integer, qtrue);
 	} else {
-		FBO_Blit(s_pipFbo, srcBox, NULL, dst, dstBox, NULL, NULL, 0);
+		FBO_Blit(v->fbo, srcBox, NULL, dst, dstBox, NULL, NULL, 0);
 	}
+}
+
+void RB_HzmPipComposite(FBO_t *dst, qboolean toneMap)
+{
+	int k;
+	for (k = 0; k < HZM_SPLIT_MAX; k++) {
+		RB_HzmPipCompositeOne(&s_split[k], dst, toneMap); // [v1.10.62] the split-screen tiles
+	}
+	RB_HzmPipCompositeOne(&s_pip, dst, toneMap);
 }

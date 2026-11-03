@@ -2755,6 +2755,9 @@ typedef struct {
 	FBO_t          *hzmPipFbo;          // HZM coop [demo-pip] the corner view's target (tr_hzm_demopip.c), lazily created
 	image_t        *hzmPipColor, *hzmPipDepth;
 	int             hzmPipCapW, hzmPipCapH;
+	FBO_t          *hzmSplitFbo[4];     // HZM coop [v1.10.62] demo split screen tiles (tr_hzm_demopip.c), lazily created
+	image_t        *hzmSplitColor[4], *hzmSplitDepth[4];
+	int             hzmSplitCapW, hzmSplitCapH;
 	FBO_t          *hzmXrayFbo;         // HZM coop [demo-fx] the outline mask view's target, lazily created
 	image_t        *hzmXrayColor, *hzmXrayDepth;
 	FBO_t          *hzmAccumFbo;        // HZM coop [demo-fx] F10 motion-blur sub-frame average

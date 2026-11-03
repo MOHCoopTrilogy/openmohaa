@@ -218,6 +218,8 @@ void        CL_DemoMontage_Draw(void);
 qboolean    CL_DemoMontage_Key(int key, qboolean down);
 qboolean    CL_DemoMontage_Open(void);
 void        CL_DemoMontage_AviClosed(const char *aviQ, int frames, int fps, qboolean audio);
+qboolean    CL_DemoMontage_Busy(void); // [v1.10.62] rendering / encoding a montage
+void        CL_AviMp4_NoteAudio(qboolean audio); // [v1.10.62] the AVI just closed had sound
 void        CL_DemoMontage_EncodeDone(qboolean ok);
 qboolean    CL_DemoEd_HoldAtEnd(void);
 void        CL_DemoEd_SetFile(const char *name);
@@ -885,6 +887,9 @@ void CL_InitConsoleCommands( void );
 // cl_filmroom.cpp - HZM coop Film Room: instant replay, demo info, any player's view, clips
 //
 void CL_FR_Init( void );
+qboolean CL_FR_SplitOn( void );   // HZM coop [v1.10.62] demo split screen
+void CL_FR_SplitFrame( void );
+void CL_FR_SplitDraw( void );
 void CL_FR_Frame( void );
 void CL_FR_NoteGamestate( void );
 void CL_FR_NoteMessage( msg_t *msg, int headerBytes );

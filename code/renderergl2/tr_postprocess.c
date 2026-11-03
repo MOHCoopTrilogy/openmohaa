@@ -2287,7 +2287,8 @@ void RB_HZMFilter(FBO_t *srcFbo, ivec4_t srcBox)
 		r_ppFilter         = ri.Cvar_Get("r_ppFilter",         "0", 0);
 		r_ppFilterStrength = ri.Cvar_Get("r_ppFilterStrength", "1", CVAR_ARCHIVE);
 	}
-	if (r_ppFilter->integer <= 0 || r_ppFilter->integer > 10 || !srcFbo || !tr.screenScratchFbo
+	if (r_ppFilter->integer <= 0 || r_ppFilter->integer > 13 || // [v1.10.62] HZM_NUM_FILTERS
+	    !srcFbo || !tr.screenScratchFbo
 	    || !tr.hzmFilterShader.program || r_ppFilterStrength->value <= 0.0f) {
 		return;
 	}

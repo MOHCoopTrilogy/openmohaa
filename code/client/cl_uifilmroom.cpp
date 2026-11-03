@@ -24,6 +24,9 @@ class HZMDemoItem : public UIListCtrlItem
 public:
     str strings[FRC_NUM];
     int kindGroup;
+    int players;   // [v1.10.62] the grid's card: how many players the .dmi names
+    int shot;      // its picture: 0 = not looked up yet, -1 = none
+    str shotPath;
 
     int            getListItemValue(int which) const override { return atoi(strings[which]); }
     griditemtype_t getListItemType(int which) const override { return griditemtype_t::TYPE_STRING; }
@@ -70,6 +73,7 @@ Event EV_HZMDemoList_Rename("renamedemo", EV_DEFAULT, NULL, NULL, "Rename the se
 Event EV_HZMDemoList_Refresh("refresh", EV_DEFAULT, NULL, NULL, "List the demos again");
 Event EV_HZMDemoList_Filter("filter", EV_DEFAULT, "i", "kind", "0 all, 1 recordings, 2 replays, 3 clips, 4 server");
 Event EV_HZMDemoList_Replay("replaylength", EV_DEFAULT, "i", "step", "+1 / -1 through off, 30 s, 1, 2, 5 minutes");
+Event EV_HZMDemoList_Grid("grid", EV_DEFAULT, NULL, NULL, "Picture cards / a list (ui_frGrid)");
 
 CLASS_DECLARATION(UIListCtrl, UIHZMDemoList, NULL) {
     {&EV_UIListBase_ItemSelected,      &UIHZMDemoList::SelectDemo  },
@@ -83,6 +87,8 @@ CLASS_DECLARATION(UIListCtrl, UIHZMDemoList, NULL) {
     {&EV_HZMDemoList_Refresh,          &UIHZMDemoList::Refresh     },
     {&EV_HZMDemoList_Filter,           &UIHZMDemoList::Filter      },
     {&EV_HZMDemoList_Replay,           &UIHZMDemoList::ReplayLength},
+    {&EV_HZMDemoList_Grid,             &UIHZMDemoList::GridToggle  },
+    {&W_LeftMouseDown,                 &UIHZMDemoList::GridPressed },
     {NULL,                             NULL                        }
 };
 
@@ -198,6 +204,18 @@ void UIHZMDemoList::SetupFiles(void)
         it->strings[FRC_LENGTH] = info[0] ? Info_ValueForKey(info, "length") : "0";
         it->strings[FRC_DATE]   = info[0] ? Info_ValueForKey(info, "time") : "0";
         it->strings[FRC_FILE]   = base;
+        it->shot                = 0;
+        it->players             = 0;
+        {
+            // [v1.10.62] the grid's card: players named in the .dmi (comma separated)
+            const char *pl = info[0] ? Info_ValueForKey(info, "players") : "";
+            if (pl[0]) {
+                it->players = 1;
+                for (; *pl; pl++) {
+                    it->players += *pl == ',';
+                }
+            }
+        }
         if (filter > 0 && it->kindGroup != filter) {
             delete it;
             continue;
@@ -488,7 +506,195 @@ static void FR_PrintFit(UIFont *f, float x, float y, float w, const char *s, con
     f->Print(x / vs[0], y / vs[1], buf, -1, vs);
 }
 
+/*
+HZM coop [v1.10.62] visual demo browser: ui_frGrid 1 (the default) shows the films as picture cards - the film's own
+picture (demos/<name>.jpg, made when it was recorded), else the map's loading art - with its name, map, length, date
+and how many players it has. Click a card to pick it (the details and the big picture fill in as before), double-click
+or Enter to play; arrows move, the wheel scrolls. G (or the GRID button: widgetcommand FilmList grid) switches to the
+old list, which still sorts by its column headers.
+*/
+static cvar_t  *ui_frGrid;
+static int      s_gridTop;
+static qboolean FR_Exists(const char *path); // the first card row on show
+
+static bool FR_GridOn(void)
+{
+    if (!ui_frGrid) {
+        ui_frGrid = Cvar_Get("ui_frGrid", "1", CVAR_ARCHIVE);
+    }
+    return ui_frGrid->integer != 0;
+}
+
+static int FR_ShotFor(HZMDemoItem *it)
+{
+    if (it->shot == 0) {
+        const char *base = it->strings[FRC_FILE].c_str();
+        char        map[64];
+        const char *sp;
+        Q_strncpyz(map, it->strings[FRC_MAP].c_str(), sizeof(map));
+        sp = strchr(map, ' ');
+        if (sp) {
+            map[sp - map] = 0;
+        }
+        it->shot = -1;
+        if (FR_Exists(va("demos/%s.jpg", base))) {
+            it->shotPath = va("demos/%s.jpg", base);
+        } else if (map[0] && FR_Exists(va("textures/mohmenu/dmloading/%s.jpg", map))) {
+            it->shotPath = va("textures/mohmenu/dmloading/%s.jpg", map);
+        } else if (map[0] && FR_Exists(va("ui/coop_tiles/%s.jpg", map))) {
+            it->shotPath = va("ui/coop_tiles/%s.jpg", map);
+        }
+        if (it->shotPath.length()) {
+            int h = uii.Rend_RegisterMaterial(it->shotPath.c_str());
+            it->shot = h > 0 ? h : -1;
+        }
+    }
+    return it->shot;
+}
+
+// the card layout, shared by the drawing and the mouse
+static void FR_GridLayout(float W, const float *vs, int *cols, float *cw, float *ch, float *gap)
+{
+    *gap  = 10.0f * vs[0];
+    *cols = (int)((W - 16.0f * vs[0]) / (210.0f * vs[0]));
+    if (*cols < 1) {
+        *cols = 1;
+    }
+    *cw = (W - 16.0f * vs[0] - *gap * (*cols - 1)) / *cols;
+    *ch = *cw * 9.0f / 16.0f + 34.0f * vs[1];
+}
+
+void UIHZMDemoList::DrawGrid(void)
+{
+    const float *vs = getVirtualScale();
+    int          cols, n = m_itemlist.NumObjects(), i, rows, vis;
+    float        cw, ch, gap, top = 22.0f * vs[1];
+    UColor       amber(0.91f, 0.72f, 0.38f, 1.0f);
+
+    FR_GridLayout(m_frame.size.width, vs, &cols, &cw, &ch, &gap);
+    rows = (n + cols - 1) / cols;
+    vis  = (int)((m_frame.size.height - top) / (ch + gap));
+    if (vis < 1) {
+        vis = 1;
+    }
+    // keep the picked card on show
+    if (m_currentItem > 0) {
+        int r = (m_currentItem - 1) / cols;
+        if (r < s_gridTop) {
+            s_gridTop = r;
+        } else if (r >= s_gridTop + vis) {
+            s_gridTop = r - vis + 1;
+        }
+    }
+    if (s_gridTop > rows - vis) {
+        s_gridTop = rows - vis;
+    }
+    if (s_gridTop < 0) {
+        s_gridTop = 0;
+    }
+    m_font->setColor(UColor(0.91f, 0.72f, 0.38f, 0.85f * m_local_alpha));
+    m_font->Print(4.0f, 3.0f, va("%d FILMS   -   click: pick   double-click / Enter: play   G: list", n), -1, vs);
+    DrawBox(UIRect2D(0, top - 4.0f * vs[1], m_frame.size.width - 16.0f * vs[0], 1.0f * vs[1]), UColor(0.91f, 0.72f, 0.38f, 0.45f), m_local_alpha);
+    for (i = s_gridTop * cols; i < n && i < (s_gridTop + vis) * cols; i++) {
+        HZMDemoItem *it  = (HZMDemoItem *)m_itemlist.ObjectAt(i + 1);
+        int          r   = i / cols - s_gridTop, c = i % cols;
+        float        x   = c * (cw + gap), y = top + r * (ch + gap), ph = cw * 9.0f / 16.0f;
+        bool         sel = (i + 1) == m_currentItem;
+        int          shot;
+        static const float kc[5][3] = {{0.94f, 0.89f, 0.80f}, {0.91f, 0.72f, 0.38f}, {0.55f, 0.78f, 0.66f}, {0.62f, 0.72f, 0.92f}, {0.86f, 0.62f, 0.52f}};
+        int          g = it->kindGroup >= 0 && it->kindGroup < 5 ? it->kindGroup : 0;
+
+        DrawBox(UIRect2D(x, y, cw, ch), sel ? UColor(0.91f, 0.72f, 0.38f, 0.28f) : UColor(1.0f, 0.9f, 0.7f, 0.06f), m_local_alpha);
+        shot = FR_ShotFor(it);
+        if (shot > 0) {
+            vec4_t white = {1.0f, 1.0f, 1.0f, 1.0f};
+            white[3]     = m_local_alpha;
+            uii.Rend_SetColor(white);
+            uii.Rend_DrawPicStretched(x + 3.0f * vs[0], y + 3.0f * vs[1], cw - 6.0f * vs[0], ph - 6.0f * vs[1], 0, 0, 1, 1, shot);
+        } else {
+            DrawBox(UIRect2D(x + 3.0f * vs[0], y + 3.0f * vs[1], cw - 6.0f * vs[0], ph - 6.0f * vs[1]), UColor(0.05f, 0.045f, 0.035f, 1.0f), m_local_alpha);
+        }
+        // the kind, a coloured tab on the picture
+        DrawBox(UIRect2D(x + 3.0f * vs[0], y + 3.0f * vs[1], 5.0f * vs[0], ph - 6.0f * vs[1]), UColor(kc[g][0], kc[g][1], kc[g][2], 0.9f), m_local_alpha);
+        if (sel) {
+            DrawBox(UIRect2D(x, y, cw, 2.0f * vs[1]), amber, m_local_alpha);
+            DrawBox(UIRect2D(x, y + ch - 2.0f * vs[1], cw, 2.0f * vs[1]), amber, m_local_alpha);
+            DrawBox(UIRect2D(x, y, 2.0f * vs[0], ch), amber, m_local_alpha);
+            DrawBox(UIRect2D(x + cw - 2.0f * vs[0], y, 2.0f * vs[0], ch), amber, m_local_alpha);
+        }
+        m_font->setColor(sel ? UColor(1.0f, 0.96f, 0.88f, m_local_alpha) : UColor(0.94f, 0.89f, 0.80f, m_local_alpha));
+        FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph, cw - 10.0f * vs[0], it->strings[FRC_TITLE].c_str(), vs);
+        m_font->setColor(UColor(0.86f, 0.82f, 0.74f, 0.72f * m_local_alpha));
+        FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph + 15.0f * vs[1], cw - 10.0f * vs[0],
+                    va("%s   %s   %s   %s", it->strings[FRC_MAP].c_str(), it->getListItemString(FRC_LENGTH).c_str(),
+                       it->getListItemString(FRC_DATE).c_str(), it->players > 1 ? va("%d players", it->players) : it->players ? "1 player" : ""),
+                    vs);
+    }
+    if (rows > vis) {
+        // where the window is in the whole list
+        float th = m_frame.size.height - top, k = (float)vis / rows;
+        DrawBox(UIRect2D(m_frame.size.width - 6.0f * vs[0], top, 3.0f * vs[0], th), UColor(1.0f, 0.9f, 0.7f, 0.10f), m_local_alpha);
+        DrawBox(UIRect2D(m_frame.size.width - 6.0f * vs[0], top + th * s_gridTop / rows, 3.0f * vs[0], th * k), amber, m_local_alpha);
+    }
+}
+
+void UIHZMDemoList::GridToggle(Event *ev)
+{
+    FR_GridOn();
+    Cvar_Set("ui_frGrid", ui_frGrid->integer ? "0" : "1");
+    m_bDrawHeader = ui_frGrid->integer ? qfalse : qtrue;
+}
+
+void UIHZMDemoList::GridPressed(Event *ev)
+{
+    static int   lastItem = -1, lastTime;
+    UIPoint2D    p;
+    const float *vs = getVirtualScale();
+    int          cols, i;
+    float        cw, ch, gap, top = 22.0f * vs[1];
+
+    if (!FR_GridOn()) {
+        UIListCtrl::MousePressed(ev);
+        return;
+    }
+    p = MouseEventToClientPoint(ev);
+    FR_GridLayout(m_frame.size.width, vs, &cols, &cw, &ch, &gap);
+    if (p.y < top || p.x > cols * (cw + gap)) {
+        return;
+    }
+    i = (s_gridTop + (int)((p.y - top) / (ch + gap))) * cols + (int)(p.x / (cw + gap));
+    if (i < 0 || i >= m_itemlist.NumObjects()) {
+        return;
+    }
+    TrySelectItem(i + 1);
+    SelectDemo(NULL);
+    if (lastItem == i + 1 && uid.time - lastTime < 500) {
+        PlayDemo(NULL);
+        lastItem = -1;
+        return;
+    }
+    lastItem = i + 1;
+    lastTime = uid.time;
+}
+
 void UIHZMDemoList::Draw(void)
+{
+    if (FR_GridOn()) {
+        m_bDrawHeader = qfalse;
+        if (m_vertscroll) {
+            m_vertscroll->setShow(false);
+        }
+        DrawGrid();
+        return;
+    }
+    m_bDrawHeader = qtrue;
+    if (m_vertscroll) {
+        m_vertscroll->setShow(true);
+    }
+    DrawList();
+}
+
+void UIHZMDemoList::DrawList(void)
 {
     const float *vs     = getVirtualScale();
     int          height = m_font->getHeight(vs);
@@ -564,6 +770,42 @@ void UIHZMDemoList::Draw(void)
 
 qboolean UIHZMDemoList::KeyEvent(int key, unsigned int time)
 {
+    if (key == 'g' || key == 'G') {
+        GridToggle(NULL); // [v1.10.62] cards / list
+        return qtrue;
+    }
+    if (FR_GridOn()) {
+        int cols, n = getNumItems(), cur = getCurrentItem(), to = -1;
+        float cw, ch, gap;
+        FR_GridLayout(m_frame.size.width, getVirtualScale(), &cols, &cw, &ch, &gap);
+        switch (key) {
+        case K_LEFTARROW:
+            to = cur - 1;
+            break;
+        case K_RIGHTARROW:
+            to = cur + 1;
+            break;
+        case K_UPARROW:
+            to = cur - cols;
+            break;
+        case K_DOWNARROW:
+            to = cur + cols;
+            break;
+        case K_MWHEELUP:
+            s_gridTop--;
+            return qtrue;
+        case K_MWHEELDOWN:
+            s_gridTop++;
+            return qtrue;
+        }
+        if (to != -1) {
+            if (to >= 1 && to <= n) {
+                TrySelectItem(to);
+                SelectDemo(NULL);
+            }
+            return qtrue;
+        }
+    }
     switch (key) {
     case K_DEL:
         RemoveDemo(NULL);
