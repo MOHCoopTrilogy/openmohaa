@@ -1218,6 +1218,10 @@ static void CG_WheelClose(qboolean pick)
     }
 }
 
+// [emotes] the wheel is on screen: the crosshair (drawn after the wheel, at the same centre) is held off, or its ticks
+// land between the letters of the centre label ("W_ave", "Release t_o perform" - coordinator report, harness r13/r14)
+qboolean CG_WheelShown(void) { return (s_wheelOpen && s_wheelShown) ? qtrue : qfalse; }
+
 void CG_WheelDown_f(void) { CG_WheelOpen(0); }
 void CG_WheelUp_f(void) { if (s_wheelOpen) { CG_WheelClose(qtrue); } }
 void CG_WheelPadDown_f(void) { CG_WheelOpen(1); }
@@ -1368,6 +1372,7 @@ void CG_DrawWheel(void)
 {
     static fontheader_t *font = NULL, *fontBig = NULL;
     static qhandle_t     ring[WHEEL_PAGES], lit[WHEEL_PAGES][WHEEL_MAXSLOT], icons[WHEEL_PAGES][WHEEL_MAXSLOT];
+    static qhandle_t     emoteIcon[WHEEL_EMOTES]; // [emotes] the pictograms (docs/tools/gen_emote_icons.py)
     static const float   white[4] = {0.92f, 0.90f, 0.84f, 1.0f}, gold[4] = {1.0f, 0.86f, 0.52f, 1.0f},
                        grey[4] = {0.55f, 0.55f, 0.52f, 1.0f}, ink[4] = {0.10f, 0.08f, 0.04f, 1.0f};
     float  k  = cgs.uiHiResScale[1] > 0.0f ? cgs.uiHiResScale[1] : 1.0f;
@@ -1392,6 +1397,9 @@ void CG_DrawWheel(void)
     if (!font) {
         font    = cgi.R_LoadFont("verdana-12");
         fontBig = cgi.R_LoadFont("verdana-14");
+        for (i = 0; i < WHEEL_EMOTES; i++) {
+            emoteIcon[i] = cgi.R_RegisterShaderNoMip(s_wheelEmotes[i].icon);
+        }
         for (pg = 0; pg < WHEEL_PAGES; pg++) {
             n        = CG_WheelCount(pg);
             ring[pg] = cgi.R_RegisterShaderNoMip(va("textures/hud/coop_wheel_ring%d", n));
@@ -1463,14 +1471,22 @@ void CG_DrawWheel(void)
                 CG_WheelText(font, va("<  %d / %d  >", s_wheelVar[i] + 1, CG_WheelSlotGuns(i)), px, py - 30.0f * k, k * 0.8f, hot ? ink : gold);
             }
         } else if (pg >= 2) {
-            // [emotes] a word, no pictogram; a locked slot carries the armory's padlock above its name
+            // [emotes] the pictogram over the name; a locked one is dimmed and carries the armory's padlock on its corner
+            float is = 30.0f * k;
+            c[0] = c[1] = c[2] = 1.0f;
+            if (hot) {
+                c[0] = 0.16f; c[1] = 0.12f; c[2] = 0.06f;
+            }
+            c[3] = ok ? 1.0f : 0.32f;
+            cgi.R_SetColor(c);
+            cgi.R_DrawStretchPic(px - is * 0.5f, py - 26.0f * k, is, is, 0, 0, 1, 1, emoteIcon[CG_WheelEmoteBase(pg) + i]);
             if (!ok) {
                 c[0] = c[1] = c[2] = 1.0f;
-                c[3] = 0.85f;
+                c[3] = 0.95f;
                 cgi.R_SetColor(c);
-                cgi.R_DrawStretchPic(px - 11.0f * k, py - 21.0f * k, 22.0f * k, 22.0f * k, 0, 0, 1, 1, ic);
+                cgi.R_DrawStretchPic(px + 4.0f * k, py - 30.0f * k, 15.0f * k, 15.0f * k, 0, 0, 1, 1, ic);
             }
-            CG_WheelTextFit(font, nm, px, py + (ok ? -6.0f : 4.0f) * k, k * 0.95f, maxw, !ok ? grey : (hot ? ink : white));
+            CG_WheelTextFit(font, nm, px, py + 6.0f * k, k * 0.88f, maxw, !ok ? grey : (hot ? ink : white));
             continue;
         } else {
             int cnt = CG_WheelAbilCount(i);

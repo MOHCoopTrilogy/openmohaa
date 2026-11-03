@@ -4477,10 +4477,12 @@ void CG_Draw2D(void)
     // outcome - it is what consumes the cvar and ages the deadline - so it stays the condition,
     // never something short-circuited away.
     if (!CG_CoopCineHudActive() && !bDemoCam) {
-        CG_DrawCrosshair();
-        CG_DrawCoopBlindCue();
-        CG_DrawBracePip();      // HZM coop - gun-brace indicator, drawn over the crosshair
-        CG_DrawHitMarker();     // HZM coop - hit/kill confirmation at the true aim point
+        if (!CG_WheelShown()) { // [emotes] the crosshair family would draw over the wheel's centre label
+            CG_DrawCrosshair();
+            CG_DrawCoopBlindCue();
+            CG_DrawBracePip();      // HZM coop - gun-brace indicator, drawn over the crosshair
+            CG_DrawHitMarker();     // HZM coop - hit/kill confirmation at the true aim point
+        }
         CG_DrawCoopBleed();     // HZM coop [user 2026-10-05] bleed-out ring + teammate medic icons (cg_coopbleed.c)
         CG_DrawCoopLoot();      // HZM coop [user 2026-10-05] use-to-loot: gun / ammo / search icons under the crosshair
         CG_DrawLobbyKeys();     // HZM coop [user 2026-10-21] lobby LOADOUT / SERVICE RECORD key caps
