@@ -18,6 +18,7 @@ static cvar_t *s_pipCv;
 static int     s_pipMod = -1;
 static int     s_pipSlot = -1;
 static float   s_pipRect[4];
+static float   s_pipFov;
 
 static void CG_DemoPipParse(void)
 {
@@ -39,8 +40,29 @@ static void CG_DemoPipParse(void)
            ) == 12
         && slot >= 0 && slot < MAX_CLIENTS) {
         s_pipSlot = slot;
+        s_pipFov  = v[6];
         memcpy(s_pipRect, r, sizeof(s_pipRect));
     }
+}
+
+/*
+[bug-10403] the watched player looks through a rifle scope (his fov at the retail scope threshold, 30, or under): the corner
+was a bare magnified picture - no housing, no reticle, nothing that said "scoped". It gets the scope's own opaque black
+housing and reticle (cg_hzmscope.c CG_HzmScopeCorner), a clean scoped view in the corner. demo_pipScope 0 = the bare picture.
+*/
+static void CG_DemoPipScope(float x, float y, float w, float h)
+{
+    static cvar_t *cv;
+
+    if (!cv) {
+        cv = cgi.Cvar_Get("demo_pipScope", "1", CVAR_ARCHIVE);
+    }
+    if (!cv->integer || s_pipFov <= 0.0f || s_pipFov > 30.0f || !CG_HZM_RendererIsGl2()) {   // gl1 draws no corner picture
+        CG_HzmScopeCornerFov(-1);
+        return;
+    }
+    CG_HzmScopeCorner(x, y, w, h, s_pipSlot);
+    CG_HzmScopeCornerFov(s_pipSlot);
 }
 
 int CG_DemoPipSlot(void)
@@ -96,9 +118,12 @@ void CG_DemoPipDraw2D(void)
     float                W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;
     float                x, y, w, h, t, s;
     const char          *name;
+    char                 nb[MAX_NAME_LENGTH * 2];
+    char                *cut;
     vec2_t               sc;
 
     if (CG_DemoPipSlot() < 0) {
+        CG_HzmScopeCornerFov(-1);
         return;
     }
     x = s_pipRect[0] * W;
@@ -106,6 +131,8 @@ void CG_DemoPipDraw2D(void)
     w = s_pipRect[2] * W;
     h = s_pipRect[3] * H;
     t = H / 720.0f < 1.0f ? 1.0f : (float)(int)(H / 720.0f + 0.5f);   // a 1-2 px frame
+
+    CG_DemoPipScope(x, y, w, h);
 
     cgi.R_SetColor(edge);
     cgi.R_DrawBox(x - t, y - t, w + 2 * t, t);
@@ -124,6 +151,14 @@ void CG_DemoPipDraw2D(void)
     if (!font || !name || !name[0]) {
         return;
     }
+    // HZM coop [v1.10.61] the mod's key-bind bus appends " ,<code>" to the player's name for a moment (bind ->
+    // playerNameCommand -> restored). A paused seek can land inside that moment and hold it: "Sgt.Host ,hn43".
+    Q_strncpyz(nb, name, sizeof(nb));
+    cut = strstr(nb, " ,");
+    if (cut) {
+        *cut = 0;
+    }
+    name = nb;
     s     = H / 720.0f < 0.8f ? 0.8f : H / 720.0f;
     sc[0] = sc[1] = s * 0.8f;
     cgi.R_SetColor(shadow);

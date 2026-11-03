@@ -385,6 +385,9 @@ SV_SetUserinfo
 ===============
 */
 void SV_SetUserinfo( int index, const char *val ) {
+	if ( index >= sv_maxclients->integer && index < MAX_CLIENTS ) {
+		return; // HZM coop [v1.10.61] a bot (addbot): game-side only, its slot is above sv_maxclients - no server userinfo
+	}
 	if ( index < 0 || index >= sv_maxclients->integer ) {
 		Com_Error (ERR_DROP, "SV_SetUserinfo: bad index %i\n", index);
 	}
@@ -408,6 +411,12 @@ SV_GetUserinfo
 void SV_GetUserinfo( int index, char *buffer, int bufferSize ) {
 	if ( bufferSize < 1 ) {
 		Com_Error( ERR_DROP, "SV_GetUserinfo: bufferSize == %i", bufferSize );
+	}
+	if ( index >= sv_maxclients->integer && index < MAX_CLIENTS ) {
+		// HZM coop [v1.10.61] a bot (addbot) lives in a game-side slot above sv_maxclients. The coop code asks every
+		// client for its userinfo (feed, health, coopsync) and the ERR_DROP took the listen server down: an empty one.
+		buffer[0] = 0;
+		return;
 	}
 	if ( index < 0 || index >= sv_maxclients->integer ) {
 		Com_Error (ERR_DROP, "SV_GetUserinfo: bad index %i\n", index);
