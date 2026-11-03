@@ -829,6 +829,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     float    CG_HzmScopeHipFov(void);
     qboolean CG_HzmScopeDraw2D(void);
     qboolean CG_HzmScopeCorner(float x, float y, float w, float h, int slot);   // [bug-10403] the demo corner view, scoped
+    void     CG_HzmScopeCornerFov(int slot); // HZM coop [v1.10.61] the scoped corner's fov (demo_pipScopeFov)
     // HZM coop [2026-09-27] realistic lightning (cg_hzmlightning.c)
     void CG_HzmLt_Init(void);
     void CG_HzmLt_ConfigString(const char *str);

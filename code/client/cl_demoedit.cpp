@@ -1820,6 +1820,14 @@ qboolean CL_DemoEd_FreecamActive(void)
     return (CL_DemoEd_Enabled() && de.freecam && clc.state == CA_ACTIVE) ? qtrue : qfalse;
 }
 
+// HZM coop [v1.10.61] bug-10400: the view is not the recorded player's eyes (free camera, follow, death camera,
+// tactical). His own screen effects - the damage flash, fades - belong to his eyes and are left out then.
+qboolean CL_DemoEd_CameraAway(void)
+{
+    return (CL_DemoEd_Enabled() && clc.state == CA_ACTIVE && (de.freecam || DC_Active() || s_tactical)) ? qtrue
+                                                                                                      : qfalse;
+}
+
 // mouse deltas already carry the sensitivity chain (NOT the cgame zoom scale)
 qboolean CL_DemoEd_MouseLook(float mx, float my)
 {

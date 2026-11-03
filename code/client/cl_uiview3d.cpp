@@ -698,6 +698,9 @@ void View3D::DrawLetterbox(void)
 
 void View3D::DrawFades(void)
 {
+    if (CL_DemoEd_CameraAway()) {
+        return; // HZM coop [v1.10.61] bug-10400: the recorded player's damage flash is his eyes', not the editor camera's
+    }
     if (cl.snap.ps.blend[3] > 0) {
         re.SetColor(cl.snap.ps.blend);
         if (cl.snap.ps.stats[STAT_ADDFADE]) {
