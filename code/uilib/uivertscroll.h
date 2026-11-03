@@ -42,6 +42,7 @@ protected:
     bool           m_frameinitted;
     UColor         m_thumbcolor;
     UColor         m_solidbordercolor;
+    bool           m_paper;   // [HZM mpui] the field-office browser: a paper / olive scrollbar instead of the theme colours
 
 public:
     CLASS_PROTOTYPE(UIVertScroll);
@@ -53,6 +54,8 @@ protected:
 public:
     UIVertScroll();
 
+    void   setPaper(bool paper) { m_paper = paper; }
+    UColor TC(int slot, const UColor& classic) const;
     void Draw(void) override;
     void DrawArrow(float top, const char *text, bool pressed);
     void DrawThumb(void);

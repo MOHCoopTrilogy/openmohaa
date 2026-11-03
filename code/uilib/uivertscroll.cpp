@@ -63,6 +63,7 @@ UIVertScroll::UIVertScroll()
     , m_solidbordercolor(0.075, 0.098, 0.139, 1.0)
     , m_pressed(VS_NONE)
     , m_frameinitted(false)
+    , m_paper(false)
 {
     m_background_color = UColor(0.15, 0.196, 0.278, 1.0);
     m_foreground_color = UHudColor;
@@ -79,13 +80,28 @@ bool UIVertScroll::isEnoughItems(void)
     return m_numitems > m_pageheight;
 }
 
+// [HZM mpui] the colour for a theme slot; the field-office browser's paper scrollbar overrides the scrollbar slots
+UColor UIVertScroll::TC(int slot, const UColor& classic) const
+{
+    if (m_paper) {
+        switch (slot) {
+        case UITC_SCROLL_BG:     return UColor(0.80f, 0.75f, 0.62f, 1.0f);
+        case UITC_SCROLL_BORDER: return UColor(0.45f, 0.40f, 0.30f, 1.0f);
+        case UITC_SCROLL_THUMB:  return UColor(0.33f, 0.34f, 0.23f, 1.0f);
+        case UITC_SCROLL_ARROW:  return UColor(0.20f, 0.17f, 0.11f, 1.0f);
+        default: break;
+        }
+    }
+    return UI_ThemeColor(slot, classic);
+}
+
 void UIVertScroll::Draw(void)
 {
     // [HZM E2] trough + border from the theme table (classic: the widget's own colours, unchanged)
     DrawBoxWithSolidBorder(
         getClientFrame(),
-        UI_ThemeColor(UITC_SCROLL_BG, getBackgroundColor()),
-        UI_ThemeColor(UITC_SCROLL_BORDER, m_solidbordercolor),
+        TC(UITC_SCROLL_BG, getBackgroundColor()),
+        TC(UITC_SCROLL_BORDER, m_solidbordercolor),
         1,
         3,
         m_local_alpha
@@ -109,11 +125,11 @@ void UIVertScroll::DrawArrow(float top, const char *text, bool pressed)
     arrowRect.size.width  = m_frame.size.width;
     arrowRect.size.height = getVirtualScale()[1] * 16.0;
 
-    innerColor = UI_ThemeColor(UITC_SCROLL_BG, getBackgroundColor()); // [HZM E2]
-    m_marlett.setColor(UI_ThemeColor(UITC_SCROLL_ARROW, getForegroundColor()));
+    innerColor = TC(UITC_SCROLL_BG, getBackgroundColor()); // [HZM E2]
+    m_marlett.setColor(TC(UITC_SCROLL_ARROW, getForegroundColor()));
 
     // classic: the widget's own bevel; themed: a bevel built from the themed trough colour
-    UBorderColor bevel = UI_ThemeActive() ? UBorderColor(innerColor) : m_border_color;
+    UBorderColor bevel = (UI_ThemeActive() || m_paper) ? UBorderColor(innerColor) : m_border_color;
 
     if (pressed) {
         innerColor = bevel.light;
@@ -121,11 +137,11 @@ void UIVertScroll::DrawArrow(float top, const char *text, bool pressed)
         if (m_background_color.r != 0.0 || m_background_color.g || m_background_color.b) {
             m_marlett.setColor(bevel.light);
         } else {
-            m_marlett.setColor(UI_ThemeColor(UITC_SCROLL_BG, UColor(0.15, 0.196, 0.278, 1.0)));
+            m_marlett.setColor(TC(UITC_SCROLL_BG, UColor(0.15, 0.196, 0.278, 1.0)));
         }
     }
 
-    DrawBoxWithSolidBorder(arrowRect, innerColor, UI_ThemeColor(UITC_SCROLL_BORDER, m_solidbordercolor), 1, 3, m_local_alpha);
+    DrawBoxWithSolidBorder(arrowRect, innerColor, TC(UITC_SCROLL_BORDER, m_solidbordercolor), 1, 3, m_local_alpha);
     if (m_numitems > m_pageheight) {
         DrawMac3DBox(arrowRect, pressed, bevel, 1, m_local_alpha);
     }
@@ -163,14 +179,14 @@ void UIVertScroll::DrawThumb(void)
         thumbRect.size.height = 6.0;
     }
 
-    thumbInside = UI_ThemeColor(UITC_SCROLL_THUMB, UColor(0.15, 0.196, 0.278, 1.0)); // [HZM E2]
+    thumbInside = TC(UITC_SCROLL_THUMB, UColor(0.15, 0.196, 0.278, 1.0)); // [HZM E2]
 
     if (thumbRect.pos.y + thumbRect.size.height - thumbdiff > 0.0) {
         thumbRect.pos.y -= thumbRect.pos.y + thumbRect.size.height - thumbdiff;
     }
     thumbRect.pos.y = thumbRect.pos.y + inbarrect.pos.y;
 
-    DrawBoxWithSolidBorder(thumbRect, thumbInside, UI_ThemeColor(UITC_SCROLL_BORDER, m_solidbordercolor), 1, 3, m_local_alpha);
+    DrawBoxWithSolidBorder(thumbRect, thumbInside, TC(UITC_SCROLL_BORDER, m_solidbordercolor), 1, 3, m_local_alpha);
     DrawMac3DBox(thumbRect, m_pressed == VS_THUMB, thumbInside, true, m_local_alpha);
 
     inbarrect.pos.x += 1.0;

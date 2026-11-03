@@ -110,6 +110,7 @@ class UIScene3D : public UIWidget
     float                     m_flyDur;
     bool                      m_flying;
     bool                      m_root;      // the scene is the main menu itself (sceneroot): ESC at the shelf flies home through UI_SceneEscape()
+    bool                      m_leaveSoft; // [HZM mpui] sceneleave 1: no veil dip on the way back (the covering menu showed the same room)
     bool                      m_leaving;   // sceneleave: a flat menu is about to open over the scene; fly back as soon as it is shown again
     bool                      m_snap;      // a fly just ended: with keyboard / pad navigation active, put the cursor on the first live hotspot so the D-pad has somewhere to start
     int                       m_lastDraw;
@@ -246,9 +247,9 @@ Event EV_Scene_Leave
 (
     "sceneleave",
     EV_DEFAULT,
-    NULL,
-    NULL,
-    "Scene3D: a flat menu is about to be pushed over the scene; when the scene is drawn again the camera flies back (to the return pose, else home) at once instead of after the 1.5 s hitch guard."
+    "I",
+    "seamless",
+    "[HZM mpui] seamless 1: the menu opened over the scene draws the same room at the same pose, so BACK flies home without the black dip. Scene3D: a flat menu is about to be pushed over the scene; when the scene is drawn again the camera flies back (to the return pose, else home) at once instead of after the 1.5 s hitch guard."
 );
 
 Event EV_Scene_ActorHub
@@ -375,6 +376,7 @@ UIScene3D::UIScene3D()
     m_lastDraw = 0;
     m_root     = false;
     m_leaving  = false;
+    m_leaveSoft = false;
     m_hover    = -1;
     m_drawn    = 0;
     m_dirOn    = false;
@@ -484,7 +486,8 @@ void UIScene3D::SceneRoot(Event *ev)
 
 void UIScene3D::SceneLeave(Event *ev)
 {
-    m_leaving = true;
+    m_leaving   = true;
+    m_leaveSoft = ev->NumArgs() >= 1 && ev->GetInteger(1) != 0;
 }
 
 bool UIScene3D::TryEscape()
@@ -1098,7 +1101,10 @@ void UIScene3D::Draw(void)
             m_leaving = false;
         }
     }
-    if (resumed) {
+    if (resumed && m_leaveSoft) {
+        m_leaving   = false;
+        m_leaveSoft = false;
+    } else if (resumed) {
         m_leaving = false;
         UIWidget::VeilSnap(1.0f);          // BACK from a flat menu: dip - black first, then the attic fades up while the camera flies home
         UIWidget::VeilTo(0.0f, 0.24f);

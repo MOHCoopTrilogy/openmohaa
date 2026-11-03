@@ -71,6 +71,38 @@ protected:
     void     UpdateServer(Event *ev);
     void     RefreshStatus();
 
+    // [HZM mpui] the field-office server browser (urc keyword `hzmbrowser`; the stock lists are unchanged without it):
+    //  one list with three tabs (0 internet, 1 LAN, 2 favourites), client-side filters read live from ui_sb* cvars,
+    //  map display names from ui/hzm_mapnames.txt, paper rows, favourites in ui_sbFavs, the selection published to ui_sbSel*
+public:
+    bool m_hzm;
+    int  m_hzmTab;
+    int  m_hzmPendingTab;      // a tab switch / refresh waiting for a busy query to stop (-1 = none)
+    bool m_hzmRev;
+    int  m_hzmFilterSig;
+    int  m_hzmPublished;
+    Container<class FAKKServerListItem *> m_hzmPool;
+
+protected:
+    void HzmBrowser(Event *ev);
+    void HzmTabEv(Event *ev);
+    void HzmRefreshEv(Event *ev);
+    void HzmFavEv(Event *ev);
+    void HzmSortEv(Event *ev);
+    void HzmStart(int tab);
+    void HzmClear(void);
+    void HzmDrawHeader(void);
+    void HzmPublishSel(void);
+    int  HzmFilterSig(void) const;
+    bool HzmPass(const class FAKKServerListItem *it) const;
+    class FAKKServerListItem *HzmFind(unsigned int ip, int qport) const;
+
+public:
+    void HzmRefilter(void);
+    void HzmSyncLocal(void);
+    int  m_hzmLanStart;
+
+protected:
     static int  ServerCompareFunction(const UIListCtrlItem *i1, const UIListCtrlItem *i2, int columnname);
     static void UpdateServerListCallBack(GServerList serverlist, int msg, void *instance, void *param1, void *param2);
 
