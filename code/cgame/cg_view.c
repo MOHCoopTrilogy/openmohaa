@@ -1270,7 +1270,7 @@ static void CG_CoopCoverHugCam(void)
 
             if (!pPast) {
                 pPast = cgi.Cvar_Get("coop_coverHugEdgePast", "45", CVAR_ARCHIVE);
-                pAr   = cgi.Cvar_Get("coop_coverHugEdgeAround", "40", CVAR_ARCHIVE);
+                pAr   = cgi.Cvar_Get("coop_coverHugEdgeAround", "65", CVAR_ARCHIVE);
             }
             VectorMA(cg.predicted_player_state.origin, (float)s_coverCs.edge, sv, E);
             VectorMA(E, pPast->value, sv, epos);
