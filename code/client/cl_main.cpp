@@ -3292,6 +3292,9 @@ void CL_StartHunkUsers( qboolean rendererOnly ) {
 		cls.rendererRegistered = qtrue;
 		CL_BeginRegistration();
 		UI_ResolutionChange();
+		// [HZM mpui 2026-11-03] every (re-)registration invalidates the menu's 3D model handles, not only vid_restart: leaving a
+		// game (disconnect) restarts the renderer through here, and the attic / MP room then drew EMPTY (harness path C)
+		UI_SceneRendererRestart();
 	}
 
 	if( !cls.cgameStarted ) {
