@@ -2830,6 +2830,7 @@ typedef struct {
     char victim[MAX_NAME_LENGTH];
 } tlMark_t;
 static void AR_NoteKillMark(tlMark_t *m); // [v1.10.62] the auto highlight reel
+static qboolean AR_KillCounted(void);
 
 static struct {
     char         file[MAX_OSPATH]; // the demo file the scan belongs to
@@ -3018,6 +3019,9 @@ static void TL_NoteKill(int g)
     int       t = tl.curMs;
     if (t < 0) {
         return;
+    }
+    if (AR_KillCounted()) {
+        return; // [v1.10.62] the headshot cue already counted this kill
     }
     if (!g) {
         tl.cgmKills++;
@@ -9817,6 +9821,8 @@ music bed if one is picked, else the first game track) and opens it: R there ren
 static cvar_t *demo_reelMax, *demo_reelLongShot;
 static struct {
     int   hsMs;            // the last headshot cue (display ms)
+    int   hsKillMs;        // a kill the cue counted (no kill confirmation came with it)
+    qboolean inCue;
     int   deathMs;         // the last enemy death and how far it was
     float deathDist;
     // a reel being cut
@@ -9824,7 +9830,7 @@ static struct {
     int   in[AR_MAX], out[AR_MAX];
     char  name[AR_MAX][MAX_QPATH];
     char  label[AR_MAX][64];
-} ar = {-100000, -100000};
+} ar = {-100000, -100000, -100000};
 
 static void AR_Upgrade(tlMark_t *m, int score, const char *what)
 {
@@ -9854,8 +9860,24 @@ static tlMark_t *AR_LastKill(int within)
 
 static void AR_NoteHeadshot(void)
 {
-    ar.hsMs = tl.curMs;
-    AR_Upgrade(AR_LastKill(800), 6, "Headshot"); // the kill was confirmed first
+    tlMark_t *m = AR_LastKill(800);
+    ar.hsMs     = tl.curMs;
+    Com_Printf("^~^~^ DEMOREEL headshot cue at %.2f s%s\n", tl.curMs / 1000.0, m ? "" : " (counted as a kill)");
+    if (m) {
+        AR_Upgrade(m, 6, "Headshot"); // the kill was confirmed first
+        return;
+    }
+    // no kill confirmation with it (a scripted overkill, a server that sends none): the cue is the kill
+    ar.inCue = qtrue;
+    TL_NoteKill(0);
+    ar.inCue    = qfalse;
+    ar.hsKillMs = tl.curMs;
+}
+
+// a kill confirmation right after the cue counted it: the same kill
+static qboolean AR_KillCounted(void)
+{
+    return (!ar.inCue && tl.curMs >= ar.hsKillMs && tl.curMs - ar.hsKillMs <= 800) ? qtrue : qfalse;
 }
 
 static void AR_NoteEnemyDeath(float dist)
@@ -9871,10 +9893,10 @@ static void AR_NoteEnemyDeath(float dist)
 static void AR_NoteKillMark(tlMark_t *m)
 {
     float lim = demo_reelLongShot ? demo_reelLongShot->value : 1600.0f;
-    if (tl.curMs - ar.hsMs <= 800) {
+    if (tl.curMs >= ar.hsMs && tl.curMs - ar.hsMs <= 800) {
         AR_Upgrade(m, 6, "Headshot");
     }
-    if (tl.curMs - ar.deathMs <= 600 && ar.deathDist >= lim) {
+    if (tl.curMs >= ar.deathMs && tl.curMs - ar.deathMs <= 600 && ar.deathDist >= lim) {
         AR_Upgrade(m, 7, va("Long shot (%.0f m)", ar.deathDist * 0.0254f));
     }
 }
@@ -10078,13 +10100,13 @@ static void AR_Frame(void)
 static void AR_Init(void)
 {
     static const demoMenuItem_t items[] = {
-        {"Montage", "Auto highlight reel (build it)", "Shift+C", DMK_ACTION, NULL, "demo_reel", 0, 0, 0, NULL},
+        {"Montage", "Auto highlight reel (build it)", "Shift+C", DMK_ACTION, NULL, "demo_autoreel", 0, 0, 0, NULL},
         {"Montage", "Highlight reel: most clips", "", DMK_VALUE, "demo_reelMax", NULL, 1, AR_MAX, 1, "%.0f"},
     };
     int i;
     demo_reelMax      = Cvar_Get("demo_reelMax", "6", CVAR_ARCHIVE);
     demo_reelLongShot = Cvar_Get("demo_reelLongShot", "1600", CVAR_ARCHIVE);
-    Cmd_AddCommand("demo_reel", AR_Start);
+    Cmd_AddCommand("demo_autoreel", AR_Start);
     for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
         CL_DemoMenu_Add(&items[i]);
     }

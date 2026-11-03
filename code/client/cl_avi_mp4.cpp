@@ -249,7 +249,7 @@ static int MP4_BuildArgs(const char *ffmpeg, const mp4Job_t *j, int attempt, con
         if (j->audio) {
             Com_sprintf(fc, sizeof(fc),
                 "[1:a]volume=%.2f,aresample=48000,aformat=channel_layouts=stereo[m];[0:a]aformat=channel_layouts=stereo,asplit=2[g][k];"
-                "[m][k]sidechaincompress=threshold=0.08:ratio=8:attack=20:release=600[d];[g][d]amix=inputs=2:duration=first:normalize=0[a]",
+                "[m][k]sidechaincompress=threshold=0.08:ratio=8:attack=20:release=600[d];[g][d]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.89[a]",
                 vol);
         } else {
             Com_sprintf(fc, sizeof(fc), "[1:a]volume=%.2f,aresample=48000[a]", vol);

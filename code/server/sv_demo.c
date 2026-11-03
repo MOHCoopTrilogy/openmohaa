@@ -761,7 +761,20 @@ static void SVR_ClientPs( int clientNum, playerState_t *out ) {
 	*out = *gps;
 	out->net_pm_flags = CPT_DenormalizePlayerStateFlags( gps->pm_flags );
 	out->iNetViewModelAnim = CPT_DenormalizeViewModelAnim( gps->iViewModelAnim );
-	out->radarInfo = svs.clients[clientNum].radarInfo;
+	out->radarInfo = clientNum < svs.iNumClients ? svs.clients[clientNum].radarInfo : 0; // [v1.10.62] a bot has no server client
+}
+
+/*
+HZM coop [v1.10.62] a bot (addbot) is a game-side client in a slot past sv_maxclients (sv_maxbots of them): it has no
+svs.clients entry, so the extension block left it out and a demo could not watch it (corner view, split screen).
+*/
+static qboolean SVR_BotActive( int i ) {
+	gentity_t *g;
+	if ( i < svs.iNumClients || i >= MAX_CLIENTS || i >= svs.iNumClients + Cvar_VariableIntegerValue( "sv_maxbots" ) ) {
+		return qfalse;
+	}
+	g = SV_GentityNum( i );
+	return ( g && ( g->r.svFlags & ( 1 << 1 ) ) ) ? qtrue : qfalse; // SVF_BOT (fgame/g_public.h)
 }
 
 /*
@@ -779,6 +792,13 @@ static void SVR_WriteExtension( svrStream_t *s, msg_t *msg ) {
 
 	for ( i = 0; i < svs.iNumClients && i < MAX_CLIENTS; i++ ) {
 		if ( i == svr.povNum || svs.clients[i].state != CS_ACTIVE || !svs.clients[i].gentity ) {
+			s->xage[i] = -1;
+			continue;
+		}
+		list[n++] = i;
+	}
+	for ( ; i < MAX_CLIENTS; i++ ) { // [v1.10.62] the bots
+		if ( i == svr.povNum || !SVR_BotActive( i ) ) {
 			s->xage[i] = -1;
 			continue;
 		}

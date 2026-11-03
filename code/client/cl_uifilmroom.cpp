@@ -556,7 +556,7 @@ static int FR_ShotFor(HZMDemoItem *it)
 static void FR_GridLayout(float W, const float *vs, int *cols, float *cw, float *ch, float *gap)
 {
     *gap  = 10.0f * vs[0];
-    *cols = (int)((W - 16.0f * vs[0]) / (210.0f * vs[0]));
+    *cols = (int)((W - 16.0f * vs[0]) / (72.0f * vs[0]));
     if (*cols < 1) {
         *cols = 1;
     }
