@@ -95,6 +95,7 @@ static struct {
     int   card, cardT, cardOut;
     int   skipArmed, skipHeld;
     int   promoted;
+    int   cardHold, chalHold; // ms a card / a finished challenge page holds (shortened when there is a lot to show)
 } db;
 
 static cvar_t       *s_dbDebug;
@@ -399,6 +400,21 @@ static void DB_Start(void)
     db.card       = 0;
     db.skipArmed  = 0;
     db.promoted   = 0;
+    {
+        // the server holds the map at most 40 s (xp.scr::xp_summary): when the whole sequence would run longer, the
+        // card and challenge-page holds shrink (never under 1.3 s) so the finished sheet is still seen before the load
+        int   ups    = db.rank1 - db.rank0, pages = (db.nChal + 5) / 6, cards = db.nCards + (db.more > 0 ? 1 : 0);
+        float fixed  = 0.65f + (ups == 0 ? 2.5f : (ups == 1 ? 4.5f : 6.5f)) + db.nTally * 0.3f + 1.0f + db.nChal * 0.35f
+                    + pages * 0.75f + cards * 0.75f + 3.0f;
+        float budget = 37.0f - fixed;
+        float want   = pages * 2.2f + cards * 2.3f;
+        float k      = (want > 0.0f && budget < want) ? budget / want : 1.0f;
+        if (k < 0.57f) {
+            k = 0.57f;
+        }
+        db.cardHold = (int)(2300 * k);
+        db.chalHold = (int)(2200 * k);
+    }
     for (i = 0; i < db.nCards; i++) {
         dbCard_t *c = &db.cards[i];
         int       w, h;
@@ -465,7 +481,7 @@ static qboolean DB_SkipPressed(void)
 }
 
 #define DB_CARD_IN   420
-#define DB_CARD_HOLD 2300
+#define DB_CARD_HOLD db.cardHold
 #define DB_CARD_OUT  320
 
 static void DB_Tick(void)
@@ -572,7 +588,7 @@ static void DB_Tick(void)
             db.chalShown++;
             DB_TypeKey();
         }
-        if (!db.chalOut && db.chalShown >= onPage && ct >= 420 + onPage * 350 + 2200) {
+        if (!db.chalOut && db.chalShown >= onPage && ct >= 420 + onPage * 350 + db.chalHold) {
             db.chalOut = cg.time;
         }
         if (db.chalOut && cg.time - db.chalOut >= 320) {
