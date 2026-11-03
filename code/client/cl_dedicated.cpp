@@ -401,6 +401,14 @@ static void CL_DedStart_f( void ) {
 		cvar_t *mc = Cvar_Get( "sv_maxclients", "8", 0 );
 		s          = ( mc->latchedString && mc->latchedString[0] ) ? mc->latchedString : mc->string;
 	}
+	// [HZM mpui] HOST A CO-OP GAME's Max players field binds ui_maxclients (what ui_startdmmap gives a listen server):
+	// the dedicated launch follows the same field
+	{
+		const char *ui = Cvar_VariableString( "ui_maxclients" );
+		if ( Ded_IsInt( ui ) && atoi( ui ) >= 1 ) {
+			s = ui;
+		}
+	}
 	maxClients = Ded_IsInt( s ) ? atoi( s ) : 8;
 	if ( maxClients < 1 ) {
 		maxClients = 1;
