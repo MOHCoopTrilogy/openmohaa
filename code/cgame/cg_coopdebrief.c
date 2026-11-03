@@ -35,7 +35,7 @@ Console: db2_test [ranks] [cards] stages a local debrief (QA only; draws, sends 
 #include "../qcommon/alias.h" // AliasListNode_t (alias volume / streamed)
 
 #define DB_MAXRANK 24
-#define DB_MAXTALLY 6
+#define DB_MAXTALLY 8 // kills, valor, objectives, support, revives, mission, challenges (+1 spare)
 #define DB_MAXCARD 6
 #define DB_TEX "textures/hud/coop_db2/"
 
@@ -59,7 +59,15 @@ typedef struct {
     float     aspect;
 } dbCard_t;
 
-enum { DB_OFF, DB_LOADING, DB_IN, DB_FILL, DB_RANKUP, DB_TALLY, DB_CARDS, DB_SUMMARY };
+enum { DB_OFF, DB_LOADING, DB_IN, DB_FILL, DB_RANKUP, DB_TALLY, DB_CHAL, DB_CARDS, DB_SUMMARY };
+
+#define DB_MAXCHAL   12 // challenge lines sent (two pages); the rest are counted
+#define DB_CHAL_PAGE 6
+
+typedef struct {
+    char title[64];
+    char desc[128];
+} dbChal_t;
 
 static struct {
     int       phase;
@@ -71,6 +79,9 @@ static struct {
     int       nTally;
     dbCard_t  cards[DB_MAXCARD];
     int       nCards, more;
+    dbChal_t  chal[DB_MAXCHAL];
+    int       nChal, chalTotal; // lines received, challenges completed this mission (may be more than the lines)
+    int       chalPage, chalShown, chalT, chalOut;
     // running state
     int   t0, phaseT;
     int   curRank;     // insignia / bar bracket shown
@@ -79,6 +90,7 @@ static struct {
     int   segDur;
     int   flashT;      // cg.time of the last promotion moment (0 = never)
     int   stampT;
+    int   stampSndAt; // cg.time the stamp's thud is due (0 = none)
     int   tallyShown;
     int   card, cardT, cardOut;
     int   skipArmed, skipHeld;
@@ -240,6 +252,22 @@ qboolean CG_CoopDebriefIntercept(const char *msg)
             }
         }
         break;
+    case 'N':
+        db.chalTotal = DB_IntField(&p);
+        break;
+    case 'C':
+        if (db.phase == DB_LOADING && db.nChal < DB_MAXCHAL) {
+            dbChal_t *ch = &db.chal[db.nChal++];
+            int       n;
+            DB_Field(&p, ch->title, sizeof(ch->title));
+            DB_Field(&p, ch->desc, sizeof(ch->desc));
+            n = (int)strlen(ch->desc);
+            while (n > 0 && (ch->desc[n - 1] == '\n' || ch->desc[n - 1] == '\r')) {
+                ch->desc[--n] = 0;
+            }
+            Q_strupr(ch->title);
+        }
+        break;
     case 'M':
         db.more = DB_IntField(&p);
         break;
@@ -297,6 +325,9 @@ static void DB_Sound(const char *alias, float vol, int chan)
 
     if (!cg.snap) {
         return;
+    }
+    if (s_dbDebug && s_dbDebug->integer) {
+        cgi.Printf("^~^~^ DB2 snd t=%d %s x%.2f\n", cg.time, alias, vol);
     }
     name = cgi.Alias_FindRandom(alias, &node);
     if (name && node) {
@@ -387,6 +418,7 @@ static void DB_Promote(void)
     }
     db.flashT   = cg.time;
     db.stampT   = cg.time;
+    db.stampSndAt = cg.time + 170;
     db.promoted = 1;
     // the rank-up ping (sound/coop/coop_rankup_cine.wav, the M1 ping with its tail reversed), at its alias level
     DB_Sound("coop_rankup_cine", 1.4f, CHAN_ANNOUNCER);
@@ -401,6 +433,7 @@ static void DB_FinishBar(void)
     if (crossed) {
         db.flashT   = cg.time;
         db.stampT   = cg.time;
+        db.stampSndAt = cg.time + 170;
         db.promoted = 1;
         DB_Sound("coop_rankup_cine", 1.4f, CHAN_ANNOUNCER);
     }
@@ -439,6 +472,12 @@ static void DB_Tick(void)
 {
     int      t    = cg.time - db.phaseT;
     qboolean skip = DB_SkipPressed();
+
+    if (db.stampSndAt && cg.time >= db.stampSndAt) {
+        // stock foley (Pak3): a boot landing on planks, short and dull - the rubber stamp meeting the desk
+        db.stampSndAt = 0;
+        DB_Sound("sound/characters/fs_wood_land_01.wav", 0.55f, CHAN_ITEM);
+    }
 
     switch (db.phase) {
     case DB_IN:
@@ -495,7 +534,14 @@ static void DB_Tick(void)
             DB_TypeKey();
         }
         if (db.tallyShown >= db.nTally && t >= 250 + db.nTally * 300 + 700) {
-            if (db.nCards > 0 || db.more > 0) {
+            if (db.nChal > 0) {
+                db.chalPage  = 0;
+                db.chalShown = 0;
+                db.chalT     = cg.time;
+                db.chalOut   = 0;
+                DB_Phase(DB_CHAL);
+                DB_Sound("sound/items/Item_PaperPU_02.wav", 0.55f, CHAN_LOCAL_SOUND);
+            } else if (db.nCards > 0 || db.more > 0) {
                 db.card    = 0;
                 db.cardT   = cg.time;
                 db.cardOut = 0;
@@ -506,6 +552,48 @@ static void DB_Tick(void)
             }
         }
         break;
+    case DB_CHAL: {
+        // the CHALLENGES COMPLETED sheet: one line typed in every 0.35 s, a page of six holds 2.2 s once complete, a
+        // second page slides in for lines 7-12. Skip: an unfinished page completes at once, a complete page leaves.
+        int first = db.chalPage * DB_CHAL_PAGE, onPage = db.nChal - first, ct = cg.time - db.chalT;
+        if (onPage > DB_CHAL_PAGE) {
+            onPage = DB_CHAL_PAGE;
+        }
+        if (skip && !db.chalOut) {
+            if (db.chalShown < onPage) {
+                db.chalShown = onPage;
+                db.chalT     = cg.time - (420 + onPage * 350);
+                ct           = cg.time - db.chalT;
+            } else {
+                db.chalOut = cg.time;
+            }
+        }
+        if (!db.chalOut && db.chalShown < onPage && ct >= 420 + db.chalShown * 350) {
+            db.chalShown++;
+            DB_TypeKey();
+        }
+        if (!db.chalOut && db.chalShown >= onPage && ct >= 420 + onPage * 350 + 2200) {
+            db.chalOut = cg.time;
+        }
+        if (db.chalOut && cg.time - db.chalOut >= 320) {
+            if (first + DB_CHAL_PAGE < db.nChal) {
+                db.chalPage++;
+                db.chalShown = 0;
+                db.chalT     = cg.time;
+                db.chalOut   = 0;
+                DB_Sound("sound/items/Item_PaperPU_03.wav", 0.55f, CHAN_LOCAL_SOUND);
+            } else if (db.nCards > 0 || db.more > 0) {
+                db.card    = 0;
+                db.cardT   = cg.time;
+                db.cardOut = 0;
+                DB_Phase(DB_CARDS);
+                DB_Sound("sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL_SOUND);
+            } else {
+                DB_Phase(DB_SUMMARY);
+            }
+        }
+        break;
+    }
     case DB_CARDS: {
         int n  = db.nCards + (db.more > 0 ? 1 : 0);
         int ct = cg.time - db.cardT;
@@ -807,9 +895,19 @@ static void DB_DrawSheet(float px, float py, float pw, float ph, float a)
     if (db.stampT) {
         float k = (cg.time - db.stampT) / 170.0f, sc, sw = 300 * u, sh = 103 * u, sx, sy;
         if (k > 1) k = 1;
-        sc = 1.0f + 0.9f * (1.0f - k) * (1.0f - k);
+        sc = 1.0f + 0.35f * (1.0f - k) * (1.0f - k);
         sx = px + pw - 70 * u - sw;
         sy = py + 166 * u;
+        {
+            // the thump grows round the stamp's centre: never past the sheet's inner border, never up onto the XP total
+            // (it sat over "+1,300 XP" and hung off the right edge at the first frame of every promotion)
+            float cxs = sx + sw * 0.5f, cys = sy + sh * 0.5f;
+            float hw  = cxs - (px + 24 * u) < (px + pw - 24 * u) - cxs ? cxs - (px + 24 * u) : (px + pw - 24 * u) - cxs;
+            float hh  = cys - (py + 158 * u);
+            if (sc * sw * 0.5f > hw) sc = hw / (sw * 0.5f);
+            if (sc * sh * 0.5f > hh) sc = hh / (sh * 0.5f);
+            if (sc < 1.0f) sc = 1.0f;
+        }
         DB_Pic(sx + sw * 0.5f * (1 - sc), sy + sh * 0.5f * (1 - sc), sw * sc, sh * sc, s_hStamp, a * (0.25f + 0.75f * k));
     }
 
@@ -817,6 +915,11 @@ static void DB_DrawSheet(float px, float py, float pw, float ph, float a)
     y = py + 380 * u;
     DB_A(c, INK2, a);
     DB_Text(s_fType, "CITATIONS", x, y, 15 * u, 0, c, 0);
+    if (db.chalTotal > 0 && (db.phase == DB_CARDS || db.phase == DB_SUMMARY)) {
+        Com_sprintf(line, sizeof(line), db.chalTotal == 1 ? "1 CHALLENGE COMPLETED" : "%d CHALLENGES COMPLETED", db.chalTotal);
+        DB_A(c, RED, a);
+        DB_Text(s_fType, line, px + pw - 44 * u, y, 15 * u, 2, c, 0);
+    }
     DB_Box(x, y + 24 * u, pw - 88 * u, (float)(int)(1 * u + 0.5f) > 1 ? (float)(int)(1 * u + 0.5f) : 1.0f, INK[0], INK[1], INK[2], 0.35f * a);
     for (i = 0; i < db.tallyShown && i < db.nTally; i++) {
         float colw = (pw - 88 * u - 60 * u) * 0.5f;
@@ -847,9 +950,9 @@ static void DB_DrawSheet(float px, float py, float pw, float ph, float a)
     }
 
     // ---- footer: the strip of everything earned (summary), the skip hint
-    y = py + ph - 140 * u;
+    y = py + ph - 118 * u;
     if (db.phase == DB_SUMMARY && (db.nCards || db.more)) {
-        float k = DB_Ease((cg.time - db.phaseT) / 400.0f), tw = 150 * u, th = 76 * u, gap = 14 * u, tx;
+        float k = DB_Ease((cg.time - db.phaseT) / 400.0f), tw = 128 * u, th = 62 * u, gap = 12 * u, tx;
         int   n = db.nCards;
         DB_A(c, INK2, a * k);
         DB_Text(s_fType, "ADDED TO YOUR KIT", x, y - 4 * u, 15 * u, 0, c, 0);
@@ -936,6 +1039,85 @@ static void DB_DrawCard(float a)
     }
 }
 
+// a string cut to a pixel width with "..." (descriptions are the Service Record's own wording, some are long)
+static void DB_Fit(fontheader_t *f, const char *in, float px, float maxw, char *out, int size)
+{
+    int n;
+
+    Q_strncpyz(out, in, size);
+    if (DB_TextW(f, out, px) <= maxw) {
+        return;
+    }
+    n = (int)strlen(out);
+    while (n > 3) {
+        n--;
+        out[n] = 0;
+        Q_strncpyz(out + n, "...", size - n);
+        if (DB_TextW(f, out, px) <= maxw) {
+            return;
+        }
+        out[n] = 0;
+    }
+}
+
+static void DB_DrawChal(float a)
+{
+    float u = s_u, cw = 940 * u, ch = 540 * u, cx, cy, k, off, al, c[4], x, y, lw;
+    int   ct = cg.time - db.chalT, first = db.chalPage * DB_CHAL_PAGE, i, pages;
+    char  line[160];
+
+    if (cw > s_W * 0.92f) {
+        cw = s_W * 0.92f;
+    }
+    k = DB_Ease(ct / 420.0f);
+    if (db.chalOut) {
+        float ko = (cg.time - db.chalOut) / 320.0f;
+        if (ko > 1) ko = 1;
+        off = -ko * ko * s_W * 0.35f;
+        al  = 1.0f - ko;
+    } else {
+        off = (1.0f - k) * s_W * 0.55f;
+        al  = k;
+    }
+    al *= a;
+    cx = s_W * 0.5f - cw * 0.5f + off;
+    cy = s_H * 0.5f - ch * 0.5f + 40 * u;
+    DB_Box(0, 0, s_W, s_H, 0, 0, 0, 0.45f * a);
+    DB_Paper(cx, cy, cw, ch, al);
+    x  = cx + 44 * u;
+    y  = cy + 36 * u;
+    lw = cw - 88 * u;
+    DB_A(c, RED, al);
+    DB_Text(s_fType, "COMMENDATIONS", x, y, 15 * u, 0, c, 0);
+    pages = (db.nChal + DB_CHAL_PAGE - 1) / DB_CHAL_PAGE;
+    if (pages > 1) {
+        Com_sprintf(line, sizeof(line), "PAGE %d / %d", db.chalPage + 1, pages);
+        DB_A(c, INK2, al);
+        DB_Text(s_fType, line, cx + cw - 44 * u, y, 15 * u, 2, c, 0);
+    }
+    DB_A(c, INK, al);
+    DB_Text(s_fHead, "CHALLENGES COMPLETED", x, y + 26 * u, 34 * u, 0, c, 0);
+    DB_Box(x, y + 74 * u, lw, (float)(int)(1.5f * u + 0.5f) > 1 ? (float)(int)(1.5f * u + 0.5f) : 1.0f, INK[0], INK[1], INK[2], 0.6f * al);
+    for (i = 0; i < db.chalShown && first + i < db.nChal; i++) {
+        dbChal_t *e  = &db.chal[first + i];
+        float     ly = y + 92 * u + i * 58 * u;
+        char      fit[160];
+        DB_Pic(x, ly + 4 * u, 18 * u, 18 * u, s_hPip, al);
+        DB_A(c, INK, al);
+        DB_Fit(s_fHead, e->title, 22 * u, lw - 30 * u, fit, sizeof(fit));
+        DB_Text(s_fHead, fit, x + 30 * u, ly, 22 * u, 0, c, 0);
+        DB_A(c, INK2, al);
+        DB_Fit(s_fType, e->desc, 15 * u, lw - 30 * u, fit, sizeof(fit));
+        DB_Text(s_fType, fit, x + 30 * u, ly + 28 * u, 15 * u, 0, c, 0);
+    }
+    // the last page names what did not fit (the server sends at most two pages of lines)
+    if (first + DB_CHAL_PAGE >= db.nChal && db.chalTotal > db.nChal && db.chalShown >= db.nChal - first) {
+        Com_sprintf(line, sizeof(line), "+%d MORE - ALL OF THEM ARE IN YOUR SERVICE RECORD", db.chalTotal - db.nChal);
+        DB_A(c, INK, al);
+        DB_Text(s_fType, line, x, cy + ch - 62 * u, 15 * u, 0, c, 0);
+    }
+}
+
 void CG_DrawCoopDebrief(void)
 {
     float pw, ph, px, py, a, k;
@@ -967,6 +1149,9 @@ void CG_DrawCoopDebrief(void)
     px = s_W * 0.5f - pw * 0.5f;
     py = s_H * 0.5f - ph * 0.5f + (1.0f - k) * 60 * s_u;
     DB_DrawSheet(px, py, pw, ph, a);
+    if (db.phase == DB_CHAL) {
+        DB_DrawChal(1.0f);
+    }
     if (db.phase == DB_CARDS) {
         DB_DrawCard(1.0f);
     }
@@ -1018,6 +1203,22 @@ void CG_CoopDebriefTest_f(void)
     CG_CoopDebriefIntercept("\x03~dT~Valor|35\n");
     CG_CoopDebriefIntercept("\x03~dT~Objectives|40\n");
     CG_CoopDebriefIntercept("\x03~dT~Mission|175\n");
+    {
+        static const char *chals[] = {"Lights Out|Kill 5 enemies with a melee attack in one mission",
+                                      "Sharpshooter|Get 10 head shots with a bolt-action rifle",
+                                      "No Man Left Behind|Revive 3 teammates in one mission without going down yourself",
+                                      "Tank Buster|Destroy 2 tanks with rockets",
+                                      "Ghost|Finish a mission without raising an alarm",
+                                      "Demolition Man|Plant 5 explosives",
+                                      "Iron Will|Survive a mission on Hardcore without a medkit"};
+        int nch = cgi.Argc() > 4 ? atoi(cgi.Argv(4)) : 3;
+        Com_sprintf(buf, sizeof(buf), "\x03~dN~%d\n", nch);
+        CG_CoopDebriefIntercept(buf);
+        for (i = 0; i < nch && i < 7; i++) {
+            Com_sprintf(buf, sizeof(buf), "\x03~dC~%s\n", chals[i]);
+            CG_CoopDebriefIntercept(buf);
+        }
+    }
     for (i = 0; i < nc && i < 6; i++) {
         Com_sprintf(buf, sizeof(buf), "\x03~dU~%s\n", cards[i]);
         CG_CoopDebriefIntercept(buf);
