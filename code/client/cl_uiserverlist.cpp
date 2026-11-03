@@ -565,6 +565,7 @@ UIFAKKServerList::UIFAKKServerList()
     m_hzmRev          = false;
     m_hzmFilterSig    = 0;
     m_hzmPublished    = -1;
+    m_hzmLanStart     = -100000;
 }
 
 void UIFAKKServerList::SelectServer(Event *ev)
@@ -1166,15 +1167,9 @@ void UIFAKKServerList::Draw(void)
                     }
                 }
             }
-            if (!idle && uid.time - m_hzmPendingTime > 1500) {
-                for (int k = 0; k < NUM_SERVERLISTS; k++) {
-                    if (m_serverList[k] && ServerListState(m_serverList[k]) != GServerListState::sl_idle) {
-                        m_hzmDead.AddObject(m_serverList[k]);       // retired: kept (never freed while busy), never thought again
-                        m_serverList[k] = NULL;
-                    }
-                }
-                idle = true;
-            }
+            // [HZM mpui] no timeout: retiring a still-busy list and starting the tab on fresh lists crashed the client in the
+            // harness film run (1.5 s after the switch), and thinking + freeing a retired list froze it for 24 s. A halted list
+            // reaches idle on its own; the tab waits for it (the roster shows "Listening for servers..." meanwhile).
             if (idle) {
                 const int tab   = m_hzmPendingTab;
                 m_hzmPendingTab = -1;
@@ -1197,7 +1192,10 @@ void UIFAKKServerList::Draw(void)
                 ServerListThink(m_serverList[1]);
             }
         }
-        bool busy = false;
+        if (m_hzmTab == 1 && cls.bNewLocalServerInfo) {
+            HzmSyncLocal();
+        }
+        bool busy = m_hzmTab == 1 && uid.time - m_hzmLanStart < 2500;
         for (int k = 0; k < NUM_SERVERLISTS; k++) {
             if (m_serverList[k] && ServerListState(m_serverList[k]) != GServerListState::sl_idle) {
                 busy = true;
@@ -1859,9 +1857,20 @@ void UIFAKKServerList::HzmStart(int tab)
     Cvar_Set("ui_sbTab", va("%d", m_hzmTab));
     HzmClear();
 
+    // [HZM mpui] favourites re-use the idle internet lists: asking (ServerListAuxUpdate) on a FRESH list crashed the client in the
+    // harness film runs; on the lists an internet refresh made it is the proven path.
     if (m_hzmTab == 0) {
         RefreshServerList(NULL);
     } else if (m_hzmTab == 1) {
+        // the engine's own LAN scan (the retail LAN menu's source: getinfo broadcast on the server ports -> cls.localServers).
+        // The gamespy LAN listing never listed anything on a fresh list (see CreateServerListLANSocket) and is not used.
+        m_hzmLanStart = uid.time;
+        Cbuf_AddText("localservers\n");
+        m_bUpdatingList = true;
+        m_hzmFilterSig  = HzmFilterSig();
+        HzmRefilter();
+        return;
+    } else if (m_hzmTab == 99) {
         if (!m_serverList[0]) {
             NewServerList();
         }
@@ -1918,9 +1927,7 @@ void UIFAKKServerList::HzmStart(int tab)
 void UIFAKKServerList::HzmTabEv(Event *ev)
 {
     const int tab = ev->NumArgs() >= 1 ? ev->GetInteger(1) : 0;
-    // a running query is halted; Draw thinks it until it is idle (normally a frame or two) and then starts the tab. A list
-    // still busy 1.5 s later is retired un-thought (thinking + freeing a half-aborted list froze the client for 24 s in the
-    // harness) and the tab starts on fresh lists; the callback ignores answers from retired lists.
+    // a running query is halted; Draw thinks it until it is idle and then starts the tab (see the note in Draw).
     bool busy = false;
     for (int k = 0; k < NUM_SERVERLISTS; k++) {
         if (m_serverList[k] && ServerListState(m_serverList[k]) != GServerListState::sl_idle) {
@@ -1932,7 +1939,6 @@ void UIFAKKServerList::HzmTabEv(Event *ev)
     m_bHasList = true;
     if (busy) {
         m_hzmPendingTab  = tab;
-        m_hzmPendingTime = uid.time;
         HzmClear();
         HzmRefilter();
     } else {
@@ -2018,4 +2024,42 @@ void UIFAKKServerList::HzmDrawHeader(void)
         const char *msg = Cvar_VariableIntegerValue("ui_sbBusy") ? "Listening for servers..." : "No servers match. Refresh, or loosen the filters.";
         m_font->Print(8.0f, height / getVirtualScale()[1] + 10.0f, msg, -1, getVirtualScale());
     }
+}
+
+// [HZM mpui] the LAN tab: mirror cls.localServers (answers to `localservers`) into the pool
+void UIFAKKServerList::HzmSyncLocal(void)
+{
+    cls.bNewLocalServerInfo = false;
+    for (int i = 0; i < cls.numlocalservers; i++) {
+        const serverInfo_t *si   = &cls.localServers[i];
+        const str           addr = NET_AdrToStringwPort(si->adr);
+        FAKKServerListItem *it   = NULL;
+        for (int k = 1; k <= m_hzmPool.NumObjects(); k++) {
+            if (!str::cmp(m_hzmPool.ObjectAt(k)->getListItemString(1), addr)) {
+                it = m_hzmPool.ObjectAt(k);
+                break;
+            }
+        }
+        if (!it) {
+            it                 = new FAKKServerListItem(this, "?", addr, "?", "?/?", "?", "?", "?");
+            it->m_sIP          = NET_AdrToString(si->adr);
+            it->m_uiRealIP     = inet_addr(it->m_sIP.c_str());
+            it->m_iPort        = BigShort(si->adr.port);
+            it->m_iGameSpyPort = it->m_iPort;      // the game port: a LAN favourite is re-asked there
+            m_hzmPool.AddObject(it);
+        }
+        it->m_hzmRawName = si->hostName;
+        it->m_hzmRawMap  = si->mapName;
+        it->m_hzmMax     = si->maxClients;
+        it->m_hzmCoop    = Q_stristr(si->gameTypeString, "coop") != NULL || Q_stristr(si->gameTypeString, "co-op") != NULL;
+        it->setListItemString(0, HzmCleanName(si->hostName));
+        it->setListItemString(2, va("%d", si->ping));
+        it->setListItemString(3, va("%d/%d", si->clients, si->maxClients));
+        it->setListItemString(4, it->m_hzmCoop ? str("Co-op") : HzmModeName(si->gameTypeString));
+        it->setListItemString(5, HzmMapName(si->mapName));
+        it->SetNumPlayers(si->clients);
+        it->SetQueried(true);
+        it->SetFavorite(HzmIsFav(it->m_sIP, it->m_iGameSpyPort));
+    }
+    HzmRefilter();
 }

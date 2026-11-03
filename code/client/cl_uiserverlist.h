@@ -77,13 +77,11 @@ protected:
 public:
     bool m_hzm;
     int  m_hzmTab;
-    int  m_hzmPendingTime;     // uid.time of the switch (a busy list gets 1.5 s to stop)
     int  m_hzmPendingTab;      // a tab switch / refresh waiting for a busy query to stop (-1 = none)
     bool m_hzmRev;
     int  m_hzmFilterSig;
     int  m_hzmPublished;
     Container<class FAKKServerListItem *> m_hzmPool;
-    Container<GServerList>                m_hzmDead;   // lists retired by a tab switch while busy; freed once idle
 
 protected:
     void HzmBrowser(Event *ev);
@@ -101,6 +99,8 @@ protected:
 
 public:
     void HzmRefilter(void);
+    void HzmSyncLocal(void);
+    int  m_hzmLanStart;
 
 protected:
     static int  ServerCompareFunction(const UIListCtrlItem *i1, const UIListCtrlItem *i2, int columnname);

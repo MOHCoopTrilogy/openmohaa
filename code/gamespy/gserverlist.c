@@ -344,6 +344,10 @@ static GError CreateServerListLANSocket(GServerList serverlist)
         return GE_NOSOCKET;
     if (setsockopt(slsocket->s, SOL_SOCKET, SO_BROADCAST, (char *)&optval, sizeof(optval)) != 0)
         return GE_NOSOCKET;
+    // [HZM mpui] ServerListCheckSocketError() closes any slsocket whose lastreplytime is over INTERNET_SEARCH_TIME old. The LAN
+    // socket never set it: on a fresh list (0) the broadcast socket was closed on the first think and the list sat in
+    // sl_lanlist forever (LAN listing only "worked" within 10 s of an internet master fetch on the same list).
+    slsocket->lastreplytime = current_time();
 
     //else we are ready to broadcast
     return 0;
