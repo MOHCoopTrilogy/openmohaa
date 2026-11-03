@@ -865,6 +865,7 @@ static float            s_coverLiftEnv = 0.0f; // eased 0..1 for the low-cover e
 // [v3.2] the open side is a DOORWAY (a far jamb within 96u past the edge, at the wall's depth) - the same probe
 // as bg_pmove PM_CoopCoverPopTarget. Judged while the edge is ahead of him; held while he is popped out.
 static int s_coverDoorway = 0;
+static float s_hugEdgeW = 0.0f; // [v3.2] how far the along-the-wall edge camera is blended in
 
 static void CG_CoopCoverJudgeDoorway(const coopCoverState_t *cs)
 {
@@ -1239,6 +1240,54 @@ static void CG_CoopCoverHugCam(void)
         VectorMA(look, 0.5f * w, d, look);
     }
 
+    // [v3.2, user 2026-11-02] AT A WALL EDGE THE CAMERA LOOKS AWAY FROM HIM, ALONG THE WALL. "It needs to look
+    // straight ahead so you can see everything around the corner ... away from the player not towards them."
+    // coop_coverHugEdgeMode 1 (default): as the edge nears (same weight w), the camera swings from the front
+    // framing to a spot on his wall-ward side, a little out from the wall, and its forward vector becomes the
+    // wall tangent toward the open edge - the wall he leans on is seen edge-on at the near side of the frame,
+    // his back/shoulder at the near edge, the space round the corner fills the rest. 0 = the old front framing
+    // with the coop_coverHugPeekYaw bias. Low cover keeps its own framing (below).
+    s_hugEdgeW = 0.0f;
+    if (s_coverCs.type == COOPCOVER_TYPE_WALL && w > 0.001f) {
+        static cvar_t *pEm = NULL, *pEb = NULL, *pEo = NULL;
+        vec3_t         epos, elook;
+        float          k2;
+
+        if (!pEm) {
+            pEm = cgi.Cvar_Get("coop_coverHugEdgeMode", "1", CVAR_ARCHIVE);
+            pEb = cgi.Cvar_Get("coop_coverHugEdgeBack", "56", CVAR_ARCHIVE); // behind his shoulder, along the wall
+            pEo = cgi.Cvar_Get("coop_coverHugEdgeOut", "30", CVAR_ARCHIVE);  // out from his centre, off the wall
+        }
+        if (pEm->integer) {
+            VectorMA(head, -pEb->value, sv, epos);
+            VectorMA(epos, pEo->value, s_coverCs.normal, epos);
+            epos[2] = head[2] + 6.0f;
+            VectorMA(epos, 400.0f, sv, elook);
+            elook[2] = epos[2] - 10.0f; // level, a touch down
+            k2 = w;
+            for (int i = 0; i < 3; i++) {
+                want[i] += (epos[i] - want[i]) * k2;
+                look[i] += (elook[i] - look[i]) * k2;
+            }
+            s_hugEdgeW = k2;
+        }
+    }
+    // [v3.2, user 2026-11-02] LOW COVER: "look further up and be less focused on seeing your character" - aim at a
+    // point coop_coverHugLowLook past the cover (over his head, toward the field), so the field beyond fills the
+    // frame and he sits at the bottom near edge; coop_coverHugLowLookUp raises that point. 0 = look at him.
+    if (s_coverCs.type == COOPCOVER_TYPE_LOW) {
+        static cvar_t *pLl = NULL, *pLu = NULL;
+
+        if (!pLl) {
+            pLl = cgi.Cvar_Get("coop_coverHugLowLook", "320", CVAR_ARCHIVE);
+            pLu = cgi.Cvar_Get("coop_coverHugLowLookUp", "24", CVAR_ARCHIVE);
+        }
+        if (pLl->value > 0.0f) {
+            VectorMA(cg.predicted_player_state.origin, -pLl->value, s_coverCs.normal, look);
+            look[2] = head[2] + pLu->value;
+        }
+    }
+
     // never inside geometry, and never parked at the head. Trace in two legs - straight up from the head to the
     // camera height first (over low cover, under nothing), then out - and if what is left is too short (an open
     // door panel, a bush, a low ceiling: harness h1_door_glide_06, h1_low_in) try the same framing without the
@@ -1310,8 +1359,17 @@ static void CG_CoopCoverHugCam(void)
                 CG_Trace(&tv2, cg.refdef.vieworg, zero, zero, pt, cg.snap->ps.clientNum, MASK_SOLID, qfalse, qfalse, "CoverVis2");
                 if (tv2.fraction >= 0.999f) { nChase++; }
             }
-            cgi.Printf("^~^~^ COVERVIS side=%d edge=%d hug=%d/10 chase=%d/10 shoulder=%.2f\n", s_coverCs.side,
-                       s_coverCs.edge, nHug, nChase, s_shoulderSideSign);
+            {
+                vec3_t cf2;
+                float  ct;
+
+                VectorSubtract(s_hugCamLook, s_hugCamPos, cf2);
+                cf2[2] = 0.0f;
+                VectorNormalize(cf2);
+                ct = RAD2DEG(acos(Q_clamp_float(DotProduct(cf2, sv), -1.0f, 1.0f)));
+                cgi.Printf("^~^~^ COVERVIS side=%d edge=%d hug=%d/10 chase=%d/10 shoulder=%.2f camTan=%.1f edgeW=%.2f\n",
+                           s_coverCs.side, s_coverCs.edge, nHug, nChase, s_shoulderSideSign, ct, s_hugEdgeW);
+            }
         }
     }
 
@@ -1333,7 +1391,7 @@ static void CG_CoopCoverHugCam(void)
             float          a, c, s, x, y, cz;
 
             if (!pPy) { pPy = cgi.Cvar_Get("coop_coverHugPeekYaw", "20", CVAR_ARCHIVE); }
-            if (w > 0.001f && pPy->value != 0.0f) {
+            if (w > 0.001f && pPy->value != 0.0f && s_hugEdgeW <= 0.001f) {
                 cz = f1[0] * sv[1] - f1[1] * sv[0]; // > 0: turning counter-clockwise heads toward the open side
                 a  = DEG2RAD(pPy->value * w) * ((cz >= 0.0f) ? 1.0f : -1.0f);
                 c  = cos(a);

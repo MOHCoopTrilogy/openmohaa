@@ -20066,13 +20066,9 @@ void Player::CoopCoverBodyYaw(vec3_t vAngles)
     if (bCovered && !m_bCoopCoverPeek) {
         // [v3.2, user 2026-11-02] BACK TO THE COVER, low cover too ("same as wall cover, MGS-style": he faces away
         // from the threat, the camera in front of him on his own side). Measured before: low cover body yaw was
-        // the cover normal + 180 (facing the bags). Only a low blind-fire burst turns to the bags - the stock
-        // crate blind-fire clip holds the gun over the cover in front of him (bug-10413).
-        if (m_bCoopCoverLow && CoopBfInPose()) {
-            fTarget = vectoyaw(Vector(0, 0, 0) - m_vCoopCoverNormal);
-        } else {
-            fTarget = vectoyaw(m_vCoopCoverNormal);
-        }
+        // the cover normal + 180 (facing the bags). The low blind-fire burst stays back to the bags too: the
+        // authored coop_blindfire_low_back raises the gun over the head and fires back over the top (bug-10413).
+        fTarget = vectoyaw(m_vCoopCoverNormal);
         fRate   = 400.0f; // 180 degrees in ~0.45 s: a turn you see, not a snap
     } else {
         fTarget = vAngles[YAW];
