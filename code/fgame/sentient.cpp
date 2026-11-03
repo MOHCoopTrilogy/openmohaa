@@ -4540,6 +4540,13 @@ void Sentient::CoopGoreTryArtery(int location, int meansofdeath, const Vector &p
     m_iCoopArteryDir        = dir;
     m_bCoopArteryDying      = (health <= 0) ? qtrue : qfalse; // the opening hit was also the killing blow
 
+    // HZM coop [v1.10.62, user 2026-11-03] "Go with E and make sure they make the leaking sound we already have when they are
+    // bleeding out". The artery-hit IMPACT (a wet spurt into the start of the leak, coop_artery_hit) plays once from the body, on
+    // top of the shooter's normal hit confirm; and the existing blood-leak loop (coop_bloodleak) rides the jet, so it runs the
+    // whole bleed-out and stops by itself when the jet is removed (CoopArteryStop).
+    Sound("coop_artery_hit", CHAN_AUTO);
+    jet->LoopSound("coop_bloodleak");
+
     if (pDbg->integer) {
         gi.Printf(
             "^~^~^ ARTERY start ent=%d loc=%d tag=%s dir=%d dying=%d ofs=(%.1f %.1f %.1f) t=%.2f\n",
