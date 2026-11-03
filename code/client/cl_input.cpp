@@ -1313,6 +1313,51 @@ void CL_FinishMove( usercmd_t *cmd ) {
 CL_CreateCmd
 =================
 */
+/*
+==============
+HZM coop [cover v3.1, user 2026-11-02] COVER VIEW STEER. "The camera sits BEHIND the player ... It must never
+orbit round to face him." The cgame publishes (coop_coverSteerMode / Avoid / To, yaw * 10, world frame):
+  mode 1 - the view may not point within coop_coverSteerArc degrees of Avoid (into the wall at a wall, back
+           away from the obstacle at low cover): a view there puts the chase camera in front of the body.
+           Applied as an EASE (coop_coverSteerRate deg/s), never a snap - releasing an aim that looked round
+           the corner glides back instead of jumping.
+  mode 2 - also ease toward To (the open side along the wall / over low cover): the first ~0.45 s of cover.
+Works in the usercmd frame: world yaw = cl.viewangles + delta_angles (the brace arc's reasoning, bug-2133).
+==============
+*/
+static void CL_CoopCoverSteer( void ) {
+	// v3.2: mode 1 = ease to coop_coverSteerTo while the mouse rests (600 ms after the last look input),
+	//       mode 2 = fast turn to it (the RMB pop-out). World frame -> usercmd frame via delta_angles.
+	static cvar_t *pMode = NULL, *pTo = NULL, *pRate = NULL;
+	static int     lastLookT = 0;
+	static float   lastYaw = 0.0f;
+	float          world, d, dt, k;
+
+	if ( !pMode ) {
+		pMode = Cvar_Get( "coop_coverSteerMode", "0", 0 );
+		pTo   = Cvar_Get( "coop_coverSteerTo", "0", 0 );
+		pRate = Cvar_Get( "coop_coverSteerRate", "4", CVAR_ARCHIVE );
+	}
+	// any look input this frame (mouse or pad) restarts the rest timer
+	if ( fabs( AngleNormalize180( cl.viewangles[YAW] - lastYaw ) ) > 0.01f ) {
+		lastLookT = cls.realtime;
+	}
+	if ( pMode->integer && cl.snap.valid ) {
+		dt    = cls.frametime * 0.001f;
+		world = cl.viewangles[YAW] + SHORT2ANGLE( cl.snap.ps.delta_angles[YAW] );
+		d     = AngleNormalize180( pTo->integer * 0.1f - world );
+		k     = 0.0f;
+		if ( pMode->integer == 2 ) {
+			k = dt * 14.0f;
+		} else if ( cls.realtime - lastLookT > 600 ) {
+			k = dt * pRate->value;
+		}
+		if ( k > 1.0f ) { k = 1.0f; }
+		cl.viewangles[YAW] += d * k;
+	}
+	lastYaw = cl.viewangles[YAW];
+}
+
 usercmd_t CL_CreateCmd( void ) {
 	usercmd_t	cmd;
 	vec3_t		oldAngles;
@@ -1336,6 +1381,9 @@ usercmd_t CL_CreateCmd( void ) {
 
 	// get basic movement from joystick
 	CL_JoystickMove( &cmd );
+
+	// HZM coop [cover v3.1] cover view steer (after mouse + pad look, before the command is built)
+	CL_CoopCoverSteer();
 
 	// [HZM padlean] ADS + left stick = peek (after every other input so it owns lean / upmove)
 	CL_PadPeek( &cmd );

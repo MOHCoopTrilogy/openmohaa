@@ -576,6 +576,15 @@ public:
     int   m_iCoopCoverSent;      // HZM coop - last coop_coverView value sent (change-only)
     int   m_iCoopBfButtons;      // HZM coop - last frame's buttons, for semi-auto blindfire edges
     bool  m_bCoopBfShotDone;     // HZM coop - a semi-auto blindfire round already went out this press
+    // [cover v3.2, user 2026-11-02] POSE-GATED BLIND FIRE: a "fire" frame that comes before the muzzle is round
+    // the corner / over the top is HELD and released by TickCoopCover the moment the barrel clears
+    bool      m_bCoopBfPending;
+    int       m_iCoopBfPendNum;
+    firemode_t m_eCoopBfPendMode;
+    float     m_fCoopBfPendT;
+    float     m_fCoopBfEdgeT;       // semi-auto press edge (held until the fire pose starts)
+    float     m_fCoopBfPoseT;       // when the blind-fire pose (legs COVER_*_FIRE) was entered
+    bool      m_bCoopBfLogged;      // the first-shot probe line for this pose went out
     bool   m_bCoopNavRec;        // HZM coop - nav node recording active
     Vector m_vCoopNavLast;       // last node dropped
     int    m_iCoopNavCount;
@@ -600,8 +609,13 @@ public:
     float  m_fCoopCoverBodyYaw;   // eased body yaw while covered / handing back after
     bool   m_bCoopCoverYawOn;
     int    m_iCoopCoverDbg;
+    float  m_fCoopCoverX;
     SafePtr<Weapon> m_pCoopBfOffhand;  // cover v3: the weapon moved to the left hand for right-corner blind fire
-    float  m_fCoopBfOffhandUntil;      // ...held until this time (bridges the fire clip's ping-pong through COVER_WALL)       // last pmove cover-move verdict (probe)     // body yaw is owned by cover (until it has caught up with the view)
+    float  m_fCoopBfOffhandUntil;
+    float  m_fCoopCoverVaultT;
+    float  m_fCoopCoverExitUntil; // cover v3.2: the step-away pack (COOPCOVER_TYPE_EXIT) expires
+    float  m_fCoopCoverLeanW;          // cover v3.2: eased -1..1 lean toward the open edge (body frame, +1 = left)         // cover v3.2: jump pressed in LOW cover at this time = vault over it
+    Vector m_vCoopCoverVaultDir;       // ...toward the obstacle      // ...held until this time (bridges the fire clip's ping-pong through COVER_WALL)       // last pmove cover-move verdict (probe)     // body yaw is owned by cover (until it has caught up with the view)
     float  m_fCoopVehTurretTime; // level.time stamp while manning a VEHICLE turret (jeep .30cal pose) [219]
     // HZM coop [2026-10-12, low gun] on a ground turret whose gun is low he crouches behind it: the hull and
     // the two view heights he had when he took the gun, put back exactly when he leaves it (ExitTurret)
@@ -1332,6 +1346,8 @@ public:
     // carries several "fire" frame commands, so limiting the STATE does not limit the shots -
     // Weapon::Shoot asks this and drops the extras.
     bool  CoopBlindfireAllowShot();
+    bool  CoopBfInPose() const;
+    bool  CoopBfMuzzleClear(float *pPast, int *pKind);
     bool  IsCoopCoverWall() const { return m_bCoopCoverWall; }
     int   GetCoopCoverSide() const { return m_iCoopCoverSide; }
     float GetCoopCoverEdge() const { return m_fCoopCoverEdge; } // measured edge distance, 0 = none
