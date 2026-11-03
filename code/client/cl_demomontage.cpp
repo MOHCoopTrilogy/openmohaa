@@ -303,6 +303,11 @@ static void MT_Render(void)
     MT_PlayClip(0);
 }
 
+qboolean CL_DemoMontage_Busy(void)
+{
+    return mt.state != 0 ? qtrue : qfalse;
+}
+
 // cl_avi.cpp CL_CloseAVI: a clip's AVI is finished
 void CL_DemoMontage_AviClosed(const char *aviQ, int frames, int fps, qboolean audio)
 {

@@ -65,7 +65,16 @@ typedef struct {
     // input / output, removeAvi removes the input once the output is written. extra: the job's own setting
     int      kind;
     char     extra[256];
+    char     musicOS[MAX_OSPATH]; // [v1.10.62] the music bed (a copy out of the pak), "" = none
+    qboolean audio;               // the AVI has a game sound track
 } mp4Job_t;
+
+static qboolean s_aviAudio; // [v1.10.62] cl_avi.cpp: the AVI just closed had sound (CL_AviMp4_NoteAudio)
+
+void CL_AviMp4_NoteAudio(qboolean audio)
+{
+    s_aviAudio = audio;
+}
 
 static mp4Job_t s_queue[MP4_QUEUE_MAX];
 static int      s_queued;
@@ -225,6 +234,34 @@ static int MP4_BuildArgs(const char *ffmpeg, const mp4Job_t *j, int attempt, con
     }
     argv[n++] = "-i";
     argv[n++] = j->aviOS;
+    if (j->kind == MP4K_MP4 && j->musicOS[0]) {
+        // HZM coop [v1.10.62] the music bed: looped under the picture's length, ducked (a sidechain compressor keyed
+        // on the game sound) when the game gets loud, then mixed under it
+        static char fc[512];
+        float       vol = Cvar_VariableValue("demo_musicVolume");
+        if (vol <= 0.0f || vol > 1.0f) {
+            vol = 0.35f;
+        }
+        argv[n++] = "-stream_loop";
+        argv[n++] = "-1";
+        argv[n++] = "-i";
+        argv[n++] = j->musicOS;
+        if (j->audio) {
+            Com_sprintf(fc, sizeof(fc),
+                "[1:a]volume=%.2f,aresample=48000,aformat=channel_layouts=stereo[m];[0:a]aformat=channel_layouts=stereo,asplit=2[g][k];"
+                "[m][k]sidechaincompress=threshold=0.08:ratio=8:attack=20:release=600[d];[g][d]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.89[a]",
+                vol);
+        } else {
+            Com_sprintf(fc, sizeof(fc), "[1:a]volume=%.2f,aresample=48000[a]", vol);
+        }
+        argv[n++] = "-filter_complex";
+        argv[n++] = fc;
+        argv[n++] = "-map";
+        argv[n++] = "0:v";
+        argv[n++] = "-map";
+        argv[n++] = "[a]";
+        argv[n++] = "-shortest";
+    }
     argv[n++] = "-c:a"; // HZM coop [render sound] the AVI's PCM track as AAC (no track = nothing to map)
     argv[n++] = "aac";
     argv[n++] = "-b:a";
@@ -584,6 +621,26 @@ static void MP4_Queue(const char *aviQ, qboolean removeAvi)
     Com_sprintf(j->logOS, sizeof(j->logOS), "%s.log", j->mp4OS);
     j->removeAvi = removeAvi;
     Q_strncpyz(j->extra, CL_DemoRender_Vf(), sizeof(j->extra)); // [v1.10.59] the render preset's size / crop
+    j->kind  = MP4K_MP4;
+    j->audio = s_aviAudio;
+    {
+        // HZM coop [v1.10.62] the music bed: a demo render (not a montage clip), copied out of the pak for ffmpeg
+        const char *mus = Cvar_VariableString("demo_musicBed");
+        if (mus[0] && clc.demoplaying && !CL_DemoMontage_Busy()) {
+            void *data = NULL;
+            int   len  = FS_ReadFile(mus, &data);
+            if (len > 0 && data) {
+                char q[MAX_QPATH];
+                Com_sprintf(q, sizeof(q), "%s.music.mp3", j->mp4Q);
+                FS_WriteFile(q, data, len);
+                FS_FreeFile(data);
+                Q_strncpyz(j->musicOS, FS_BuildOSPath(home, game, q), sizeof(j->musicOS));
+                Com_Printf("^~^~^ DEMOMUSIC bed %s under %s (game sound %d)\n", mus, j->mp4Q, j->audio);
+            } else {
+                Com_Printf(S_COLOR_YELLOW "MP4: could not read the music bed %s\n", mus);
+            }
+        }
+    }
     s_queued++;
 
     if (!CL_VideoRecording()) {
@@ -740,6 +797,9 @@ void CL_AviMp4_Frame(void)
         long size = MP4_FileSize(s_cur.mp4OS);
 
         s_running = qfalse;
+        if (s_cur.musicOS[0] && (code == 0 || s_attempt > 0)) {
+            remove(s_cur.musicOS); // [v1.10.62] the music bed's copy (kept for the MPEG-4 retry)
+        }
         if (code == 0 && size > 0) {
             remove(s_cur.logOS);
             Com_Printf(

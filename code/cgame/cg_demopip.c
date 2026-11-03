@@ -82,9 +82,18 @@ qboolean CG_DemoPipBody(const centity_t *cent, const refEntity_t *model, refEnti
 {
     static int    s_tag[NUM_BONE_CONTROLLERS];
     static vec4_t s_quat[NUM_BONE_CONTROLLERS];
+    static cvar_t *split, *split1;
     int           slot = CG_DemoPipSlot(), i;
+    qboolean      splitOn;
 
-    if (slot < 0 || slot == cent->currentState.number || !model->tiki || !cg.snap) {
+    if (!split) {
+        split  = cgi.Cvar_Get("demo_split", "0", 0);
+        split1 = cgi.Cvar_Get("demo_split1", "", CVAR_ROM);
+    }
+    // [v1.10.62] a split screen shows the recorded player from the other tiles too (his own tile leaves the stand-in
+    // out: tr_hzm_demopip.c R_HzmPipSkipEntity)
+    splitOn = (cg.demoPlayback && split->integer >= 2 && split1->string[0]) ? qtrue : qfalse;
+    if ((!splitOn && (slot < 0 || slot == cent->currentState.number)) || !model->tiki || !cg.snap) {
         return qfalse;
     }
     if (cg.snap->ps.stats[STAT_HEALTH] <= 0 || (cent->currentState.eFlags & EF_DEAD)) {

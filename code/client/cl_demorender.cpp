@@ -315,13 +315,80 @@ static void DR_Gif_f(void)
     Cbuf_ExecuteText(EXEC_APPEND, "demo_render_go\n");
 }
 
+/*
+HZM coop [v1.10.62] music bed: a game music track under every F10 render. 0 steps through none and each track in
+sound/music (Shift+0 back). The MP4 encode mixes it in under the game sound at demo_musicVolume and ducks it when
+the game gets loud - speech, a big explosion - so those come through (cl_avi_mp4.cpp). A render without game sound
+gets the music alone. Montages keep their own music (M in the montage editor).
+*/
+static cvar_t *demo_musicBed, *demo_musicVolume;
+
+static void DR_MusicPublish(void)
+{
+    char n[MAX_QPATH];
+    if (demo_musicBed->string[0]) {
+        COM_StripExtension(COM_SkipPath(demo_musicBed->string), n, sizeof(n));
+    } else {
+        Q_strncpyz(n, "none", sizeof(n));
+    }
+    Cvar_Set("demo_musicBedName", n);
+}
+
+static void DR_MusicStep(int dir)
+{
+    char **list;
+    int    n, i, at = -1;
+    list = FS_ListFiles("sound/music", "mp3", qfalse, &n);
+    for (i = 0; i < n; i++) {
+        if (!Q_stricmp(va("sound/music/%s", list[i]), demo_musicBed->string)) {
+            at = i;
+        }
+    }
+    at += dir;
+    if (at < -1) {
+        at = n - 1;
+    }
+    if (at < 0 || at >= n) {
+        Cvar_Set("demo_musicBed", "");
+    } else {
+        Cvar_Set("demo_musicBed", va("sound/music/%s", list[at]));
+    }
+    FS_FreeFileList(list);
+    DR_MusicPublish();
+    CL_DemoEd_Toast(va("MUSIC BED   %s   (under the next render; 0 / Shift+0 change it)", Cvar_VariableString("demo_musicBedName")));
+    Com_Printf("^~^~^ DEMOMUSIC %s\n", demo_musicBed->string[0] ? demo_musicBed->string : "none");
+}
+
+static void DR_Music_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    if (!a[0] || !Q_stricmp(a, "next")) {
+        DR_MusicStep(1);
+    } else if (!Q_stricmp(a, "prev")) {
+        DR_MusicStep(-1);
+    } else if (!Q_stricmp(a, "none") || !Q_stricmp(a, "off")) {
+        Cvar_Set("demo_musicBed", "");
+        DR_MusicPublish();
+    } else {
+        Cvar_Set("demo_musicBed", a);
+        DR_MusicPublish();
+    }
+}
+
 void CL_DemoRender_Init(void)
 {
     static const demoMenuItem_t items[] = {
         {"Render", "Render preset", "R", DMK_ACTION, "demo_renderPresetName", "demo_preset next", 0, 0, 0, NULL},
         {"Render", "GIF of the clip range", "Shift+R", DMK_ACTION, NULL, "demo_gif", 0, 0, 0, NULL},
+        {"Render", "Music bed (under renders)", "0", DMK_ACTION, "demo_musicBedName", "demo_music next", 0, 0, 0, NULL},
+        {"Render", "Music volume", "", DMK_VALUE, "demo_musicVolume", NULL, 0.05f, 1.0f, 0.05f, "%.2f"},
     };
     int i;
+    demo_musicBed    = Cvar_Get("demo_musicBed", "", CVAR_ARCHIVE);
+    demo_musicVolume = Cvar_Get("demo_musicVolume", "0.35", CVAR_ARCHIVE);
+    Cvar_Get("demo_musicBedName", "none", CVAR_ROM);
+    Cmd_AddCommand("demo_music", DR_Music_f);
+    DR_MusicPublish();
     demo_renderPreset = Cvar_Get("demo_renderPreset", "0", CVAR_ARCHIVE);
     Cvar_Get("demo_renderPresetName", "", CVAR_ROM);
     Cmd_AddCommand("demo_preset", DR_Preset_f);
@@ -335,6 +402,12 @@ void CL_DemoRender_Init(void)
 // demo keys: R = next preset, Shift+R = GIF of the range (cl_demoedit.cpp CL_DemoEd_KeyEvent)
 qboolean CL_DemoRender_Key(int key, qboolean down, qboolean shift)
 {
+    if (key == '0') { // [v1.10.62] the music bed
+        if (down) {
+            DR_MusicStep(shift ? -1 : 1);
+        }
+        return qtrue;
+    }
     if (key != 'r' && key != 'R') {
         return qfalse;
     }

@@ -727,6 +727,7 @@ qboolean CL_CloseAVI( void )
   CL_AviAudio_End( ); // HZM coop [render sound] back to the speakers once nothing records
 
   // HZM coop [demo mode #6]: an MP4 of it, when ffmpeg is on this PC (cl_avi_mp4.cpp; the AVI is the fallback)
+  CL_AviMp4_NoteAudio( afd.audio ); // HZM coop [v1.10.62] the music bed mixes with the game sound when there is one
   if( afd.numVideoFrames > 0 )
     CL_AviMp4_Queue( afd.fileName );
 

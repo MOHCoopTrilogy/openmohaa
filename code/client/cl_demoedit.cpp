@@ -570,6 +570,26 @@ static void        FW_Apply(float dtSec);                // [v1.10.59] follow an
 static void        FW_Reset(void);
 static qboolean    DC_Frame(void); // [v1.10.60] the death camera (bug-10392)
 static qboolean    DC_Active(void);
+static double      SB_Rate(void);                        // [v1.10.62] the speed curve
+static qboolean    SB_BulletFrame(int dt);               // [v1.10.62] bullet time: qtrue = the clock stands still
+static void        SB_BulletCheck(double before);
+static void        SB_BulletCamera(void);
+static qboolean    SB_BulletActive(void);
+static void        SB_Frame(void);
+static qboolean    SB_Key(int key, qboolean down);
+static qboolean    TS_DrawMode(void);                    // [v1.10.62] the telestrator
+static qboolean    TS_Mouse(int key, qboolean down);
+static void        TS_Draw(void);
+static qboolean    TS_LabelPending(void);
+static void        TS_LabelDone(const char *text);
+static void        TS_Frame(void);
+static void        TR_Reset(void);                       // [v1.10.62] trails / heatmap
+static void        TR_Sample(int slot);
+static void        TR_Draw(void);
+static void        AR_Start(void);                       // [v1.10.62] the auto highlight reel
+static void        AR_Frame(void);
+static void        AR_NoteHeadshot(void);
+static void        AR_NoteEnemyDeath(float dist);
 static void        DC_Reset(void);
 static qboolean    FW_PickAt(float x, float y);
 static void        WX_Raw(qboolean recorded);
@@ -1650,15 +1670,46 @@ static void DE_MoveFreecam(float dtSec)
 
 static float s_pathFov = 90.0f;
 
+/*
+HZM coop [v1.10.62] handheld camera: a war correspondent's shake on the free camera (flying, paths, follow, the
+director). demo_handheld 0 (off) .. 1 (heavy). Layered sines at unrelated rates on DEMO time, so a render is the same
+every time and slow motion slows the operator down with it. Only the published view moves: the camera itself, its
+path and its waypoints are untouched.
+*/
+static cvar_t *demo_handheld;
+
+static void DE_Handheld(vec3_t org, vec3_t ang)
+{
+    float k = demo_handheld ? demo_handheld->value : 0.0f, t;
+    if (k <= 0.0f || !de.freecam) {
+        return;
+    }
+    if (k > 1.0f) {
+        k = 1.0f;
+    }
+    t = (float)(de.demoTime / 1000.0);
+    // breathing sway (slow), the operator's footing (mid), and a fine tremor (fast)
+    ang[PITCH] += k * (0.90f * sinf(t * 0.71f + 0.3f) + 0.35f * sinf(t * 2.37f + 1.1f) + 0.10f * sinf(t * 9.3f));
+    ang[YAW] += k * (1.10f * sinf(t * 0.53f + 2.0f) + 0.40f * sinf(t * 1.91f + 0.7f) + 0.12f * sinf(t * 8.1f + 1.7f));
+    ang[ROLL] += k * (0.80f * sinf(t * 0.43f + 1.4f) + 0.25f * sinf(t * 2.9f));
+    org[0] += k * 1.6f * sinf(t * 0.87f + 0.5f);
+    org[1] += k * 1.6f * sinf(t * 0.61f + 2.2f);
+    org[2] += k * 1.2f * sinf(t * 1.33f + 1.0f);
+}
+
 static void DE_Publish(void)
 {
     char buf[256];
     char tb[32];
 
     if (de.freecam || DC_Active()) {
+        vec3_t o, a;
+        VectorCopy(de.camOrg, o);
+        VectorCopy(de.camAng, a);
+        DE_Handheld(o, a);
         Com_sprintf(
-            buf, sizeof(buf), "%.2f %.2f %.2f %.3f %.3f %.3f %.2f", de.camOrg[0], de.camOrg[1], de.camOrg[2],
-            de.camAng[0], de.camAng[1], de.camAng[2], de.pathPlaying ? s_pathFov : (de.freecam ? demo_fov->value : 90.0f)
+            buf, sizeof(buf), "%.2f %.2f %.2f %.3f %.3f %.3f %.2f", o[0], o[1], o[2],
+            a[0], a[1], a[2], de.pathPlaying ? s_pathFov : (de.freecam ? demo_fov->value : 90.0f)
         );
     } else {
         buf[0] = 0;
@@ -1671,8 +1722,8 @@ static void DE_Publish(void)
     DE_FmtTime(DE_Clock(), tb, sizeof(tb));
     Com_sprintf(
         buf, sizeof(buf), "%s  %s%s%s%s  wp %d%s", tb, TL_HoldLabel()[0] ? "" : (de.atEnd ? "END  " : (de.paused ? "PAUSED  " : "")),
-        TL_HoldLabel()[0] ? TL_HoldLabel() : va("%gx", floor(de.speed * (de.pathPlaying ? de.pathRate : 1.0f) * 100.0f + 0.5f) / 100.0f),
-        de.freecam ? (DE_DirectorOn() ? "  DIRECTOR" : "  FREECAM") : (DC_Active() ? "  DEATH CAM" : ""), de.pathPlaying ? "  PATH" : "", de.numWp,
+        TL_HoldLabel()[0] ? TL_HoldLabel() : va("%gx%s", floor(SB_Rate() * (de.pathPlaying ? de.pathRate : 1.0f) * 100.0f + 0.5f) / 100.0f, SB_Rate() != de.speed ? " curve" : ""),
+        SB_BulletActive() ? "  BULLET TIME" : de.freecam ? (DE_DirectorOn() ? "  DIRECTOR" : "  FREECAM") : (DC_Active() ? "  DEATH CAM" : ""), de.pathPlaying ? "  PATH" : "", de.numWp,
         de.pathRealtime && de.numWp > 1 ? " (timed)" : ""
     );
     if (CL_VideoRecording()) {
@@ -1738,8 +1789,9 @@ void CL_DemoEd_SetTime(void)
     if (de.pathPlaying && de.numWp > 0) {
         de.pathRate = DE_PathRate(de.pathRealtime ? (float)de.pathClock : (float)DE_DisplayMs());
     }
-    if (!de.paused && !de.atEnd) {
-        double rate = de.speed * de.pathRate;
+    if (!de.paused && !de.atEnd && !SB_BulletFrame(dt)) {
+        double rate   = SB_Rate() * de.pathRate; // [v1.10.62] the speed curve, when it has keys (else demo_speed)
+        double before = DE_DisplayMs();
         if (rate > 16.0) {
             rate = 16.0;
         }
@@ -1747,6 +1799,7 @@ void CL_DemoEd_SetTime(void)
         if (de.pathPlaying && de.pathRealtime) {
             de.pathClock += dt * rate;
         }
+        SB_BulletCheck(before); // [v1.10.62] a bullet-time mark was crossed: stop the clock on it
     }
 
     // camera path drives the free camera
@@ -1771,6 +1824,7 @@ void CL_DemoEd_SetTime(void)
         FW_Apply(dtSec); // HZM coop [v1.10.59] a followed soldier / vehicle / projectile
     }
     DC_Frame(); // HZM coop [v1.10.60] the watched player is dead and we look through his eyes: the death camera
+    SB_BulletCamera(); // HZM coop [v1.10.62] bullet time owns the camera while the clock stands still
 
     cl.serverTime = (int)de.demoTime;
     if (cl.serverTime < cl.oldServerTime) {
@@ -2070,6 +2124,13 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
         }
         return qtrue;
     }
+    // HZM coop [v1.10.62] Shift+C = build the auto highlight reel into the montage editor
+    if ((key == 'c' || key == 'C') && keys[K_SHIFT].down && !CL_DemoMenu_IsOpen()) {
+        if (down) {
+            AR_Start();
+        }
+        return qtrue;
+    }
     // HZM coop [v1.10.59] C = the montage editor; open, it takes the keys (cl_demomontage.cpp)
     if (!CL_DemoMenu_IsOpen() && CL_DemoMontage_Key(key, down)) {
         return qtrue;
@@ -2266,6 +2327,9 @@ int CL_DemoEd_HudMode(void)
     // clean shot (3) already hides it and keeps its own viewmodel rule
     if (clc.demoplaying && CL_DemoMenu_IsOpen() && s_hudMode < 2) {
         return 2;
+    }
+    if (CL_FR_SplitOn()) {
+        return 3; // [v1.10.62] a split screen: the recorded player's HUD and gun belong to one tile, not the screen
     }
     return s_hudMode;
 }
@@ -2765,6 +2829,8 @@ typedef struct {
     char label[96];
     char victim[MAX_NAME_LENGTH];
 } tlMark_t;
+static void AR_NoteKillMark(tlMark_t *m); // [v1.10.62] the auto highlight reel
+static qboolean AR_KillCounted(void);
 
 static struct {
     char         file[MAX_OSPATH]; // the demo file the scan belongs to
@@ -2954,6 +3020,9 @@ static void TL_NoteKill(int g)
     if (t < 0) {
         return;
     }
+    if (AR_KillCounted()) {
+        return; // [v1.10.62] the headshot cue already counted this kill
+    }
     if (!g) {
         tl.cgmKills++;
     }
@@ -2963,6 +3032,7 @@ static void TL_NoteKill(int g)
         m->score = 4;
         m->guess = g;
         Q_strncpyz(m->label, "Kill", sizeof(m->label));
+        AR_NoteKillMark(m); // [v1.10.62] a headshot / long shot just before it upgrades it
     }
     if (tl.chainN[g] > 0 && t - tl.lastKillMs[g] <= TL_MULTI_MS) {
         tl.chainN[g]++;
@@ -3196,6 +3266,9 @@ static void TL_ParseCGM(msg_t *m)
 
 static void TL_Command(const char *s)
 {
+    if (strstr(s, "set coop_hsCue")) {
+        AR_NoteHeadshot(); // [v1.10.62] the server's headshot-kill cue to the recorded player (sentient.cpp)
+    }
     if (demo_tlDump && demo_tlDump->integer) {
         Com_Printf("^~^~^ TLCMD seg=%d %.150s\n", tl.numSeg, s);
     }
@@ -3461,6 +3534,7 @@ static void TL_ReadSnapshot(msg_t *m, int seq)
             tlMark_t *mk;
             if (es->eFlags & EF_AXIS) {
                 TL_GuessKill(es);
+                AR_NoteEnemyDeath(Distance(tl.ps[slot].origin, es->origin)); // [v1.10.62] long shots
             }
             mk = TL_NewMark((es->eFlags & EF_AXIS) ? TLM_FRAG : TLM_KILL);
             if (mk) {
@@ -3489,6 +3563,14 @@ static void TL_ReadSnapshot(msg_t *m, int seq)
                     tl.vehMark       = (int)(mk - tl.mark);
                     tl.vehs++;
                     Com_sprintf(mk->label, sizeof(mk->label), "Vehicle destroyed: %s", nm);
+                    {
+                        const char *wm = s_tlModel[es->modelindex];
+                        if (Q_stristr(wm, "stuka") || Q_stristr(wm, "c47") || Q_stristr(wm, "p47") || Q_stristr(wm, "plane")
+                            || Q_stristr(wm, "bf109") || Q_stristr(wm, "ju87")) {
+                            mk->score = 10; // [v1.10.62] an aircraft brought down
+                            Com_sprintf(mk->label, sizeof(mk->label), "Aircraft shot down: %s", nm);
+                        }
+                    }
                 }
             }
         }
@@ -3498,6 +3580,7 @@ static void TL_ReadSnapshot(msg_t *m, int seq)
         tl.seenMsg[n]   = seq;
         tl.lastFlags[n] = es->eFlags;
     }
+    TR_Sample(slot); // [v1.10.62] where everyone is (trails / heatmap)
 }
 
 // the level's baselines (CL_ParseGamestate); configstrings are read past
@@ -3671,6 +3754,7 @@ static void TL_ScanStep(void)
         free(tl.lastFlags);
         free(tl.lastModel);
         memset(&tl, 0, sizeof(tl));
+        TR_Reset(); // [v1.10.62] the trails come from this scan too
         tl.boomMark = tl.vehMark = tl.chainMark[0] = tl.chainMark[1] = -1;
         tl.lastFireMs = -100000;
         tl.curMs = tl.curSlot = -1;
@@ -3737,6 +3821,7 @@ typedef struct {
     float tx0, tx1, ty;         // track ends, track centre line
     float speedX, timeX;
 } tlLayout_t;
+static void SB_DrawTrack(const tlLayout_t *L); // [v1.10.62] speed keys + bullet-time marks
 
 static fontheader_t *TL_Font(void)
 {
@@ -3886,7 +3971,7 @@ static qboolean TL_CursorActive(void)
     if (!TL_Visible() || Key_GetCatcher() != 0) {
         return qfalse;
     }
-    return (!de.freecam || de.pathPlaying || tlc.rmb || tlc.drag || TL_CutDragging()) ? qtrue : qfalse;
+    return (!de.freecam || de.pathPlaying || tlc.rmb || tlc.drag || TL_CutDragging() || TS_DrawMode()) ? qtrue : qfalse;
 }
 
 static void TL_UpdateHover(void)
@@ -4221,6 +4306,9 @@ static void TL_HoldFrame(void)
 // mouse buttons and wheel: qtrue when used
 static qboolean TL_MouseKey(int key, qboolean down)
 {
+    if (TS_Mouse(key, down)) {
+        return qtrue; // [v1.10.62] the telestrator draws with the mouse on the picture
+    }
     if (key == K_MOUSE2) {
         tlc.rmb = down && TL_Visible() && de.freecam ? qtrue : qfalse;
         if (!down) {
@@ -4489,6 +4577,7 @@ void CL_DemoEd_DrawTimeline(void)
 
     TL_ReelDraw(&L);
     TL_CutDrawTrack(&L);
+    SB_DrawTrack(&L);
 
     // playhead
     TL_Box(phx - 3.0f * s, L.ty - 8.0f * s, 6.0f * s, 16.0f * s, black);
@@ -5922,6 +6011,9 @@ static void TL_CapEdClose(qboolean keep)
     s_capEd.open = qfalse;
     de.paused    = s_capEd.wasPaused;
     if (!keep) {
+        if (TS_LabelPending()) {
+            TS_LabelDone(NULL); // [v1.10.62] a telestrator label cancelled
+        }
         return;
     }
     // trim
@@ -5930,6 +6022,10 @@ static void TL_CapEdClose(qboolean keep)
     Q_strncpyz(t, s_capEd.buf + i, sizeof(t));
     for (j = (int)strlen(t) - 1; j >= 0 && t[j] == ' '; j--) {
         t[j] = 0;
+    }
+    if (TS_LabelPending()) {
+        TS_LabelDone(t); // [v1.10.62] the telestrator's label
+        return;
     }
     if (s_capEd.idx >= 0 && s_capEd.idx < s_cut.numCap) {
         if (!t[0]) {
@@ -6086,7 +6182,7 @@ static qboolean TL_CutKey(int key, qboolean down, qboolean boxOnly)
         }
         return qtrue;
     }
-    if (TH_Key(key, down) || WX_Key(key, down) || ST_Key(key, down) || FW_Key(key, down)) {
+    if (TH_Key(key, down) || WX_Key(key, down) || ST_Key(key, down) || FW_Key(key, down) || SB_Key(key, down)) {
         return qtrue;
     }
     return PE_Key(key, down);
@@ -6313,6 +6409,9 @@ static void TL_CutFrame(void)
     PE_UndoFrame();
     TH_Frame(); // [v1.10.59] the hover preview's cache
     WX_Frame(); // [v1.10.59] the weather / time override, loaded per demo
+    SB_Frame(); // [v1.10.62] the speed curve and bullet-time marks, loaded per demo
+    TS_Frame(); // [v1.10.62] the telestrator's drawings, loaded per demo
+    AR_Frame(); // [v1.10.62] the auto highlight reel being cut
     ST_Frame(); // [v1.10.59] a render held on its last frame for the stats card
     TL_ClipJobFrame();
     TL_RangeFrame();
@@ -6432,6 +6531,87 @@ static void TL_CapDrawOne(const char *text, float alpha, int slot, int cursor, q
     s_2dOx = s_2dOy = 0;
 }
 
+/*
+HZM coop [v1.10.62] title cards: a caption whose text starts with '#' fills the screen as a newsreel title card -
+"#TITLE|a line under it". Shift+9 starts one (the caption box, with the '#'). Our own masthead (never a real
+newsreel company's): FRONT LINE PICTORIAL. The card flickers like projected film, on demo time (renders repeat).
+*/
+static void TL_CardDraw(const char *text, float alpha, int now)
+{
+    fontheader_t *font = TL_Font();
+    float         H = (float)cls.glconfig.vidHeight, W = (float)cls.glconfig.vidWidth, ox, oy, k, fr, fl, y, tw;
+    char          title[TL_CAP_TEXT], sub[TL_CAP_TEXT], *bar;
+    int           i;
+    qboolean      sepia = (r_ppFilterCv && (r_ppFilterCv->integer == 2 || r_ppFilterCv->integer == 12)) ? qtrue : qfalse;
+    vec4_t        bg, ink, rule;
+    if (!font) {
+        return;
+    }
+    if (CL_DemoRender_TileOrigin(&ox, &oy, &W, &H)) {
+        s_2dOx = ox;
+        s_2dOy = oy;
+    }
+    k  = H / 720.0f;
+    fr = (float)floor(now / 41.666);                          // a 24 fps film frame
+    fl = 1.0f + 0.06f * (float)(sin(fr * 12.9898) * 43758.5453 - floor(sin(fr * 12.9898) * 43758.5453) - 0.5);
+    if (sepia) {
+        VectorSet4(bg, 0.16f * fl, 0.12f * fl, 0.08f * fl, alpha);
+        VectorSet4(ink, 0.96f, 0.88f, 0.72f, alpha);
+    } else {
+        VectorSet4(bg, 0.07f * fl, 0.07f * fl, 0.07f * fl, alpha);
+        VectorSet4(ink, 0.95f, 0.95f, 0.93f, alpha);
+    }
+    VectorSet4(rule, ink[0], ink[1], ink[2], alpha * 0.85f);
+    Q_strncpyz(title, text, sizeof(title));
+    sub[0] = 0;
+    bar    = strchr(title, '|');
+    if (bar) {
+        *bar = 0;
+        Q_strncpyz(sub, bar + 1, sizeof(sub));
+    }
+    Q_strupr(title);
+    TL_Box(0, 0, W, H, bg);
+    // a double frame
+    TL_Box(W * 0.06f, H * 0.08f, W * 0.88f, 3.0f * k, rule);
+    TL_Box(W * 0.06f, H * 0.92f - 3.0f * k, W * 0.88f, 3.0f * k, rule);
+    TL_Box(W * 0.06f, H * 0.08f, 3.0f * k, H * 0.84f, rule);
+    TL_Box(W * 0.94f - 3.0f * k, H * 0.08f, 3.0f * k, H * 0.84f, rule);
+    TL_Box(W * 0.075f, H * 0.105f, W * 0.85f, 1.0f * k, rule);
+    TL_Box(W * 0.075f, H * 0.895f, W * 0.85f, 1.0f * k, rule);
+    // the masthead
+    {
+        const char *m = "*   FRONT LINE PICTORIAL   *";
+        tw            = TL_TextW(m, 1.1f * k);
+        TL_Text(m, (W - tw) * 0.5f, H * 0.22f, 1.1f * k, ink);
+        TL_Box(W * 0.5f - 160.0f * k, H * 0.22f + 26.0f * k, 320.0f * k, 1.5f * k, rule);
+    }
+    // the title, and the line under it
+    y  = H * 0.42f;
+    tw = TL_TextW(title, 3.0f * k);
+    if (tw > W * 0.80f) {
+        float sc = 3.0f * k * (W * 0.80f) / tw;
+        tw       = TL_TextW(title, sc);
+        TL_Text(title, (W - tw) * 0.5f, y, sc, ink);
+    } else {
+        TL_Text(title, (W - tw) * 0.5f, y, 3.0f * k, ink);
+    }
+    if (sub[0]) {
+        tw = TL_TextW(sub, 1.5f * k);
+        TL_Text(sub, (W - tw) * 0.5f, H * 0.62f, 1.5f * k, ink);
+    }
+    // projected film: a scratch or two on some frames
+    for (i = 0; i < 2; i++) {
+        double h = sin((fr + i * 7.0) * 78.233) * 43758.5453;
+        h -= floor(h);
+        if (h > 0.6) {
+            vec4_t sc = {ink[0], ink[1], ink[2], alpha * 0.35f};
+            TL_Box((float)(W * ((h - 0.6) / 0.4)), 0, 1.5f * k, H, sc);
+        }
+    }
+    re.SetColor(NULL);
+    s_2dOx = s_2dOy = 0;
+}
+
 // HZM coop [v1.10.57] the captions (in every render too) and the caption text box (cl_uiview3d Draw2D)
 void CL_DemoEd_DrawCaptions(void)
 {
@@ -6440,6 +6620,8 @@ void CL_DemoEd_DrawCaptions(void)
         return;
     }
     now = (int)DE_DisplayMs();
+    CL_FR_SplitDraw(); // [v1.10.62] the split screen's names and seams
+    TS_Draw(); // [v1.10.62] the telestrator's drawings (renders too), under the captions
     if (s_capEd.open) {
         vec4_t      dim = {0.86f, 0.84f, 0.79f, 0.95f};
         char        hint[160], t[32];
@@ -6470,6 +6652,10 @@ void CL_DemoEd_DrawCaptions(void)
             a = (now - c->ms) / 250.0f;
         } else if (c->ms + c->dur - now < 250) {
             a = (c->ms + c->dur - now) / 250.0f;
+        }
+        if (c->text[0] == '#') {
+            TL_CardDraw(c->text + 1, a, now); // [v1.10.62] a title card
+            continue;
         }
         TL_CapDrawOne(c->text, a, slot++, -1, qfalse);
     }
@@ -6515,6 +6701,12 @@ static void TL_Caption_f(void)
     }
     if (!Q_stricmp(a, "new") || !a[0]) {
         TL_CapEdOpen(-1);
+    } else if (!Q_stricmp(a, "card")) { // [v1.10.62] a title card: the caption box with the '#'
+        TL_CapEdOpen(-1);
+        if (s_capEd.open && !s_capEd.len) {
+            Q_strncpyz(s_capEd.buf, "#", sizeof(s_capEd.buf));
+            s_capEd.len = s_capEd.cur = 1;
+        }
     } else if (!Q_stricmp(a, "add") && Cmd_Argc() > 3) {
         TL_CapAdd((int)(atof(Cmd_Argv(2)) * 1000.0f), TL_CapLenMs(), Cmd_ArgsFrom(3));
     } else if (!Q_stricmp(a, "edit")) {
@@ -6952,6 +7144,7 @@ void CL_DemoEd_DrawPath(void)
     int              i, k;
 
     PE_PublishSel();
+    TR_Draw();       // [v1.10.62] trails / heatmap (renders too)
     FW_DrawMarker(); // [v1.10.59] the followed target
     if (!CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started || !demo_pathShow || !demo_pathShow->integer
         || !de.freecam || de.pathPlaying || s_hudMode != 0 || CL_VideoRecording() || de.numWp <= 0 || CL_DemoMenu_IsOpen()
@@ -7982,7 +8175,7 @@ Everything runs on demo time, so slow motion (KP1 / KP2, waypoint speed ramps) s
 target is also the path's aim lock, so a playing camera path keeps it in the middle (demo_waypoint ... ).
 ===========================================================================
 */
-enum { FWK_ALL, FWK_SOLDIER, FWK_VEHICLE, FWK_PROJECTILE };
+enum { FWK_ALL, FWK_SOLDIER, FWK_VEHICLE, FWK_PROJECTILE, FWK_AIRCRAFT, FWK_EXPLOSION, FWK_NUM }; // [v1.10.62] + aircraft, explosions
 static cvar_t *demo_followStyle, *demo_followKinds, *demo_followDist;
 static struct {
     int      ent;      // -1 none
@@ -8013,6 +8206,20 @@ static int FW_KindOf(const entityState_t *es)
     if (es->eType == ET_PLAYER) {
         return (es->eFlags & EF_DEAD) ? -1 : FWK_SOLDIER;
     }
+    // [v1.10.62] aircraft (the Norway finale's Stukas, the flyover P-47s and C-47s, their falling wrecks)
+    if (Q_stristr(m, "stuka") || Q_stristr(m, "fly.tik") || Q_stristr(m, "plane") || Q_stristr(m, "ju87") || Q_stristr(m, "bf109")
+        || Q_stristr(m, "fw190") || Q_stristr(m, "p47") || Q_stristr(m, "c47") || Q_stristr(m, "spitfire") || Q_stristr(m, "aircraft")) {
+        if (!Q_stristr(m, "fx/") && !Q_stristr(m, "ammo/")) {
+            return FWK_AIRCRAFT;
+        }
+    }
+    // [v1.10.62] an explosion the server spawned as an entity (a truck, a tank, a bazooka hit, a Stuka bomb's burst)
+    if (Q_stristr(m, "fx/") && (Q_stristr(m, "exp") || Q_stristr(m, "explosion"))) {
+        return FWK_EXPLOSION;
+    }
+    if (Q_stristr(m, "ammo/") && Q_stristr(m, "bomb")) {
+        return FWK_PROJECTILE; // a falling bomb
+    }
     if (es->eType == ET_VEHICLE || Q_stristr(m, "vehicles/")) {
         return FWK_VEHICLE;
     }
@@ -8031,7 +8238,8 @@ static int FW_KindOf(const entityState_t *es)
 
 static const char *FW_KindName(int k)
 {
-    return k == FWK_SOLDIER ? "soldier" : k == FWK_VEHICLE ? "vehicle" : k == FWK_PROJECTILE ? "projectile" : "-";
+    return k == FWK_SOLDIER ? "soldier" : k == FWK_VEHICLE ? "vehicle" : k == FWK_PROJECTILE ? "projectile"
+         : k == FWK_AIRCRAFT ? "aircraft" : k == FWK_EXPLOSION ? "explosion" : "-";
 }
 
 static void FW_Label(int ent, int kind, char *out, int size)
@@ -8097,7 +8305,7 @@ static void FW_Start(int ent, int kind)
     de.lockSlot = ent;
     FW_Label(ent, kind, lb, sizeof(lb));
     DE_Mirror("demo_followName", lb);
-    DE_Toast("FOLLOW   %s   (%s)   Shift+Q stops", lb, kind == FWK_PROJECTILE ? "projectile cam" : demo_followStyle->integer ? "chase" : "aim");
+    DE_Toast("FOLLOW   %s   (%s)   Shift+Q stops", lb, kind == FWK_PROJECTILE ? "projectile cam" : kind == FWK_EXPLOSION ? "aim" : demo_followStyle->integer ? "chase" : "aim");
     Com_Printf("^~^~^ DEMOFOLLOW %d %s %s\n", ent, FW_KindName(kind), lb);
 }
 
@@ -8235,7 +8443,7 @@ static void FW_Apply(float dtSec)
         VectorScale(fw.vel, 1.0f / speed, n);
         FW_Lerp(fw.dir, n, 0.15f, fw.dir);
     }
-    if (fw.kind == FWK_PROJECTILE || demo_followStyle->integer) {
+    if (fw.kind != FWK_EXPLOSION && (fw.kind == FWK_PROJECTILE || demo_followStyle->integer)) {
         if (fw.kind == FWK_PROJECTILE && !fw.impact) {
             dist = 48.0f; // close behind, looking along the flight
             if (VectorLength(fw.dir) > 0.3f) {
@@ -8250,6 +8458,8 @@ static void FW_Apply(float dtSec)
             dist = demo_followDist->value > 40.0f ? demo_followDist->value : 40.0f;
             if (fw.kind == FWK_VEHICLE) {
                 dist *= 2.2f;
+            } else if (fw.kind == FWK_AIRCRAFT) {
+                dist *= 5.0f; // [v1.10.62] a plane: well back, it covers ground fast
             }
             if (VectorLength(fw.dir) > 0.3f && speed > 30.0f) {
                 vec3_t flat;
@@ -8286,7 +8496,7 @@ static void FW_Apply(float dtSec)
         }
         // ease toward it (frame-rate independent); a projectile cam sticks tight
         {
-            float f = 1.0f - expf(-dtSec * (fw.kind == FWK_PROJECTILE ? 30.0f : 6.0f));
+            float f = 1.0f - expf(-dtSec * (fw.kind == FWK_PROJECTILE ? 30.0f : fw.kind == FWK_AIRCRAFT ? 12.0f : 6.0f));
             if (Distance(de.camOrg, want) > 1500.0f) {
                 f = 1.0f;
             }
@@ -8338,7 +8548,7 @@ static qboolean FW_Key(int key, qboolean down)
     return qtrue;
 }
 
-// demo_follow next | stop | <entity number> | style [aim|chase] | kinds [all|soldiers|vehicles|projectiles]
+// demo_follow next | stop | <entity number> | style [aim|chase] | kinds [all|soldiers|vehicles|projectiles|aircraft|explosions]
 static void FW_Follow_f(void)
 {
     const char *a = Cmd_Argv(1);
@@ -8355,9 +8565,10 @@ static void FW_Follow_f(void)
         DE_Toast("FOLLOW STYLE   %s", demo_followStyle->integer ? "chase" : "aim");
     } else if (!Q_stricmp(a, "kinds")) {
         const char *b = Cmd_Argv(2);
-        int         k = !b[0] ? (demo_followKinds->integer + 1) % 4
-                      : !Q_stricmpn(b, "sold", 4) ? 1 : !Q_stricmpn(b, "veh", 3) ? 2 : !Q_stricmpn(b, "proj", 4) ? 3 : atoi(b);
-        Cvar_Set("demo_followKinds", va("%d", k & 3));
+        int         k = !b[0] ? (demo_followKinds->integer + 1) % FWK_NUM
+                      : !Q_stricmpn(b, "sold", 4) ? 1 : !Q_stricmpn(b, "veh", 3) ? 2 : !Q_stricmpn(b, "proj", 4) ? 3
+                      : !Q_stricmpn(b, "air", 3) || !Q_stricmpn(b, "plane", 5) ? 4 : !Q_stricmpn(b, "exp", 3) ? 5 : atoi(b);
+        Cvar_Set("demo_followKinds", va("%d", (k < 0 || k >= FWK_NUM) ? 0 : k));
         DE_Toast("FOLLOW   %s", demo_followKinds->integer ? FW_KindName(demo_followKinds->integer) : "any kind");
     } else if (!Q_stricmp(a, "list")) {
         int ents[256], kinds[256], n = FW_Candidates(ents, kinds, 256), i;
@@ -8384,7 +8595,7 @@ static void FW_Init(void)
         {"Camera", "Follow next target", "Q", DMK_ACTION, "demo_followName", "demo_follow next", 0, 0, 0, NULL},
         {"Camera", "Stop following", "Shift+Q", DMK_ACTION, NULL, "demo_follow stop", 0, 0, 0, NULL},
         {"Camera", "Follow style (0 aim / 1 chase)", "", DMK_VALUE, "demo_followStyle", NULL, 0, 1, 1, "%.0f"},
-        {"Camera", "Follow kinds (all / soldiers / vehicles / projectiles)", "", DMK_VALUE, "demo_followKinds", NULL, 0, 3, 1, "%.0f"},
+        {"Camera", "Follow kinds (all / soldiers / vehicles / shots / aircraft / explosions)", "", DMK_VALUE, "demo_followKinds", NULL, 0, 5, 1, "%.0f"},
         {"Camera", "Chase distance", "", DMK_VALUE, "demo_followDist", NULL, 60, 600, 20, "%.0f"},
     };
     int i;
@@ -8500,6 +8711,1405 @@ static void DC_Init(void)
     };
     demo_deathCam = Cvar_Get("demo_deathCam", "1", CVAR_ARCHIVE);
     CL_DemoMenu_Add(&items[0]);
+    {
+        // HZM coop [v1.10.62] handheld camera (DE_Handheld)
+        static const demoMenuItem_t hh = {"Camera", "Handheld shake (0 off .. 1 heavy)", "'", DMK_VALUE, "demo_handheld", NULL, 0, 1, 0.1f, "%.1f"};
+        demo_handheld = Cvar_Get("demo_handheld", "0", CVAR_ARCHIVE);
+        CL_DemoMenu_Add(&hh);
+    }
+}
+
+/*
+===========================================================================
+HZM coop [v1.10.62] speed ramps and bullet time
+
+SPEED CURVE. Shift+8 puts a speed key at the moment on screen, with the speed set now (KP1 2 3 7 9, or demo_speed);
+Shift+8 on a key takes it away. With keys, playback follows the curve through them - eased from one key's speed
+to the next (in log space, so 1x -> 0.25x looks like an even slow-down), holding the first key's speed before it
+and the last key's after it. demo_speedCurve 0 ignores them. Saved in demos/cameras/<demo>.spd with the marks.
+
+BULLET TIME. 8 puts a bullet-time mark at the moment on screen (8 on a mark takes it away) and plays it there and
+then. When playback - a render too - reaches a mark, the demo clock stands still for demo_bulletSec seconds of
+screen time while the camera swings demo_bulletOrbit degrees around the action, then the clock runs on and the
+camera is back where it was. The action is what the free camera is following (Q), else what a path aims at,
+else the first solid thing in the middle of the picture (within 600 units).
+Demo playback is local, so stopping the clock is safe: nothing else is told about it.
+===========================================================================
+*/
+#define SB_MAX_KEYS 64
+#define SB_MAX_BT 32
+static cvar_t *demo_speedCurve, *demo_bulletSec, *demo_bulletOrbit;
+static struct {
+    char   base[MAX_QPATH];
+    int    nk;
+    int    kms[SB_MAX_KEYS];
+    float  kspd[SB_MAX_KEYS];
+    int    nb;
+    int    bms[SB_MAX_BT];
+    // a bullet time playing
+    qboolean active;
+    int      at;        // the mark (display ms)
+    float    elapsed;   // seconds of screen time
+    qboolean wasFree, wasPath;
+    vec3_t   org0, ang0, focus;
+    float    radius, yaw0, height;
+    int      skipMs;    // just played this mark: do not stop on it again until the clock leaves it
+} sb = {"", 0};
+
+static const char *SB_Path(void)
+{
+    return va("demos/cameras/%s.spd", de.baseName);
+}
+
+static void SB_Save(void)
+{
+    fileHandle_t f;
+    int          i;
+    if (!de.baseName[0]) {
+        return;
+    }
+    if (!sb.nk && !sb.nb && !FS_FileExists(SB_Path())) {
+        return;
+    }
+    f = FS_FOpenFileWrite(SB_Path());
+    if (!f) {
+        return;
+    }
+    FS_Printf(f, "// HZM demo speed curve v1 - key <display_ms> <speed> / bullet <display_ms>\n");
+    for (i = 0; i < sb.nk; i++) {
+        FS_Printf(f, "key %d %g\n", sb.kms[i], sb.kspd[i]);
+    }
+    for (i = 0; i < sb.nb; i++) {
+        FS_Printf(f, "bullet %d\n", sb.bms[i]);
+    }
+    FS_FCloseFile(f);
+}
+
+static void SB_SortKeys(void)
+{
+    int i, j;
+    for (i = 1; i < sb.nk; i++) {
+        for (j = i; j > 0 && sb.kms[j] < sb.kms[j - 1]; j--) {
+            int   m = sb.kms[j];
+            float s = sb.kspd[j];
+            sb.kms[j]      = sb.kms[j - 1];
+            sb.kspd[j]     = sb.kspd[j - 1];
+            sb.kms[j - 1]  = m;
+            sb.kspd[j - 1] = s;
+        }
+    }
+    for (i = 1; i < sb.nb; i++) {
+        for (j = i; j > 0 && sb.bms[j] < sb.bms[j - 1]; j--) {
+            int m          = sb.bms[j];
+            sb.bms[j]      = sb.bms[j - 1];
+            sb.bms[j - 1]  = m;
+        }
+    }
+}
+
+static void SB_Frame(void)
+{
+    char *buf = NULL, *p, *tok;
+    if (!clc.demoplaying || !de.started || !de.baseName[0] || !Q_stricmp(sb.base, de.baseName)) {
+        return;
+    }
+    Q_strncpyz(sb.base, de.baseName, sizeof(sb.base));
+    sb.nk = sb.nb = 0;
+    sb.active     = qfalse;
+    sb.skipMs     = -1;
+    if (FS_ReadFile(SB_Path(), (void **)&buf) > 0 && buf) {
+        p = buf;
+        while (1) {
+            tok = COM_ParseExt(&p, qtrue);
+            if (!tok[0]) {
+                break;
+            }
+            if (!Q_stricmp(tok, "key") && sb.nk < SB_MAX_KEYS) {
+                sb.kms[sb.nk]  = atoi(COM_ParseExt(&p, qfalse));
+                sb.kspd[sb.nk] = (float)atof(COM_ParseExt(&p, qfalse));
+                if (sb.kspd[sb.nk] >= 0.02f && sb.kspd[sb.nk] <= 16.0f) {
+                    sb.nk++;
+                }
+            } else if (!Q_stricmp(tok, "bullet") && sb.nb < SB_MAX_BT) {
+                sb.bms[sb.nb++] = atoi(COM_ParseExt(&p, qfalse));
+            }
+            SkipRestOfLine(&p);
+        }
+        FS_FreeFile(buf);
+        SB_SortKeys();
+        if (sb.nk || sb.nb) {
+            Com_Printf("Demo editor: %d speed key(s), %d bullet-time mark(s) (saved with the camera path)\n", sb.nk, sb.nb);
+        }
+    }
+}
+
+static double SB_Rate(void)
+{
+    double t;
+    int    i;
+    if (!demo_speedCurve || !demo_speedCurve->integer || sb.nk < 1 || !de.started) {
+        return de.speed;
+    }
+    t = DE_DisplayMs();
+    if (t <= sb.kms[0]) {
+        return sb.kspd[0];
+    }
+    if (t >= sb.kms[sb.nk - 1]) {
+        return sb.kspd[sb.nk - 1];
+    }
+    for (i = 0; i + 1 < sb.nk && t > sb.kms[i + 1]; i++) {
+    }
+    {
+        double f = (t - sb.kms[i]) / (double)(sb.kms[i + 1] - sb.kms[i] > 0 ? sb.kms[i + 1] - sb.kms[i] : 1);
+        f = f * f * (3.0 - 2.0 * f);
+        return exp(log(sb.kspd[i]) + (log(sb.kspd[i + 1]) - log(sb.kspd[i])) * f);
+    }
+}
+
+static int SB_Near(const int *ms, int n, int at, int tol)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        if (abs(ms[i] - at) <= tol) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void SB_SpeedKey(void)
+{
+    int at = (int)DE_DisplayMs(), i = SB_Near(sb.kms, sb.nk, at, 150);
+    char tb[32];
+    DE_FmtTime(at / 1000.0f, tb, sizeof(tb));
+    if (i >= 0) {
+        memmove(&sb.kms[i], &sb.kms[i + 1], (sb.nk - i - 1) * sizeof(int));
+        memmove(&sb.kspd[i], &sb.kspd[i + 1], (sb.nk - i - 1) * sizeof(float));
+        sb.nk--;
+        DE_Toast("SPEED KEY   removed at %s   (%d left)", tb, sb.nk);
+    } else if (sb.nk < SB_MAX_KEYS) {
+        sb.kms[sb.nk]  = at;
+        sb.kspd[sb.nk] = de.speed < 0.02f ? 0.02f : de.speed;
+        sb.nk++;
+        SB_SortKeys();
+        DE_Toast("SPEED KEY   %gx at %s   (%d keys - KP1 2 3 7 9 set the next key's speed)", floor(de.speed * 100.0f + 0.5f) / 100.0f, tb, sb.nk);
+        if (demo_speedCurve && !demo_speedCurve->integer) {
+            Cvar_Set("demo_speedCurve", "1");
+        }
+    }
+    Com_Printf("^~^~^ DEMOSPEED keys %d\n", sb.nk);
+    SB_Save();
+}
+
+// the thing bullet time swings around
+static void SB_Focus(const vec3_t org, const vec3_t ang, vec3_t out)
+{
+    vec3_t        fwd, end;
+    trace_t       tr;
+    static vec3_t z = {0, 0, 0};
+    if (fw.ent >= 0 && DE_FollowTarget(fw.ent, de.demoTime, out)) {
+        out[2] += fw.kind == FWK_SOLDIER ? 40.0f : 0.0f;
+        return;
+    }
+    if (de.lockMode == DE_LOCK_FOLLOW && DE_FollowTarget(de.lockSlot, de.demoTime, out)) {
+        out[2] += 40.0f;
+        return;
+    }
+    if (de.lockMode == DE_LOCK_POINT) {
+        VectorCopy(de.lockPoint, out);
+        return;
+    }
+    AngleVectors(ang, fwd, NULL, NULL);
+    VectorMA(org, 600.0f, fwd, end);
+    CM_BoxTrace(&tr, org, end, z, z, 0, CONTENTS_SOLID | CONTENTS_BODY, qfalse);
+    if (tr.fraction < 1.0f && tr.fraction * 600.0f > 60.0f) {
+        VectorMA(org, tr.fraction * 600.0f, fwd, out);
+    } else {
+        VectorMA(org, 250.0f, fwd, out);
+    }
+}
+
+static qboolean SB_BulletActive(void)
+{
+    return sb.active;
+}
+
+static void SB_BulletStart(int at)
+{
+    vec3_t d;
+    sb.wasFree = de.freecam;
+    sb.wasPath = de.pathPlaying;
+    if (de.freecam) {
+        VectorCopy(de.camOrg, sb.org0);
+        VectorCopy(de.camAng, sb.ang0);
+    } else {
+        DE_PlayerEye(sb.org0, sb.ang0);
+        sb.ang0[ROLL] = 0;
+    }
+    SB_Focus(sb.org0, sb.ang0, sb.focus);
+    VectorSubtract(sb.org0, sb.focus, d);
+    sb.height = d[2];
+    d[2]      = 0;
+    sb.radius = VectorLength(d);
+    if (sb.radius < 60.0f) {
+        sb.radius = 60.0f;
+    }
+    sb.yaw0    = (float)RAD2DEG(atan2(d[1], d[0]));
+    sb.active  = qtrue;
+    sb.at      = at;
+    sb.elapsed = 0;
+    de.freecam = qtrue;
+    Com_Printf("^~^~^ DEMOBULLET on at %.2f s, focus %.0f %.0f %.0f, radius %.0f\n", at / 1000.0, sb.focus[0], sb.focus[1], sb.focus[2], sb.radius);
+}
+
+static void SB_BulletEnd(void)
+{
+    sb.active = qfalse;
+    sb.skipMs = sb.at;
+    if (sb.wasFree) {
+        VectorCopy(sb.org0, de.camOrg);
+        VectorCopy(sb.ang0, de.camAng);
+    } else {
+        de.freecam = qfalse;
+    }
+    Com_Printf("^~^~^ DEMOBULLET off\n");
+}
+
+// qtrue: the clock stands still this frame (bullet time is playing)
+static qboolean SB_BulletFrame(int dt)
+{
+    float len;
+    if (!sb.active) {
+        return qfalse;
+    }
+    len = demo_bulletSec ? demo_bulletSec->value : 3.0f;
+    if (len < 0.5f) {
+        len = 0.5f;
+    }
+    sb.elapsed += dt / 1000.0f;
+    if (sb.elapsed >= len) {
+        SB_BulletEnd();
+        return qfalse;
+    }
+    return qtrue;
+}
+
+static void SB_BulletCheck(double before)
+{
+    double now = DE_DisplayMs();
+    int    i;
+    if (sb.active || sb.nb <= 0 || de.paused || now <= before) {
+        return;
+    }
+    if (sb.skipMs >= 0 && (now < sb.skipMs - 50 || now > sb.skipMs + 500)) {
+        sb.skipMs = -1; // the clock has left the last mark
+    }
+    for (i = 0; i < sb.nb; i++) {
+        if (sb.bms[i] > before && sb.bms[i] <= now && sb.bms[i] != sb.skipMs) {
+            de.demoTime -= now - sb.bms[i]; // stand exactly on the mark
+            SB_BulletStart(sb.bms[i]);
+            return;
+        }
+    }
+}
+
+static void SB_BulletCamera(void)
+{
+    float  len, f, yaw;
+    vec3_t want, d, ang;
+    if (!sb.active) {
+        return;
+    }
+    if (fabs(DE_DisplayMs() - sb.at) > 250.0) {
+        SB_BulletEnd(); // a seek away from the mark
+        return;
+    }
+    len = demo_bulletSec ? demo_bulletSec->value : 3.0f;
+    f   = sb.elapsed / (len > 0.5f ? len : 0.5f);
+    f   = f < 0 ? 0 : (f > 1 ? 1 : f);
+    f   = f * f * (3.0f - 2.0f * f);
+    yaw = DEG2RAD(sb.yaw0 + (demo_bulletOrbit ? demo_bulletOrbit->value : 120.0f) * f);
+    want[0] = sb.focus[0] + sb.radius * (float)cos(yaw);
+    want[1] = sb.focus[1] + sb.radius * (float)sin(yaw);
+    want[2] = sb.focus[2] + sb.height;
+    {
+        static vec3_t mins = {-6, -6, -6}, maxs = {6, 6, 6};
+        trace_t       tr;
+        vec3_t        dd;
+        CM_BoxTrace(&tr, sb.focus, want, mins, maxs, 0, CONTENTS_SOLID, qfalse);
+        if (tr.fraction < 1.0f) {
+            VectorSubtract(want, sb.focus, dd);
+            VectorMA(sb.focus, tr.fraction * 0.85f, dd, want);
+        }
+    }
+    VectorCopy(want, de.camOrg);
+    VectorSubtract(sb.focus, want, d);
+    vectoangles(d, ang);
+    de.camAng[PITCH] = AngleNormalize180(ang[PITCH]);
+    de.camAng[YAW]   = AngleNormalize180(ang[YAW]);
+    de.camAng[ROLL]  = 0;
+    de.freecam       = qtrue;
+}
+
+static void SB_BulletMark(void)
+{
+    int  at = (int)DE_DisplayMs(), i = SB_Near(sb.bms, sb.nb, at, 150);
+    char tb[32];
+    DE_FmtTime(at / 1000.0f, tb, sizeof(tb));
+    if (sb.active) {
+        SB_BulletEnd();
+        return;
+    }
+    if (i >= 0) {
+        memmove(&sb.bms[i], &sb.bms[i + 1], (sb.nb - i - 1) * sizeof(int));
+        sb.nb--;
+        DE_Toast("BULLET TIME   mark removed at %s", tb);
+    } else if (sb.nb < SB_MAX_BT) {
+        sb.bms[sb.nb++] = at;
+        SB_SortKeys();
+        DE_Toast("BULLET TIME   at %s   (%.1f s, %.0f deg - 8 again here removes it)", tb, demo_bulletSec->value, demo_bulletOrbit->value);
+        SB_BulletStart(at); // play it now
+    }
+    Com_Printf("^~^~^ DEMOBULLET marks %d\n", sb.nb);
+    SB_Save();
+}
+
+static void SB_DrawTrack(const tlLayout_t *L)
+{
+    vec4_t key = {0.55f, 1.0f, 0.85f, 1.0f}, bt = {1.0f, 0.45f, 0.95f, 1.0f}, line = {0.55f, 1.0f, 0.85f, 0.45f};
+    float  s = L->s, x, px = 0, py = 0;
+    int    i;
+    for (i = 0; i < sb.nk; i++) {
+        // a speed key: a dot, higher the faster (0.1x at the track, 4x and up at the top)
+        float h = (float)(log(sb.kspd[i] / 0.1) / log(40.0));
+        h = h < 0 ? 0 : (h > 1 ? 1 : h);
+        x = TL_MsToX(L, sb.kms[i]);
+        TL_Box(x - 3.0f * s, L->ty - 6.0f * s - h * 16.0f * s, 6.0f * s, 6.0f * s, key);
+        if (i > 0) {
+            TL_Box(px, py, x - px, 1.0f * s, line);
+        }
+        px = x;
+        py = L->ty - 3.0f * s - h * 16.0f * s;
+    }
+    for (i = 0; i < sb.nb; i++) {
+        // a bullet-time mark: a tall magenta bar
+        x = TL_MsToX(L, sb.bms[i]);
+        TL_Box(x - 1.5f * s, L->ty - 22.0f * s, 3.0f * s, 30.0f * s, bt);
+    }
+}
+
+static qboolean SB_Key(int key, qboolean down)
+{
+    if (key == '9') { // [v1.10.62] 9 = the newsreel look on / off, Shift+9 = a title card here
+        if (down) {
+            if (keys[K_SHIFT].down) {
+                TL_CapEdOpen(-1);
+                if (s_capEd.open && !s_capEd.len) {
+                    Q_strncpyz(s_capEd.buf, "#", sizeof(s_capEd.buf));
+                    s_capEd.len = s_capEd.cur = 1;
+                }
+                DE_Toast("TITLE CARD   type: TITLE|a line under it   (Enter keeps it)");
+            } else {
+                DE_SetFilter(r_ppFilterCv->integer == 11 ? 0 : 11);
+                DE_Toast("LOOK   %s   (KP* / KP/ step through every look)", hzmFilterNames[r_ppFilterCv->integer >= 0 && r_ppFilterCv->integer <= HZM_NUM_FILTERS ? r_ppFilterCv->integer : 0]);
+            }
+        }
+        return qtrue;
+    }
+    if (key == '\'') { // [v1.10.62] handheld camera: off, light, medium, heavy
+        if (down) {
+            float v = demo_handheld->value;
+            v       = v < 0.15f ? 0.3f : v < 0.45f ? 0.6f : v < 0.8f ? 1.0f : 0.0f;
+            Cvar_Set("demo_handheld", va("%.1f", v));
+            DE_Toast("HANDHELD   %s", v <= 0.0f ? "off" : v < 0.45f ? "light" : v < 0.8f ? "medium" : "heavy");
+        }
+        return qtrue;
+    }
+    if (key == '-') { // [v1.10.62] split screen
+        if (down) {
+            Cbuf_ExecuteText(EXEC_NOW, "demo_split next\n");
+        }
+        return qtrue;
+    }
+    if (key == '=') { // [v1.10.62] trails / heatmap
+        if (down) {
+            Cbuf_ExecuteText(EXEC_NOW, "demo_trails next\n");
+        }
+        return qtrue;
+    }
+    if (key == ';') { // [v1.10.62] the telestrator
+        if (down) {
+            Cbuf_ExecuteText(EXEC_NOW, keys[K_SHIFT].down ? "demo_draw undo\n" : "demo_draw\n");
+        }
+        return qtrue;
+    }
+    if (key != '8') {
+        return qfalse;
+    }
+    if (down) {
+        if (keys[K_SHIFT].down) {
+            SB_SpeedKey();
+        } else {
+            SB_BulletMark();
+        }
+    }
+    return qtrue;
+}
+
+// demo_speedkey [add|del|clear|list]   demo_bullet [add|del|clear|list|now]
+static void SB_SpeedKey_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    int         i;
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!Q_stricmp(a, "clear")) {
+        sb.nk = 0;
+        SB_Save();
+        DE_Toast("SPEED KEYS   cleared");
+    } else if (!Q_stricmp(a, "list")) {
+        for (i = 0; i < sb.nk; i++) {
+            Com_Printf("^~^~^ DEMOSPEED key %d %.2f s %gx\n", i, sb.kms[i] / 1000.0, sb.kspd[i]);
+        }
+    } else {
+        SB_SpeedKey();
+    }
+}
+
+static void SB_Bullet_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    int         i;
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!Q_stricmp(a, "clear")) {
+        sb.nb = 0;
+        SB_Save();
+        DE_Toast("BULLET TIME   marks cleared");
+    } else if (!Q_stricmp(a, "list")) {
+        for (i = 0; i < sb.nb; i++) {
+            Com_Printf("^~^~^ DEMOBULLET mark %d %.2f s\n", i, sb.bms[i] / 1000.0);
+        }
+    } else if (!Q_stricmp(a, "now")) {
+        if (!sb.active) {
+            SB_BulletStart((int)DE_DisplayMs());
+        }
+    } else {
+        SB_BulletMark();
+    }
+}
+
+static void SB_Init(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Playback", "Bullet time here (freeze + orbit)", "8", DMK_ACTION, NULL, "demo_bullet", 0, 0, 0, NULL},
+        {"Playback", "Bullet time length (s)", "", DMK_VALUE, "demo_bulletSec", NULL, 1, 8, 0.5f, "%.1f"},
+        {"Playback", "Bullet time swing (degrees)", "", DMK_VALUE, "demo_bulletOrbit", NULL, -360, 360, 30, "%.0f"},
+        {"Playback", "Speed key here (current speed)", "Shift+8", DMK_ACTION, NULL, "demo_speedkey", 0, 0, 0, NULL},
+        {"Playback", "Speed curve", "", DMK_TOGGLE, "demo_speedCurve", NULL, 0, 0, 0, NULL},
+        {"Playback", "Clear speed keys", "", DMK_ACTION, NULL, "demo_speedkey clear", 0, 0, 0, NULL},
+        {"Playback", "Clear bullet-time marks", "", DMK_ACTION, NULL, "demo_bullet clear", 0, 0, 0, NULL},
+        {"Picture", "Newsreel look (Newsreel 1944)", "9", DMK_ACTION, NULL, "filter 11", 0, 0, 0, NULL},
+        {"Timeline", "Add title card (newsreel)", "Shift+9", DMK_ACTION, NULL, "demo_caption card", 0, 0, 0, NULL},
+    };
+    int i;
+    demo_speedCurve  = Cvar_Get("demo_speedCurve", "1", CVAR_ARCHIVE);
+    demo_bulletSec   = Cvar_Get("demo_bulletSec", "3", CVAR_ARCHIVE);
+    demo_bulletOrbit = Cvar_Get("demo_bulletOrbit", "120", CVAR_ARCHIVE);
+    Cmd_AddCommand("demo_speedkey", SB_SpeedKey_f);
+    Cmd_AddCommand("demo_bullet", SB_Bullet_f);
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+        CL_DemoMenu_Add(&items[i]);
+    }
+}
+
+/*
+===========================================================================
+HZM coop [v1.10.62] telestrator
+
+; turns drawing on (the demo pauses, the cursor comes up) and off. On the picture: drag with the left button for an
+arrow, with the right button for a circle; a click (no drag) puts a label there - type it in the caption box, Enter
+keeps it. Shift+; takes the last drawing back. Each drawing belongs to the moment it was made and shows from there
+for demo_drawSec seconds, in renders too (screen-relative, so any render size). Saved per demo in
+demos/cameras/<demo>.tel. demo_draw clear takes them all away.
+===========================================================================
+*/
+#define TS_MAX 96
+enum { TSK_ARROW, TSK_CIRCLE, TSK_LABEL };
+typedef struct {
+    int   ms, dur, kind;
+    float x0, y0, x1, y1; // fractions of the screen
+    char  text[48];
+} tsItem_t;
+static cvar_t *demo_drawSec;
+static struct {
+    char     base[MAX_QPATH];
+    tsItem_t it[TS_MAX];
+    int      n;
+    qboolean draw, wasPaused;
+    int      btn;           // 0 none, K_MOUSE1 / K_MOUSE2 held
+    float    sx, sy;        // where the drag started (pixels)
+    qboolean label;         // the caption box is typing a label
+    float    lx, ly;
+} ts;
+
+static qboolean TS_DrawMode(void)
+{
+    return ts.draw;
+}
+
+static const char *TS_Path(void)
+{
+    return va("demos/cameras/%s.tel", de.baseName);
+}
+
+static void TS_Save(void)
+{
+    fileHandle_t f;
+    int          i;
+    if (!de.baseName[0] || (!ts.n && !FS_FileExists(TS_Path()))) {
+        return;
+    }
+    f = FS_FOpenFileWrite(TS_Path());
+    if (!f) {
+        return;
+    }
+    FS_Printf(f, "// HZM demo telestrator v1 - <kind 0 arrow 1 circle 2 label> <ms> <dur> <x0> <y0> <x1> <y1> [label text]\n");
+    for (i = 0; i < ts.n; i++) {
+        const tsItem_t *t = &ts.it[i];
+        FS_Printf(f, "%d %d %d %.4f %.4f %.4f %.4f %s\n", t->kind, t->ms, t->dur, t->x0, t->y0, t->x1, t->y1, t->kind == TSK_LABEL ? t->text : "");
+    }
+    FS_FCloseFile(f);
+}
+
+static void TS_Frame(void)
+{
+    char *buf = NULL, *p;
+    if (!clc.demoplaying || !de.started || !de.baseName[0] || !Q_stricmp(ts.base, de.baseName)) {
+        return;
+    }
+    Q_strncpyz(ts.base, de.baseName, sizeof(ts.base));
+    ts.n    = 0;
+    ts.draw = qfalse;
+    if (FS_ReadFile(TS_Path(), (void **)&buf) > 0 && buf) {
+        p = buf;
+        while (*p && ts.n < TS_MAX) {
+            char     line[160];
+            int      k = 0;
+            tsItem_t t;
+            while (*p && *p != '\n' && k < (int)sizeof(line) - 1) {
+                line[k++] = *p++;
+            }
+            line[k] = 0;
+            if (*p == '\n') {
+                p++;
+            }
+            if (line[0] == '/' || !line[0]) {
+                continue;
+            }
+            Com_Memset(&t, 0, sizeof(t));
+            if (sscanf(line, "%d %d %d %f %f %f %f", &t.kind, &t.ms, &t.dur, &t.x0, &t.y0, &t.x1, &t.y1) == 7 && t.kind >= 0 && t.kind <= TSK_LABEL) {
+                if (t.kind == TSK_LABEL) {
+                    const char *q = line;
+                    int         w;
+                    for (w = 0; w < 7 && *q; w++) { // past the seven numbers
+                        while (*q == ' ') {
+                            q++;
+                        }
+                        while (*q && *q != ' ') {
+                            q++;
+                        }
+                    }
+                    while (*q == ' ') {
+                        q++;
+                    }
+                    Q_strncpyz(t.text, q, sizeof(t.text));
+                    k = (int)strlen(t.text);
+                    while (k > 0 && (t.text[k - 1] == '\r' || t.text[k - 1] == ' ')) {
+                        t.text[--k] = 0;
+                    }
+                }
+                ts.it[ts.n++] = t;
+            }
+        }
+        FS_FreeFile(buf);
+        if (ts.n) {
+            Com_Printf("Demo editor: %d telestrator drawing(s)\n", ts.n);
+        }
+    }
+}
+
+static void TS_Add(int kind, float x0, float y0, float x1, float y1, const char *text)
+{
+    tsItem_t *t;
+    float     W = (float)cls.glconfig.vidWidth, H = (float)cls.glconfig.vidHeight;
+    if (ts.n >= TS_MAX) {
+        DE_Toast("DRAW   full (%d drawings) - Shift+; takes one back", TS_MAX);
+        return;
+    }
+    t       = &ts.it[ts.n++];
+    t->kind = kind;
+    t->ms   = (int)DE_DisplayMs();
+    t->dur  = (int)((demo_drawSec ? demo_drawSec->value : 4.0f) * 1000.0f);
+    t->x0   = x0 / W;
+    t->y0   = y0 / H;
+    t->x1   = x1 / W;
+    t->y1   = y1 / H;
+    Q_strncpyz(t->text, text ? text : "", sizeof(t->text));
+    Com_Printf("^~^~^ DEMODRAW %s at %.2f s (%d)\n", kind == TSK_ARROW ? "arrow" : kind == TSK_CIRCLE ? "circle" : "label", t->ms / 1000.0, ts.n);
+    TS_Save();
+}
+
+static qboolean TS_LabelPending(void)
+{
+    return ts.label;
+}
+
+static void TS_LabelDone(const char *text)
+{
+    ts.label = qfalse;
+    if (text && text[0]) {
+        TS_Add(TSK_LABEL, ts.lx, ts.ly, ts.lx, ts.ly, text);
+    }
+}
+
+static qboolean TS_Mouse(int key, qboolean down)
+{
+    tlLayout_t L;
+    if (!ts.draw || (key != K_MOUSE1 && key != K_MOUSE2)) {
+        return qfalse;
+    }
+    if (down) {
+        TL_Layout(&L);
+        if (tlc.y >= L.py) {
+            return qfalse; // on the timeline panel: the timeline's
+        }
+        ts.btn = key;
+        ts.sx  = tlc.x;
+        ts.sy  = tlc.y;
+        return qtrue;
+    }
+    if (ts.btn != key) {
+        return qfalse;
+    }
+    ts.btn = 0;
+    {
+        float dx = tlc.x - ts.sx, dy = tlc.y - ts.sy, d = sqrtf(dx * dx + dy * dy);
+        if (d < 6.0f) {
+            ts.label = qtrue; // a click: a label here
+            ts.lx    = ts.sx;
+            ts.ly    = ts.sy;
+            TL_CapEdOpen(-1);
+            DE_Toast("DRAW   type the label, Enter keeps it");
+        } else {
+            TS_Add(key == K_MOUSE1 ? TSK_ARROW : TSK_CIRCLE, ts.sx, ts.sy, tlc.x, tlc.y, NULL);
+        }
+    }
+    return qtrue;
+}
+
+// a thick line out of small squares (a dark edge first): TL_Box draws only upright boxes
+static void TS_Line(float x0, float y0, float x1, float y1, float w, const float *c, const float *edge)
+{
+    float d = sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)), t;
+    int   n = (int)(d / (w * 0.4f)) + 1, i, pass;
+    for (pass = 0; pass < 2; pass++) {
+        float ww = pass ? w : w + 3.0f;
+        for (i = 0; i <= n; i++) {
+            t = (float)i / n;
+            TL_Box(x0 + (x1 - x0) * t - ww * 0.5f, y0 + (y1 - y0) * t - ww * 0.5f, ww, ww, pass ? c : edge);
+        }
+    }
+}
+
+static void TS_DrawOne(const tsItem_t *t, float a, float W, float H)
+{
+    vec4_t c = {1.0f, 0.86f, 0.20f, a}, edge = {0.0f, 0.0f, 0.0f, 0.75f * a};
+    float  k = H / 720.0f, w = 4.0f * k;
+    float  x0 = t->x0 * W, y0 = t->y0 * H, x1 = t->x1 * W, y1 = t->y1 * H;
+    if (t->kind == TSK_ARROW) {
+        float dx = x1 - x0, dy = y1 - y0, d = sqrtf(dx * dx + dy * dy), hx, hy, h = 22.0f * k;
+        if (d < 1.0f) {
+            return;
+        }
+        dx /= d;
+        dy /= d;
+        TS_Line(x0, y0, x1, y1, w, c, edge);
+        // the head: two strokes back from the tip, 30 degrees off the shaft
+        hx = -dx * 0.866f - dy * 0.5f;
+        hy = -dy * 0.866f + dx * 0.5f;
+        TS_Line(x1, y1, x1 + hx * h, y1 + hy * h, w, c, edge);
+        hx = -dx * 0.866f + dy * 0.5f;
+        hy = -dy * 0.866f - dx * 0.5f;
+        TS_Line(x1, y1, x1 + hx * h, y1 + hy * h, w, c, edge);
+    } else if (t->kind == TSK_CIRCLE) {
+        float r = sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)), px = x0 + r, py = y0;
+        int   i, n = (int)(r * 0.25f) + 24;
+        for (i = 1; i <= n; i++) {
+            float an = (float)i / n * 2.0f * (float)M_PI, nx = x0 + r * cosf(an), ny = y0 + r * sinf(an);
+            TS_Line(px, py, nx, ny, w, c, edge);
+            px = nx;
+            py = ny;
+        }
+    } else {
+        vec4_t bg = {0.02f, 0.02f, 0.03f, 0.70f * a};
+        float  sc = 1.3f * k, tw = TL_TextW(t->text, sc);
+        TL_Box(x0 - 8.0f * k, y0 - 6.0f * k, tw + 16.0f * k, 30.0f * k, bg);
+        TL_Box(x0 - 8.0f * k, y0 + 22.0f * k, tw + 16.0f * k, 2.0f * k, c);
+        TL_Text(t->text, x0, y0, sc, c);
+    }
+}
+
+static void TS_Draw(void)
+{
+    float W = (float)cls.glconfig.vidWidth, H = (float)cls.glconfig.vidHeight, ox, oy;
+    int   i, now = (int)DE_DisplayMs();
+    if (CL_DemoRender_TileOrigin(&ox, &oy, &W, &H)) {
+        s_2dOx = ox;
+        s_2dOy = oy;
+    }
+    for (i = 0; i < ts.n; i++) {
+        const tsItem_t *t = &ts.it[i];
+        float           a = 1.0f;
+        if (now < t->ms - 50 || now >= t->ms + t->dur) {
+            continue;
+        }
+        if (t->ms + t->dur - now < 300) {
+            a = (t->ms + t->dur - now) / 300.0f;
+        }
+        TS_DrawOne(t, a, W, H);
+    }
+    // the stroke being dragged
+    if (ts.draw && ts.btn && !CL_VideoRecording()) {
+        tsItem_t p;
+        Com_Memset(&p, 0, sizeof(p));
+        p.kind = ts.btn == K_MOUSE1 ? TSK_ARROW : TSK_CIRCLE;
+        p.x0   = ts.sx / W;
+        p.y0   = ts.sy / H;
+        p.x1   = tlc.x / W;
+        p.y1   = tlc.y / H;
+        TS_DrawOne(&p, 0.7f, W, H);
+    }
+    if (ts.draw && !CL_VideoRecording()) {
+        vec4_t g = {1.0f, 0.86f, 0.20f, 0.95f};
+        float  k = H / 720.0f;
+        TL_Text("DRAW   left drag: arrow   right drag: circle   click: label   Shift+; undo   ; done", 20.0f * k, 18.0f * k, 0.8f * k, g);
+    }
+    re.SetColor(NULL);
+    s_2dOx = s_2dOy = 0;
+}
+
+// demo_draw [on|off] | undo | clear | list
+static void TS_Draw_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    if (!DE_Ready()) {
+        return;
+    }
+    if (!Q_stricmp(a, "undo")) {
+        if (ts.n > 0) {
+            ts.n--;
+            TS_Save();
+            DE_Toast("DRAW   took the last drawing back (%d left)", ts.n);
+        }
+    } else if (!Q_stricmp(a, "clear")) {
+        ts.n = 0;
+        TS_Save();
+        DE_Toast("DRAW   all drawings cleared");
+    } else if (!Q_stricmp(a, "list")) {
+        int i;
+        for (i = 0; i < ts.n; i++) {
+            Com_Printf("^~^~^ DEMODRAW item %d kind %d %.2f s %.3f %.3f %.3f %.3f %s\n", i, ts.it[i].kind, ts.it[i].ms / 1000.0,
+                       ts.it[i].x0, ts.it[i].y0, ts.it[i].x1, ts.it[i].y1, ts.it[i].text);
+        }
+    } else if (!Q_stricmp(a, "arrow") || !Q_stricmp(a, "circle") || !Q_stricmp(a, "label")) {
+        // test aid: demo_draw arrow|circle|label <x0> <y0> <x1> <y1> [text] (fractions of the screen)
+        float W = (float)cls.glconfig.vidWidth, H = (float)cls.glconfig.vidHeight;
+        TS_Add(!Q_stricmp(a, "arrow") ? TSK_ARROW : !Q_stricmp(a, "circle") ? TSK_CIRCLE : TSK_LABEL,
+               (float)atof(Cmd_Argv(2)) * W, (float)atof(Cmd_Argv(3)) * H, (float)atof(Cmd_Argv(4)) * W, (float)atof(Cmd_Argv(5)) * H, Cmd_ArgsFrom(6));
+    } else {
+        qboolean on = !Q_stricmp(a, "on") ? qtrue : !Q_stricmp(a, "off") ? qfalse : !ts.draw;
+        if (on == ts.draw) {
+            return;
+        }
+        ts.draw = on;
+        ts.btn  = 0;
+        if (on) {
+            ts.wasPaused = de.paused;
+            de.paused    = qtrue;
+            if (CL_DemoMenu_IsOpen()) {
+                CL_DemoMenu_Toggle();
+            }
+            DE_Toast("DRAW   on - left drag: arrow, right drag: circle, click: label   ( ; when done)");
+        } else {
+            de.paused = ts.wasPaused;
+            DE_Toast("DRAW   off   (%d drawings)", ts.n);
+        }
+        Com_Printf("^~^~^ DEMODRAW mode %d\n", ts.draw);
+    }
+}
+
+static void TS_Init(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Timeline", "Draw on the picture (telestrator)", ";", DMK_ACTION, NULL, "demo_draw", 0, 0, 0, NULL},
+        {"Timeline", "Take the last drawing back", "Shift+;", DMK_ACTION, NULL, "demo_draw undo", 0, 0, 0, NULL},
+        {"Timeline", "Drawing length (s)", "", DMK_VALUE, "demo_drawSec", NULL, 1, 15, 0.5f, "%.1f"},
+        {"Timeline", "Clear all drawings", "", DMK_ACTION, NULL, "demo_draw clear", 0, 0, 0, NULL},
+    };
+    int i;
+    demo_drawSec = Cvar_Get("demo_drawSec", "4", CVAR_ARCHIVE);
+    Cmd_AddCommand("demo_draw", TS_Draw_f);
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+        CL_DemoMenu_Add(&items[i]);
+    }
+}
+
+/*
+===========================================================================
+HZM coop [v1.10.62] trails and heatmap
+
+= steps through off, trails, heatmap. The timeline's scan of the demo file (it reads every snapshot once) notes where
+each player is every 400 ms of the demo - the recorded player, and everyone else the demo carries (a server
+recording carries them all). TRAILS draws each player's path on this level up to the moment on screen, a colour per
+player, the last 20 seconds bright and the rest faint, with a dot where he is now. HEATMAP colours the ground where
+the players spent their time on this level (the whole level, blue a little -> red a lot). Drawn over the picture,
+so through walls too: it is a map overlay. In renders too, except the tiled (4K / vertical) presets.
+===========================================================================
+*/
+#define TR_MAXP 32
+#define TR_MAXPTS 4096
+#define TR_STEP_MS 400
+#define TR_CELL 96.0f
+typedef struct {
+    float org[3];
+    int   ms;
+    byte  seg;
+} trPt_t;
+static cvar_t *demo_trails;
+static struct {
+    int    client[TR_MAXP]; // client number per track (-1 none)
+    int    n[TR_MAXP];
+    int    lastMs[TR_MAXP];
+    trPt_t pt[TR_MAXP][TR_MAXPTS];
+} tr;
+
+static void TR_Reset(void)
+{
+    int i;
+    for (i = 0; i < TR_MAXP; i++) {
+        tr.client[i] = -1;
+        tr.n[i]      = 0;
+        tr.lastMs[i] = -100000;
+    }
+}
+
+static int TR_Track(int client)
+{
+    int i, freeAt = -1;
+    for (i = 0; i < TR_MAXP; i++) {
+        if (tr.client[i] == client) {
+            return i;
+        }
+        if (tr.client[i] < 0 && freeAt < 0) {
+            freeAt = i;
+        }
+    }
+    if (freeAt >= 0) {
+        tr.client[freeAt] = client;
+        tr.n[freeAt]      = 0;
+        tr.lastMs[freeAt] = -100000;
+    }
+    return freeAt;
+}
+
+static void TR_Add(int client, const vec3_t org)
+{
+    int k;
+    if (client < 0 || client >= MAX_CLIENTS || tl.curMs < 0 || tl.numSeg <= 0) {
+        return;
+    }
+    k = TR_Track(client);
+    if (k < 0 || tr.n[k] >= TR_MAXPTS || tl.curMs - tr.lastMs[k] < TR_STEP_MS) {
+        return;
+    }
+    VectorCopy(org, tr.pt[k][tr.n[k]].org);
+    tr.pt[k][tr.n[k]].ms  = tl.curMs;
+    tr.pt[k][tr.n[k]].seg = (byte)(tl.numSeg - 1);
+    tr.n[k]++;
+    tr.lastMs[k] = tl.curMs;
+}
+
+static void TR_Sample(int slot)
+{
+    int i;
+    if (!(tl.ps[slot].pm_flags & PMF_SPECTATING) && tl.ps[slot].stats[STAT_HEALTH] > 0) {
+        TR_Add(tl.ps[slot].clientNum, tl.ps[slot].origin);
+    }
+    for (i = 0; i < tl.sn[slot].num; i++) {
+        const entityState_t *es = &tl.ents[(tl.sn[slot].first + i) & (MAX_PARSE_ENTITIES - 1)];
+        if (es->eType == ET_PLAYER && es->number < MAX_CLIENTS && !(es->eFlags & EF_DEAD)) {
+            TR_Add(es->number, es->origin);
+        }
+    }
+}
+
+static void TR_Colour(int track, float a, vec4_t out)
+{
+    static const float pal[8][3] = {{1.0f, 0.80f, 0.25f}, {0.40f, 0.80f, 1.0f}, {0.55f, 1.0f, 0.45f}, {1.0f, 0.45f, 0.85f},
+                                    {1.0f, 0.55f, 0.30f}, {0.70f, 0.60f, 1.0f}, {0.30f, 1.0f, 0.85f}, {1.0f, 1.0f, 0.55f}};
+    out[0] = pal[track & 7][0];
+    out[1] = pal[track & 7][1];
+    out[2] = pal[track & 7][2];
+    out[3] = a;
+}
+
+static void TR_Draw(void)
+{
+    int   mode = demo_trails ? demo_trails->integer : 0, now, seg, k, i;
+    float s, ox, oy, W, H;
+    if (mode <= 0 || !CL_DemoEd_Enabled() || clc.state != CA_ACTIVE || !de.started || CL_DemoMenu_IsOpen() || !s_peView.valid
+        || cls.framecount - s_peView.frame > 1 || CL_DemoRender_TileOrigin(&ox, &oy, &W, &H)) {
+        return;
+    }
+    now = (int)DE_DisplayMs();
+    seg = de.segIndex;
+    s   = cls.glconfig.vidHeight / 720.0f;
+    if (mode == 1) {
+        for (k = 0; k < TR_MAXP; k++) {
+            float  px = 0, py = 0;
+            int    have = 0, last = -1;
+            vec4_t c, e = {0, 0, 0, 0.5f};
+            for (i = 0; i < tr.n[k]; i++) {
+                const trPt_t *p = &tr.pt[k][i];
+                float         x, y, a;
+                vec3_t        o;
+                if (p->seg != seg || p->ms > now) {
+                    have = 0;
+                    continue;
+                }
+                VectorCopy(p->org, o);
+                o[2] += 8.0f; // just off the ground
+                if (!PE_Project(o, &x, &y)) {
+                    have = 0;
+                    continue;
+                }
+                if (have) {
+                    float dx = x - px, dy = y - py, len = sqrtf(dx * dx + dy * dy);
+                    a = now - p->ms < 20000 ? 0.95f : 0.30f;
+                    TR_Colour(k, a, c);
+                    if (len < 400.0f * s) { // a long jump on screen is a respawn: no line
+                        int n = (int)(len / (3.0f * s)) + 1, j;
+                        for (j = 0; j <= n; j++) {
+                            float t = (float)j / n;
+                            TL_Box(px + dx * t - 1.5f * s, py + dy * t - 1.5f * s, 3.0f * s, 3.0f * s, c);
+                        }
+                    }
+                }
+                px   = x;
+                py   = y;
+                have = 1;
+                last = i;
+            }
+            if (last >= 0 && now - tr.pt[k][last].ms < 1500) { // where he is now
+                TR_Colour(k, 1.0f, c);
+                TL_Box(px - 6.0f * s, py - 6.0f * s, 12.0f * s, 12.0f * s, e);
+                TL_Box(px - 4.5f * s, py - 4.5f * s, 9.0f * s, 9.0f * s, c);
+            }
+        }
+    } else {
+        // heatmap: count the samples of this level per ground cell
+        static int   cx[2048], cy[2048], cnt[2048];
+        static float cz[2048];
+        int          nc = 0, maxc = 1;
+        for (k = 0; k < TR_MAXP; k++) {
+            for (i = 0; i < tr.n[k]; i++) {
+                const trPt_t *p = &tr.pt[k][i];
+                int           gx, gy, j;
+                if (p->seg != seg) {
+                    continue;
+                }
+                gx = (int)floor(p->org[0] / TR_CELL);
+                gy = (int)floor(p->org[1] / TR_CELL);
+                for (j = 0; j < nc && (cx[j] != gx || cy[j] != gy); j++) {
+                }
+                if (j == nc) {
+                    if (nc >= 2048) {
+                        continue;
+                    }
+                    cx[nc]  = gx;
+                    cy[nc]  = gy;
+                    cnt[nc] = 0;
+                    cz[nc]  = p->org[2];
+                    nc++;
+                }
+                cnt[j]++;
+                if (cnt[j] > maxc) {
+                    maxc = cnt[j];
+                }
+            }
+        }
+        for (i = 0; i < nc; i++) {
+            vec3_t a, b;
+            float  x0, y0, x1, y1, f = (float)cnt[i] / maxc, sz;
+            vec4_t c;
+            a[0] = (cx[i] + 0.5f) * TR_CELL;
+            a[1] = (cy[i] + 0.5f) * TR_CELL;
+            a[2] = cz[i] + 4.0f;
+            VectorCopy(a, b);
+            b[0] += TR_CELL * 0.5f;
+            if (!PE_Project(a, &x0, &y0) || !PE_Project(b, &x1, &y1)) {
+                continue;
+            }
+            sz = fabsf(x1 - x0) * 1.6f + 2.0f;
+            if (sz > 160.0f * s) {
+                sz = 160.0f * s;
+            }
+            f    = sqrtf(f);
+            c[0] = f < 0.5f ? 0.2f + f * 1.2f : 1.0f;
+            c[1] = f < 0.5f ? 0.4f + f * 0.8f : 1.6f - f * 1.4f;
+            c[2] = f < 0.5f ? 1.0f - f * 1.4f : 0.15f;
+            c[3] = 0.20f + 0.35f * f;
+            TL_Box(x0 - sz * 0.5f, y0 - sz * 0.5f, sz, sz, c);
+        }
+    }
+    re.SetColor(NULL);
+}
+
+static void TR_Trails_f(void)
+{
+    const char *a = Cmd_Argv(1);
+    int         m = !a[0] || !Q_stricmp(a, "next") ? (demo_trails->integer + 1) % 3 : !Q_stricmp(a, "trails") ? 1 : !Q_stricmp(a, "heat") || !Q_stricmp(a, "heatmap") ? 2 : atoi(a);
+    int         k, pts = 0, players = 0;
+    Cvar_Set("demo_trails", va("%d", m < 0 || m > 2 ? 0 : m));
+    DE_Mirror("demo_trailsName", demo_trails->integer == 1 ? "trails" : demo_trails->integer == 2 ? "heatmap" : "off");
+    for (k = 0; k < TR_MAXP; k++) {
+        pts += tr.n[k];
+        players += tr.n[k] > 0;
+    }
+    DE_Toast("%s   (%d players, %d positions%s)", demo_trails->integer == 1 ? "TRAILS" : demo_trails->integer == 2 ? "HEATMAP" : "TRAILS   off", players, pts,
+             tl.done ? "" : " - the scan is still reading the demo");
+    Com_Printf("^~^~^ DEMOTRAILS mode %d players %d points %d\n", demo_trails->integer, players, pts);
+}
+
+static void TR_Init(void)
+{
+    static const demoMenuItem_t item = {"Overlays", "Trails / heatmap (off / trails / heat)", "=", DMK_ACTION, "demo_trailsName", "demo_trails next", 0, 0, 0, NULL};
+    demo_trails = Cvar_Get("demo_trails", "0", 0);
+    Cvar_Get("demo_trailsName", "off", CVAR_ROM);
+    Cmd_AddCommand("demo_trails", TR_Trails_f);
+    CL_DemoMenu_Add(&item);
+    TR_Reset();
+}
+
+/*
+===========================================================================
+HZM coop [v1.10.62] auto highlight reel
+
+The timeline's scan already finds multi-kills and destroyed vehicles. It now also marks, for the recorded player:
+  - a HEADSHOT kill: the server's headshot cue (the coop_hsCue command it sends him, sentient.cpp) by a kill
+  - a LONG SHOT: the enemy who fell was more than demo_reelLongShot units away (1600 = about 40 m)
+  - an AIRCRAFT brought down: a plane's wreck appearing (the Stukas, the C-47s)
+Shift+C cuts the best of them - multi-kills, aircraft, vehicles, long shots, headshots, up to demo_reelMax - into
+clips (3 s before to 2.5 s after each), puts them in the montage editor in order with crossfades and music (the
+music bed if one is picked, else the first game track) and opens it: R there renders the reel.
+===========================================================================
+*/
+#define AR_MAX 12
+static cvar_t *demo_reelMax, *demo_reelLongShot;
+static struct {
+    int   hsMs;            // the last headshot cue (display ms)
+    int   hsKillMs;        // a kill the cue counted (no kill confirmation came with it)
+    qboolean inCue;
+    int   deathMs;         // the last enemy death and how far it was
+    float deathDist;
+    // a reel being cut
+    int   state, n, i, phase, t0, backMs, saveIn, saveOut;
+    int   in[AR_MAX], out[AR_MAX];
+    char  name[AR_MAX][MAX_QPATH];
+    char  label[AR_MAX][64];
+} ar = {-100000, -100000, -100000};
+
+static void AR_Upgrade(tlMark_t *m, int score, const char *what)
+{
+    if (!m || m->kind != TLM_PKILL) {
+        return;
+    }
+    if (score > m->score) {
+        m->score = score;
+    }
+    if (!Q_stricmp(m->label, "Kill")) {
+        Q_strncpyz(m->label, what, sizeof(m->label));
+    } else if (!strstr(m->label, what)) {
+        Q_strcat(m->label, sizeof(m->label), va(", %s", what));
+    }
+}
+
+static tlMark_t *AR_LastKill(int within)
+{
+    int i;
+    for (i = tl.numMark - 1; i >= 0 && i >= tl.numMark - 8; i--) {
+        if (tl.mark[i].kind == TLM_PKILL && tl.mark[i].ms >= 0 && tl.curMs - tl.mark[i].ms <= within) {
+            return &tl.mark[i];
+        }
+    }
+    return NULL;
+}
+
+static void AR_NoteHeadshot(void)
+{
+    tlMark_t *m = AR_LastKill(800);
+    ar.hsMs     = tl.curMs;
+    Com_Printf("^~^~^ DEMOREEL headshot cue at %.2f s%s\n", tl.curMs / 1000.0, m ? "" : " (counted as a kill)");
+    if (m) {
+        AR_Upgrade(m, 6, "Headshot"); // the kill was confirmed first
+        return;
+    }
+    // no kill confirmation with it (a scripted overkill, a server that sends none): the cue is the kill
+    ar.inCue = qtrue;
+    TL_NoteKill(0);
+    ar.inCue    = qfalse;
+    ar.hsKillMs = tl.curMs;
+}
+
+// a kill confirmation right after the cue counted it: the same kill
+static qboolean AR_KillCounted(void)
+{
+    return (!ar.inCue && tl.curMs >= ar.hsKillMs && tl.curMs - ar.hsKillMs <= 800) ? qtrue : qfalse;
+}
+
+static void AR_NoteEnemyDeath(float dist)
+{
+    float lim = demo_reelLongShot ? demo_reelLongShot->value : 1600.0f;
+    ar.deathMs   = tl.curMs;
+    ar.deathDist = dist;
+    if (dist >= lim) {
+        AR_Upgrade(AR_LastKill(600), 7, va("Long shot (%.0f m)", dist * 0.0254f));
+    }
+}
+
+static void AR_NoteKillMark(tlMark_t *m)
+{
+    float lim = demo_reelLongShot ? demo_reelLongShot->value : 1600.0f;
+    if (tl.curMs >= ar.hsMs && tl.curMs - ar.hsMs <= 800) {
+        AR_Upgrade(m, 6, "Headshot");
+    }
+    if (tl.curMs >= ar.deathMs && tl.curMs - ar.deathMs <= 600 && ar.deathDist >= lim) {
+        AR_Upgrade(m, 7, va("Long shot (%.0f m)", ar.deathDist * 0.0254f));
+    }
+}
+
+static int AR_SegEnd(int ms)
+{
+    int k;
+    for (k = 0; k + 1 < tl.numSeg; k++) {
+        if (ms < tl.segStart[k + 1]) {
+            return tl.segStart[k + 1] - 200;
+        }
+    }
+    return TL_TotalMs();
+}
+
+static int AR_SegStart(int ms)
+{
+    int k, s = 0;
+    for (k = 0; k < tl.numSeg; k++) {
+        if (tl.segStart[k] <= ms) {
+            s = tl.segStart[k];
+        }
+    }
+    return s;
+}
+
+static void AR_Start(void)
+{
+    int         idx[TL_MAX_MARK], n = 0, i, j, want;
+    const char *b;
+    if (!DE_Ready()) {
+        return;
+    }
+    if (ar.state) {
+        DE_Toast("HIGHLIGHT REEL   already cutting (%d of %d)", ar.i + 1, ar.n);
+        return;
+    }
+    if (!tl.done) {
+        DE_Toast("HIGHLIGHT REEL   the timeline is still reading the demo - a moment");
+        return;
+    }
+    if (CL_VideoRecording() || s_cut.job) {
+        DE_Toast("HIGHLIGHT REEL   wait for the render / clip save to finish");
+        return;
+    }
+    for (i = 0; i < tl.numMark; i++) {
+        const tlMark_t *m = &tl.mark[i];
+        if (m->ms < 0 || m->score < 6 || (m->kind != TLM_PKILL && m->kind != TLM_MULTI && m->kind != TLM_VEH)) {
+            continue;
+        }
+        idx[n++] = i;
+    }
+    // best first (ties: earlier first)
+    for (i = 1; i < n; i++) {
+        for (j = i; j > 0; j--) {
+            const tlMark_t *a = &tl.mark[idx[j]], *c = &tl.mark[idx[j - 1]];
+            if (a->score > c->score || (a->score == c->score && a->ms < c->ms)) {
+                int t      = idx[j];
+                idx[j]     = idx[j - 1];
+                idx[j - 1] = t;
+            } else {
+                break;
+            }
+        }
+    }
+    want = demo_reelMax ? demo_reelMax->integer : 6;
+    want = want < 1 ? 1 : (want > AR_MAX ? AR_MAX : want);
+    ar.n = 0;
+    for (i = 0; i < n && ar.n < want; i++) {
+        const tlMark_t *m = &tl.mark[idx[i]];
+        int             in = m->ms - 3000, out = (m->ms2 > m->ms ? m->ms2 : m->ms) + 2500, k, ss = AR_SegStart(m->ms), se = AR_SegEnd(m->ms);
+        qboolean        dup = qfalse;
+        in  = in < ss + 100 ? ss + 100 : in;
+        out = out > se ? se : out;
+        if (out - in < 1500) {
+            continue;
+        }
+        for (k = 0; k < ar.n; k++) {
+            if (in < ar.out[k] && out > ar.in[k]) { // overlaps one already in: it is in that clip
+                dup = qtrue;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        ar.in[ar.n]  = in;
+        ar.out[ar.n] = out;
+        Q_strncpyz(ar.label[ar.n], m->label, sizeof(ar.label[0]));
+        ar.n++;
+    }
+    if (!ar.n) {
+        DE_Toast("HIGHLIGHT REEL   no highlights in this demo (multi-kills, headshots, long shots, vehicles, aircraft)");
+        Com_Printf("^~^~^ DEMOREEL none (marks %d)\n", tl.numMark);
+        return;
+    }
+    // in demo order
+    for (i = 1; i < ar.n; i++) {
+        for (j = i; j > 0 && ar.in[j] < ar.in[j - 1]; j--) {
+            int  t;
+            char l[64];
+            t             = ar.in[j];
+            ar.in[j]      = ar.in[j - 1];
+            ar.in[j - 1]  = t;
+            t             = ar.out[j];
+            ar.out[j]     = ar.out[j - 1];
+            ar.out[j - 1] = t;
+            Q_strncpyz(l, ar.label[j], sizeof(l));
+            Q_strncpyz(ar.label[j], ar.label[j - 1], sizeof(l));
+            Q_strncpyz(ar.label[j - 1], l, sizeof(l));
+        }
+    }
+    b = strrchr(de.baseName, '/');
+    b = b ? b + 1 : de.baseName;
+    for (i = 0; i < ar.n; i++) {
+        int k;
+        for (k = 1; k < 1000; k++) {
+            Com_sprintf(ar.name[i], sizeof(ar.name[0]), "%s_hl%d", b, k);
+            if (!FS_FileExists(va("demos/%s.dm_%d", ar.name[i], com_protocol->integer))) {
+                break;
+            }
+        }
+        // the names must also differ from each other before any is written
+        for (j = 0; j < i; j++) {
+            if (!Q_stricmp(ar.name[i], ar.name[j])) {
+                Com_sprintf(ar.name[i], sizeof(ar.name[0]), "%s_hl%d", b, k + i);
+            }
+        }
+        Com_Printf("^~^~^ DEMOREEL clip %d %s %.1f - %.1f s  %s\n", i + 1, ar.name[i], ar.in[i] / 1000.0, ar.out[i] / 1000.0, ar.label[i]);
+    }
+    ar.backMs  = (int)DE_DisplayMs();
+    ar.saveIn  = s_cut.in;
+    ar.saveOut = s_cut.out;
+    ar.state   = 1;
+    ar.i       = 0;
+    ar.phase   = 0;
+    Cbuf_ExecuteText(EXEC_NOW, "demo_montage clear\n");
+    DE_Toast("HIGHLIGHT REEL   cutting %d highlights...", ar.n);
+}
+
+static void AR_Finish(qboolean ok)
+{
+    int i;
+    ar.state  = 0;
+    s_cut.in  = ar.saveIn;
+    s_cut.out = ar.saveOut;
+    if (!ok) {
+        DE_Toast("HIGHLIGHT REEL   stopped");
+        return;
+    }
+    for (i = 1; i < ar.n; i++) {
+        Cbuf_ExecuteText(EXEC_NOW, va("demo_montage trans %d cross\n", i));
+    }
+    {
+        const char *mus = Cvar_VariableString("demo_musicBed");
+        Cbuf_ExecuteText(EXEC_NOW, mus[0] ? va("demo_montage music %s\n", mus) : "demo_montage music next\n");
+    }
+    TL_Seek(ar.backMs, "reel");
+    if (!CL_DemoMontage_Open()) {
+        Cbuf_ExecuteText(EXEC_NOW, "demo_montage open\n");
+    }
+    DE_Toast("HIGHLIGHT REEL   %d clips in the montage - R renders it", ar.n);
+    Com_Printf("^~^~^ DEMOREEL done %d\n", ar.n);
+}
+
+static void AR_Frame(void)
+{
+    if (!ar.state) {
+        return;
+    }
+    if (CL_VideoRecording() || !clc.demoplaying) {
+        AR_Finish(qfalse);
+        return;
+    }
+    if (ar.phase == 0) {
+        if (s_cut.job) {
+            return;
+        }
+        s_cut.in  = ar.in[ar.i];
+        s_cut.out = ar.out[ar.i];
+        TL_ClipSave(ar.name[ar.i]);
+        ar.phase = 1;
+        ar.t0    = Sys_Milliseconds();
+        return;
+    }
+    if (s_cut.job && Sys_Milliseconds() - ar.t0 < 90000) {
+        return; // still seeking / writing
+    }
+    if (FS_FileExists(va("demos/%s.dm_%d", ar.name[ar.i], com_protocol->integer))) {
+        Cbuf_ExecuteText(EXEC_NOW, va("demo_montage add %s\n", ar.name[ar.i]));
+    } else {
+        Com_Printf("^1Demo editor: highlight %d (%s) could not be saved\n", ar.i + 1, ar.name[ar.i]);
+    }
+    ar.i++;
+    ar.phase = 0;
+    if (ar.i >= ar.n) {
+        AR_Finish(qtrue);
+    }
+}
+
+static void AR_Init(void)
+{
+    static const demoMenuItem_t items[] = {
+        {"Montage", "Auto highlight reel (build it)", "Shift+C", DMK_ACTION, NULL, "demo_autoreel", 0, 0, 0, NULL},
+        {"Montage", "Highlight reel: most clips", "", DMK_VALUE, "demo_reelMax", NULL, 1, AR_MAX, 1, "%.0f"},
+    };
+    int i;
+    demo_reelMax      = Cvar_Get("demo_reelMax", "6", CVAR_ARCHIVE);
+    demo_reelLongShot = Cvar_Get("demo_reelLongShot", "1600", CVAR_ARCHIVE);
+    Cmd_AddCommand("demo_autoreel", AR_Start);
+    for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
+        CL_DemoMenu_Add(&items[i]);
+    }
 }
 
 // demo_render_go: start a render of the marked range (or of the whole demo from its start) - demo_gif uses it
@@ -8613,5 +10223,9 @@ void CL_DemoEd_Init(void)
     ST_Init();   // HZM coop [v1.10.59] stats overlay / end card
     FW_Init();   // HZM coop [v1.10.59] follow anything
     DC_Init();   // HZM coop [v1.10.60] the death camera
+    SB_Init();   // HZM coop [v1.10.62] speed ramps + bullet time
+    TS_Init();   // HZM coop [v1.10.62] the telestrator
+    TR_Init();   // HZM coop [v1.10.62] trails / heatmap
+    AR_Init();   // HZM coop [v1.10.62] the auto highlight reel
     CL_DemoEd_Reset();
 }

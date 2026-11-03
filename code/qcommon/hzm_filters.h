@@ -3,7 +3,7 @@
 #ifndef HZM_FILTERS_H
 #define HZM_FILTERS_H
 
-#define HZM_NUM_FILTERS 10
+#define HZM_NUM_FILTERS 13 // [v1.10.62] + Newsreel 1944, Sepia newsreel, Kodachrome
 
 static const char *const hzmFilterNames[HZM_NUM_FILTERS + 1] = {
     "Off",
@@ -17,6 +17,9 @@ static const char *const hzmFilterNames[HZM_NUM_FILTERS + 1] = {
     "Old film",
     "Gun camera",
     "Cinematic",
+    "Newsreel 1944",
+    "Sepia newsreel",
+    "Kodachrome",
 };
 
 #endif

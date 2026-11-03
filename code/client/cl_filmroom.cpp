@@ -22,6 +22,7 @@ HZM coop - the Film Room, client side.
 */
 
 #include "client.h"
+#include "cl_demomenu.h" // HZM coop [v1.10.62] the split screen's F1 row
 #include "../qcommon/bg_compat.h"
 #include "../qcommon/demo_animtab.h" // HZM coop [bug-10330]
 #include <time.h>
@@ -780,7 +781,7 @@ void CL_FR_PipFrame( void )
 		}
 		return;
 	}
-	if ( pip.slot < 0 || !cl.snap.valid ) {
+	if ( pip.slot < 0 || !cl.snap.valid || CL_FR_SplitOn() ) {   // [v1.10.62] no corner over a split screen
 		if ( pip.cv->string[0] ) {
 			Cvar_Set( "demo_pip", "" );
 		}
@@ -1219,8 +1220,205 @@ void CL_FR_DemoStopped( void )
 	FR_PipOff();   // [demo-pip]
 }
 
+/*
+===========================================================================
+HZM coop [v1.10.62] demo split screen
+
+- (minus) steps through off, 2, 3 and 4 players: the screen splits into tiles, each one player's own eyes at the same
+moment - side by side for two, a tall left tile and two on the right for three, quarters for four. The recorded
+player comes first, then the others the demo carries (a server recording or a full recording carries everyone; a
+plain recording has only the recorded player, and then there is nothing to split). gl2 only; in renders too (not the
+tiled 4K / vertical presets). The HUD is off while the screen is split (it belongs to one player); each tile has its
+player's name. The corner view (I) stands down meanwhile.
+===========================================================================
+*/
+static cvar_t *demo_split;
+static int     s_splitSlot[4], s_splitN;
+static float   s_splitRect[4][4];
+
+qboolean CL_FR_SplitOn( void )
+{
+	return ( demo_split && demo_split->integer >= 2 && clc.demoplaying && s_splitN >= 2 ) ? qtrue : qfalse;
+}
+
+static qboolean FR_EyeAt( int slot, vec3_t eye, vec3_t ang, float *fovOut )
+{
+	const clSnapshot_t  *a = NULL, *b = NULL, *s;
+	const playerState_t *pa, *pb;
+	int                  ma = -1, mb = -1, k, m, i;
+	float                f, fov;
+	vec3_t               eb;
+
+	for ( k = 0; k < PACKET_BACKUP; k++ ) {
+		m = cl.snap.messageNum - k;
+		s = &cl.snapshots[m & PACKET_MASK];
+		if ( !s->valid || s->messageNum != m ) {
+			continue;
+		}
+		if ( s->serverTime > cl.serverTime ) {
+			b = s; mb = m;
+			continue;
+		}
+		a = s; ma = m;
+		break;
+	}
+	if ( !a ) {
+		a = b; ma = mb; b = NULL;
+	}
+	pa = a ? FR_PipPs( ma, a, slot ) : NULL;
+	pb = b ? FR_PipPs( mb, b, slot ) : NULL;
+	if ( !pa ) {
+		pa = pb; pb = NULL;
+	}
+	if ( !pa ) {
+		return qfalse;
+	}
+	VectorCopy( pa->origin, eye );
+	eye[2] += pa->viewheight;
+	VectorCopy( pa->viewangles, ang );
+	fov = pa->fov;
+	if ( pb && b->serverTime > a->serverTime ) {
+		f = (float)( cl.serverTime - a->serverTime ) / (float)( b->serverTime - a->serverTime );
+		f = f < 0.0f ? 0.0f : ( f > 1.0f ? 1.0f : f );
+		VectorCopy( pb->origin, eb );
+		eb[2] += pb->viewheight;
+		if ( Distance( eye, eb ) < 128.0f ) {
+			for ( i = 0; i < 3; i++ ) {
+				eye[i] += ( eb[i] - eye[i] ) * f;
+				ang[i] = LerpAngle( ang[i], pb->viewangles[i], f );
+			}
+			fov += ( pb->fov - fov ) * f;
+		}
+	}
+	*fovOut = ( fov < 10.0f || fov > 160.0f ) ? 80.0f : fov;
+	return qtrue;
+}
+
+static void FR_SplitClear( void )
+{
+	int k;
+	for ( k = 0; k < 4; k++ ) {
+		const char *n = va( "demo_split%d", k + 1 );
+		if ( Cvar_VariableString( n )[0] ) {
+			Cvar_Set( n, "" );
+		}
+	}
+	s_splitN = 0;
+}
+
+// once a frame, beside CL_FR_PipFrame: the tiles' eyes
+void CL_FR_SplitFrame( void )
+{
+	static const float lay[5][4][4] = {
+		{ { 0 } }, { { 0 } },
+		{ { 0, 0, 0.5f, 1 }, { 0.5f, 0, 0.5f, 1 } },
+		{ { 0, 0, 0.5f, 1 }, { 0.5f, 0, 0.5f, 0.5f }, { 0.5f, 0.5f, 0.5f, 0.5f } },
+		{ { 0, 0, 0.5f, 0.5f }, { 0.5f, 0, 0.5f, 0.5f }, { 0, 0.5f, 0.5f, 0.5f }, { 0.5f, 0.5f, 0.5f, 0.5f } },
+	};
+	int    c[MAX_CLIENTS], n, want, k;
+	vec3_t eye, ang;
+	float  fov;
+
+	if ( !demo_split || demo_split->integer < 2 || !clc.demoplaying || !cl.snap.valid || CL_DemoPhoto_Active( ) || CL_DemoRender_Tiling( ) ) {
+		if ( s_splitN ) {
+			FR_SplitClear( );
+		}
+		return;
+	}
+	want = demo_split->integer > 4 ? 4 : demo_split->integer;
+	n    = FR_PipCandidates( c );
+	if ( n < 2 ) {
+		if ( s_splitN ) {
+			FR_SplitClear( );
+		}
+		return; // only one player's eyes in this demo
+	}
+	if ( want > n ) {
+		want = n;
+	}
+	s_splitN = want;
+	for ( k = 0; k < 4; k++ ) {
+		const char *cv = va( "demo_split%d", k + 1 );
+		if ( k < want && FR_EyeAt( c[k], eye, ang, &fov ) ) {
+			s_splitSlot[k] = c[k];
+			memcpy( s_splitRect[k], lay[want][k], sizeof( s_splitRect[k] ) );
+			Cvar_Set( cv, va( "%d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.4f %.4f %.4f %.4f", c[k], eye[0], eye[1], eye[2], ang[0], ang[1], ang[2], fov,
+			                  lay[want][k][0], lay[want][k][1], lay[want][k][2], lay[want][k][3] ) );
+		} else {
+			s_splitSlot[k] = -1;
+			if ( Cvar_VariableString( cv )[0] ) {
+				Cvar_Set( cv, "" );
+			}
+		}
+	}
+}
+
+// the tiles' names and the lines between them (2D, renders too)
+void CL_FR_SplitDraw( void )
+{
+	static fontheader_t *font;
+	float                W = (float)cls.glconfig.vidWidth, H = (float)cls.glconfig.vidHeight, k = H / 720.0f;
+	vec4_t               line = { 0.02f, 0.02f, 0.03f, 1.0f }, gold = { 1.0f, 0.86f, 0.52f, 1.0f }, sh = { 0, 0, 0, 0.7f };
+	vec2_t               sc;
+	int                  i;
+	if ( !CL_FR_SplitOn( ) ) {
+		return;
+	}
+	if ( !font ) {
+		font = re.LoadFont( "verdana-14" );
+	}
+	re.SetColor( line );
+	for ( i = 0; i < s_splitN; i++ ) {
+		float x = s_splitRect[i][0] * W, y = s_splitRect[i][1] * H, w = s_splitRect[i][2] * W, h = s_splitRect[i][3] * H;
+		re.DrawBox( x + w - 1.5f * k, y, 3.0f * k, h );   // the seams
+		re.DrawBox( x, y + h - 1.5f * k, w, 3.0f * k );
+	}
+	sc[0] = sc[1] = k * 0.8f;
+	for ( i = 0; i < s_splitN && font; i++ ) {
+		char        nb[64], *cut;
+		const char *nm;
+		float       x = s_splitRect[i][0] * W + 10.0f * k, y = s_splitRect[i][1] * H + 8.0f * k;
+		if ( s_splitSlot[i] < 0 ) {
+			continue;
+		}
+		nm = Info_ValueForKey( cl.gameState.stringData + cl.gameState.stringOffsets[CS_PLAYERS + s_splitSlot[i]], "name" );
+		Q_strncpyz( nb, nm, sizeof( nb ) );
+		if ( ( cut = strstr( nb, " ," ) ) ) {
+			*cut = 0; // the key-bind bus suffix
+		}
+		re.SetColor( sh );
+		re.DrawString( font, nb, ( x + 1.0f ) / sc[0], ( y + 1.0f ) / sc[1], -1, sc );
+		re.SetColor( gold );
+		re.DrawString( font, nb, x / sc[0], y / sc[1], -1, sc );
+	}
+	re.SetColor( NULL );
+}
+
+static void FR_Split_f( void )
+{
+	const char *a = Cmd_Argv( 1 );
+	int         n = !a[0] || !Q_stricmp( a, "next" ) ? ( demo_split->integer < 2 ? 2 : demo_split->integer >= 4 ? 0 : demo_split->integer + 1 ) : atoi( a );
+	int         c[MAX_CLIENTS], have = cl.snap.valid ? FR_PipCandidates( c ) : 0;
+	n = n < 2 ? 0 : ( n > 4 ? 4 : n );
+	Cvar_Set( "demo_split", va( "%d", n ) );
+	Cvar_Set( "demo_splitName", n ? va( "%d players", n ) : "off" );
+	if ( n && have < 2 ) {
+		CL_DemoEd_Toast( "SPLIT SCREEN   this demo has only one player's eyes (record with cl_recordFull 1, or a server recording)" );
+	} else {
+		CL_DemoEd_Toast( n ? va( "SPLIT SCREEN   %d players%s   ( - again: more, then off)", n < have ? n : have, n > have ? va( " (the demo has %d)", have ) : "" ) : "SPLIT SCREEN   off" );
+	}
+	Com_Printf( "^~^~^ DEMOSPLIT %d (players in the demo %d)\n", n, have );
+}
+
 void CL_FR_Init( void )
 {
+	{
+		static const demoMenuItem_t it = { "Picture", "Split screen (off / 2 / 3 / 4 players)", "-", DMK_ACTION, "demo_splitName", "demo_split next", 0, 0, 0, NULL };
+		demo_split = Cvar_Get( "demo_split", "0", 0 );
+		Cvar_Get( "demo_splitName", "off", CVAR_ROM );
+		Cmd_AddCommand( "demo_split", FR_Split_f );
+		CL_DemoMenu_Add( &it );
+	}
 	cl_replay = Cvar_Get( "cl_replay", "120", CVAR_ARCHIVE );
 	Cmd_AddCommand( "savereplay", FR_SaveReplay_f );
 	Cmd_AddCommand( "demo_pov", FR_Pov_f );

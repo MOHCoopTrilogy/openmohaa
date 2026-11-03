@@ -24,6 +24,10 @@ protected:
     void     Refresh(Event *ev);
     void     Filter(Event *ev);
     void     ReplayLength(Event *ev);
+    void     GridToggle(Event *ev);   // [v1.10.62] the visual browser
+    void     GridPressed(Event *ev);
+    void     DrawGrid(void);
+    void     DrawList(void);
     qboolean KeyEvent(int key, unsigned int time) override;
     void     UpdateUIElement(void) override;
     void     Draw(void) override;
