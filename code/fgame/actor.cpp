@@ -5895,8 +5895,11 @@ Actor::DispatchEventKilled
 Dispatch killed event.
 ===============
 */
+int g_coopAiDeaths = 0; // HZM [v1.10.64] coop_aiStat
+
 void Actor::DispatchEventKilled(Event *ev, bool bPlayDeathAnim)
 {
+    g_coopAiDeaths++;
     GlobalFuncs_t *func = &GlobalFuncs[CurrentThink()];
 
     assert(func->Killed);
