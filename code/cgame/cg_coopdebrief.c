@@ -318,6 +318,10 @@ static const char *DB_RankName(int rank)
 }
 
 // ---------------------------------------------------------------------------------------------- sound
+// Levels (measured in an unmuted capture, s_volume 0.9, quiet bed - docs/proposals/debrief2_2026-11-03/tools/audio_levels.py):
+// CHAN_MENU / CHAN_LOCAL take the 2D path (volume applies); the other channels the 3D path at the listener, where these
+// cues came out at fixed levels whatever the volume. Ping (3D) ~-9.5 dBFS, typewriter (2D, 0.45 x alias 1.8) ~-11, stamp
+// knock (2D, 3.5) ~-15, paper (2D, 0.6) ~-15: the promotion leads, nothing clips.
 static void DB_Sound(const char *alias, float vol, int chan)
 {
     AliasListNode_t *node = NULL;
@@ -337,6 +341,14 @@ static void DB_Sound(const char *alias, float vol, int chan)
         return;
     }
     // a plain sound file (stock menu / item sounds have no alias)
+    if (Q_stricmpn(alias, "sound/", 6)) {
+        // an alias this map does not cache (the coop typewriter keys are ubersound aliases with a maps filter): its file
+        char path[MAX_QPATH];
+        Com_sprintf(path, sizeof(path), !Q_stricmp(alias, "coop_rankup_cine") ? "sound/coop/%s.wav" : "sound/items/%s.wav", alias);
+        h = cgi.S_RegisterSound(path, qfalse);
+        cgi.S_StartSound(NULL, cg.snap->ps.clientNum, chan, h, vol * (!Q_stricmp(alias, "coop_rankup_cine") ? 1.4f : 1.8f), -1.0f, 1.0f, -1.0f, qfalse); // the alias volume (ubersound)
+        return;
+    }
     h = cgi.S_RegisterSound(alias, qfalse);
     cgi.S_StartSound(NULL, cg.snap->ps.clientNum, chan, h, vol, -1.0f, 1.0f, -1.0f, qfalse);
 }
@@ -344,7 +356,7 @@ static void DB_Sound(const char *alias, float vol, int chan)
 static void DB_TypeKey(void)
 {
     static const char *keys[] = {"coop_type_key1", "coop_type_key2", "coop_type_key3", "coop_type_key4", "coop_type_key5", "coop_type_key6"};
-    DB_Sound(keys[rand() % 6], 0.55f, CHAN_MENU);
+    DB_Sound(keys[rand() % 6], 0.45f, CHAN_MENU);
 }
 
 // ---------------------------------------------------------------------------------------------- phases
@@ -424,7 +436,7 @@ static void DB_Start(void)
         c->aspect = (w > 0 && h > 0) ? (float)w / (float)h : 2.0f;
     }
     DB_Phase(DB_IN);
-    DB_Sound("sound/items/Item_PaperPU_02.wav", 0.55f, CHAN_LOCAL_SOUND);
+    DB_Sound("sound/items/Item_PaperPU_02.wav", 0.6f, CHAN_LOCAL);
 }
 
 static void DB_Promote(void)
@@ -437,7 +449,7 @@ static void DB_Promote(void)
     db.stampSndAt = cg.time + 170;
     db.promoted = 1;
     // the rank-up ping (sound/coop/coop_rankup_cine.wav, the M1 ping with its tail reversed), at its alias level
-    DB_Sound("coop_rankup_cine", 1.4f, CHAN_ANNOUNCER);
+    DB_Sound("coop_rankup_cine", 1.0f, CHAN_ANNOUNCER);
 }
 
 static void DB_FinishBar(void)
@@ -451,7 +463,7 @@ static void DB_FinishBar(void)
         db.stampT   = cg.time;
         db.stampSndAt = cg.time + 170;
         db.promoted = 1;
-        DB_Sound("coop_rankup_cine", 1.4f, CHAN_ANNOUNCER);
+        DB_Sound("coop_rankup_cine", 1.0f, CHAN_ANNOUNCER);
     }
     DB_Phase(DB_TALLY);
 }
@@ -490,9 +502,10 @@ static void DB_Tick(void)
     qboolean skip = DB_SkipPressed();
 
     if (db.stampSndAt && cg.time >= db.stampSndAt) {
-        // stock foley (Pak3): a boot landing on planks, short and dull - the rubber stamp meeting the desk
+        // stock foley (Pak3): the short wooden knock of a door shutting - the rubber stamp meeting the desk (fs_wood_land_01
+        // came out 16 dB under the ping whatever its volume: the engine plays sound/characters/ footsteps lower)
         db.stampSndAt = 0;
-        DB_Sound("sound/characters/fs_wood_land_01.wav", 0.55f, CHAN_ITEM);
+        DB_Sound("sound/mechanics/DoorWoodClose_03.wav", 3.5f, CHAN_LOCAL); // this file mixes ~15 dB under its sample peak (measured): 3.5 lands it at ~-15 dBFS
     }
 
     switch (db.phase) {
@@ -556,13 +569,13 @@ static void DB_Tick(void)
                 db.chalT     = cg.time;
                 db.chalOut   = 0;
                 DB_Phase(DB_CHAL);
-                DB_Sound("sound/items/Item_PaperPU_02.wav", 0.55f, CHAN_LOCAL_SOUND);
+                DB_Sound("sound/items/Item_PaperPU_02.wav", 0.6f, CHAN_LOCAL);
             } else if (db.nCards > 0 || db.more > 0) {
                 db.card    = 0;
                 db.cardT   = cg.time;
                 db.cardOut = 0;
                 DB_Phase(DB_CARDS);
-                DB_Sound("sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL_SOUND);
+                DB_Sound("sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL);
             } else {
                 DB_Phase(DB_SUMMARY);
             }
@@ -597,13 +610,13 @@ static void DB_Tick(void)
                 db.chalShown = 0;
                 db.chalT     = cg.time;
                 db.chalOut   = 0;
-                DB_Sound("sound/items/Item_PaperPU_03.wav", 0.55f, CHAN_LOCAL_SOUND);
+                DB_Sound("sound/items/Item_PaperPU_03.wav", 0.6f, CHAN_LOCAL);
             } else if (db.nCards > 0 || db.more > 0) {
                 db.card    = 0;
                 db.cardT   = cg.time;
                 db.cardOut = 0;
                 DB_Phase(DB_CARDS);
-                DB_Sound("sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL_SOUND);
+                DB_Sound("sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL);
             } else {
                 DB_Phase(DB_SUMMARY);
             }
@@ -629,7 +642,7 @@ static void DB_Tick(void)
             } else {
                 db.cardT   = cg.time;
                 db.cardOut = 0;
-                DB_Sound((db.card & 1) ? "sound/items/Item_PaperPU_03.wav" : "sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL_SOUND);
+                DB_Sound((db.card & 1) ? "sound/items/Item_PaperPU_03.wav" : "sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL);
             }
         }
         break;
