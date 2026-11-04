@@ -3130,6 +3130,7 @@ static void CG_CompassBarCvars(void)
     // HZM-MP-END(mp_compass_reg)
     s_cbExe     = cgi.Cvar_Get("coop_compassBarExe", "", 0); // an old exe never registers it: "" reads 0
     s_cbProbe   = cgi.Cvar_Get("coop_compassProbe", "0", 0);
+    cgi.Cvar_Get("coop_emoteU", "", 0); // [emotes] the Tab wheel's padlocks (coop_mod/emotes.scr) - eager, flags 0, never archived
 }
 
 static void CG_CompassBarReset(void)
@@ -3140,6 +3141,7 @@ static void CG_CompassBarReset(void)
     cgi.Cvar_Set("coop_mpCompass", "0"); // clean slate each map; re-set on MP spawn
     // HZM-MP-END(mp_compass_reset)
     cgi.Cvar_Set("coop_compassBarLive", "0");
+    cgi.Cvar_Set("coop_emoteU", ""); // [emotes] a new server re-publishes its own; until then only the free emote shows unlocked
 }
 
 void CG_CompassBarInit(void)
@@ -4475,10 +4477,12 @@ void CG_Draw2D(void)
     // outcome - it is what consumes the cvar and ages the deadline - so it stays the condition,
     // never something short-circuited away.
     if (!CG_CoopCineHudActive() && !bDemoCam) {
-        CG_DrawCrosshair();
-        CG_DrawCoopBlindCue();
-        CG_DrawBracePip();      // HZM coop - gun-brace indicator, drawn over the crosshair
-        CG_DrawHitMarker();     // HZM coop - hit/kill confirmation at the true aim point
+        if (!CG_WheelShown()) { // [emotes] the crosshair family would draw over the wheel's centre label
+            CG_DrawCrosshair();
+            CG_DrawCoopBlindCue();
+            CG_DrawBracePip();      // HZM coop - gun-brace indicator, drawn over the crosshair
+            CG_DrawHitMarker();     // HZM coop - hit/kill confirmation at the true aim point
+        }
         CG_DrawCoopBleed();     // HZM coop [user 2026-10-05] bleed-out ring + teammate medic icons (cg_coopbleed.c)
         CG_DrawCoopLoot();      // HZM coop [user 2026-10-05] use-to-loot: gun / ammo / search icons under the crosshair
         CG_DrawLobbyKeys();     // HZM coop [user 2026-10-21] lobby LOADOUT / SERVICE RECORD key caps
