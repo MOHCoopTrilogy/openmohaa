@@ -4519,6 +4519,52 @@ bool Actor::FriendlyInLineOfFire(Entity *other)
         return false;
     }
 
+    // HZM coop [v1.10.64, bug-10523] the OPM check below projects each squadmate onto the line with the distance clamped to
+    // [0, dist] and then tests the projection's LENGTH (< 64), not the mate's distance FROM the line: any squadmate behind or
+    // beside the shooter, at any range, "blocks" every shot - a roof sniper whose squad had merged with men below never fired
+    // (m2l3 los162i, cansee 8/9 canshoot 0/9; squads merge on any same-team AI event, DefaultReceiveAIEvent). A friend now
+    // blocks only when he is in FRONT of the muzzle, short of the target, and within coop_ffLineRadius of the line of fire.
+    // coop_ffLine 0 = the OPM behaviour.
+    {
+        static cvar_t *pFF  = NULL;
+        static cvar_t *pFFR = NULL;
+        if (!pFF) {
+            pFF  = gi.Cvar_Get("coop_ffLine", "1", 0);
+            pFFR = gi.Cvar_Get("coop_ffLineRadius", "40", 0);
+        }
+        if (pFF && pFF->integer) {
+            Vector vStart = GunPosition();
+            if (!vStart[0] && !vStart[1] && !vStart[2]) {
+                vStart = EyePosition(); // no hand weapon (turret gunner): the eyes, never the world origin
+            }
+            Vector vEnd;
+            if (other->IsSubclassOfSentient()) {
+                vEnd = static_cast<Sentient *>(other)->EyePosition();
+            } else {
+                vEnd = other->centroid;
+            }
+            Vector     vDir   = vEnd - vStart;
+            const float fDist = vDir.normalize();
+            const float fRad  = (pFFR && pFFR->value > 1.0f) ? pFFR->value : 40.0f;
+
+            for (Sentient *pMate = m_pNextSquadMate; pMate != this; pMate = pMate->m_pNextSquadMate) {
+                if (pMate == other || pMate->IsDead()) {
+                    continue;
+                }
+                const Vector vRel   = pMate->centroid - vStart;
+                const float  fAlong = vRel * vDir;
+                if (fAlong <= 16.0f || fAlong >= fDist - 16.0f) {
+                    continue; // behind the muzzle, or at / past the target
+                }
+                const Vector vPerp = vRel - vDir * fAlong;
+                if (vPerp.lengthSquared() < Square(fRad)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     //
     // Fixed in OPM
     //  Correctly check if a squadmate is in line of fire.
