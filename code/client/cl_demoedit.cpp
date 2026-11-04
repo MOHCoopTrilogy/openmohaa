@@ -10153,7 +10153,7 @@ static void PE_Init(void)
     }
 }
 
-// HZM coop [bug-10535] how recordings are named, from the F1 menu (Timeline) and the console
+// HZM coop [bug-10540] how recordings are named, from the F1 menu (Timeline) and the console
 static void TL_RecNames_f(void)
 {
     Com_Printf("^3Recordings never overwrite each other:\n"

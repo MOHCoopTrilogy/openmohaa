@@ -559,7 +559,7 @@ void CL_FR_DemoStarted( const char *path )
 	Q_strncpyz( frDemoPath, path, sizeof( frDemoPath ) );
 	CL_FR_InvalidateExtension();
 	{
-		// HZM coop [bug-10535] the F1 menu's "Recording names" line shows the file playing
+		// HZM coop [bug-10540] the F1 menu's "Recording names" line shows the file playing
 		char        b[MAX_QPATH];
 		char       *dot;
 		const char *s = strrchr( path, '/' );

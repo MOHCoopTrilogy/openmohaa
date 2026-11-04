@@ -491,7 +491,7 @@ an amber column line, transparent rows with a faint stripe, the selection an amb
 the type coloured by kind, text trimmed to its column.
 */
 /*
-HZM coop [bug-10535] a card is ~12 characters wide, and the dated names (srv_<map>_<date>_<time> from F9 on a host,
+HZM coop [bug-10540] a card is ~12 characters wide, and the dated names (srv_<map>_<date>_<time> from F9 on a host,
 server_ / auto_ / replay_<date>_<time>...) all cut to the same "srv_m2l3_20." - three films, three identical cards. A
 name carrying a _YYYY-MM-DD_HH-MM-SS stamp shows its time of day on the card instead (plus any _2 / _3 suffix); the map
 and the day are on the line below, the full name in the details. Any other name is shown as it is.
@@ -677,7 +677,7 @@ void UIHZMDemoList::DrawGrid(void)
             }
             FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph, cw - 10.0f * vs[0], title, vs);
             m_font->setColor(UColor(0.86f, 0.82f, 0.74f, 0.72f * m_local_alpha));
-            // [bug-10535] map and length, then the day if the card has room for it (the old line ended in the full
+            // [bug-10540] map and length, then the day if the card has room for it (the old line ended in the full
             // date + time + players and was always cut to "."; the details beside the grid carry all of it)
             line2 = va("%s  %s  %s", it->strings[FRC_MAP].c_str(), it->getListItemString(FRC_LENGTH).c_str(), day);
             if (m_font->getWidth(line2, -1) * vs[0] > cw - 10.0f * vs[0]) {

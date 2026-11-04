@@ -449,7 +449,7 @@ static char		demoName[MAX_QPATH];	// compiler bug workaround
 ====================
 CL_RecordUniqueName
 
-HZM coop [bug-10535] a name no demo has yet: <want>, else <want>_2, _3 ... A recording never
+HZM coop [bug-10540] a name no demo has yet: <want>, else <want>_2, _3 ... A recording never
 overwrites an older one.
 ====================
 */
@@ -466,7 +466,7 @@ static void CL_RecordUniqueName( const char *want, char *out, int size ) {
 ====================
 CL_RecordNoteLast
 
-HZM coop [bug-10535] F10 renders the newest recording: cl_recordLast holds its name and
+HZM coop [bug-10540] F10 renders the newest recording: cl_recordLast holds its name and
 cl_recordPlay the command that plays it (coop_mod/cfg/clip_f10_go.cfg runs `vstr cl_recordPlay`).
 ====================
 */
@@ -504,7 +504,7 @@ void CL_Record_f( void ) {
 		char *m;
 
 		// name it here so the Film Room picture (demothumb) matches the file.
-		// HZM coop [bug-10535] F9 binds `record lastclip`: on the host that overwrote the last
+		// HZM coop [bug-10540] F9 binds `record lastclip`: on the host that overwrote the last
 		// whole-map recording every time. A bare `record`, or F9's lastclip, now gets a dated name,
 		// srv_<map>_<date>_<time>; `record <name>` keeps the player's own name. Never overwrites.
 		if ( Cmd_Argc() == 2 && Q_stricmp( Cmd_Argv( 1 ), "lastclip" ) ) {
@@ -573,7 +573,7 @@ void CL_Record_f( void ) {
 	}
 	clc.demorecording = qtrue;
 	CL_FR_RecordStarted( demoName, qfalse ); // HZM coop [film room] picture + info
-	CL_RecordNoteLast( demoName ); // HZM coop [bug-10535] F10 renders this one
+	CL_RecordNoteLast( demoName ); // HZM coop [bug-10540] F10 renders this one
 	if (Cvar_VariableValue("ui_recordSPDemo")) {
 	  clc.spDemoRecording = qtrue;
 	} else {

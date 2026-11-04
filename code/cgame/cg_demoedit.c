@@ -593,7 +593,7 @@ void CG_DemoEdReset_f(void)
     CG_ClearSwipes();
     CG_ResetTempModels();
     CG_ResetVSSSources();
-    // HZM coop [bug-10536] ragdolls and wounds are keyed by ENTITY NUMBER and were cleared only on edges a seek
+    // HZM coop [bug-10541] ragdolls and wounds are keyed by ENTITY NUMBER and were cleared only on edges a seek
     // never shows (EF_DEAD falling, a modelindex change between two snapshots). Kept across the cut, a dead man's
     // pose and wound skin went on whatever holds his number at the new time. demo_seekKeepGore 1 = the old way (A/B).
     if (!cgi.Cvar_Get("demo_seekKeepGore", "0", 0)->integer) {

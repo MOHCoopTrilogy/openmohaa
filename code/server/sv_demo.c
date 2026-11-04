@@ -1366,7 +1366,7 @@ static void SVR_Record_f( void ) {
 		char	want[MAX_QPATH];
 		int		n;
 
-		// HZM coop [bug-10535] never overwrite an older recording: <name>_2, _3 ...
+		// HZM coop [bug-10540] never overwrite an older recording: <name>_2, _3 ...
 		Q_strncpyz( want, Cmd_Argv( 1 ), sizeof( want ) );
 		Q_strncpyz( name, want, sizeof( name ) );
 		for ( n = 2; n < 1000 && FS_FileExists( va( "demos/%s.dm_%d", name, com_protocol->integer ) ); n++ ) {
