@@ -132,6 +132,12 @@ class UIScene3D : public UIWidget
         SafePtr<UIWidget> w;
         float  glow;                   // 0..1 hover light, faded smoothly (~0.2 s) toward 1 while hovered / focused
         float  box[4];                 // optional hit box (scenehotbox): centre offset x y and half size w h, in pixels at 1080 px screen height (scaled with the screen); box[2] == 0 = the square of `radius`
+        // [v1.10.63] scenehotfx: while this hotspot is hovered / focused, a sound repeats every fxPeriod s, one model plays fxAnim,
+        // one model is shown and another hidden (the attic projector: reels turn, the clatter runs, the lamp-lit body replaces the dark one)
+        str    fxSound, fxAnimModel, fxAnim, fxShow, fxHide;
+        float  fxPeriod;
+        bool   fxOn;
+        int    fxNext;
     };
     struct sceneLabel_t {
         str               widget;            // a sibling Label re-framed every frame to the projected rectangle of a 3D board (the chalkboard under the MEDAL OF HONOR sign)
@@ -235,6 +241,8 @@ public:
     void SceneHot(Event *ev);
     void SceneLabel(Event *ev);
     void SceneHotBox(Event *ev);
+    void SceneHotFx(Event *ev);
+    void HotFxApply(sceneHot_t *h, bool on);
     void SceneLight(Event *ev);
     void SceneModelAnim(Event *ev);
     void SceneModelHide(Event *ev);
@@ -379,6 +387,16 @@ Event EV_Scene_Label
     "Scene3D: a Label widget that is re-framed every frame (while the camera rests at home) to the projected rectangle of a 3D board centred at x y z, half width along world Y, half height along world Z - the chalk caption of the hovered hotspot."
 );
 
+Event EV_Scene_HotFx
+(
+    "scenehotfx",
+    EV_DEFAULT,
+    "ssfSSSS",
+    "name sound period [animmodel(s, a|b) anim [showmodel [hidemodel]]]",
+    "Scene3D: while the named hotspot is hovered / focused: `sound` plays every `period` seconds (- = none), model `animmodel` plays "
+    "`anim` (back to its urc anim when the hover ends), `showmodel` is shown and `hidemodel` hidden (swapped back after). Models as for scenemodelanim; - = none."
+);
+
 Event EV_Scene_HotBox
 (
     "scenehotbox",
@@ -425,6 +443,7 @@ CLASS_DECLARATION(UIWidget, UIScene3D, NULL) {
     {&EV_Scene_Fly,    &UIScene3D::SceneFly  },
     {&EV_Scene_Hot,    &UIScene3D::SceneHot  },
     {&EV_Scene_HotBox, &UIScene3D::SceneHotBox},
+    {&EV_Scene_HotFx,  &UIScene3D::SceneHotFx},
     {&EV_Scene_Label,  &UIScene3D::SceneLabel},
     {&EV_Scene_Return, &UIScene3D::SceneReturn},
     {&EV_Scene_Back,   &UIScene3D::SceneBack},
@@ -1208,6 +1227,9 @@ void UIScene3D::SceneHot(Event *ev)
     h->stop       = ev->NumArgs() >= 9 ? (int)ev->GetFloat(9) : -1;
     h->box[0] = h->box[1] = h->box[2] = h->box[3] = 0.0f;
     h->glow   = 0.0f;
+    h->fxPeriod = 0.0f;
+    h->fxOn     = false;
+    h->fxNext   = 0;
     m_hots.AddObject(h);
 }
 
@@ -1236,6 +1258,59 @@ void UIScene3D::SceneHotBox(Event *ev)
             return;
         }
     }
+}
+
+void UIScene3D::SceneHotFx(Event *ev)
+{
+    const str nm = ev->GetString(1);
+    for (int i = 1; i <= m_hots.NumObjects(); i++) {
+        sceneHot_t *h = m_hots.ObjectAt(i);
+        if (!str::icmp(h->name, nm)) {
+            h->fxSound     = ev->GetString(2);
+            h->fxPeriod    = ev->GetFloat(3);
+            h->fxAnimModel = ev->NumArgs() >= 4 ? ev->GetString(4) : "";
+            h->fxAnim      = ev->NumArgs() >= 5 ? ev->GetString(5) : "";
+            h->fxShow      = ev->NumArgs() >= 6 ? ev->GetString(6) : "";
+            h->fxHide      = ev->NumArgs() >= 7 ? ev->GetString(7) : "";
+            h->fxOn        = false;
+            h->fxNext      = 0;
+            return;
+        }
+    }
+    Com_Printf("scenehotfx: no hotspot '%s'\n", nm.c_str());
+}
+
+void UIScene3D::HotFxApply(sceneHot_t *h, bool on)
+{
+    h->fxOn = on;
+    for (int i = 1; i <= m_models.NumObjects(); i++) {
+        sceneModel_t *m = m_models.ObjectAt(i);
+        bool animHit = false;
+        if (h->fxAnimModel.length() && h->fxAnimModel != "-") {       // a '|' list: several models play the anim (both projector reels)
+            const char *pp = h->fxAnimModel.c_str();
+            while (*pp && !animHit) {
+                const char *e = strchr(pp, '|');
+                char        tok[128];
+                const size_t n = e ? (size_t)(e - pp) : strlen(pp);
+                Q_strncpyz(tok, pp, n + 1 < sizeof(tok) ? n + 1 : sizeof(tok));
+                animHit = ModelMatches(i, m, str(tok));
+                pp += n + (e ? 1 : 0);
+            }
+        }
+        if (animHit) {
+            m->ovSeq    = on ? h->fxAnim : str("");
+            m->ovOnce   = false;
+            m->ovOffset = 0.0f;
+            m->ovStart  = uid.time;
+        }
+        if (h->fxShow.length() && h->fxShow != "-" && ModelMatches(i, m, h->fxShow)) {
+            m->hidden = !on;
+        }
+        if (h->fxHide.length() && h->fxHide != "-" && ModelMatches(i, m, h->fxHide)) {
+            m->hidden = on;
+        }
+    }
+    h->fxNext = uid.time;
 }
 
 void UIScene3D::SceneLight(Event *ev)
@@ -1759,6 +1834,20 @@ void UIScene3D::Draw(void)
         Cvar_Set("ui_scene_hot", va("%d", hover + 1));    // 1-based hotspot index, 0 = none (enabledcvar compares numerically)
     }
     (void)cvarDriven;
+    for (int i = 1; i <= m_hots.NumObjects(); i++) {
+        sceneHot_t *h = m_hots.ObjectAt(i);
+        if (!h->fxSound.length() && !h->fxAnimModel.length() && !h->fxShow.length() && !h->fxHide.length()) {
+            continue;
+        }
+        const bool on = i - 1 == m_hover && !m_flying;
+        if (on != h->fxOn) {
+            HotFxApply(h, on);
+        }
+        if (on && h->fxSound.length() && h->fxSound != "-" && h->fxPeriod > 0.05f && uid.time >= h->fxNext) {
+            S_StartLocalSound(h->fxSound.c_str(), qtrue);
+            h->fxNext = uid.time + (int)(h->fxPeriod * 1000.0f);
+        }
+    }
     set2D();
     // hover light: the hovered / focused hotspot brightens as if its lamp were turned up - an additive warm glow over the object / area, faded smoothly (~0.2 s) in and out.
     // (The room is baked, so a dynamic light cannot light it; the glow is the 2D stand-in.)  No ring, no caption: the name goes on the chalkboard (scenelabel).
