@@ -314,6 +314,11 @@ void G_InitGame(int levelTime, int randomSeed)
     // site in the same style as gamecmds.cpp's CoopShotDistDump extern.
     extern void CoopQDrawRegisterCvars(void);
 
+    // HZM coop [v1.10.63 dailies] "this game.dll has the getutcday / getutcsecs builtins". coop_mod/daily.scr reads it
+    // BEFORE it touches coop_mod/daily_clock.scr, so an older game.dll never even compiles that helper (no "Couldn't
+    // compile" line, TRAPS T1). ROM, forced each map so a stale value cannot survive.
+    gi.Cvar_Get("coop_utcClock", "1", CVAR_ROM);
+    gi.cvar_set("coop_utcClock", "1");
     gi.Cvar_Get("coop_limp", "1", CVAR_ARCHIVE);
     gi.Cvar_Get("coop_limpStart", "0.30", CVAR_ARCHIVE);
     gi.Cvar_Get("coop_aiHideMaxMs", "15000", 0);
