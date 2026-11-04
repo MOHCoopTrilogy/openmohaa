@@ -640,6 +640,20 @@ Event EV_Player_CoopLobbyPose
     "redraw the rifle). Call once the spawn loadout has settled.",
     EV_NORMAL
 );
+// HZM coop [emotes-seek 2026-11-03] start the current LEGS clip part-way. The multiplayer selection-screen idles
+// (push-ups, jumping jacks, stretch ... misc/00A10x, 00G10x) are 25-30 s loops that stand hands-on-hips for ~15 s
+// before the action; an emote has to start where the action does. Script has no other way in: setsynctime touches
+// only ANIM_SYNC slots, and the statemap (re)starts every clip at 0. Called by coop_mod/emotes_seek.scr right
+// after forcelegsstate; the state does not re-enter, so the clip runs on from here.
+Event EV_Player_CoopLegsAnimStart
+(
+    "coop_legsanimstart",
+    EV_DEFAULT,
+    "f",
+    "fraction",
+    "HZM coop emotes: jump the current legs animation to <fraction> (0..0.99) of its length.",
+    EV_NORMAL
+);
 Event EV_Player_CoopLobbyUnpose
 (
     "coop_lobbyunpose",
@@ -2107,6 +2121,7 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Player_CoopReloadPick,          &Player::CoopReloadPick               },
     {&EV_Player_CoopLobbyPose,           &Player::CoopLobbyPose                },
     {&EV_Player_CoopLobbyUnpose,         &Player::CoopLobbyUnpose              },
+    {&EV_Player_CoopLegsAnimStart,       &Player::CoopLegsAnimStart            },
     {&EV_Player_CoopLobbyRepose,         &Player::CoopLobbyRepose              },
     {&EV_Player_CoopLobbyCycleAnim,      &Player::CoopLobbyCycleAnim           },
     {&EV_Player_CoopLimpTest,            &Player::EventCoopLimpTest            },
@@ -10404,6 +10419,25 @@ void Player::CoopLobbyPose(Event *ev)
     SetPartAnim("coop_pose_g100", legs);
 
     flags |= FL_IMMOBILE;
+}
+
+void Player::CoopLegsAnimStart(Event *ev)
+{
+    int   slot = m_iPartSlot[legs];
+    float f    = ev->GetFloat(1);
+
+    if (f < 0.0f) {
+        f = 0.0f;
+    } else if (f > 0.99f) {
+        f = 0.99f;
+    }
+    if (slot < 0 || slot >= MAX_FRAMEINFOS || animtimes[slot] <= 0.0f) {
+        return;
+    }
+    SetTime(slot, animtimes[slot] * f);
+    if (g_showplayeranim && g_showplayeranim->integer) {
+        gi.Printf("^~^~^ LEGSANIMSTART %s %.2f of %.2fs\n", currentState_Legs ? currentState_Legs->getName() : "-", f, animtimes[slot]);
+    }
 }
 
 void Player::CoopLobbyUnpose(Event *ev)
