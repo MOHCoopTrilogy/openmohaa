@@ -1502,8 +1502,47 @@ void BG_CoopBlindfireAim(
     const coopCoverState_t *cs, const vec3_t bodyOrigin, const vec3_t fwdIn, vec3_t fwdOut, vec3_t muzzleIo
 )
 {
-    vec3_t f, t, o;
-    float  d;
+    BG_CoopBlindfireAimEx(cs, bodyOrigin, fwdIn, fwdOut, muzzleIo, NULL, NULL);
+}
+
+// [coverlook] a direction with heading 'deg' in the frame (a = 0 deg, b = +90 deg), keeping f's pitch
+static void BG_CoopHeadingDir(const vec3_t a, const vec3_t b, float deg, float z, vec3_t out)
+{
+    float h = sqrt(1.0f - z * z), r = DEG2RAD(deg);
+
+    out[0] = (a[0] * cos(r) + b[0] * sin(r)) * h;
+    out[1] = (a[1] * cos(r) + b[1] * sin(r)) * h;
+    out[2] = z;
+}
+
+// [coverlook] does a round along dir from muzzle clear the cover for the first coop_bfClearLen-ish units?
+static qboolean BG_CoopDirClears(const vec3_t muzzle, const vec3_t dir, coopCoverClearFn_t clear, void *ctx)
+{
+    vec3_t e;
+
+    VectorMA(muzzle, 96.0f, dir, e);
+    return clear(muzzle, e, ctx);
+}
+
+// [coverlook, user v1.10.62] "I don't seem to be able to move my mouse any closer to the left when I am behind wall
+// cover ... I should be able to aim pretty far to the left too ... the same if I was on the other side of the wall".
+// v3.2 only let a corner round go into a 40-degree-wide wedge round the edge (dot(f, s) >= 0.35): the cue pinned the
+// moment the view turned back toward the wall side, and straight out into the room was not allowed at all. The open
+// sector is now everything that is not the cover: the HEADING is measured in the plane (a, b) of the cover, and only the
+// wedge that actually points into the cover is closed, clamped to its nearer edge; a probe (clear) opens more of it
+// wherever the round demonstrably clears (thin walls, doorway jambs). Pitch is untouched by the heading clamp.
+void BG_CoopBlindfireAimEx(
+    const coopCoverState_t *cs,
+    const vec3_t            bodyOrigin,
+    const vec3_t            fwdIn,
+    vec3_t                  fwdOut,
+    vec3_t                  muzzleIo,
+    coopCoverClearFn_t      clear,
+    void                   *ctx
+)
+{
+    vec3_t f, t, o, a, b;
+    float  hd, lo, hi, z, h;
 
     VectorCopy(fwdIn, f);
     VectorNormalize(f);
@@ -1514,37 +1553,50 @@ void BG_CoopBlindfireAim(
     BG_CoopCoverTangent(cs, t);
 
     if (cs->type == COOPCOVER_TYPE_LOW) {
-        // over the top: the round must go FORWARD over the obstacle (toward -N) and must not dive into
-        // its top. Muzzle height is Weapon::GetMuzzlePosition's raise; nothing to move sideways.
-        vec3_t in;
-
-        VectorScale(cs->normal, -1.0f, in);
-        d = DotProduct(f, in);
-        if (d < 0.35f) {
-            VectorMA(f, 0.35f - d, in, f);
-        }
+        // over the top: forward over the obstacle (heading measured from -N), +-75 degrees geometrically, up to
+        // +-90 (straight along the top) where the probe shows the raised muzzle clears it; never down into it.
+        // Muzzle height is Weapon::GetMuzzlePosition's raise; nothing to move sideways.
         if (f[2] < -0.12f) {
             f[2] = -0.12f;
+            VectorNormalize(f);
         }
+        z = f[2];
+        VectorScale(cs->normal, -1.0f, a);
+        VectorCopy(t, b);
+        h = sqrt(f[0] * f[0] + f[1] * f[1]);
+        hd = (h > 0.001f) ? RAD2DEG(atan2(DotProduct(f, b), DotProduct(f, a))) : 0.0f;
+        lo = 75.0f;
+        if (fabs(hd) > lo) {
+            float want = (hd > 90.0f) ? 90.0f : ((hd < -90.0f) ? -90.0f : hd), sg = (hd > 0.0f) ? 1.0f : -1.0f, g;
+            vec3_t c;
+
+            hd = sg * lo;
+            if (clear && muzzleIo) {
+                for (g = fabs(want); g > lo; g -= 5.0f) {
+                    BG_CoopHeadingDir(a, b, sg * g, z, c);
+                    if (BG_CoopDirClears(muzzleIo, c, clear, ctx)) {
+                        hd = sg * g;
+                        break;
+                    }
+                }
+            }
+        }
+        BG_CoopHeadingDir(a, b, hd, z, f);
         VectorNormalize(f);
         VectorCopy(f, fwdOut);
         return;
     }
 
     if (cs->side != 0 && cs->edge < COOPCOVER_EDGE_NONE) {
-        // AROUND THE CORNER. The muzzle goes to the corner itself (centre + T*side*(edge+6), a little off
-        // the wall), so even a round fired back across the wall plane leaves PAST the edge and cannot
-        // hit the wall the body is leaning on. The direction keeps the player's aim when it points into
-        // the open sector beyond the corner, and is bent into it (at least ~20 degrees past the edge)
-        // when it does not - pointing at the wall itself gets the nearest shot that clears it.
+        // AROUND THE CORNER. The muzzle goes to the corner itself (centre + T*side*(edge+6), a little off the wall), so
+        // a round leaves PAST the edge and cannot hit the wall the body leans on. Heading from -N (behind the wall
+        // plane, round the corner) toward s (the open side): 3..180 is past the edge and +-180..-135 is out into the room
+        // (stopping 45 degrees short of back along his own wall). (-135, 3) - into the cover, or back past his own body
+        // along it - clamps to the nearer edge, and toward the corner side the probe may open it further (down to -75)
+        // where the round clears (a thin wall, a doorway). cg_view.c's view arc (coop_coverArc*) mirrors these numbers.
         vec3_t s;
 
         VectorScale(t, (float)cs->side, s);
-        d = DotProduct(f, s);
-        if (d < 0.35f) {
-            VectorMA(f, 0.35f - d, s, f);
-            VectorNormalize(f);
-        }
         BG_CoopClampPitch(f, -0.3f, 0.5f, s);
         if (muzzleIo) {
             VectorCopy(bodyOrigin, o);
@@ -1553,6 +1605,34 @@ void BG_CoopBlindfireAim(
             VectorMA(o, 6.0f - COOPCOVER_HUG, cs->normal, o); // on the wall-face side of the centre
             VectorCopy(o, muzzleIo);
         }
+        z = f[2];
+        VectorScale(cs->normal, -1.0f, a);
+        VectorCopy(s, b);
+        h  = sqrt(f[0] * f[0] + f[1] * f[1]);
+        hd = (h > 0.001f) ? RAD2DEG(atan2(DotProduct(f, b), DotProduct(f, a))) : 90.0f;
+        lo = 3.0f;
+        hi = -135.0f;
+        if (hd < lo && hd > hi) {
+            if (hd - hi < lo - hd) {
+                hd = hi;
+            } else {
+                float  want = (hd < -75.0f) ? -75.0f : hd, g;
+                vec3_t c;
+
+                hd = lo;
+                if (clear && muzzleIo) {
+                    for (g = want; g < lo; g += 4.0f) {
+                        BG_CoopHeadingDir(a, b, g, z, c);
+                        if (BG_CoopDirClears(muzzleIo, c, clear, ctx)) {
+                            hd = g;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        BG_CoopHeadingDir(a, b, hd, z, f);
+        VectorNormalize(f);
         VectorCopy(f, fwdOut);
         return;
     }
@@ -1562,13 +1642,20 @@ void BG_CoopBlindfireAim(
     // 126u away)
     BG_CoopClampPitch(f, -0.3f, 0.5f, cs->normal);
 
-    // middle of a wall, no edge in reach: the only open direction is OUT, away from the wall
-    d = DotProduct(f, cs->normal);
-    if (d < 0.2f) {
-        VectorMA(f, 0.2f - d, cs->normal, f);
-        VectorNormalize(f);
+    // middle of a wall, no edge in reach: everything out of the wall is open - heading from N, +-84 degrees
+    // (symmetric: along the wall both ways, never into it)
+    z = f[2];
+    VectorCopy(cs->normal, a);
+    VectorCopy(t, b);
+    h  = sqrt(f[0] * f[0] + f[1] * f[1]);
+    hd = (h > 0.001f) ? RAD2DEG(atan2(DotProduct(f, b), DotProduct(f, a))) : 0.0f;
+    if (hd > 84.0f) {
+        hd = 84.0f;
+    } else if (hd < -84.0f) {
+        hd = -84.0f;
     }
-    BG_CoopClampPitch(f, -0.3f, 0.5f, cs->normal);
+    BG_CoopHeadingDir(a, b, hd, z, f);
+    VectorNormalize(f);
     VectorCopy(f, fwdOut);
 }
 

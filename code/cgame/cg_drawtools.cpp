@@ -1933,6 +1933,17 @@ static qboolean CG_HardcoreHudActive(void)
     return (CG_MpHardcoreActive() || CG_CoopHardcoreActive()) ? qtrue : qfalse;
 }
 
+// [coverlook] the blind-fire probe (BG_CoopBlindfireAimEx): nothing solid between two points - the same
+// MASK_SOLID test Weapon::Shoot makes on the server, so the cue and the round agree
+static qboolean CG_CoopCoverClear(const vec3_t s, const vec3_t e, void *ctx)
+{
+    trace_t tr;
+
+    (void)ctx;
+    CG_Trace(&tr, s, vec3_origin, vec3_origin, e, cg.snap->ps.clientNum, MASK_SOLID, qfalse, qtrue, "CoopBfClear");
+    return (tr.fraction >= 1.0f && !tr.startsolid && !tr.allsolid) ? qtrue : qfalse;
+}
+
 // [v1.10.62, user] BLIND-FIRE AIM CUE, independent of the crosshair setting (the coop crosshair is off by default,
 // and the cue must show where unaimed fire goes). In cover, not aiming: trace the blind-fire round exactly as
 // Weapon::Shoot will fire it (BG_CoopBlindfireAim from the view, the low-cover raise) and draw a loose, dim,
@@ -1961,7 +1972,7 @@ void CG_DrawCoopBlindCue(void)
     if (cs.type == COOPCOVER_TYPE_LOW) {
         vEye[2] += pBfRaise->value;
     }
-    BG_CoopBlindfireAim(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye);
+    BG_CoopBlindfireAimEx(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye, CG_CoopCoverClear, NULL);
     VectorMA(vEye, 8192, vFwd, vEnd);
     CG_Trace(&tr, vEye, vec3_origin, vec3_origin, vEnd, cg.snap->ps.clientNum, MASK_SHOT, qfalse, qtrue, "CoopBlindCue");
     VectorSubtract(tr.endpos, cg.refdef.vieworg, vDir);
@@ -2201,7 +2212,7 @@ void CG_DrawCrosshair()
                         if (cs.type == COOPCOVER_TYPE_LOW) {
                             vEye[2] += pBfRaise->value;
                         }
-                        BG_CoopBlindfireAim(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye);
+                        BG_CoopBlindfireAimEx(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye, CG_CoopCoverClear, NULL);
                     }
                 }
                 VectorMA(vEye, 8192, vFwd, vAimEnd);

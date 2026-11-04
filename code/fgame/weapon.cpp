@@ -1858,6 +1858,15 @@ str Weapon::GetTagBarrel() const
 //======================
 //Weapon::Shoot
 //======================
+// [coverlook] the blind-fire / cover-throw probe (BG_CoopBlindfireAimEx): nothing solid between two points.
+// ctx = the player (passent). MASK_SOLID: world brushes and solid brush entities, never bodies.
+qboolean G_CoopCoverClear(const vec3_t s, const vec3_t e, void *ctx)
+{
+    trace_t tr = G_Trace(Vector(s), vec_zero, vec_zero, Vector(e), (Entity *)ctx, MASK_SOLID, qfalse, "CoopBfClear");
+
+    return (tr.fraction >= 1.0f && !tr.startsolid && !tr.allsolid) ? qtrue : qfalse;
+}
+
 void Weapon::Shoot(Event *ev)
 {
     Vector     pos, forward, right, up, vBarrel, delta;
@@ -2024,7 +2033,15 @@ void Weapon::Shoot(Event *ev)
                           (((Player *)owner.Pointer())->IsCoopCoverWall() ? 1 : 0) + (((Player *)owner.Pointer())->IsCoopCoverLow() ? 2 : 0),
                           pos[0], pos[1], pos[2], forward[0], forward[1], forward[2], charge_fraction);
             }
-            ProjectileAttack(pos, forward, owner, projectileModel[mode], charge_fraction, 0, this);
+            {
+                Projectile *pr = ProjectileAttack(pos, forward, owner, projectileModel[mode], charge_fraction, 0, this);
+
+                // [coverlook] a grenade thrown from cover goes to the cue point (Player::CoopCoverThrowSolve)
+                if (pr && owner && owner->IsSubclassOfPlayer() && (GetWeaponClass() & WEAPON_CLASS_GRENADE)
+                    && ((Player *)owner.Pointer())->CoopCoverThrowActive()) {
+                    ((Player *)owner.Pointer())->CoopCoverThrowApply(pr);
+                }
+            }
             break;
         case FT_LANDMINE:
             PlaceLandmine(pos, owner, projectileModel[mode], this);
@@ -2305,7 +2322,7 @@ void Weapon::Shoot(Event *ev)
                         forward.copyTo(vF);
                         pos.copyTo(vP);
                         pBf->origin.copyTo(vO);
-                        BG_CoopBlindfireAim(&cs, vO, vF, vF, vP);
+                        BG_CoopBlindfireAimEx(&cs, vO, vF, vF, vP, G_CoopCoverClear, pBf);
                         forward = Vector(vF);
                         vNewR   = Vector(vF[1], -vF[0], 0); // flat right of the new aim
                         if (vNewR.length() < 0.01f) {

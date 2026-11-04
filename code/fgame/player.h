@@ -584,6 +584,8 @@ public:
     float     m_fCoopBfPendT;
     float     m_fCoopBfEdgeT;       // semi-auto press edge (held until the fire pose starts)
     float     m_fCoopBfPoseT;       // when the blind-fire pose (legs COVER_*_FIRE) was entered
+    float     m_fCoopBfClearAt;     // [coverlook] legs anim time the barrel first cleared in this fire clip (-1 = not yet)
+    int       m_iCoopBfPoseShots;   // [coverlook] rounds fired since the pose was entered
     bool      m_bCoopBfLogged;      // the first-shot probe line for this pose went out
     bool   m_bCoopNavRec;        // HZM coop - nav node recording active
     Vector m_vCoopNavLast;       // last node dropped
@@ -1348,6 +1350,9 @@ public:
     // Weapon::Shoot asks this and drops the extras.
     bool  CoopBlindfireAllowShot();
     bool  CoopBfInPose() const;
+    bool  CoopCoverThrowActive() const;                                   // [coverlook] in cover, not popped out
+    bool  CoopCoverThrowSolve(float gravMul, Vector& vStart, Vector& vVel); // [coverlook] grenade to the cue point
+    void  CoopCoverThrowApply(class Projectile *pr);                        // [coverlook] re-launch a spawned grenade
     bool  CoopBfMuzzleClear(float *pPast, int *pKind);
     bool  IsCoopCoverWall() const { return m_bCoopCoverWall; }
     int   GetCoopCoverSide() const { return m_iCoopCoverSide; }

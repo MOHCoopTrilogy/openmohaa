@@ -95,6 +95,8 @@ static const unsigned int MAX_WEAPON_ANIM_SLOTS = 4;
 
 class Player;
 
+qboolean G_CoopCoverClear(const vec3_t s, const vec3_t e, void *ctx); // [coverlook] cover blind-fire / throw probe
+
 class Weapon : public Item
 {
 protected:

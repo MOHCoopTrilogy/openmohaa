@@ -2462,6 +2462,8 @@ Player::Player()
     m_fCoopBfPendT    = 0.0f;
     m_fCoopBfEdgeT    = -99.0f;
     m_fCoopBfPoseT    = -99.0f;
+    m_fCoopBfClearAt  = -1.0f;
+    m_iCoopBfPoseShots = 0;
     m_bCoopBfLogged   = false;
     m_bCoopNavRec     = false;
     m_bCoopNavFull    = false;
@@ -17756,7 +17758,13 @@ void Player::CoopDirectThrow()
     sGrenade = (m_Team == TEAM_GERMAN) ? "models/projectiles/steilhandgranate.tik"
                                        : "models/projectiles/M2FGrenade.tik";
 
-    ProjectileAttack(vPos, vDir, this, sGrenade, 0, fSpeed);
+    {
+        Projectile *pr = ProjectileAttack(vPos, vDir, this, sGrenade, 0, fSpeed);
+
+        if (CoopCoverThrowActive()) {
+            CoopCoverThrowApply(pr); // [coverlook] in cover: to the cue point
+        }
+    }
     UseAmmo("grenade", 1);
 }
 
@@ -19400,6 +19408,159 @@ bool Player::CoopBfMuzzleClear(float *pPast, int *pKind)
     return true;
 }
 
+// [coverlook, user v1.10.62] "throwing a grenade from cover also doesnt work right, it should throw the grenade wherever
+// I have my crosshair". From cover the throw went along the raw view from the hand behind the wall - into the cover,
+// or wherever the camera-free view happened to point. Now a grenade thrown in cover (not popped out) goes to the cue:
+// the target is where BG_CoopBlindfireAimEx's round would hit (the orange cue's point, the same function and probe the
+// cue uses), capped at coop_coverThrowMax; it leaves from past the corner / above the top (the blind-fire muzzle, so it
+// never starts inside the cover); and the arc is SOLVED to land there - the steepest of a few launch angles whose
+// simulated path reaches the target without touching the world (lintels, the cover's own top), speed capped.
+bool Player::CoopCoverThrowActive() const
+{
+    return (m_bCoopCoverWall || m_bCoopCoverLow) && !m_bCoopCoverPeek && client;
+}
+
+bool Player::CoopCoverThrowSolve(float gravMul, Vector& vStart, Vector& vVel)
+{
+    static cvar_t   *pOn = NULL, *pMax = NULL, *pVmax = NULL, *pRaise = NULL, *pPr = NULL;
+    static const float aTh[] = {45.0f, 35.0f, 55.0f, 25.0f, 15.0f, 65.0f};
+    coopCoverState_t cs;
+    vec3_t           eye, fwd, mz;
+    Vector           vT, vFlat, vBest;
+    trace_t          tr;
+    float            g, dx, dz, best = -1.0f, bestTh = 0.0f, bestV = 0.0f;
+    int              i;
+
+    if (!pOn) {
+        pOn    = gi.Cvar_Get("coop_coverThrow", "1", CVAR_ARCHIVE);
+        pMax   = gi.Cvar_Get("coop_coverThrowMax", "1400", CVAR_ARCHIVE);
+        pVmax  = gi.Cvar_Get("coop_coverThrowSpeed", "1050", CVAR_ARCHIVE);
+        pRaise = gi.Cvar_Get("coop_blindfireRaise", "32", CVAR_ARCHIVE);
+        pPr    = gi.Cvar_Get("coop_coverProbe", "0", 0);
+    }
+    if (!pOn->integer || !CoopCoverThrowActive() || !BG_CoopCoverUnpack(&client->ps, &cs)) {
+        return false;
+    }
+
+    origin.copyTo(eye);
+    eye[2] += (float)viewheight;
+    if (cs.type == COOPCOVER_TYPE_LOW) {
+        eye[2] += pRaise->value;
+    }
+    Vector(client->ps.viewangles).AngleVectors(&vT);
+    vT.copyTo(fwd);
+    {
+        vec3_t bo; // the corner muzzle is placed from the body's x/y at the muzzle's height (as Weapon::Shoot)
+
+        origin.copyTo(bo);
+        VectorCopy(eye, mz);
+        BG_CoopBlindfireAimEx(&cs, bo, fwd, fwd, mz, G_CoopCoverClear, this);
+    }
+
+    // the target = the cue point
+    tr = G_Trace(Vector(mz), vec_zero, vec_zero, Vector(mz) + Vector(fwd) * 8192.0f, this, MASK_SHOT, qfalse, "CoopCoverThrow");
+    vT    = Vector(tr.endpos) + Vector(tr.plane.normal) * 4.0f;
+    vFlat = vT - Vector(mz);
+    vFlat[2] = 0.0f;
+    dx = vFlat.length();
+    if (dx < 1.0f) {
+        vFlat = Vector(fwd[0], fwd[1], 0.0f);
+        vFlat.normalize();
+        dx = 0.0f;
+    } else {
+        vFlat *= 1.0f / dx;
+    }
+    if (dx > pMax->value || tr.fraction >= 1.0f || (tr.surfaceFlags & SURF_SKY)) {
+        // past the cap (or the sky): land on the ground under the capped point
+        trace_t td;
+        Vector  vC = Vector(mz) + vFlat * (dx > pMax->value || tr.fraction >= 1.0f ? pMax->value : dx);
+
+        vC[2] = mz[2] + 64.0f;
+        td    = G_Trace(vC, vec_zero, vec_zero, vC - Vector(0, 0, 4096), this, MASK_SOLID, qfalse, "CoopCoverThrowDn");
+        vT    = Vector(td.endpos) + Vector(0, 0, 4);
+        dx    = sqrt((vT[0] - mz[0]) * (vT[0] - mz[0]) + (vT[1] - mz[1]) * (vT[1] - mz[1]));
+    }
+    if (dx < 72.0f) {
+        // never a dead drop at his own feet / the cover's foot: at least a short toss along the aim
+        vT = Vector(mz) + vFlat * 72.0f;
+        vT[2] = mz[2] - 40.0f;
+        dx    = 72.0f;
+    }
+    dz = vT[2] - mz[2];
+    g  = sv_gravity->value * (gravMul > 0.0f ? gravMul : 1.0f);
+
+    for (i = 0; i < (int)(sizeof(aTh) / sizeof(aTh[0])); i++) {
+        float th = DEG2RAD(aTh[i]), c = cos(th), den = 2.0f * c * c * (dx * tan(th) - dz), v, tt, prog = 0.0f;
+        Vector p0, p1, vv;
+        bool   bHit = false;
+
+        if (den <= 1.0f) {
+            continue;
+        }
+        v = sqrt(g * dx * dx / den);
+        if (v > pVmax->value) {
+            continue;
+        }
+        vv = vFlat * (v * c);
+        vv[2] = v * sin(th);
+        // walk the arc in 40 ms segments to 90% of the way: anything solid in the way rejects this angle
+        p0 = Vector(mz);
+        for (tt = 0.04f; tt < 6.0f; tt += 0.04f) {
+            trace_t ts;
+
+            p1 = Vector(mz) + vv * tt;
+            p1[2] -= 0.5f * g * tt * tt;
+            ts = G_Trace(p0, Vector(-4, -4, -4), Vector(4, 4, 4), p1, this, MASK_SOLID, qfalse, "CoopCoverThrowArc");
+            prog = sqrt((ts.endpos[0] - mz[0]) * (ts.endpos[0] - mz[0]) + (ts.endpos[1] - mz[1]) * (ts.endpos[1] - mz[1])) / dx;
+            if (ts.fraction < 1.0f || ts.startsolid) {
+                bHit = prog < 0.9f;
+                break;
+            }
+            if (prog >= 0.9f) {
+                break;
+            }
+            p0 = p1;
+        }
+        if (!bHit) {
+            best = 1.0f; bestTh = aTh[i]; bestV = v; vBest = vv;
+            break;
+        }
+        if (prog > best) {
+            best = prog; bestTh = aTh[i]; bestV = v; vBest = vv;
+        }
+    }
+    if (best < 0.0f) {
+        // no angle reaches it at the speed cap: the flattest full-speed throw along the aim, still from the open side
+        float th = DEG2RAD(35.0f);
+
+        bestTh = 35.0f;
+        bestV  = pVmax->value;
+        vBest  = vFlat * (bestV * cos(th));
+        vBest[2] = bestV * sin(th);
+    }
+    vStart = Vector(mz);
+    vVel   = vBest;
+    if (pPr->integer) {
+        gi.Printf("^~^~^ NADECOVER t=%.2f type=%d side=%d edge=%d from=%.0f %.0f %.0f target=%.0f %.0f %.0f dx=%.0f dz=%.0f th=%.0f v=%.0f ok=%.2f\n",
+                  level.time, cs.type, cs.side, cs.edge, mz[0], mz[1], mz[2], vT[0], vT[1], vT[2], dx, dz, bestTh, bestV, best);
+    }
+    return true;
+}
+
+void Player::CoopCoverThrowApply(Projectile *pr)
+{
+    Vector vS, vV;
+
+    if (!pr || !CoopCoverThrowSolve(pr->gravity, vS, vV)) {
+        return;
+    }
+    pr->setOrigin(vS);
+    pr->origin.copyTo(pr->edict->s.origin2);
+    pr->velocity = vV;
+    pr->angles   = vV.toAngles();
+    pr->setAngles(pr->angles);
+}
+
 bool Player::CoopBlindfireAllowShot()
 {
     Weapon *weapon;
@@ -20055,12 +20216,57 @@ void Player::TickCoopCover()
             m_fCoopBfPoseT   = level.time;
             m_bCoopBfLogged  = false;
             m_bCoopBfPending = false;
+            m_fCoopBfClearAt = -1.0f;
+            m_iCoopBfPoseShots = 0;
         } else if (m_bCoopBfPending) {
             float past;
             int   kind;
 
             if (CoopBfMuzzleClear(&past, &kind) || level.time - m_fCoopBfPoseT > 1.0f) {
                 FireWeapon(m_iCoopBfPendNum, m_eCoopBfPendMode);
+            }
+        }
+
+        // [coverlook, user v1.10.62] "I can only seem to burst fire with smgs behind cover, I should be able to hold the
+        // fire button down and keep firing any weapon I have until I'm out of ammo". The rounds came from the clip's
+        // four baked "fire" frames, so every clip cycle was a 4-round burst plus the swing back in and out. Now, while
+        // a FULL-AUTO trigger is held: (1) the engine pulls the trigger every think once the barrel is clear - the
+        // weapon's own fire delay (ReadyToFire) sets the rate, the hand-MG heat lock still applies, and the anim's
+        // frames are just more requests the same delay absorbs; (2) the legs clip is held in its gun-out section -
+        // near the end it is wound back to just after the frame the barrel first cleared, so it never swings back
+        // behind the cover mid-magazine. Release = the clip plays out and the pose ends as before. Semi-autos and bolt
+        // guns are untouched (one press, one round, their own cycle). coop_bfHoldAuto 0 = the old burst.
+        {
+            static cvar_t *pHold = NULL;
+            Weapon        *wA    = GetActiveWeapon(WEAPON_MAIN);
+            int            iLs   = m_iPartSlot[legs];
+            float          past;
+            int            kind;
+            bool           bClr;
+
+            if (!pHold) { pHold = gi.Cvar_Get("coop_bfHoldAuto", "1", CVAR_ARCHIVE); }
+            if (bPose && pHold->integer && wA && !wA->IsSemiAuto() && m_bCoopBlindfire
+                && (last_ucmd.buttons & BUTTON_ATTACKLEFT)) {
+                float tNow = GetTime(iLs), tEnd = animtimes[iLs];
+
+                bClr = CoopBfMuzzleClear(&past, &kind);
+                if (m_fCoopBfClearAt >= 0.0f && tNow + 0.001f < m_fCoopBfClearAt) {
+                    m_fCoopBfClearAt = -1.0f; // the clip restarted underneath us
+                }
+                if (bClr && m_fCoopBfClearAt < 0.0f) {
+                    m_fCoopBfClearAt = tNow;
+                }
+                if (wA->HasAmmoInClip(FIRE_PRIMARY) && (bClr || level.time - m_fCoopBfPoseT > 1.0f)) {
+                    FireWeapon(WEAPON_MAIN, FIRE_PRIMARY);
+                }
+                if (m_fCoopBfClearAt >= 0.0f && tEnd > 0.3f && tNow > tEnd - 0.15f && wA->HasAmmoInClip(FIRE_PRIMARY)) {
+                    float tBack = m_fCoopBfClearAt + 0.05f;
+
+                    if (tBack > tEnd - 0.3f) {
+                        tBack = tEnd - 0.3f;
+                    }
+                    SetTime(iLs, tBack);
+                }
             }
         }
     }
@@ -20289,6 +20495,17 @@ void Player::FireWeapon(int number, firemode_t mode)
         // a gun that never clears (an odd clip / a body far back from the edge) still fires after 1 s - logged
         bool  bLate  = (level.time - m_fCoopBfPoseT) > 1.0f;
 
+        // [coverlook] releasing a FULL-AUTO trigger stops it: the clip's trailing "fire" frames (it plays out after the
+        // release) no longer add rounds once this pose has fired any. A tap still gets its one held round.
+        {
+            Weapon *wR = GetActiveWeapon(WEAPON_MAIN);
+
+            if (wR && !wR->IsSemiAuto() && m_iCoopBfPoseShots > 0 && !(last_ucmd.buttons & BUTTON_ATTACKLEFT)) {
+                m_bCoopBfPending = false;
+                return;
+            }
+        }
+
         if (!bClear && !bLate) {
             if (!m_bCoopBfPending) {
                 m_bCoopBfPending  = true;
@@ -20325,6 +20542,9 @@ void Player::FireWeapon(int number, firemode_t mode)
         return;
     }
 
+    if (CoopBfInPose()) {
+        m_iCoopBfPoseShots++;
+    }
     Sentient::FireWeapon(number, mode);
 
     if (g_gametype->integer != GT_SINGLE_PLAYER) {
