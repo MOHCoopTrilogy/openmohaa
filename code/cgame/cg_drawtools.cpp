@@ -901,6 +901,54 @@ static qboolean CG_HudDrawStyledString(int i, float fX, float fY, qboolean bVirt
     return qtrue;
 }
 
+// HZM coop [v1.10.63 dailies] ASPECT-CORRECT VIRTUAL HUDDRAW. A virtual (640x480) ihuddraw element is stretched to the
+// screen on both axes, so at 16:9 / 21:9 text and art come out 1.33x / 1.75x too wide. The wire has one bit for the mode
+// (bVirtualScreen), so the server names the slots that want the other behaviour in the client cvar coop_hudAspect
+// ("76-78,84-87,156-175", set by coop_mod/daily.scr): those are scaled UNIFORMLY by vidHeight/480 and anchored to the
+// edge their alignment names (right-aligned = offset from the real right edge). At 4:3 the result is identical to the
+// stretched path. An older cgame ignores the cvar and draws them stretched, exactly as before.
+static qboolean CG_HudAspectSlot(int i)
+{
+    static cvar_t       *pAsp = NULL;
+    static int           iMod = -1;
+    static unsigned char mask[MAX_HUDDRAW_ELEMENTS];
+
+    if (!pAsp) {
+        pAsp = cgi.Cvar_Get("coop_hudAspect", "", 0);
+    }
+    if (pAsp->modificationCount != iMod) {
+        const char *c = pAsp->string;
+        iMod          = pAsp->modificationCount;
+        memset(mask, 0, sizeof(mask));
+        while (*c) {
+            int a = 0, z;
+            while (*c && (*c < '0' || *c > '9')) {
+                c++;
+            }
+            if (!*c) {
+                break;
+            }
+            while (*c >= '0' && *c <= '9') {
+                a = a * 10 + (*c++ - '0');
+            }
+            z = a;
+            if (*c == '-') {
+                c++;
+                z = 0;
+                while (*c >= '0' && *c <= '9') {
+                    z = z * 10 + (*c++ - '0');
+                }
+            }
+            for (; a <= z && a < MAX_HUDDRAW_ELEMENTS; a++) {
+                if (a >= 0) {
+                    mask[a] = 1;
+                }
+            }
+        }
+    }
+    return (i >= 0 && i < MAX_HUDDRAW_ELEMENTS && mask[i]) ? qtrue : qfalse;
+}
+
 void CG_HudDrawElements()
 {
     int    i;
@@ -947,6 +995,47 @@ void CG_HudDrawElements()
         fY      = cgi.HudDrawElements[i].iY;
         fWidth  = cgi.HudDrawElements[i].iWidth;
         fHeight = cgi.HudDrawElements[i].iHeight;
+
+        if (cgi.HudDrawElements[i].bVirtualScreen && CG_HudAspectSlot(i)) {
+            // HZM coop [v1.10.63 dailies] aspect-correct path (CG_HudAspectSlot)
+            float  fS = cgs.glconfig.vidHeight / 480.0f;
+            vec2_t vAs;
+            vec4_t vCol;
+            vAs[0] = vAs[1] = fS;
+            fX *= fS;
+            fY *= fS;
+            fWidth *= fS;
+            fHeight *= fS;
+            if (cgi.HudDrawElements[i].iHorizontalAlign == HUD_ALIGN_X_CENTER) {
+                fX += cgs.glconfig.vidWidth * 0.5f - fWidth * 0.5f;
+            } else if (cgi.HudDrawElements[i].iHorizontalAlign == HUD_ALIGN_X_RIGHT) {
+                fX += cgs.glconfig.vidWidth;
+            }
+            if (cgi.HudDrawElements[i].iVerticalAlign == HUD_ALIGN_Y_CENTER) {
+                fY += cgs.glconfig.vidHeight * 0.5f - fHeight * 0.5f;
+            } else if (cgi.HudDrawElements[i].iVerticalAlign == HUD_ALIGN_Y_BOTTOM) {
+                fY += cgs.glconfig.vidHeight;
+            }
+            Vector4Copy(cgi.HudDrawElements[i].vColor, vCol);
+            if (i < 100) {
+                vCol[3] *= s_hudFadeShown;
+            }
+            cgi.R_SetColor(vCol);
+            if (cgi.HudDrawElements[i].string[0]) {
+                fontheader_t *pFont = cgi.HudDrawElements[i].pFont;
+                // the styled path takes the anchor in virtual units and multiplies by the scale it is given
+                if (!(bTextStyle && CG_HudDrawStyledString(i, fX / fS, fY / fS, qtrue, vCol, vAs))) {
+                    if (!pFont) {
+                        pFont = cgs.media.hudDrawFont;
+                    }
+                    cgi.R_DrawString(pFont, cgi.LV_ConvertString(cgi.HudDrawElements[i].string), fX / fS, fY / fS, -1, vAs);
+                }
+            } else {
+                cgi.R_DrawStretchPic(fX, fY, fWidth, fHeight, 0.0, 0.0, 1.0, 1.0, cgi.HudDrawElements[i].hShader);
+            }
+            cgi.R_SetColor(NULL);
+            continue;
+        }
 
         if (!cgi.HudDrawElements[i].bVirtualScreen) {
             fWidth *= cgs.uiHiResScale[0];

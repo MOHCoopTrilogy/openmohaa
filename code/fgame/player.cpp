@@ -10181,6 +10181,8 @@ void Player::EnterTurret(TurretGun *ent)
     viewheight = DEFAULT_VIEWHEIGHT;
     velocity   = vec_zero;
     m_pTurret  = ent;
+    // HZM coop [v1.10.63 dailies] N10: a mounted MG (not a vehicle gun) for the Nest Gunner / Turn the Gun orders
+    Vars()->SetVariable("coop_onTurret", ent->IsSubclassOfVehicleTurretGun() ? 0 : 1);
 
     if (ent->inheritsFrom(PortableTurret::classinfostatic())) {
         // carryable turret
@@ -10258,6 +10260,7 @@ void Player::ExitTurret(void)
     flags &= ~FL_PARTIAL_IMMOBILE;
     setMoveType(MOVETYPE_WALK);
     m_pTurret = NULL;
+    Vars()->SetVariable("coop_onTurret", 0); // HZM coop [v1.10.63 dailies] N10
 
     SafeHolster(qfalse);
 
@@ -17238,6 +17241,8 @@ void Player::TickCoopBrace()
         }
         if (iSend != m_iCoopBraceSent) {
             m_iCoopBraceSent = iSend;
+            // HZM coop [v1.10.63 dailies] N9: braced (envelope >= 0.5) for the Steady Rest / Cool Barrel orders
+            Vars()->SetVariable("coop_braced", iSend >= 50 ? 1 : 0);
             gi.SendServerCommand(edict - g_entities, "stufftext \"set coop_braceView %d\"", iSend);
         }
         if (iAvail != m_iCoopBraceAvailSent) {
@@ -20894,6 +20899,22 @@ void Player::Postthink(void)
                     }
                 }
                 pProj->m_fCoopKickOk = level.time + 0.6f;
+                // HZM coop [v1.10.63 dailies] N8 KICK CREDIT. coop_nadeKicks counts kicks of grenades an ENEMY threw (a
+                // per-player running total: coop_mod/daily.scr diffs it); the kicked grenade becomes the kicker's, so its
+                // blast is credited to him (Explode stamps coop_kickBoomT on him just before ExplosionAttack).
+                {
+                    Entity *pThrower = G_GetEntity(pProj->owner);
+                    if (pThrower && pThrower != this && !pThrower->IsSubclassOfPlayer()) {
+                        ScriptVariable *pK = Vars()->GetVariable("coop_nadeKicks");
+                        int             nK = (pK && pK->GetType() == VARIABLE_INTEGER) ? pK->intValue() : 0;
+                        Vars()->SetVariable("coop_nadeKicks", nK + 1);
+                        if (gi.Cvar_Get("coop_dailyDebug", "0", 0)->integer) {
+                            gi.Printf("^~^~^ DAILYKICK cl=%d kicks=%d\n", entnum, nK + 1);
+                        }
+                    }
+                    pProj->SetOwner(this);
+                    pProj->Vars()->SetVariable("coop_kicked", 1);
+                }
                 pProj->Sound("coop_kick", CHAN_AUTO); // [user 2026-08-19] audible boot
                 pProj->velocity      = vFwd * 460.0f + Vector(0, 0, 230.0f);
                 pProj->avelocity     = Vector(crandom() * 260.0f, crandom() * 260.0f, crandom() * 260.0f);

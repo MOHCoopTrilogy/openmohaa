@@ -1872,6 +1872,10 @@ void Weapon::Shoot(Event *ev)
             if (!m_bCoopHandHot) {
                 m_bCoopHandHot  = true;
                 m_fCoopHandLock = level.time + 2.0f;
+                // HZM coop [v1.10.63 dailies] N9: the carrier's last cook-off time (Cool Barrel resets its run on it)
+                if (owner && owner->IsSubclassOfPlayer()) {
+                    owner->Vars()->SetVariable("coop_mgCookT", level.time);
+                }
                 Sound("coop_mg_overheat");
                 if (gi.Cvar_Get("coop_fireDebug", "0", 0)->integer) {
                     gi.Printf("^~^~^ HANDHEAT cooked %s t=%.2f\n", item_name.c_str(), level.time);

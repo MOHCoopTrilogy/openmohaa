@@ -918,6 +918,11 @@ void Projectile::Explode(Event *ev)
         }
         v = origin;
 
+        // HZM coop [v1.10.63 dailies] N8: a KICKED grenade's blast - stamp the kicker (now the owner) before the damage lands,
+        // so coop_mod/daily.scr can tell a Special Delivery kill (MOD_GRENADE + coop_kickBoomT == this frame)
+        if (owner != world && owner->IsSubclassOfPlayer() && Vars()->GetVariable("coop_kicked")) {
+            owner->Vars()->SetVariable("coop_kickBoomT", level.time);
+        }
         // HZM coop [bug-3416] a carried script gun's round spares its carrier (ExplosionAttack -> RadiusDamage is synchronous)
         g_pHzmSpareSplash = (m_bHzmSpareOwner && owner != world) ? owner : NULL;
         ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly);
