@@ -1262,6 +1262,20 @@ static void IN_GamepadUI( void )
 
 	// ---- right stick: scroll the list under the cursor (wheel ticks, up to 14 per second)
 	rs = SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_RIGHTY ) / 32767.0f;
+	{
+		// [HZM v1.10.63 weapon viewer] an orbit model viewer on screen takes the right stick (both axes) to turn the gun
+		float rx = SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_RIGHTX ) / 32767.0f;
+		float ox = fabsf( rx ) > dz ? ( fabsf( rx ) - dz ) / ( 1.0f - dz ) * ( rx < 0 ? -1.0f : 1.0f ) : 0.0f;
+		float oy = fabsf( rs ) > dz ? ( fabsf( rs ) - dz ) / ( 1.0f - dz ) * ( rs < 0 ? -1.0f : 1.0f ) : 0.0f;
+
+		if ( CL_UIOrbitStick( ox, oy ) ) {
+			if ( ox != 0.0f || oy != 0.0f ) {
+				IN_PadSetActive( 1 );
+			}
+			rs = 0.0f;
+			wheelAcc = 0.0f;
+		}
+	}
 	if ( fabsf( rs ) > dz ) {
 		rs = ( fabsf( rs ) - dz ) / ( 1.0f - dz ) * ( rs < 0 ? -1.0f : 1.0f );
 		wheelAcc += rs * 14.0f * dt;

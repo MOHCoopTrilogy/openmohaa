@@ -73,6 +73,14 @@ protected:
     float                     m_spinStartVal; // HZM coop: yaw cvar value captured at drag start
     int                       m_spinStartX;   // HZM coop: mouse X captured at drag start
     bool                      m_spinning;      // HZM coop: mid drag-rotate
+    // HZM v1.10.63 weapon viewer (modelorbit / modeltiltcvar / modelzoomcvar): the model turns about the centre of its bounds and is
+    // framed by its bounding SPHERE, so no rotation can push it out of the widget at any aspect; vertical drag tilts, the wheel zooms
+    bool                      m_orbit;
+    str                       m_tiltcvar;
+    str                       m_zoomcvar;
+    float                     m_tiltStartVal;
+    int                       m_spinStartY;
+    int                       m_orbitLast;     // uid.time of the last orbit draw (pad stick integration)
     UIReggedMaterial         *m_statbar_material;
     UIReggedMaterial         *m_statbar_material_flash;
     UIReggedMaterial         *m_statbar_material_marker;
@@ -117,7 +125,13 @@ public:
     void OnSpinPressed(Event *ev);                // HZM coop: click-drag rotate (W_LeftMouseDown)
     void OnSpinDragged(Event *ev);                // HZM coop: click-drag rotate (W_LeftMouseDragged)
     void OnSpinReleased(Event *ev);               // HZM coop: click-drag rotate (W_LeftMouseUp)
+    void LayoutRenderModelOrbit(Event *ev);       // HZM v1.10.63 weapon viewer
+    void LayoutRenderModelTiltCvar(Event *ev);    // HZM v1.10.63 weapon viewer
+    void LayoutRenderModelZoomCvar(Event *ev);    // HZM v1.10.63 weapon viewer
+    qboolean KeyEvent(int key, unsigned int time) override;   // HZM v1.10.63 weapon viewer: wheel = zoom
+    bool     WantsHoverWheel(void) override;      // HZM v1.10.63 weapon viewer: the wheel over the viewer zooms without a click first
 
+    void DrawOrbit(qhandle_t handle, const vec3_t angles, const vec4_t color, const str& anim);   // HZM v1.10.63 weapon viewer
     void DrawStatbar(float frac);
     void DrawStatCircle(float frac);
     void DrawStatNeedle(float frac);

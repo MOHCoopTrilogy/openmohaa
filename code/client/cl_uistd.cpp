@@ -282,6 +282,36 @@ Event EV_Layout_RenderModelSpinCvar
     "cvar",
     "HZM coop: click-drag rotate - horizontal mouse drag adds degrees to this cvar (model yaw)."
 );
+// HZM v1.10.63 weapon viewer (the attic rifle rack). modelorbit 1: the model turns about the CENTRE of its bounds and is framed by its
+// bounding SPHERE, so no spin / tilt can push any part of it out of the widget at any aspect. The base pose is the angles of
+// modelxformcvar (or modelangles); the drag adds a turn about the screen's vertical axis (modelspincvar) and, with modeltiltcvar, a
+// tilt about the screen's horizontal axis; the wheel over the widget scales modelzoomcvar (1 = fit, 0.6 .. 3.5). A key, fill and rim
+// light follow the model's size (ui_wvLight 0 = off). The menu right stick turns it too (CL_UIOrbitStick). An older engine does not
+// know these three commands: the widget is then the plain armory preview (yaw drag only), which is the intended fallback.
+Event EV_Layout_RenderModelOrbit
+(
+    "modelorbit",
+    EV_DEFAULT,
+    "b",
+    "bool",
+    "HZM v1.10.63: turn the model about its bounds centre and frame it by its bounding sphere (weapon viewer)."
+);
+Event EV_Layout_RenderModelTiltCvar
+(
+    "modeltiltcvar",
+    EV_DEFAULT,
+    "s",
+    "cvar",
+    "HZM v1.10.63: vertical mouse drag adds degrees to this cvar (tilt about the screen's horizontal axis, with modelorbit)."
+);
+Event EV_Layout_RenderModelZoomCvar
+(
+    "modelzoomcvar",
+    EV_DEFAULT,
+    "s",
+    "cvar",
+    "HZM v1.10.63: the mouse wheel over the widget scales this cvar (1 = fit, with modelorbit)."
+);
 Event EV_ClearInvItemReference
 (
     "clearinvitemref",
@@ -322,6 +352,9 @@ CLASS_DECLARATION(UILabel, UIFakkLabel, NULL) {
     {&EV_Layout_RenderModelAttachTag2,     &UIFakkLabel::LayoutRenderModelAttachTag2  },
     {&EV_Layout_RenderModelAnimCvar,       &UIFakkLabel::LayoutRenderModelAnimCvar    },
     {&EV_Layout_RenderModelSpinCvar,       &UIFakkLabel::LayoutRenderModelSpinCvar    },
+    {&EV_Layout_RenderModelOrbit,          &UIFakkLabel::LayoutRenderModelOrbit       },
+    {&EV_Layout_RenderModelTiltCvar,       &UIFakkLabel::LayoutRenderModelTiltCvar    },
+    {&EV_Layout_RenderModelZoomCvar,       &UIFakkLabel::LayoutRenderModelZoomCvar    },
     {&W_LeftMouseDown,                     &UIFakkLabel::OnSpinPressed                },
     {&W_LeftMouseDragged,                  &UIFakkLabel::OnSpinDragged                },
     {&W_LeftMouseUp,                       &UIFakkLabel::OnSpinReleased               },
@@ -348,6 +381,10 @@ UIFakkLabel::UIFakkLabel()
     m_spinStartVal                = 0.0f;   // HZM coop: click-drag rotate state
     m_spinStartX                  = 0;
     m_spinning                    = false;
+    m_orbit                       = false;   // HZM v1.10.63 weapon viewer
+    m_tiltStartVal                = 0.0f;
+    m_spinStartY                  = 0;
+    m_orbitLast                   = 0;
 }
 
 void UIFakkLabel::LayoutPlayerStat(Event *ev)
@@ -583,6 +620,8 @@ void UIFakkLabel::OnSpinPressed(Event *ev)
     m_spinning     = true;
     m_spinStartX   = uid.mouseX;
     m_spinStartVal = atof(Cvar_VariableString(m_spincvar.c_str()));
+    m_spinStartY   = uid.mouseY;
+    m_tiltStartVal = m_tiltcvar.length() ? atof(Cvar_VariableString(m_tiltcvar.c_str())) : 0.0f;
     uWinMan.setFirstResponder(this); // capture so the drag keeps coming even if the cursor leaves the panel
 }
 
@@ -596,7 +635,66 @@ void UIFakkLabel::OnSpinDragged(Event *ev)
         sens = 0.6f;
     }
     float yaw = m_spinStartVal + (float)(uid.mouseX - m_spinStartX) * sens;
+    if (m_orbit) {
+        yaw = fmodf(yaw, 360.0f);   // HZM v1.10.63: the viewer spins without end; keep the cvar short
+    }
     Cvar_Set(m_spincvar.c_str(), va("%f", yaw));
+    if (m_tiltcvar.length()) {
+        float tilt = fmodf(m_tiltStartVal + (float)(uid.mouseY - m_spinStartY) * sens, 360.0f);
+        Cvar_Set(m_tiltcvar.c_str(), va("%f", tilt));
+    }
+}
+
+void UIFakkLabel::LayoutRenderModelOrbit(Event *ev)
+{
+    m_orbit = ev->GetBoolean(1) != 0;
+}
+
+void UIFakkLabel::LayoutRenderModelTiltCvar(Event *ev)
+{
+    m_tiltcvar = ev->GetString(1);
+    AllowActivate(true);
+}
+
+void UIFakkLabel::LayoutRenderModelZoomCvar(Event *ev)
+{
+    m_zoomcvar = ev->GetString(1);
+    AllowActivate(true);
+}
+
+bool UIFakkLabel::WantsHoverWheel(void)
+{
+    return m_orbit && m_zoomcvar.length();
+}
+
+qboolean UIFakkLabel::KeyEvent(int key, unsigned int time)
+{
+    if (m_orbit && m_zoomcvar.length() && (key == K_MWHEELUP || key == K_MWHEELDOWN)) {
+        float z = atof(Cvar_VariableString(m_zoomcvar.c_str()));
+        if (z <= 0.0f) {
+            z = 1.0f;
+        }
+        z *= key == K_MWHEELUP ? 1.1f : 1.0f / 1.1f;
+        z = z < 0.6f ? 0.6f : (z > 3.5f ? 3.5f : z);
+        Cvar_Set(m_zoomcvar.c_str(), va("%.3f", z));
+        return qtrue;
+    }
+    return UILabel::KeyEvent(key, time);
+}
+
+// [HZM v1.10.63 weapon viewer] the menu right stick, handed over by sdl_input while an orbit viewer was drawn in the last 0.25 s.
+// The stick then turns the model (x = spin, y = tilt) instead of sending wheel ticks; the viewer integrates it in Draw.
+static int   s_orbitDrawnAt = -100000;
+static float s_orbitStick[2];
+qboolean CL_UIOrbitStick(float x, float y)
+{
+    if (cls.realtime - s_orbitDrawnAt > 250) {
+        s_orbitStick[0] = s_orbitStick[1] = 0.0f;
+        return qfalse;
+    }
+    s_orbitStick[0] = x;
+    s_orbitStick[1] = y;
+    return qtrue;
 }
 
 void UIFakkLabel::OnSpinReleased(Event *ev)
@@ -1865,8 +1963,15 @@ void UIFakkLabel::Draw(void)
 
     // HZM coop: click-drag rotate - add the accumulated spin (degrees, set by OnSpinDragged) to the yaw
     // so the player can turn the operator to inspect the loadout from any angle. Framing is unaffected.
-    if (m_spincvar.length()) {
+    if (m_spincvar.length() && !(m_orbit && m_rendermodel)) {
         angles[1] += atof(Cvar_VariableString(m_spincvar.c_str()));
+    }
+
+    // HZM v1.10.63 weapon viewer: orbit framing (see EV_Layout_RenderModelOrbit)
+    if (m_orbit && m_rendermodel) {
+        DrawOrbit(handle, angles, color, sAnimName);
+        set2D();
+        return;
     }
 
     if (m_rendermodel && !m_rendermodelfit) {
@@ -1939,6 +2044,78 @@ void UIFakkLabel::Draw(void)
     );
 
     set2D();
+}
+
+// HZM v1.10.63 weapon viewer: the model turns about the centre of its bounds; the drag (or the menu right stick) adds a spin about the
+// screen's vertical axis and a tilt about its horizontal axis on top of the base pose `angles`; the bounding sphere is fitted to the
+// narrower field of view, so the whole model stays inside the widget whatever the rotation and the screen shape. Zoom > 1 brings the
+// camera in (clipping is then the player's choice), never inside the sphere.
+void UIFakkLabel::DrawOrbit(qhandle_t handle, const vec3_t angles, const vec4_t color, const str& anim)
+{
+    vec3_t mins, maxs, centre, base[3], ax[3], origin, rotoff, zero;
+    float  spin = m_spincvar.length() ? atof(Cvar_VariableString(m_spincvar.c_str())) : 0.0f;
+    float  tilt = m_tiltcvar.length() ? atof(Cvar_VariableString(m_tiltcvar.c_str())) : 0.0f;
+    float  zoom = m_zoomcvar.length() ? atof(Cvar_VariableString(m_zoomcvar.c_str())) : 1.0f;
+
+    // menu right stick (CL_UIOrbitStick): degrees per second at full deflection
+    const float dt = m_orbitLast ? (uid.time - m_orbitLast) * 0.001f : 0.0f;
+    m_orbitLast    = uid.time;
+    s_orbitDrawnAt = cls.realtime;
+    if (dt > 0.0f && dt < 0.2f && (s_orbitStick[0] != 0.0f || s_orbitStick[1] != 0.0f) && !m_spinning) {
+        spin = fmodf(spin + s_orbitStick[0] * 160.0f * dt, 360.0f);
+        tilt = fmodf(tilt + s_orbitStick[1] * 120.0f * dt, 360.0f);
+        if (m_spincvar.length()) {
+            Cvar_Set(m_spincvar.c_str(), va("%f", spin));
+        }
+        if (m_tiltcvar.length()) {
+            Cvar_Set(m_tiltcvar.c_str(), va("%f", tilt));
+        }
+    }
+    if (zoom <= 0.0f) {
+        zoom = 1.0f;
+    }
+    zoom = zoom < 0.6f ? 0.6f : (zoom > 3.5f ? 3.5f : zoom);
+
+    re.ModelBounds(handle, mins, maxs);
+    VectorAdd(mins, maxs, centre);
+    VectorScale(centre, 0.5f, centre);
+    float radius = 0.5f * Distance(mins, maxs);
+    if (radius < 1.0f) {
+        radius = 1.0f;
+    }
+
+    // R = Ry(-tilt) * Rz(spin), in view space (x forward, y left, z up); each basis vector of the base pose is carried by R
+    AnglesToAxis(angles, base);
+    const float cs = cos(DEG2RAD(spin)), ss = sin(DEG2RAD(spin));
+    const float ct = cos(DEG2RAD(-tilt)), st = sin(DEG2RAD(-tilt));
+    for (int i = 0; i < 3; i++) {
+        const float x = cs * base[i][0] - ss * base[i][1];
+        const float y = ss * base[i][0] + cs * base[i][1];
+        const float z = base[i][2];
+        ax[i][0] = ct * x + st * z;
+        ax[i][1] = y;
+        ax[i][2] = -st * x + ct * z;
+    }
+
+    // the same field of view CL_Draw3DModel builds: 30 degrees on the longer side, square pixels
+    const float w = m_screenframe.size.width, h = m_screenframe.size.height;
+    double      halfMin = 15.0 * M_PI / 180.0;
+    if (w > 1.0f && h > 1.0f) {
+        const double t = tan(15.0 * M_PI / 180.0) * (w < h ? w / h : h / w);
+        halfMin = atan(t);
+    }
+    float dist = (float)(radius / sin(halfMin)) / zoom;
+    if (dist < radius * 1.15f + 4.0f) {
+        dist = radius * 1.15f + 4.0f;
+    }
+
+    VectorSet(origin, dist, 0, 0);
+    VectorNegate(centre, rotoff);
+    VectorClear(zero);
+    CL_Draw3DModel(
+        m_screenframe.pos.x, m_screenframe.pos.y, w, h, handle, origin, rotoff, zero, zero, (float *)color, anim,
+        0, NULL, 0, NULL, (const vec3_t *)ax, radius
+    );
 }
 
 // HZM bug-3015 (P5b): UIWidget::PrimeMaterials plus the statbar materials this label draws (the classic loading bar)

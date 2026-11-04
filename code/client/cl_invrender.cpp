@@ -161,7 +161,9 @@ void CL_Draw3DModel(
     qhandle_t attachModel,      // HZM coop: optional model composited onto attachTag (helmet on operator)
     const char *attachTag,
     qhandle_t attachModel2,     // HZM coop: 2nd optional model composited onto attachTag2 (weapon in operator's hand)
-    const char *attachTag2
+    const char *attachTag2,
+    const vec3_t *axisIn,       // HZM v1.10.63 weapon viewer: whole entity axis (orbit); NULL = AnglesToAxis(angle)
+    float     orbitLight        // HZM v1.10.63 weapon viewer: > 0 = key / fill / rim lights for a model of this radius
 )
 {
     refdef_t    inv_refdef {};
@@ -192,7 +194,11 @@ void CL_Draw3DModel(
     inv_refdef.time    = cl.serverTime;
     re.ClearScene();
 
-    AnglesToAxis(angle, entaxis);
+    if (axisIn) {
+        AxisCopy((vec3_t *)axisIn, entaxis);
+    } else {
+        AnglesToAxis(angle, entaxis);
+    }
 
     MatrixTransformVector(rotateoffset, entaxis, unprojoffset);
 
@@ -317,8 +323,36 @@ void CL_Draw3DModel(
         MatrixMultiply(entaxis, inv_refdef.viewaxis, ent.axis);
         VectorAdd(ent.origin, inv_refdef.vieworg, ent.origin);
     } else {
-        AnglesToAxis(angle, ent.axis);
+        AxisCopy(entaxis, ent.axis);   // == AnglesToAxis(angle) unless the caller handed a whole axis (weapon viewer)
         AxisClear(inv_refdef.viewaxis);
+    }
+
+    // HZM v1.10.63 weapon viewer: with no world there is no light grid, so the gun gets a studio set - a warm key high on the left
+    // in front, a cool fill low on the right, a rim behind - placed in VIEW space around the model's centre (`origin`, which the orbit
+    // caller puts on the view axis) and scaled to its radius. ui_wvLight scales all three live (0 = off: the old flat look).
+    if (orbitLight > 0.0f) {
+        const float k = Cvar_Get("ui_wvLight", "1", 0)->value;
+        if (k > 0.0f) {
+            static const float rig[3][7] = {
+                // view-space offset from the centre in radii (fwd, left, up), intensity in radii, colour
+                {-1.6f,  1.3f,  1.5f, 6.0f, 1.00f, 0.93f, 0.80f},
+                {-1.8f, -1.6f, -0.3f, 4.5f, 0.55f, 0.62f, 0.75f},
+                { 1.4f,  0.2f,  1.2f, 4.0f, 0.70f, 0.70f, 0.70f},
+            };
+            for (int li = 0; li < 3; li++) {
+                vec3_t v, lw;
+                v[0] = origin[0] + rig[li][0] * orbitLight;
+                v[1] = origin[1] + rig[li][1] * orbitLight;
+                v[2] = origin[2] + rig[li][2] * orbitLight;
+                if (cge) {
+                    MatrixTransformVector(v, inv_refdef.viewaxis, lw);
+                    VectorAdd(lw, inv_refdef.vieworg, lw);
+                } else {
+                    VectorCopy(v, lw);
+                }
+                re.AddLightToScene(lw, rig[li][3] * orbitLight * k, rig[li][4], rig[li][5], rig[li][6], 0);
+            }
+        }
     }
 
     // HZM coop: which composites are active this frame? Helmet rides "Bip01 Head", weapon rides

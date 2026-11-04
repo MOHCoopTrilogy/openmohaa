@@ -344,6 +344,7 @@ public:
     float              getBackgroundAlpha(void);
     void               Display(const UIRect2D& drawframe, float parent_alpha);
     virtual qboolean   KeyEvent(int key, unsigned int time);
+    virtual bool       WantsHoverWheel(void) { return false; }   // [HZM v1.10.63] the mouse wheel over this widget goes to it without a click first (weapon viewer zoom)
     virtual void       CharEvent(int ch);
     virtual void       UpdateData(void);
     virtual void       UpdateUIElement(void);
