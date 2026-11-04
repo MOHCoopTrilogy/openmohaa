@@ -963,6 +963,19 @@ qboolean UIWindowManager::KeyEvent(int key, unsigned int time)
         return true;
     }
 
+    // [HZM v1.10.63 weapon viewer] a widget that asks for the wheel (WantsHoverWheel: the orbit model viewer's zoom) gets it while the
+    // cursor is over it, mouse or pad, without being clicked first. Every other widget keeps the old routing below.
+    if ((key == K_MWHEELUP || key == K_MWHEELDOWN) && !m_bindactive) {
+        UIPoint2D here((float)uid.mouseX, (float)uid.mouseY);
+        UIWidget *w = getResponder(here);
+
+        for (; w && w != this; w = w->getParent()) {
+            if (w->WantsHoverWheel() && w->KeyEvent(key, time)) {
+                return true;
+            }
+        }
+    }
+
     // [HZM gamepad-next] right-stick scroll arrives as wheel ticks: give them to the list UNDER the cursor, not
     // only to the focused control (a list nobody clicked would never scroll). Pad input only.
     if ((key == K_MWHEELUP || key == K_MWHEELDOWN) && !m_bindactive && UI_GetCvarInt("in_padActive", 0)) {

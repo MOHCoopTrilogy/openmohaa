@@ -161,7 +161,8 @@ void CL_Draw3DModel(
     qhandle_t attachModel,      // HZM coop: optional model composited onto attachTag (helmet on operator)
     const char *attachTag,
     qhandle_t attachModel2,     // HZM coop: 2nd optional model composited onto attachTag2 (weapon in operator's hand)
-    const char *attachTag2
+    const char *attachTag2,
+    const vec3_t *axisIn        // HZM v1.10.63 weapon viewer: whole entity axis (orbit); NULL = AnglesToAxis(angle)
 )
 {
     refdef_t    inv_refdef {};
@@ -192,7 +193,11 @@ void CL_Draw3DModel(
     inv_refdef.time    = cl.serverTime;
     re.ClearScene();
 
-    AnglesToAxis(angle, entaxis);
+    if (axisIn) {
+        AxisCopy((vec3_t *)axisIn, entaxis);
+    } else {
+        AnglesToAxis(angle, entaxis);
+    }
 
     MatrixTransformVector(rotateoffset, entaxis, unprojoffset);
 
@@ -317,7 +322,7 @@ void CL_Draw3DModel(
         MatrixMultiply(entaxis, inv_refdef.viewaxis, ent.axis);
         VectorAdd(ent.origin, inv_refdef.vieworg, ent.origin);
     } else {
-        AnglesToAxis(angle, ent.axis);
+        AxisCopy(entaxis, ent.axis);   // == AnglesToAxis(angle) unless the caller handed a whole axis (weapon viewer)
         AxisClear(inv_refdef.viewaxis);
     }
 

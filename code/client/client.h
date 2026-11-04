@@ -714,6 +714,7 @@ int Key_GetCatcher( void );
 void CL_PadMoveCursor( int dx, int dy );
 qboolean CL_PadCursorOnAdjustWidget( void );
 qboolean CL_UIBindActive( void );   // [HZM padlean] a Controls-page bind row is waiting for a key: the pad hands over RAW buttons / triggers
+qboolean CL_UIOrbitStick( float x, float y );   // [HZM v1.10.63 weapon viewer] an orbit model viewer is on screen: it takes the menu right stick (x, y -1..1) to turn the model
 void CL_SetMousePos( int x, int y );
 void Key_SetCatcher( int catcher );
 
