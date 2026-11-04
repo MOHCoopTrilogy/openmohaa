@@ -3118,3 +3118,38 @@ void CG_RagdollTransition(centity_t *cent)
         }
     }
 }
+
+/*
+=================
+CG_RagdollClearAll
+
+HZM coop [demofix] a demo seek is a cut: every sim, pending arm and renderer pose belongs to the time
+we left. Kept across a seek they are applied to whatever holds those entity numbers at the new time -
+a soldier still alive drawn in his own (future) corpse pose, a reused slot wearing a stranger's death.
+=================
+*/
+void CG_RagdollClearAll(void)
+{
+    memset(s_ragSims, 0, sizeof(s_ragSims));
+    memset(s_ragPend, 0, sizeof(s_ragPend));
+    memset(s_ragNeverArm, 0, sizeof(s_ragNeverArm));
+    if (cgi.R_ClearAllRagdolls) {
+        cgi.R_ClearAllRagdolls();
+    }
+}
+
+// HZM coop [demofix probe] the live sims, for demo_probe
+void CG_RagdollProbe(void)
+{
+    int i;
+    for (i = 0; i < RAG_MAX_SIMS; i++) {
+        if (s_ragSims[i].active) {
+            centity_t *c = &cg_entities[s_ragSims[i].entnum];
+            cgi.Printf("^~^~^ PROBE  ragsim e=%d state=%d dead=%d valid=%d model=%s org=(%.0f %.0f %.0f)\n",
+                       s_ragSims[i].entnum, s_ragSims[i].state, (c->currentState.eFlags & EF_DEAD) ? 1 : 0,
+                       (int)c->currentValid,
+                       c->currentState.modelindex ? CG_ConfigString(CS_MODELS + c->currentState.modelindex) : "-",
+                       c->lerpOrigin[0], c->lerpOrigin[1], c->lerpOrigin[2]);
+        }
+    }
+}

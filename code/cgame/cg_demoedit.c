@@ -24,6 +24,7 @@ After a seek the client runs demoed_cs <index> for each changed configstring and
 
 void CG_ProcessConfigString(int num, qboolean modelOnly);
 void CG_DemoEdResetSnapshots(int snapNum, int cmdSeq);
+void CG_RagdollClearAll(void); // cg_ragdoll.c
 
 static cvar_t *s_demoCam;
 static cvar_t *s_demoHud;
@@ -592,6 +593,18 @@ void CG_DemoEdReset_f(void)
     CG_ClearSwipes();
     CG_ResetTempModels();
     CG_ResetVSSSources();
+    // HZM coop [bug-10536] ragdolls and wounds are keyed by ENTITY NUMBER and were cleared only on edges a seek
+    // never shows (EF_DEAD falling, a modelindex change between two snapshots). Kept across the cut, a dead man's
+    // pose and wound skin went on whatever holds his number at the new time. demo_seekKeepGore 1 = the old way (A/B).
+    if (!cgi.Cvar_Get("demo_seekKeepGore", "0", 0)->integer) {
+        int e;
+        CG_RagdollClearAll();
+        if (cgi.R_GoreReset) {
+            for (e = 0; e < MAX_GENTITIES; e++) {
+                cgi.R_GoreReset(e);
+            }
+        }
+    }
     CG_DemoEdResetSnapshots(atoi(cgi.Argv(1)), atoi(cgi.Argv(2)));
     cg.thisFrameTeleport = qtrue;
     // a seek is a cut: no blood from before it stays on the lens. r_ppBlood 0 is the authoritative clear

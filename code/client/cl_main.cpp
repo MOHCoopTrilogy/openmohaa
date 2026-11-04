@@ -444,6 +444,39 @@ Begins recording a demo from the current position
 ====================
 */
 static char		demoName[MAX_QPATH];	// compiler bug workaround
+
+/*
+====================
+CL_RecordUniqueName
+
+HZM coop [bug-10535] a name no demo has yet: <want>, else <want>_2, _3 ... A recording never
+overwrites an older one.
+====================
+*/
+static void CL_RecordUniqueName( const char *want, char *out, int size ) {
+	int n;
+
+	Q_strncpyz( out, want, size );
+	for ( n = 2; n < 1000 && FS_FileExists( va( "demos/%s.dm_%d", out, com_protocol->integer ) ); n++ ) {
+		Com_sprintf( out, size, "%s_%d", want, n );
+	}
+}
+
+/*
+====================
+CL_RecordNoteLast
+
+HZM coop [bug-10535] F10 renders the newest recording: cl_recordLast holds its name and
+cl_recordPlay the command that plays it (coop_mod/cfg/clip_f10_go.cfg runs `vstr cl_recordPlay`).
+====================
+*/
+static void CL_RecordNoteLast( const char *name ) {
+	Cvar_Get( "cl_recordLast", "lastclip", 0 );
+	Cvar_Get( "cl_recordPlay", "demo lastclip", 0 );
+	Cvar_Set( "cl_recordLast", name );
+	Cvar_Set( "cl_recordPlay", va( "demo \"%s\"", name ) );
+}
+
 void CL_Record_f( void ) {
 	char		name[MAX_OSPATH];
 	byte		bufData[MAX_MSGLEN];
@@ -466,17 +499,33 @@ void CL_Record_f( void ) {
 		char hostName[MAX_QPATH];
 		qtime_t t;
 
-		// name it here so the Film Room picture (demothumb) matches the file
-		if ( Cmd_Argc() == 2 ) {
-			Q_strncpyz( hostName, Cmd_Argv( 1 ), sizeof( hostName ) );
+		char want[MAX_QPATH];
+		char map[MAX_QPATH];
+		char *m;
+
+		// name it here so the Film Room picture (demothumb) matches the file.
+		// HZM coop [bug-10535] F9 binds `record lastclip`: on the host that overwrote the last
+		// whole-map recording every time. A bare `record`, or F9's lastclip, now gets a dated name,
+		// srv_<map>_<date>_<time>; `record <name>` keeps the player's own name. Never overwrites.
+		if ( Cmd_Argc() == 2 && Q_stricmp( Cmd_Argv( 1 ), "lastclip" ) ) {
+			Q_strncpyz( want, Cmd_Argv( 1 ), sizeof( want ) );
 		} else {
+			Q_strncpyz( map, CL_DemoAnimTab_Map(), sizeof( map ) );
+			for ( m = map; *m; m++ ) {
+				if ( *m == '/' || *m == '\\' || *m == ':' || *m == '$' || *m == ' ' ) {
+					*m = '_';
+				}
+			}
 			Com_RealTime( &t );
-			Com_sprintf( hostName, sizeof( hostName ), "server_%04d-%02d-%02d_%02d-%02d-%02d", t.tm_year + 1900,
-				t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec );
+			Com_sprintf( want, sizeof( want ), "srv_%s_%04d-%02d-%02d_%02d-%02d-%02d", map[0] ? map : "map",
+				t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec );
 		}
+		CL_RecordUniqueName( want, hostName, sizeof( hostName ) );
 		Com_sprintf( cmd, sizeof( cmd ), "sv_record \"%s\"\n", hostName );
 		Cbuf_ExecuteText( EXEC_NOW, cmd );
 		CL_FR_RecordStarted( hostName, qtrue );
+		CL_RecordNoteLast( hostName );
+		Com_Printf( "^2[REC] recording the whole map -> demos/%s  (record <name> picks your own name)\n", hostName );
 		return;
 	}
 
@@ -524,6 +573,7 @@ void CL_Record_f( void ) {
 	}
 	clc.demorecording = qtrue;
 	CL_FR_RecordStarted( demoName, qfalse ); // HZM coop [film room] picture + info
+	CL_RecordNoteLast( demoName ); // HZM coop [bug-10535] F10 renders this one
 	if (Cvar_VariableValue("ui_recordSPDemo")) {
 	  clc.spDemoRecording = qtrue;
 	} else {

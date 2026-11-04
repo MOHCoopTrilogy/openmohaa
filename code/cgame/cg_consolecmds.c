@@ -721,7 +721,51 @@ static void CG_HzmArmory_f(void)
 
 void CG_CoopDebriefTest_f(void); // HZM coop [user 2026-11-03] cg_coopdebrief.c: stage a local debrief (QA)
 
+// HZM coop [demofix probe] demo_probe [radius]: every entity near the watched player, and everything attached to him
+extern int    g_dfAdded[MAX_GENTITIES], g_dfMiss[MAX_GENTITIES], g_dfFallback[MAX_GENTITIES];
+extern vec3_t g_dfDrawOrg[MAX_GENTITIES];
+void CG_RagdollProbe(void);
+static void CG_DemoProbe_f(void)
+{
+    int        i, me;
+    float      rad = cgi.Argc() > 1 ? atof(cgi.Argv(1)) : 120.0f;
+    centity_t *pc;
+
+    if (!cg.snap) {
+        return;
+    }
+    me = cg.snap->ps.clientNum;
+    pc = &cg_entities[me];
+    cgi.Printf("^~^~^ PROBE t=%d snapT=%d me=%d org=(%.0f %.0f %.0f) health=%d ents=%d\n", cg.time, cg.snap->serverTime, me,
+               pc->lerpOrigin[0], pc->lerpOrigin[1], pc->lerpOrigin[2], cg.snap->ps.stats[STAT_HEALTH], cg.snap->numEntities);
+    cgi.Printf("^~^~^ PROBE  active=%d(%s) item0=%d vma=%d eflags=0x%x\n", cg.snap->ps.activeItems[1],
+               cg.snap->ps.activeItems[1] >= 0 ? CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]) : "-",
+               cg.snap->ps.activeItems[0], cg.snap->ps.iViewModelAnim, pc->currentState.eFlags);
+    for (i = 0; i < cg.snap->numEntities; i++) {
+        entityState_t *es = &cg.snap->entities[i];
+        centity_t     *c  = &cg_entities[es->number];
+        vec3_t         d;
+        float          dist;
+
+        VectorSubtract(c->lerpOrigin, pc->lerpOrigin, d);
+        dist = VectorLength(d);
+        if (dist > rad && es->parent != me && es->number != me) {
+            continue;
+        }
+        cgi.Printf("^~^~^ PROBE  e=%d type=%d model=%s parent=%d tag=%d eflags=0x%x rfx=0x%x dist=%.0f org=(%.0f %.0f %.0f) "
+                   "added=%d miss=%d fallback=%d draw=(%.0f %.0f %.0f) interp=%d\n",
+                   es->number, es->eType, es->modelindex ? CG_ConfigString(CS_MODELS + es->modelindex) : "-", es->parent,
+                   es->tag_num, es->eFlags, es->renderfx, dist, c->lerpOrigin[0], c->lerpOrigin[1], c->lerpOrigin[2],
+                   g_dfAdded[es->number] ? cg.time - g_dfAdded[es->number] : -1,
+                   g_dfMiss[es->number] ? cg.time - g_dfMiss[es->number] : -1,
+                   g_dfFallback[es->number] ? cg.time - g_dfFallback[es->number] : -1,
+                   g_dfDrawOrg[es->number][0], g_dfDrawOrg[es->number][1], g_dfDrawOrg[es->number][2], c->interpolate);
+    }
+    CG_RagdollProbe();
+}
+
 static consoleCommand_t commands[] = {
+    {"demo_probe",             &CG_DemoProbe_f             }, // HZM coop [demofix probe]
     {"db2_test",               &CG_CoopDebriefTest_f       }, // HZM coop [user 2026-11-03] end-of-mission debrief QA (local only)
     {"demoed_cs",              &CG_DemoEdCs_f              }, // HZM coop demo editor: a configstring changed in a seek
     {"demoed_reset",           &CG_DemoEdReset_f           }, // HZM coop demo editor: rebuild the snapshots after a seek

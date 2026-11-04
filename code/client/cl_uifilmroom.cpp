@@ -490,6 +490,45 @@ Draw - the room's look on the base list's geometry (the rows stay where UIListBa
 an amber column line, transparent rows with a faint stripe, the selection an amber band with a bright left edge,
 the type coloured by kind, text trimmed to its column.
 */
+/*
+HZM coop [bug-10535] a card is ~12 characters wide, and the dated names (srv_<map>_<date>_<time> from F9 on a host,
+server_ / auto_ / replay_<date>_<time>...) all cut to the same "srv_m2l3_20." - three films, three identical cards. A
+name carrying a _YYYY-MM-DD_HH-MM-SS stamp shows its time of day on the card instead (plus any _2 / _3 suffix); the map
+and the day are on the line below, the full name in the details. Any other name is shown as it is.
+*/
+static qboolean FR_CardTitle(const char *name, char *out, int size)
+{
+    const char *p;
+
+    for (p = name; *p; p++) {
+        int k, ok = 1;
+        // _YYYY-MM-DD_HH-MM-SS
+        static const char pat[] = "_dddd-dd-dd_dd-dd-dd";
+        for (k = 0; pat[k] && ok; k++) {
+            if (!p[k]) {
+                ok = 0;
+            } else if (pat[k] == 'd') {
+                ok = p[k] >= '0' && p[k] <= '9';
+            } else {
+                ok = p[k] == pat[k];
+            }
+        }
+        if (ok) {
+            const char *t   = p + 12; // HH-MM-SS
+            const char *end = p + 20;
+            const char *suf = "";
+            // srv_<map>_<stamp>_2: the uniqueness suffix right after the stamp
+            if (end[0] == '_' && end[1] >= '0' && end[1] <= '9') {
+                suf = end;
+            }
+            Com_sprintf(out, size, "%c%c:%c%c:%c%c%s%s", t[0], t[1], t[3], t[4], t[6], t[7], suf[0] ? " #" : "",
+                        suf[0] ? suf + 1 : "");
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
 static void FR_PrintFit(UIFont *f, float x, float y, float w, const char *s, const float *vs)
 {
     char buf[128];
@@ -623,12 +662,29 @@ void UIHZMDemoList::DrawGrid(void)
             DrawBox(UIRect2D(x + cw - 2.0f * vs[0], y, 2.0f * vs[0], ch), amber, m_local_alpha);
         }
         m_font->setColor(sel ? UColor(1.0f, 0.96f, 0.88f, m_local_alpha) : UColor(0.94f, 0.89f, 0.80f, m_local_alpha));
-        FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph, cw - 10.0f * vs[0], it->strings[FRC_TITLE].c_str(), vs);
-        m_font->setColor(UColor(0.86f, 0.82f, 0.74f, 0.72f * m_local_alpha));
-        FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph + 15.0f * vs[1], cw - 10.0f * vs[0],
-                    va("%s   %s   %s   %s", it->strings[FRC_MAP].c_str(), it->getListItemString(FRC_LENGTH).c_str(),
-                       it->getListItemString(FRC_DATE).c_str(), it->players > 1 ? va("%d players", it->players) : it->players ? "1 player" : ""),
-                    vs);
+        {
+            char        title[64];
+            char        day[32] = "";
+            time_t      tt      = (time_t)atol(it->strings[FRC_DATE]);
+            struct tm  *lt      = tt > 0 ? localtime(&tt) : NULL;
+            const char *line2;
+
+            if (!FR_CardTitle(it->strings[FRC_TITLE].c_str(), title, sizeof(title))) {
+                Q_strncpyz(title, it->strings[FRC_TITLE].c_str(), sizeof(title));
+            }
+            if (lt) {
+                strftime(day, sizeof(day), "%d %b", lt);
+            }
+            FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph, cw - 10.0f * vs[0], title, vs);
+            m_font->setColor(UColor(0.86f, 0.82f, 0.74f, 0.72f * m_local_alpha));
+            // [bug-10535] map and length, then the day if the card has room for it (the old line ended in the full
+            // date + time + players and was always cut to "."; the details beside the grid carry all of it)
+            line2 = va("%s  %s  %s", it->strings[FRC_MAP].c_str(), it->getListItemString(FRC_LENGTH).c_str(), day);
+            if (m_font->getWidth(line2, -1) * vs[0] > cw - 10.0f * vs[0]) {
+                line2 = va("%s  %s", it->strings[FRC_MAP].c_str(), it->getListItemString(FRC_LENGTH).c_str());
+            }
+            FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph + 15.0f * vs[1], cw - 10.0f * vs[0], line2, vs);
+        }
     }
     if (rows > vis) {
         // where the window is in the whole list

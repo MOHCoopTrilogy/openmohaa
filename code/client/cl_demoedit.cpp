@@ -10153,9 +10153,22 @@ static void PE_Init(void)
     }
 }
 
+// HZM coop [bug-10535] how recordings are named, from the F1 menu (Timeline) and the console
+static void TL_RecNames_f(void)
+{
+    Com_Printf("^3Recordings never overwrite each other:\n"
+               "  F9 while hosting  -> demos/srv_<map>_<date>_<time>  (the whole map)\n"
+               "  F9 on another server -> demos/lastclip  (what you saw)\n"
+               "  record <name>     -> demos/<name>  (<name>_2, _3 ... if it is taken)\n"
+               "  Film Room: select a film and rename it.\n"
+               "This demo: %s\n", Cvar_VariableString("demo_fileName"));
+    DE_Toast("F9 = srv_<map>_<date>   record <name> = your own name   rename in the Film Room");
+}
+
 static void TL_CutInit(void)
 {
     static const demoMenuItem_t items[] = {
+        {"Timeline", "Recording names (F9 = srv_<map>_<date>, record <name>)", "", DMK_ACTION, "demo_fileName", "demo_recnames", 0, 0, 0, NULL},
         {"Timeline", "Mark in", "[", DMK_ACTION, "demo_clipIn", "demo_clip in", 0, 0, 0, NULL},
         {"Timeline", "Mark out", "]", DMK_ACTION, "demo_clipOut", "demo_clip out", 0, 0, 0, NULL},
         {"Timeline", "Save clip", "\\", DMK_ACTION, "demo_clipRange", "demo_clip save", 0, 0, 0, NULL},
@@ -10172,6 +10185,8 @@ static void TL_CutInit(void)
     Cvar_Get("demo_clipRange", "-", CVAR_ROM);
     Cmd_AddCommand("demo_clip", TL_Clip_f);
     Cmd_AddCommand("demo_caption", TL_Caption_f);
+    Cmd_AddCommand("demo_recnames", TL_RecNames_f);
+    Cvar_Get("demo_fileName", "", CVAR_ROM);
     for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
         CL_DemoMenu_Add(&items[i]);
     }

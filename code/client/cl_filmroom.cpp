@@ -558,6 +558,19 @@ void CL_FR_DemoStarted( const char *path )
 {
 	Q_strncpyz( frDemoPath, path, sizeof( frDemoPath ) );
 	CL_FR_InvalidateExtension();
+	{
+		// HZM coop [bug-10535] the F1 menu's "Recording names" line shows the file playing
+		char        b[MAX_QPATH];
+		char       *dot;
+		const char *s = strrchr( path, '/' );
+
+		Q_strncpyz( b, s ? s + 1 : path, sizeof( b ) );
+		dot = strrchr( b, '.' );
+		if ( dot ) {
+			*dot = 0;
+		}
+		Cvar_Set( "demo_fileName", b );
+	}
 	xps.pov  = -1;
 	xps.seen = qfalse;
 }

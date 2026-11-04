@@ -3162,6 +3162,11 @@ static void CG_CoopMuzzleHazeProbe(const refEntity_t *model)
     }
 }
 
+// HZM coop [demofix probe] what the demo_probe command reports: when each entity was last submitted,
+// last missed its parent, last fell back to its own origin
+int g_dfAdded[MAX_GENTITIES], g_dfMiss[MAX_GENTITIES], g_dfFallback[MAX_GENTITIES];
+vec3_t g_dfDrawOrg[MAX_GENTITIES];
+
 void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
 {
     entityState_t *s1;
@@ -4034,6 +4039,7 @@ coopOthersDone:;
 
         parent = cgi.R_GetRenderEntity(cent->currentState.parent);
         if (!parent) {
+            g_dfMiss[s1->number] = cg.time;
             if (developer->integer > 1) {
                 cgi.DPrintf("CG_ModelAnim: Could not find parent entity\n");
             }
@@ -5139,6 +5145,7 @@ coopOthersDone:;
     if (!(s1->renderfx & RF_DONTDRAW) && !bCoopHideDraw) {
         cgi.R_Model_GetHandle(model.hModel);
         if (VectorCompare(model.origin, vec3_origin)) {
+            g_dfFallback[s1->number] = cg.time;
             VectorCopy(s1->origin, model.origin);
             AngleVectors(s1->angles, model.axis[0], model.axis[1], model.axis[2]);
         }
@@ -5196,6 +5203,8 @@ coopOthersDone:;
             }
         }
         CG_DemoFxOutline(cent, &model); // HZM coop [demo-fx] demo outlines (B): after the corner view's body copy, so that stays plain
+        g_dfAdded[s1->number] = cg.time;
+        VectorCopy(model.origin, g_dfDrawOrg[s1->number]);
         cgi.R_AddRefEntityToScene(&model, s1->parent);
 
         // HZM coop [bug-2569] THE BODY COPIES GO IN AFTER THE RIG, AND ONLY WITH IT. RE_GetRenderEntity returns the FIRST
