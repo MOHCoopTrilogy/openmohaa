@@ -894,6 +894,11 @@ void Projectile::Explode(Event *ev)
         weap = NULL;
     }
 
+    // [coverlook] coop_coverProbe 1: where a player's grenade/projectile went off
+    if (owner->IsSubclassOfPlayer() && gi.Cvar_Get("coop_coverProbe", "0", 0)->integer) {
+        gi.Printf("^~^~^ NADEBOOM t=%.2f org=%.0f %.0f %.0f\n", level.time, origin[0], origin[1], origin[2]);
+    }
+
     health     = 0;
     deadflag   = DEAD_DEAD;
     takedamage = DAMAGE_NO;

@@ -1355,6 +1355,36 @@ static void CL_CoopCoverSteer( void ) {
 		if ( k > 1.0f ) { k = 1.0f; }
 		cl.viewangles[YAW] += d * k;
 	}
+	// [coverlook] the cover VIEW ARC (cgame publishes coop_coverArcC / coop_coverArcH = the blind-fire sector, world yaw
+	// x10): hold the view inside it once it has been inside (entry and the auto-face may start outside - they are never
+	// snapped), so the mouse/stick turns the cue right up to the cover and back again with no dead travel.
+	{
+		static cvar_t *pAc = NULL, *pAh = NULL;
+		static int     latched = 0;
+		float          h, off;
+
+		if ( !pAc ) {
+			pAc = Cvar_Get( "coop_coverArcC", "0", 0 );
+			pAh = Cvar_Get( "coop_coverArcH", "0", 0 );
+		}
+		h = pAh->integer * 0.1f;
+		if ( h <= 0.0f || !cl.snap.valid ) {
+			latched = 0;
+		} else {
+			world = cl.viewangles[YAW] + SHORT2ANGLE( cl.snap.ps.delta_angles[YAW] );
+			off   = AngleNormalize180( world - pAc->integer * 0.1f );
+			if ( fabs( off ) <= h ) {
+				latched = 1;
+			} else if ( latched ) {
+				// a mouse overshoot is cut at the edge; a JUMP of the arc itself (gliding off a corner onto the plain
+				// wall) eases the view in at 300 deg/s instead of snapping it
+				float ex = fabs( off ) - h, mv = ( ex <= 8.0f ) ? ex : 300.0f * cls.frametime * 0.001f;
+
+				if ( mv > ex ) { mv = ex; }
+				cl.viewangles[YAW] -= ( off > 0.0f ) ? mv : -mv;
+			}
+		}
+	}
 	lastYaw = cl.viewangles[YAW];
 }
 

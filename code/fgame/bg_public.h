@@ -424,6 +424,20 @@ movement on the server game.
     // cover itself, and move the fire origin to the corner (wall edge) / over the top (low). Shared by
     // Weapon::Shoot and the cgame 3P crosshair so the reticle shows where blind rounds really go.
     void     BG_CoopBlindfireAim(const coopCoverState_t *cs, const vec3_t bodyOrigin, const vec3_t fwdIn, vec3_t fwdOut, vec3_t muzzleIo);
+    // [coverlook] the same, with a solid-world probe: clear(start, end, ctx) = qtrue when nothing solid lies between.
+    // With a probe the open sector reaches past the geometric rule wherever the round demonstrably clears the cover
+    // (a thin wall, a doorway jamb, a short crate); without one (NULL) only the geometric rule applies. The game
+    // (Weapon::Shoot) and the cgame (the blind-fire cue) pass equivalent probes so the cue shows where rounds go.
+    typedef qboolean (*coopCoverClearFn_t)(const vec3_t start, const vec3_t end, void *ctx);
+    void BG_CoopBlindfireAimEx(
+        const coopCoverState_t *cs,
+        const vec3_t            bodyOrigin,
+        const vec3_t            fwdIn,
+        vec3_t                  fwdOut,
+        vec3_t                  muzzleIo,
+        coopCoverClearFn_t      clear,
+        void                   *ctx
+    );
     void
     PmoveAdjustAngleSettings(vec_t *vViewAngles, vec_t *vAngles, playerState_t *pPlayerState, entityState_t *pEntState);
     void PmoveAdjustAngleSettings_Client(

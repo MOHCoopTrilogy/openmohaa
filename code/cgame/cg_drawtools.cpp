@@ -1933,6 +1933,17 @@ static qboolean CG_HardcoreHudActive(void)
     return (CG_MpHardcoreActive() || CG_CoopHardcoreActive()) ? qtrue : qfalse;
 }
 
+// [coverlook] the blind-fire probe (BG_CoopBlindfireAimEx): nothing solid between two points - the same
+// MASK_SOLID test Weapon::Shoot makes on the server, so the cue and the round agree
+static qboolean CG_CoopCoverClear(const vec3_t s, const vec3_t e, void *ctx)
+{
+    trace_t tr;
+
+    (void)ctx;
+    CG_Trace(&tr, s, vec3_origin, vec3_origin, e, cg.snap->ps.clientNum, MASK_SOLID, qfalse, qtrue, "CoopBfClear");
+    return (tr.fraction >= 1.0f && !tr.startsolid && !tr.allsolid) ? qtrue : qfalse;
+}
+
 // [v1.10.62, user] BLIND-FIRE AIM CUE, independent of the crosshair setting (the coop crosshair is off by default,
 // and the cue must show where unaimed fire goes). In cover, not aiming: trace the blind-fire round exactly as
 // Weapon::Shoot will fire it (BG_CoopBlindfireAim from the view, the low-cover raise) and draw a loose, dim,
@@ -1961,20 +1972,42 @@ void CG_DrawCoopBlindCue(void)
     if (cs.type == COOPCOVER_TYPE_LOW) {
         vEye[2] += pBfRaise->value;
     }
-    BG_CoopBlindfireAim(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye);
+    BG_CoopBlindfireAimEx(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye, CG_CoopCoverClear, NULL);
     VectorMA(vEye, 8192, vFwd, vEnd);
     CG_Trace(&tr, vEye, vec3_origin, vec3_origin, vEnd, cg.snap->ps.clientNum, MASK_SHOT, qfalse, qtrue, "CoopBlindCue");
     VectorSubtract(tr.endpos, cg.refdef.vieworg, vDir);
     f = DotProduct(vDir, cg.refdef.viewaxis[0]);
-    if (f <= 1.0f) {
-        return; // the impact is behind the camera - nothing honest to draw
-    }
     r    = DotProduct(vDir, cg.refdef.viewaxis[1]);
     u    = DotProduct(vDir, cg.refdef.viewaxis[2]);
     tanx = tan(DEG2RAD(((cg.refdef.fov_x > 1.0f) ? cg.refdef.fov_x : 90.0f) * 0.5f));
     tany = tan(DEG2RAD(((cg.refdef.fov_y > 1.0f) ? cg.refdef.fov_y : 73.0f) * 0.5f));
-    x    = (cgs.glconfig.vidWidth * 0.5f) * (1.0f - (r / f) / tanx);
-    y    = (cgs.glconfig.vidHeight * 0.5f) * (1.0f - (u / f) / tany);
+    x    = (f > 1.0f) ? (cgs.glconfig.vidWidth * 0.5f) * (1.0f - (r / f) / tanx) : -1.0f;
+    y    = (f > 1.0f) ? (cgs.glconfig.vidHeight * 0.5f) * (1.0f - (u / f) / tany) : -1.0f;
+    // [coverlook] coop_coverProbe 1 (listen server): one COVERLOOK line 4/s - the view, the bent blind-fire aim and
+    // the camera, each as a yaw RELATIVE TO THE WALL NORMAL (+ = left/CCW), and where the cue lands on screen (0..1)
+    {
+        static cvar_t *pPr = NULL;
+        static int     s_nextL = 0;
+
+        if (!pPr) { pPr = cgi.Cvar_Get("coop_coverProbe", "0", 0); }
+        if (pPr->integer && (cg.time >= s_nextL || cg.time < s_nextL - 1000)) {
+            float ny = RAD2DEG(atan2(cs.normal[1], cs.normal[0]));
+            vec3_t ca;
+
+            s_nextL = cg.time + 250;
+            vectoangles(cg.refdef.viewaxis[0], ca);
+            cgi.Printf("^~^~^ COVERLOOK t=%d type=%d side=%d edge=%d nyaw=%.1f view=%.1f aim=%.1f aimP=%.1f cam=%.1f "
+                       "cueX=%.3f cueY=%.3f dist=%.0f\n",
+                       cg.time, cs.type, cs.side, cs.edge, ny,
+                       AngleNormalize180(cg.predicted_player_state.viewangles[YAW] - ny),
+                       AngleNormalize180(RAD2DEG(atan2(vFwd[1], vFwd[0])) - ny), RAD2DEG(asin(vFwd[2])),
+                       AngleNormalize180(ca[YAW] - ny), x >= 0 ? x / cgs.glconfig.vidWidth : -1.0f,
+                       y >= 0 ? y / cgs.glconfig.vidHeight : -1.0f, tr.fraction * 8192.0f);
+        }
+    }
+    if (f <= 1.0f) {
+        return; // the impact is behind the camera - nothing honest to draw
+    }
     if (x < 0 || y < 0 || x > cgs.glconfig.vidWidth || y > cgs.glconfig.vidHeight) {
         return;
     }
@@ -2179,7 +2212,7 @@ void CG_DrawCrosshair()
                         if (cs.type == COOPCOVER_TYPE_LOW) {
                             vEye[2] += pBfRaise->value;
                         }
-                        BG_CoopBlindfireAim(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye);
+                        BG_CoopBlindfireAimEx(&cs, cg.predicted_player_state.origin, vFwd, vFwd, vEye, CG_CoopCoverClear, NULL);
                     }
                 }
                 VectorMA(vEye, 8192, vFwd, vAimEnd);

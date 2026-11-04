@@ -866,6 +866,16 @@ static float            s_coverLiftEnv = 0.0f; // eased 0..1 for the low-cover e
 // as bg_pmove PM_CoopCoverPopTarget. Judged while the edge is ahead of him; held while he is popped out.
 static int s_coverDoorway = 0;
 static float CG_CoopCoverRefYaw(const coopCoverState_t *cs, float w);
+
+// [coverlook] the blind-fire solid probe (same test as cg_drawtools CG_CoopCoverClear and Weapon::Shoot)
+static qboolean CG_CoopCoverClearV(const vec3_t s, const vec3_t e, void *ctx)
+{
+    trace_t tr;
+
+    (void)ctx;
+    CG_Trace(&tr, s, vec3_origin, vec3_origin, e, cg.snap->ps.clientNum, MASK_SOLID, qfalse, qtrue, "CoopBfClearV");
+    return (tr.fraction >= 1.0f && !tr.startsolid && !tr.allsolid) ? qtrue : qfalse;
+}
 static float s_hugRefW;
 static float s_hugEdgeW = 0.0f; // [v3.2] how far the along-the-wall edge camera is blended in
 
@@ -971,6 +981,90 @@ static void CG_UpdateCoverCam(void)
         s_coverLiftEnv += (lt - s_coverLiftEnv) * ((dt * 8.0f > 1.0f) ? 1.0f : dt * 8.0f);
         if (s_coverLiftEnv > lt - 0.004f && s_coverLiftEnv < lt + 0.004f) {
             s_coverLiftEnv = lt;
+        }
+    }
+    // [coverlook, user v1.10.62] THE VIEW ARC IN COVER. "I don't seem to be able to move my mouse any closer to the left
+    // when I am behind wall cover." The view was free but blind fire is bent into the open sector, so past the sector's
+    // edge the cue pinned while the view (and the camera with it) kept turning - and coming back, the mouse did nothing
+    // until the view re-entered. The arc IS the blind-fire sector (BG_CoopBlindfireAimEx, with the same solid probe):
+    // probed at both ends from the eye, published as centre + half width (world yaw, 0.1 deg), and the exe
+    // (cl_input.cpp CL_CoopCoverSteer) holds the view inside it - so the cue reaches every direction a round can go, and
+    // stops exactly where the cover is. Off while aiming (RMB pop-out is real aimed fire) and out of cover.
+    // coop_coverArc 0 = off (the free v1.10.62 view).
+    {
+        static cvar_t *pArc = NULL;
+        static int     s_lastC = -99999, s_lastH = -1;
+        int            ac = 0, ah = 0;
+
+        if (!pArc) { pArc = cgi.Cvar_Get("coop_coverArc", "1", CVAR_ARCHIVE); }
+        if (pArc->integer && bCovered && !CG_AimingDownSights()) {
+            vec3_t eye, mz, dl, dr, tv, a, b;
+            float  hl, hr, h0;
+            int    i;
+
+            VectorCopy(cg.predicted_player_state.origin, eye);
+            eye[2] += cg.predicted_player_state.viewheight;
+            if (cs.type == COOPCOVER_TYPE_LOW) {
+                eye[2] += cgi.Cvar_Get("coop_blindfireRaise", "32", CVAR_ARCHIVE)->value;
+            }
+            BG_CoopCoverTangent(&cs, tv);
+            // the sector's frame: a = its reference direction, b = +90 (the same frames BG_CoopBlindfireAimEx uses)
+            if (cs.type == COOPCOVER_TYPE_LOW) {
+                VectorScale(cs.normal, -1.0f, a);
+                VectorCopy(tv, b);
+            } else if (cs.side != 0 && cs.edge < COOPCOVER_EDGE_NONE) {
+                VectorScale(cs.normal, -1.0f, a);
+                VectorScale(tv, (float)cs.side, b);
+            } else {
+                VectorCopy(cs.normal, a);
+                VectorCopy(tv, b);
+            }
+            // probe both ends: ask for a direction well inside the closed wedge and read back where the aim stops
+            for (i = 0; i < 2; i++) {
+                float  want, r;
+                vec3_t d, o;
+
+                if (cs.type == COOPCOVER_TYPE_LOW) {
+                    want = i ? 89.0f : -89.0f;
+                } else if (cs.side != 0 && cs.edge < COOPCOVER_EDGE_NONE) {
+                    want = i ? -134.0f : -60.0f; // each side of the closed wedge (-135, 3): -60 resolves to the wall-side edge
+                } else {
+                    want = i ? 89.0f : -89.0f;
+                }
+                r    = DEG2RAD(want);
+                d[0] = a[0] * cos(r) + b[0] * sin(r);
+                d[1] = a[1] * cos(r) + b[1] * sin(r);
+                d[2] = 0.0f;
+                VectorCopy(eye, mz);
+                BG_CoopBlindfireAimEx(&cs, cg.predicted_player_state.origin, d, o, mz, CG_CoopCoverClearV, NULL);
+                VectorCopy(o, i ? dr : dl);
+            }
+            hl = RAD2DEG(atan2(DotProduct(dl, b), DotProduct(dl, a)));
+            hr = RAD2DEG(atan2(DotProduct(dr, b), DotProduct(dr, a)));
+            if (cs.type == COOPCOVER_TYPE_WALL && cs.side != 0 && cs.edge < COOPCOVER_EDGE_NONE) {
+                // corner: the open sector runs from the wall-side end (hl, ~3) the long way round to the room end (hr,
+                // -135 = 225): unwrap so the arc goes up from hl
+                while (hr < hl) { hr += 360.0f; }
+            } else if (hr < hl) {
+                float tmp = hl; hl = hr; hr = tmp;
+            }
+            h0 = (hl + hr) * 0.5f;
+            {
+                float r = DEG2RAD(h0);
+                vec3_t c;
+
+                c[0] = a[0] * cos(r) + b[0] * sin(r);
+                c[1] = a[1] * cos(r) + b[1] * sin(r);
+                ac = (int)(AngleNormalize360(RAD2DEG(atan2(c[1], c[0]))) * 10.0f);
+                ah = (int)((hr - hl) * 5.0f); // half width, 0.1 deg
+                if (ah < 10) { ah = 10; }
+            }
+        }
+        if (ac != s_lastC || ah != s_lastH) {
+            cgi.Cvar_Set("coop_coverArcC", va("%d", ac));
+            cgi.Cvar_Set("coop_coverArcH", va("%d", ah));
+            s_lastC = ac;
+            s_lastH = ah;
         }
     }
     // [v3.2, user 2026-11-02] THE AIM IN COVER. With the wall-hug camera the view is no longer the camera, so the
@@ -1388,7 +1482,12 @@ static void CG_CoopCoverHugCam(void)
         ref = CG_CoopCoverRefYaw(&s_coverCs, w);
         dy  = AngleNormalize180(cg.predicted_player_state.viewangles[YAW] - ref);
         dp  = AngleNormalize180(cg.predicted_player_state.viewangles[PITCH]);
-        if (dy > pLy->value) { dy = pLy->value; } else if (dy < -pLy->value) { dy = -pLy->value; }
+        // [coverlook] with the view arc on (coop_coverArc), the view is already held inside the blind-fire sector, so
+        // the camera follows it all the way (the cue never walks off the frame); coop_coverLookYaw only caps the free
+        // view (coop_coverArc 0)
+        if (!cgi.Cvar_Get("coop_coverArc", "1", CVAR_ARCHIVE)->integer) {
+            if (dy > pLy->value) { dy = pLy->value; } else if (dy < -pLy->value) { dy = -pLy->value; }
+        }
         if (dp > pLp->value) { dp = pLp->value; } else if (dp < -pLp->value) { dp = -pLp->value; }
         if (pLy->value > 0.0f) {
             VectorSubtract(look, want, ld);
