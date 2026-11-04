@@ -426,6 +426,31 @@ static qboolean CG_IsHandleUnique(qhandle_t handle) {
 
 /*
 ================
+CG_ModelHandleShared
+
+HZM coop [bug-10543] true when another model configstring still draws with this handle. RegisterServerModel
+returns the SAME handle for a model that is already loaded, so two configstrings briefly share one when a model
+moves to another index - which a demo seek does in bulk (demoed_cs per changed index, in index order). Freeing it
+then (R_UnregisterServerModel -> R_FreeModel) left the other index on a dead handle that the next registration
+reused: the tester's m2l3 demo drew his M1 Garand Sniper as models/human/german_waffenss_shutze.tik, upside down
+on his hand tag - the "black legs" beside him, and the rifle gone from his hands. CG_IsHandleUnique was only an
+assert, compiled out in release.
+================
+*/
+static qboolean CG_ModelHandleShared(qhandle_t handle, int exceptIndex)
+{
+    int i;
+
+    for (i = 0; i < MAX_MODELS; i++) {
+        if (i != exceptIndex && cgs.model_draw[i] == handle) {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
+/*
+================
 CG_ProcessConfigString
 ================
 */
@@ -444,8 +469,7 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
             dtiki_t  *tiki;
 
             if (hModel != hOldModel) {
-                if (hOldModel) {
-                    assert(CG_IsHandleUnique(hOldModel));
+                if (hOldModel && !CG_ModelHandleShared(hOldModel, num - CS_MODELS)) { // [bug-10543] not while shared
                     cgi.R_UnregisterServerModel(hOldModel);
                 }
 
@@ -460,14 +484,13 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
             CG_ServerModelLoaded(str, hModel);
         } else {
             // clear out the model
-            if (hOldModel) {
-                assert(CG_IsHandleUnique(hOldModel));
+            if (hOldModel && !CG_ModelHandleShared(hOldModel, num - CS_MODELS)) { // [bug-10543] not while shared
                 cgi.R_UnregisterServerModel(hOldModel);
             }
 
             cgs.model_draw[num - CS_MODELS] = 0;
 
-            if (!str || !str[0]) {
+            if ((!str || !str[0]) && !CG_ModelHandleShared(hOldModel, -1)) {
                 CG_ServerModelUnloaded(hOldModel);
             }
         }

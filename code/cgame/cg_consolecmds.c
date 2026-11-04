@@ -724,6 +724,38 @@ void CG_CoopDebriefTest_f(void); // HZM coop [user 2026-11-03] cg_coopdebrief.c:
 // HZM coop [demofix probe] demo_probe [radius]: every entity near the watched player, and everything attached to him
 extern int    g_dfAdded[MAX_GENTITIES], g_dfMiss[MAX_GENTITIES], g_dfFallback[MAX_GENTITIES];
 extern vec3_t g_dfDrawOrg[MAX_GENTITIES];
+extern refEntity_t g_dfLastRef[2];
+extern int         g_dfWatch[2];
+
+// demo_probewatch <ent> [ent2]: keep the submitted refEntity of these entities; demo_probe then prints their frames
+static void CG_DemoProbeWatch_f(void)
+{
+    g_dfWatch[0] = cgi.Argc() > 1 ? atoi(cgi.Argv(1)) : -1;
+    g_dfWatch[1] = cgi.Argc() > 2 ? atoi(cgi.Argv(2)) : -1;
+    memset(g_dfLastRef, 0, sizeof(g_dfLastRef));
+}
+
+static void CG_DemoProbeRef(int w)
+{
+    refEntity_t *r = &g_dfLastRef[w];
+    int          k, hidden = 0;
+
+    if (g_dfWatch[w] < 0 || !r->tiki) {
+        return;
+    }
+    for (k = 0; k < MAX_MODEL_SURFACES; k++) {
+        hidden += (r->surfaces[k] & MDL_SURFACE_NODRAW) ? 1 : 0;
+    }
+    cgi.Printf("^~^~^ PROBE  ref e=%d tiki=%s scale=%.2f rfx=0x%x hidden_surfs=%d org=(%.0f %.0f %.0f) ax0=(%.2f %.2f %.2f) ax2=(%.2f %.2f %.2f) aw=%.2f\n",
+               g_dfWatch[w], cgi.TIKI_Name(r->tiki), r->scale, r->renderfx, hidden, r->origin[0], r->origin[1], r->origin[2],
+               r->axis[0][0], r->axis[0][1], r->axis[0][2], r->axis[2][0], r->axis[2][1], r->axis[2][2], r->actionWeight);
+    for (k = 0; k < MAX_FRAMEINFOS; k++) {
+        if (r->frameInfo[k].weight > 0.0f) {
+            cgi.Printf("^~^~^ PROBE    frame[%d] %s (%d) t=%.2f w=%.2f\n", k, cgi.Anim_NameForNum(r->tiki, r->frameInfo[k].index),
+                       r->frameInfo[k].index, r->frameInfo[k].time, r->frameInfo[k].weight);
+        }
+    }
+}
 void CG_RagdollProbe(void);
 static void CG_DemoProbe_f(void)
 {
@@ -762,10 +794,13 @@ static void CG_DemoProbe_f(void)
                    g_dfDrawOrg[es->number][0], g_dfDrawOrg[es->number][1], g_dfDrawOrg[es->number][2], c->interpolate);
     }
     CG_RagdollProbe();
+    CG_DemoProbeRef(0);
+    CG_DemoProbeRef(1);
 }
 
 static consoleCommand_t commands[] = {
     {"demo_probe",             &CG_DemoProbe_f             }, // HZM coop [demofix probe]
+    {"demo_probewatch",        &CG_DemoProbeWatch_f        }, // HZM coop [demofix probe]
     {"db2_test",               &CG_CoopDebriefTest_f       }, // HZM coop [user 2026-11-03] end-of-mission debrief QA (local only)
     {"demoed_cs",              &CG_DemoEdCs_f              }, // HZM coop demo editor: a configstring changed in a seek
     {"demoed_reset",           &CG_DemoEdReset_f           }, // HZM coop demo editor: rebuild the snapshots after a seek

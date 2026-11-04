@@ -3166,6 +3166,8 @@ static void CG_CoopMuzzleHazeProbe(const refEntity_t *model)
 // last missed its parent, last fell back to its own origin
 int g_dfAdded[MAX_GENTITIES], g_dfMiss[MAX_GENTITIES], g_dfFallback[MAX_GENTITIES];
 vec3_t g_dfDrawOrg[MAX_GENTITIES];
+refEntity_t g_dfLastRef[2];   // the last submitted refEntity of the two entities demo_probe watches
+int         g_dfWatch[2] = {-1, -1};
 
 void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
 {
@@ -5205,6 +5207,11 @@ coopOthersDone:;
         CG_DemoFxOutline(cent, &model); // HZM coop [demo-fx] demo outlines (B): after the corner view's body copy, so that stays plain
         g_dfAdded[s1->number] = cg.time;
         VectorCopy(model.origin, g_dfDrawOrg[s1->number]);
+        if (s1->number == g_dfWatch[0]) {
+            g_dfLastRef[0] = model;
+        } else if (s1->number == g_dfWatch[1]) {
+            g_dfLastRef[1] = model;
+        }
         cgi.R_AddRefEntityToScene(&model, s1->parent);
 
         // HZM coop [bug-2569] THE BODY COPIES GO IN AFTER THE RIG, AND ONLY WITH IT. RE_GetRenderEntity returns the FIRST
