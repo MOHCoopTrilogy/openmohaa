@@ -402,7 +402,7 @@ static void DB_Start(void)
     db.promoted   = 0;
     {
         // the server holds the map at most 40 s (xp.scr::xp_summary): when the whole sequence would run longer, the
-        // card and challenge-page holds shrink (never under 1.3 s) so the finished sheet is still seen before the load
+        // card and challenge-page holds shrink (to no less than half) so the finished sheet is still seen before the load
         int   ups    = db.rank1 - db.rank0, pages = (db.nChal + 5) / 6, cards = db.nCards + (db.more > 0 ? 1 : 0);
         float fixed  = 0.65f + (ups == 0 ? 2.5f : (ups == 1 ? 4.5f : 6.5f)) + db.nTally * 0.3f + 1.0f + db.nChal * 0.35f
                     + pages * 0.75f + cards * 0.75f + 3.0f;
