@@ -20,6 +20,52 @@
 void CL_CompositeAttachOnTagXf(refEntity_t &base, qhandle_t attachModel, const char *attachTag, const float *xfIn);   // cl_invrender.cpp
 #include "../qcommon/tiki.h"
 
+// [v1.10.62 attic clock] a scene model whose anim field is clock_h / clock_m / clock_s is a clock hand: drawn in its bind pose
+// (no skc playback) and turned about its own forward (X) axis to the player's local PC time, clockwise as seen from the front.
+// One OS time call per drawn frame (cached on uid.time).  Hour = (h%12 + m/60 + s/3600) * 30, minute = (m + s/60) * 6,
+// second = s * 6 with the milliseconds: a smooth sweep, like the synchronous electric wall clocks of the period.
+// ui_scene_clock "h m s" (test hook) freezes the clock at that time.  An older engine does not know the kind: it plays the
+// tik's own clock_* anim (a fixed 10:10:30 pose), so the hands sit at a display time instead of failing.
+#include <chrono>
+#include <ctime>
+static int SceneClockKind(const str& anim)
+{
+    if (anim.length() != 7 || Q_stricmpn(anim.c_str(), "clock_", 6)) {
+        return 0;
+    }
+    const char c = anim[6];
+    return c == 'h' || c == 'H' ? 1 : (c == 'm' || c == 'M' ? 2 : (c == 's' || c == 'S' ? 3 : 0));
+}
+
+static float SceneClockAngle(int kind)
+{
+    static int   lastTime = -1;
+    static float ang[4];
+    if (uid.time != lastTime) {
+        lastTime = uid.time;
+        double      h = 0, m = 0, sec = 0;
+        const char *fix = Cvar_VariableString("ui_scene_clock");
+        if (!fix || sscanf(fix, "%lf %lf %lf", &h, &m, &sec) != 3) {
+            const auto now = std::chrono::system_clock::now();
+            const time_t tt  = std::chrono::system_clock::to_time_t(now);
+            const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+            struct tm lt;
+#ifdef _WIN32
+            localtime_s(&lt, &tt);
+#else
+            localtime_r(&tt, &lt);
+#endif
+            h   = lt.tm_hour;
+            m   = lt.tm_min;
+            sec = lt.tm_sec + (ms < 0 ? 0 : ms) / 1000.0;
+        }
+        ang[1] = (float)((fmod(h, 12.0) + m / 60.0 + sec / 3600.0) * 30.0);
+        ang[2] = (float)((m + sec / 60.0) * 6.0);
+        ang[3] = (float)(sec * 6.0);
+    }
+    return kind >= 1 && kind <= 3 ? ang[kind] : 0.0f;
+}
+
 // bumped after every renderer restart (vid_restart): the cached model handles of every Scene3D are stale then and must be registered again
 static int s_sceneRendererEpoch = 0;
 void       UI_SceneRendererRestart(void)
@@ -1407,6 +1453,10 @@ void UIScene3D::Draw(void)
         }
         VectorCopy(m->origin, ent.origin);
         vec3_t a = {0, m->yaw, 0};
+        const int clockKind = SceneClockKind(m->anim);
+        if (clockKind) {
+            a[2] = -SceneClockAngle(clockKind);      // roll: clockwise seen from the front (the model's +X looks out of the dial)
+        }
         const char *lifeCv = Cvar_VariableString("ui_atticActorLife");      // unset = on; 0 = the old static idle
         const bool directed = m_dirOn && m->group.length() && (!lifeCv[0] || atoi(lifeCv) != 0);
         const bool staged   = m->stage != NULL;
@@ -1495,6 +1545,8 @@ void UIScene3D::Draw(void)
                     }
                 }
             }
+        } else if (clockKind) {
+            // a clock hand: bind pose, turned by the roll above; no skc time (its clock_* anim is the old engines' fixed pose)
         } else if (m->anim.length()) {
             ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = 150;   // actors are fullbright without a world: pull them down to the room's exposure
             const int idx = TIKI_Anim_NumForName(ent.tiki, m->anim.c_str());
