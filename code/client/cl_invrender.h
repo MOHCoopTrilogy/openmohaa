@@ -119,8 +119,7 @@ void CL_Draw3DModel(
     const char *attachTag = NULL,
     qhandle_t attachModel2 = 0,     // HZM coop: 2nd optional model composited onto attachTag2 (weapon in hand)
     const char *attachTag2 = NULL,
-    const vec3_t *axisIn = NULL,    // HZM v1.10.63 weapon viewer: the model's axis as a whole matrix (orbit spin x tilt x base pose); NULL = from `angle`
-    float     orbitLight = 0.0f     // HZM v1.10.63 weapon viewer: > 0 = add a key + fill + rim light scaled to this model radius
+    const vec3_t *axisIn = NULL     // HZM v1.10.63 weapon viewer: the model's axis as a whole matrix (orbit spin x tilt x base pose); NULL = from `angle`
 );
 
 void     UI_DoInventory(qboolean activate_mouse);

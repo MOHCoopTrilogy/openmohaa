@@ -285,8 +285,8 @@ Event EV_Layout_RenderModelSpinCvar
 // HZM v1.10.63 weapon viewer (the attic rifle rack). modelorbit 1: the model turns about the CENTRE of its bounds and is framed by its
 // bounding SPHERE, so no spin / tilt can push any part of it out of the widget at any aspect. The base pose is the angles of
 // modelxformcvar (or modelangles); the drag adds a turn about the screen's vertical axis (modelspincvar) and, with modeltiltcvar, a
-// tilt about the screen's horizontal axis; the wheel over the widget scales modelzoomcvar (1 = fit, 0.6 .. 3.5). A key, fill and rim
-// light follow the model's size (ui_wvLight 0 = off). The menu right stick turns it too (CL_UIOrbitStick). An older engine does not
+// tilt about the screen's horizontal axis; the wheel over the widget scales modelzoomcvar (1 = fit, 0.6 .. 3.5). (A dynamic key / fill
+// light rig was tried and measured: no visible change on GL2 without a world, so it was dropped.) The menu right stick turns it too (CL_UIOrbitStick). An older engine does not
 // know these three commands: the widget is then the plain armory preview (yaw drag only), which is the intended fallback.
 Event EV_Layout_RenderModelOrbit
 (
@@ -2114,7 +2114,7 @@ void UIFakkLabel::DrawOrbit(qhandle_t handle, const vec3_t angles, const vec4_t 
     VectorClear(zero);
     CL_Draw3DModel(
         m_screenframe.pos.x, m_screenframe.pos.y, w, h, handle, origin, rotoff, zero, zero, (float *)color, anim,
-        0, NULL, 0, NULL, (const vec3_t *)ax, radius
+        0, NULL, 0, NULL, (const vec3_t *)ax
     );
 }
 
