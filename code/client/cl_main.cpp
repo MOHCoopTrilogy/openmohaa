@@ -2997,13 +2997,13 @@ void CL_Frame ( int msec ) {
 	   BACK TO GAME) and the scene never has to draw over a live world. Tracks the real connection state every frame. */
 	{
 		static int s_lastAttic = -1;
-		const int  attic = (Cvar_VariableIntegerValue( "ui_atticMain" ) == 1 && ( clc.state <= CA_DISCONNECTED || clc.state == CA_CINEMATIC )) ? 1 : 0;
+		const int  attic = (Cvar_VariableIntegerValue( "ui_atticMain" ) == 1) ? 1 : 0;	/* [v1.10.62] user 2026-11-03: ESC > Main Menu / Multiplayer Options in a game open the 3D rooms too (was: disconnected or cinematic only) */
 		if ( attic != s_lastAttic || Cvar_VariableIntegerValue( "ui_atticActive" ) != attic ) {
 			Cvar_SetValue( "ui_atticActive", attic );
 			s_lastAttic = attic;
 		}
 		/* the same for the 3D radio room twin of the OPTIONS door (ui_menu3d): in a game OPTIONS opens the flat 2D radio room */
-		const int m3d = (Cvar_VariableIntegerValue( "ui_menu3d" ) == 1 && ( clc.state <= CA_DISCONNECTED || clc.state == CA_CINEMATIC )) ? 1 : 0;
+		const int m3d = (Cvar_VariableIntegerValue( "ui_menu3d" ) == 1) ? 1 : 0;	/* [v1.10.62] the 3D radio room in a game too */
 		if ( Cvar_VariableIntegerValue( "ui_menu3dActive" ) != m3d || !Cvar_FindVar( "ui_menu3dActive" ) ) {
 			Cvar_SetValue( "ui_menu3dActive", m3d );
 		}
