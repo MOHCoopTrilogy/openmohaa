@@ -1822,6 +1822,24 @@ Event EV_ScriptThread_PregMatch
     "Searches subject for a match to the regular expression given in pattern.",
     EV_RETURN
 );
+Event EV_ScriptThread_GetUtcDay
+(
+    "getutcday",
+    EV_DEFAULT,
+    "I",
+    "offset",
+    "HZM Daily Orders: the UTC day number with the day starting at 10:00 UTC, floor((unix_time + offset - 36000) / 86400). offset = test seconds, default 0.",
+    EV_RETURN
+);
+Event EV_ScriptThread_GetUtcSecs
+(
+    "getutcsecs",
+    EV_DEFAULT,
+    "I",
+    "offset",
+    "HZM Daily Orders: seconds until the next 10:00 UTC reset (1..86400). offset = test seconds, default 0.",
+    EV_RETURN
+);
 Event EV_ScriptThread_GetDate
 (
     "getdate",
@@ -2531,6 +2549,8 @@ CLASS_DECLARATION(Listener, ScriptThread, NULL) {
     {&EV_ScriptThread_GetArrayKeys,            &ScriptThread::GetArrayKeys            },
     {&EV_ScriptThread_GetArrayValues,          &ScriptThread::GetArrayValues          },
     {&EV_ScriptThread_GetDate,                 &ScriptThread::GetDate                 },
+    {&EV_ScriptThread_GetUtcDay,               &ScriptThread::GetUtcDay               },
+    {&EV_ScriptThread_GetUtcSecs,              &ScriptThread::GetUtcSecs              },
     {&EV_ScriptThread_GetEntArray,             &ScriptThread::GetEntArray             },
     {&EV_ScriptThread_GetPlayerClientNum,      &ScriptThread::GetPlayerClientNum      },
     {&EV_ScriptThread_GetPlayerIP,             &ScriptThread::GetPlayerIP             },
@@ -6581,6 +6601,34 @@ void ScriptThread::GetArrayValues(Event *ev)
     }
 
     ev->AddValue(*newArray);
+}
+
+// HZM Daily Orders (v1.10.63): integer UTC day / seconds-to-reset, no localtime/gmtime, so every host in any
+// time zone agrees. Lives alone in coop_mod/daily_clock.scr so an older game.dll only fails that helper (TRAPS T1).
+static long long HZM_DailyNow(Event *ev)
+{
+    long long t = (long long)time(NULL) - 36000;
+    if (ev->NumArgs() >= 1) {
+        t += ev->GetInteger(1);
+    }
+    return t;
+}
+
+void ScriptThread::GetUtcDay(Event *ev)
+{
+    long long t = HZM_DailyNow(ev);
+    long long d = t >= 0 ? t / 86400 : -((-t + 86399) / 86400);
+    ev->AddInteger((int)d);
+}
+
+void ScriptThread::GetUtcSecs(Event *ev)
+{
+    long long t = HZM_DailyNow(ev);
+    long long r = t % 86400;
+    if (r < 0) {
+        r += 86400;
+    }
+    ev->AddInteger((int)(86400 - r));
 }
 
 void ScriptThread::GetDate(Event *ev)

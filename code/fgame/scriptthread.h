@@ -300,6 +300,8 @@ public:
     void GetPlayerClientNum(Event *ev);
     void GetTime(Event *ev);
     void GetDate(Event *ev);
+    void GetUtcDay(Event *ev);
+    void GetUtcSecs(Event *ev);
     void GetTimeZone(Event *ev);
     void PregMatch(Event *ev);
     void EventIHudDraw3d(Event *ev);
