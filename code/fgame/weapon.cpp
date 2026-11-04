@@ -2018,6 +2018,12 @@ void Weapon::Shoot(Event *ev)
 
         switch (firetype[mode]) {
         case FT_PROJECTILE:
+            // [coverlook] coop_coverProbe 1: where a player's projectile left from and along what
+            if (owner && owner->IsSubclassOfPlayer() && gi.Cvar_Get("coop_coverProbe", "0", 0)->integer) {
+                gi.Printf("^~^~^ NADETHROW t=%.2f cover=%d pos=%.0f %.0f %.0f dir=%.2f %.2f %.2f charge=%.2f\n", level.time,
+                          (((Player *)owner.Pointer())->IsCoopCoverWall() ? 1 : 0) + (((Player *)owner.Pointer())->IsCoopCoverLow() ? 2 : 0),
+                          pos[0], pos[1], pos[2], forward[0], forward[1], forward[2], charge_fraction);
+            }
             ProjectileAttack(pos, forward, owner, projectileModel[mode], charge_fraction, 0, this);
             break;
         case FT_LANDMINE:
