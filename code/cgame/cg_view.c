@@ -1027,7 +1027,7 @@ static void CG_UpdateCoverCam(void)
                 if (cs.type == COOPCOVER_TYPE_LOW) {
                     want = i ? 89.0f : -89.0f;
                 } else if (cs.side != 0 && cs.edge < COOPCOVER_EDGE_NONE) {
-                    want = i ? -134.0f : -74.0f; // just inside each edge of the closed wedge (-135, 3)
+                    want = i ? -134.0f : -60.0f; // each side of the closed wedge (-135, 3): -60 resolves to the wall-side edge
                 } else {
                     want = i ? 89.0f : -89.0f;
                 }

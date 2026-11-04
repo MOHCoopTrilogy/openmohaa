@@ -19414,16 +19414,17 @@ bool Player::CoopBfMuzzleClear(float *pPast, int *pKind)
 // the target is where BG_CoopBlindfireAimEx's round would hit (the orange cue's point, the same function and probe the
 // cue uses), capped at coop_coverThrowMax; it leaves from past the corner / above the top (the blind-fire muzzle, so it
 // never starts inside the cover); and the arc is SOLVED to land there - the steepest of a few launch angles whose
-// simulated path reaches the target without touching the world (lintels, the cover's own top), speed capped.
+// simulated path reaches the target without touching the world (lintels, the cover's own top), speed capped. Steep
+// arcs first (60 deg): a grenade that comes down steeply rolls less and its 3 s fuse ends nearer the landing.
 bool Player::CoopCoverThrowActive() const
 {
     return (m_bCoopCoverWall || m_bCoopCoverLow) && !m_bCoopCoverPeek && client;
 }
 
-bool Player::CoopCoverThrowSolve(float gravMul, Vector& vStart, Vector& vVel)
+bool Player::CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vector& vVel)
 {
     static cvar_t   *pOn = NULL, *pMax = NULL, *pVmax = NULL, *pRaise = NULL, *pPr = NULL;
-    static const float aTh[] = {45.0f, 35.0f, 55.0f, 25.0f, 15.0f, 65.0f};
+    static const float aTh[] = {60.0f, 50.0f, 70.0f, 45.0f, 35.0f, 25.0f, 15.0f}; // steep first: less roll, lands near the fuse
     coopCoverState_t cs;
     vec3_t           eye, fwd, mz;
     Vector           vT, vFlat, vBest;
@@ -19433,8 +19434,8 @@ bool Player::CoopCoverThrowSolve(float gravMul, Vector& vStart, Vector& vVel)
 
     if (!pOn) {
         pOn    = gi.Cvar_Get("coop_coverThrow", "1", CVAR_ARCHIVE);
-        pMax   = gi.Cvar_Get("coop_coverThrowMax", "1400", CVAR_ARCHIVE);
-        pVmax  = gi.Cvar_Get("coop_coverThrowSpeed", "1050", CVAR_ARCHIVE);
+        pMax   = gi.Cvar_Get("coop_coverThrowMax", "1100", CVAR_ARCHIVE);
+        pVmax  = gi.Cvar_Get("coop_coverThrowSpeed", "1150", CVAR_ARCHIVE);
         pRaise = gi.Cvar_Get("coop_blindfireRaise", "32", CVAR_ARCHIVE);
         pPr    = gi.Cvar_Get("coop_coverProbe", "0", 0);
     }
@@ -19489,20 +19490,42 @@ bool Player::CoopCoverThrowSolve(float gravMul, Vector& vStart, Vector& vVel)
     dz = vT[2] - mz[2];
     g  = sv_gravity->value * (gravMul > 0.0f ? gravMul : 1.0f);
 
-    for (i = 0; i < (int)(sizeof(aTh) / sizeof(aTh[0])); i++) {
-        float th = DEG2RAD(aTh[i]), c = cos(th), den = 2.0f * c * c * (dx * tan(th) - dz), v, tt, prog = 0.0f;
+    // candidates: first TIMED arcs - the flight lasts nearly the whole fuse, so the grenade goes off where it lands
+    // instead of bouncing and rolling on (measured: 150-370u past an 800-1100u cue with fixed angles); then the
+    // fixed launch angles, steep first. Each must fit the speed cap and fly clear.
+    for (i = 0; i < 4 + (int)(sizeof(aTh) / sizeof(aTh[0])); i++) {
+        float  v, tt, prog = 0.0f, thDeg;
         Vector p0, p1, vv;
         bool   bHit = false;
 
-        if (den <= 1.0f) {
-            continue;
+        if (i < 4) {
+            static const float aLead[] = {0.25f, 0.6f, 1.0f, 1.5f};
+            float              T = fuse - aLead[i];
+
+            if (fuse <= 0.0f || T < 0.5f) {
+                continue;
+            }
+            vv    = vFlat * (dx / T);
+            vv[2] = (dz + 0.5f * g * T * T) / T;
+            if (vv[2] * vv[2] / (2.0f * g) > 0.75f * dx + 128.0f) {
+                continue; // a mortar lob for a short toss - leave it to the fixed angles
+            }
+            v     = vv.length();
+            thDeg = RAD2DEG(atan2(vv[2], dx / T));
+        } else {
+            float th = DEG2RAD(aTh[i - 4]), c = cos(th), den = 2.0f * c * c * (dx * tan(th) - dz);
+
+            if (den <= 1.0f) {
+                continue;
+            }
+            v     = sqrt(g * dx * dx / den);
+            vv    = vFlat * (v * c);
+            vv[2] = v * sin(th);
+            thDeg = aTh[i - 4];
         }
-        v = sqrt(g * dx * dx / den);
         if (v > pVmax->value) {
             continue;
         }
-        vv = vFlat * (v * c);
-        vv[2] = v * sin(th);
         // walk the arc in 40 ms segments to 90% of the way: anything solid in the way rejects this angle
         p0 = Vector(mz);
         for (tt = 0.04f; tt < 6.0f; tt += 0.04f) {
@@ -19522,11 +19545,11 @@ bool Player::CoopCoverThrowSolve(float gravMul, Vector& vStart, Vector& vVel)
             p0 = p1;
         }
         if (!bHit) {
-            best = 1.0f; bestTh = aTh[i]; bestV = v; vBest = vv;
+            best = 1.0f; bestTh = thDeg; bestV = v; vBest = vv;
             break;
         }
         if (prog > best) {
-            best = prog; bestTh = aTh[i]; bestV = v; vBest = vv;
+            best = prog; bestTh = thDeg; bestV = v; vBest = vv;
         }
     }
     if (best < 0.0f) {
@@ -19542,7 +19565,7 @@ bool Player::CoopCoverThrowSolve(float gravMul, Vector& vStart, Vector& vVel)
     vVel   = vBest;
     if (pPr->integer) {
         gi.Printf("^~^~^ NADECOVER t=%.2f type=%d side=%d edge=%d from=%.0f %.0f %.0f target=%.0f %.0f %.0f dx=%.0f dz=%.0f th=%.0f v=%.0f ok=%.2f\n",
-                  level.time, cs.type, cs.side, cs.edge, mz[0], mz[1], mz[2], vT[0], vT[1], vT[2], dx, dz, bestTh, bestV, best);
+                  level.time, cs.type, cs.side, cs.edge, mz[0], mz[1], mz[2], vT[0], vT[1], vT[2], dx, dz, bestTh, bestV, best, fuse);
     }
     return true;
 }
@@ -19551,7 +19574,7 @@ void Player::CoopCoverThrowApply(Projectile *pr)
 {
     Vector vS, vV;
 
-    if (!pr || !CoopCoverThrowSolve(pr->gravity, vS, vV)) {
+    if (!pr || !CoopCoverThrowSolve(pr->gravity, pr->m_fExplodeAt - level.time, vS, vV)) {
         return;
     }
     pr->setOrigin(vS);

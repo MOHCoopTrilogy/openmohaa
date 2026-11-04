@@ -1351,7 +1351,7 @@ public:
     bool  CoopBlindfireAllowShot();
     bool  CoopBfInPose() const;
     bool  CoopCoverThrowActive() const;                                   // [coverlook] in cover, not popped out
-    bool  CoopCoverThrowSolve(float gravMul, Vector& vStart, Vector& vVel); // [coverlook] grenade to the cue point
+    bool  CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vector& vVel); // [coverlook] grenade to the cue point
     void  CoopCoverThrowApply(class Projectile *pr);                        // [coverlook] re-launch a spawned grenade
     bool  CoopBfMuzzleClear(float *pPast, int *pKind);
     bool  IsCoopCoverWall() const { return m_bCoopCoverWall; }

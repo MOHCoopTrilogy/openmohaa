@@ -1515,12 +1515,12 @@ static void BG_CoopHeadingDir(const vec3_t a, const vec3_t b, float deg, float z
     out[2] = z;
 }
 
-// [coverlook] does a round along dir from muzzle clear the cover for the first coop_bfClearLen-ish units?
+// [coverlook] does a round along dir from the muzzle clear the cover for its first 128 units?
 static qboolean BG_CoopDirClears(const vec3_t muzzle, const vec3_t dir, coopCoverClearFn_t clear, void *ctx)
 {
     vec3_t e;
 
-    VectorMA(muzzle, 96.0f, dir, e);
+    VectorMA(muzzle, 128.0f, dir, e);
     return clear(muzzle, e, ctx);
 }
 
@@ -1572,10 +1572,17 @@ void BG_CoopBlindfireAimEx(
 
             hd = sg * lo;
             if (clear && muzzleIo) {
-                for (g = fabs(want); g > lo; g -= 5.0f) {
-                    BG_CoopHeadingDir(a, b, sg * g, z, c);
-                    if (BG_CoopDirClears(muzzleIo, c, clear, ctx)) {
-                        hd = sg * g;
+                // walk OUT from the safe edge while the round still clears: the open range is the contiguous one
+                // next to the edge, so the view arc (probed at the far end) and the aim agree exactly
+                for (g = lo + 3.0f;; g += 3.0f) {
+                    float gg = (g > fabs(want)) ? fabs(want) : g;
+
+                    BG_CoopHeadingDir(a, b, sg * gg, z, c);
+                    if (!BG_CoopDirClears(muzzleIo, c, clear, ctx)) {
+                        break;
+                    }
+                    hd = sg * gg;
+                    if (gg >= fabs(want)) {
                         break;
                     }
                 }
@@ -1592,8 +1599,9 @@ void BG_CoopBlindfireAimEx(
         // a round leaves PAST the edge and cannot hit the wall the body leans on. Heading from -N (behind the wall
         // plane, round the corner) toward s (the open side): 3..180 is past the edge and +-180..-135 is out into the room
         // (stopping 45 degrees short of back along his own wall). (-135, 3) - into the cover, or back past his own body
-        // along it - clamps to the nearer edge, and toward the corner side the probe may open it further (down to -75)
-        // where the round clears (a thin wall, a doorway). cg_view.c's view arc (coop_coverArc*) mirrors these numbers.
+        // along it - clamps to the nearer edge, and toward the corner side the probe may open it further (down to -60)
+        // where the round clears (a thin wall, a doorway) - short of the wedge's midpoint (-66) so a view
+        // there still resolves to this edge. cg_view.c's view arc (coop_coverArc*) mirrors these numbers.
         vec3_t s;
 
         VectorScale(t, (float)cs->side, s);
@@ -1616,15 +1624,21 @@ void BG_CoopBlindfireAimEx(
             if (hd - hi < lo - hd) {
                 hd = hi;
             } else {
-                float  want = (hd < -75.0f) ? -75.0f : hd, g;
+                float  want = (hd < -60.0f) ? -60.0f : hd, g;
                 vec3_t c;
 
                 hd = lo;
                 if (clear && muzzleIo) {
-                    for (g = want; g < lo; g += 4.0f) {
-                        BG_CoopHeadingDir(a, b, g, z, c);
-                        if (BG_CoopDirClears(muzzleIo, c, clear, ctx)) {
-                            hd = g;
+                    // walk OUT from the safe edge while the round still clears (contiguous, as the low cover above)
+                    for (g = lo - 3.0f;; g -= 3.0f) {
+                        float gg = (g < want) ? want : g;
+
+                        BG_CoopHeadingDir(a, b, gg, z, c);
+                        if (!BG_CoopDirClears(muzzleIo, c, clear, ctx)) {
+                            break;
+                        }
+                        hd = gg;
+                        if (gg <= want) {
                             break;
                         }
                     }
