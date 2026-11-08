@@ -1563,6 +1563,19 @@ void CG_MakeExplosionEffect(const vec3_t vPos, int iType)
             if (cg_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
                 /* HZM fx_1025: HD base blast now plays on every surface (retail dropped it on dirt/snow/grass/rock) */
             }
+            // HZM [v1.10.64] user: "a low dark grey cloud grows ~1 s after a grenade on snow". That is the HD base blast's soot
+            // (grenexp_base: 32 vsssource puffs, colour .2, grid-lit, fading IN over 1.5 s) - right on dirt, wrong on snow. On snow
+            // the base blast is skipped (as retail TA did) and models/fx/grenexp_snow.tik carries the flash, the fireball and
+            // the lights itself, with white powder instead of soot. coop_snowBlastSoot 1 = play the base blast on snow again.
+            {
+                static cvar_t *pSBS = NULL;
+                if (!pSBS) {
+                    pSBS = cgi.Cvar_Get("coop_snowBlastSoot", "0", 0);
+                }
+                if (!pSBS || !pSBS->integer) {
+                    iBaseEffect = -1;
+                }
+            }
             break;
         }
         fRadius = 0;
