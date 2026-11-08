@@ -1615,6 +1615,7 @@ void CG_DrawInstantMessageMenu()
     );
 }
 
+extern "C" int CG_CoopJoinCardMap(void);           // HZM coop [joincard] this map runs the join card (server sends its text)
 void CG_DrawSpectatorView_ver_15()
 {
     const char *pszString;
@@ -1665,7 +1666,8 @@ void CG_DrawSpectatorView_ver_15()
         );
     }
 
-    if (!bOnTeam && (cg.predicted_player_state.pm_flags & PMF_CAMERA_VIEW)) {
+    if (!bOnTeam && (cg.predicted_player_state.pm_flags & PMF_CAMERA_VIEW)
+        && !CG_CoopJoinCardMap()) { // HZM coop [joincard] coop_specHold: USE no longer leaves the follow
         cgi.Key_GetKeysForCommand("+use", &iKey1, &iKey2);
         pszString =
             cgi.LV_ConvertString(va("Press Use(%s) to enter free spectate mode.", CG_KeyText(iKey1)));

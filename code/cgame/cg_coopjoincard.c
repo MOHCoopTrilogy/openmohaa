@@ -7,8 +7,9 @@ to prevent the player from spectator freely on the whole map. ... The name of th
 the location and the date."
 
 A spectator who is NOT following anybody (PMF_SPECTATING without PMF_CAMERA_VIEW - the free-roam camera) sees a black
-screen with a 1940s title card instead of the map: the mission, a big level title typed in, a line of the level's own
-dialogue (or a context line), then SOLDIER (rank + name), LOCATION and DATE, and a footer saying what happens next.
+screen with a 1940s title card instead of the map: a big level title, then the soldier (rank + name), the place and
+the date as plain centred lines revealed one at a time (each typed line ticks once), and a footer saying what happens
+next. The reveal plays once per map; a re-shown card is up at once.
 The server side (game.dll coop_specHold, player.cpp) makes such a spectator follow the first live teammate - the card
 then goes, because a follow is a camera view - and holds him still while there is nobody to follow.
 
@@ -17,7 +18,8 @@ while that text keeps arriving: the server re-sends it every 2 s to every specta
 text is older than JC_STALE ms is dropped, so a lost message can never strand a black screen.
 
 WIRE: one per-player script print (reliable server command, the feed's colour-byte guard):
-  ~jC~kicker|mission|level|title|sub|speaker|quote|rank|name|place|date      the card text (resent while spectating)
+  ~jC~kicker|mission|level|title|sub|speaker|quote|rank|name|place|date|unit  card text (resent while spectating);
+                                                                             drawn: title, rank + name, unit, place, date
   ~jX~                                                                       drop it now
 Capability in the userinfo: cg_hzmJoinCard 1 (an older cgame is never sent the tags).
 Drawn in pixels scaled by the screen HEIGHT (u = vidHeight / 1080) and centred, so 4:3, 16:9 and 21:9 match.
@@ -26,13 +28,23 @@ Client cvars: coop_joinCardDebug 1 (one ^~^~^ JC line per message / show / hide)
 */
 
 #include "cg_local.h"
+#include "../qcommon/alias.h" // AliasListNode_t
 
 #define JC_STALE   9000 // ms without a resend before the card is dropped
 #define JC_SETTLE  500  // ms the free-roam state must hold before the card comes up (no flash at a map load)
-#define JC_RESTART 2500 // ms hidden after which the card animates in again from the start
+// the reveal, one line at a time (ms from the card coming up): title, rule, soldier, unit, place, date, footer
+#define JC_T_TITLE 0
+#define JC_T_RULE  650
+#define JC_T_WHO   900
+#define JC_T_UNIT  1600
+#define JC_T_PLACE 2300
+#define JC_T_DATE  3000
+#define JC_T_FOOT  3800
+#define JC_T_DONE  4500
+#define JC_CHAR_MS 28 // typewriter reveal speed
 
 static struct {
-    char kicker[64], mission[64], level[96], title[64], sub[160], speaker[48], rank[48], name[48], place[64], date[48];
+    char kicker[64], mission[64], level[96], title[64], sub[160], speaker[48], rank[48], name[48], place[64], date[64], unit[64];
     int  quote;
     int  have;     // text received for this map
     int  haveT;    // cg.time of the last ~jC
@@ -40,6 +52,8 @@ static struct {
     int  showT;    // cg.time the current showing began
     int  hideT;    // cg.time the card last went fully away
     int  test;     // jc_test: draw whatever the state
+    int  played;   // the reveal has played on this map
+    int  ticks;    // typed lines whose key tick has sounded (bits)
     float alpha;
     int  shown;    // debug edge
 } jc;
@@ -109,6 +123,7 @@ qboolean CG_CoopJoinCardIntercept(const char *msg)
         JC_Field(&p, jc.name, sizeof(jc.name));
         JC_Field(&p, jc.place, sizeof(jc.place));
         JC_Field(&p, jc.date, sizeof(jc.date));
+        JC_Field(&p, jc.unit, sizeof(jc.unit)); // absent from an older server: stays empty
         Q_strupr(jc.title);
         Q_strupr(jc.kicker);
         jc.have  = 1;
@@ -204,6 +219,30 @@ static void JC_Text(fontheader_t *f, const char *s, float x, float y, float px, 
     }
 }
 
+// one soft typewriter key per typed line (the debrief's coop_type_key aliases; their file if this map does not cache them)
+static void JC_Tick(void)
+{
+    static const char *keys[] = {"coop_type_key1", "coop_type_key3", "coop_type_key5"};
+    AliasListNode_t   *node   = NULL;
+    const char        *alias  = keys[rand() % 3];
+    const char        *name;
+    sfxHandle_t        h;
+    char               path[MAX_QPATH];
+
+    if (!cg.snap) {
+        return;
+    }
+    name = cgi.Alias_FindRandom(alias, &node);
+    if (name && node) {
+        h = cgi.S_RegisterSound(name, node->streamed);
+        cgi.S_StartSound(NULL, cg.snap->ps.clientNum, CHAN_MENU, h, node->volume * 0.4f, -1.0f, 1.0f, -1.0f, node->streamed);
+        return;
+    }
+    Com_sprintf(path, sizeof(path), "sound/items/%s.wav", alias);
+    h = cgi.S_RegisterSound(path, qfalse);
+    cgi.S_StartSound(NULL, cg.snap->ps.clientNum, CHAN_MENU, h, 0.7f, -1.0f, 1.0f, -1.0f, qfalse);
+}
+
 static float JC_Ramp(int t, int start, int dur)
 {
     float k;
@@ -215,6 +254,28 @@ static float JC_Ramp(int t, int start, int dur)
         return 1;
     }
     return 1.0f - (1.0f - k) * (1.0f - k);
+}
+
+// a typed line: short fade, characters revealed left to right (laid out on the full string), one key tick when it starts
+static void JC_Typed(fontheader_t *f, const char *s, float x, float y, float px, const float *rgb, float a, int t, int start, int bit)
+{
+    int n;
+    if (!s || !s[0] || t < start) {
+        return;
+    }
+    if (!(jc.ticks & bit)) {
+        jc.ticks |= bit;
+        JC_Tick();
+    }
+    n = (t - start) / JC_CHAR_MS + 1;
+    JC_Text(f, s, x, y, px, 1, rgb[0], rgb[1], rgb[2], a * JC_Ramp(t, start, 250), n);
+}
+
+// 1 while this map's server keeps sending the card text (coop mission map with coop_specHold): the engine's "Press Use
+// to enter free spectate mode" hint is false there, USE no longer leaves the follow (cg_drawtools.cpp)
+int CG_CoopJoinCardMap(void)
+{
+    return jc.have && cg.time - jc.haveT <= JC_STALE && cg.time >= jc.haveT;
 }
 
 static qboolean JC_Condition(void)
@@ -236,8 +297,7 @@ static qboolean JC_Condition(void)
 void CG_DrawCoopJoinCard(void)
 {
     float    a, cx, y, px, rowY, k;
-    int      t, n, onTeam;
-    char     line[256];
+    int      t, onTeam;
     const float CREAM[3] = {0.95f, 0.92f, 0.83f}, BRASS[3] = {0.86f, 0.71f, 0.40f}, GREY[3] = {0.62f, 0.59f, 0.53f};
 
     if (!s_jcDebug) {
@@ -253,8 +313,10 @@ void CG_DrawCoopJoinCard(void)
         jc.condT = 0;
         k        = 0.0f;
     }
-    if (k > 0 && jc.alpha <= 0.0f && (cg.time - jc.hideT > JC_RESTART || !jc.showT)) {
-        jc.showT = cg.time;
+    if (k > 0 && jc.alpha <= 0.0f) {
+        // the line-by-line reveal plays ONCE per map; a re-shown card (lost the follow again) is up at once
+        jc.showT = jc.played ? cg.time - 60000 : cg.time;
+        jc.ticks = jc.played ? 15 : 0;
     }
     if (k > jc.alpha) {
         jc.alpha += cg.frametime / 350.0f;
@@ -286,6 +348,9 @@ void CG_DrawCoopJoinCard(void)
     a    = jc.alpha;
     t    = cg.time - jc.showT;
     cx   = s_jW * 0.5f;
+    if (t > JC_T_DONE) {
+        jc.played = 1;
+    }
 
     // the black screen: opaque once faded in, so nothing of the map shows
     JC_Box(0, 0, s_jW, s_jH, 0.015f, 0.014f, 0.012f, a);
@@ -294,95 +359,49 @@ void CG_DrawCoopJoinCard(void)
         cgi.R_DrawStretchPic(0, 0, s_jW, s_jH, 0, 0, 1, 1, s_jcVig);
     }
 
-    // kicker + mission
-    y = s_jH * 0.5f - 270 * s_ju;
-    JC_Text(s_jcType, jc.kicker, cx, y, 17 * s_ju, 1, GREY[0], GREY[1], GREY[2], a * JC_Ramp(t, 100, 500), -1);
-    y += 38 * s_ju;
-    if (jc.level[0] && Q_stricmp(jc.level, jc.mission)) {
-        Com_sprintf(line, sizeof(line), "%s  -  %s", jc.mission, jc.level);
-    } else {
-        Q_strncpyz(line, jc.mission, sizeof(line));
-    }
-    Q_strupr(line);
-    px = JC_Fit(s_jcHead, line, 24 * s_ju, s_jW * 0.9f);
-    JC_Text(s_jcHead, line, cx, y, px, 1, BRASS[0], BRASS[1], BRASS[2], a * JC_Ramp(t, 250, 500), -1);
-    y += 52 * s_ju;
-    {
-        float rw = 560 * s_ju * JC_Ramp(t, 400, 600);
-        JC_Box(cx - rw * 0.5f, y, rw, (float)(int)(2 * s_ju + 0.5f) > 1 ? (float)(int)(2 * s_ju + 0.5f) : 1, BRASS[0], BRASS[1], BRASS[2], 0.55f * a);
-    }
-
-    // the title, typed in
-    y += 34 * s_ju;
+    // 1. the title (the line under it - jc.sub / jc.speaker - is still sent, but the user dropped it from the card)
+    y  = s_jH * 0.5f - 180 * s_ju;
     px = JC_Fit(s_jcHead, jc.title, 86 * s_ju, s_jW * 0.9f);
-    n  = t < 650 ? 0 : (t - 650) / 55 + 1;
-    JC_Text(s_jcHead, jc.title, cx, y, px, 1, CREAM[0], CREAM[1], CREAM[2], a, n);
+    JC_Text(s_jcHead, jc.title, cx, y, px, 1, CREAM[0], CREAM[1], CREAM[2], a * JC_Ramp(t, JC_T_TITLE, 600), -1);
 
-    // the line under it
+    // a short rule, then who / where / when: plain centred lines, typed in one after another
+    rowY = y + px + 44 * s_ju;
     {
-        int tSub = 650 + (int)strlen(jc.title) * 55 + 250;
-        y += px + 46 * s_ju;
-        if (jc.quote) {
-            Com_sprintf(line, sizeof(line), "\"%s\"", jc.sub);
+        float rw = 360 * s_ju * JC_Ramp(t, JC_T_RULE, 500);
+        float th = (float)(int)(1 * s_ju + 0.5f);
+        JC_Box(cx - rw * 0.5f, rowY, rw, th < 1 ? 1 : th, BRASS[0], BRASS[1], BRASS[2], 0.5f * a);
+    }
+    {
+        char who[112];
+        if (jc.rank[0]) {
+            Com_sprintf(who, sizeof(who), "%s %s", jc.rank, jc.name);
         } else {
-            Q_strncpyz(line, jc.sub, sizeof(line));
+            Q_strncpyz(who, jc.name, sizeof(who));
         }
-        px = JC_Fit(s_jcType, line, 20 * s_ju, s_jW * 0.86f);
-        JC_Text(s_jcType, line, cx, y, px, 1, GREY[0] + 0.12f, GREY[1] + 0.12f, GREY[2] + 0.12f, a * JC_Ramp(t, tSub, 600), -1);
-        if (jc.quote && jc.speaker[0]) {
-            Com_sprintf(line, sizeof(line), "- %s", jc.speaker);
-            JC_Text(s_jcType, line, cx, y + 36 * s_ju, 15 * s_ju, 1, GREY[0], GREY[1], GREY[2], a * JC_Ramp(t, tSub + 200, 600), -1);
+        rowY += 30 * s_ju;
+        px = JC_Fit(s_jcHead, who, 30 * s_ju, s_jW * 0.86f);
+        JC_Typed(s_jcHead, who, cx, rowY, px, CREAM, a, t, JC_T_WHO, 1);
+        rowY += px + 22 * s_ju;
+        if (jc.unit[0]) {
+            px = JC_Fit(s_jcType, jc.unit, 16 * s_ju, s_jW * 0.86f);
+            JC_Typed(s_jcType, jc.unit, cx, rowY, px, GREY, a, t, JC_T_UNIT, 8);
+            rowY += 46 * s_ju;
+        } else {
+            rowY += 4 * s_ju;
         }
+        px = JC_Fit(s_jcType, jc.place, 19 * s_ju, s_jW * 0.86f);
+        JC_Typed(s_jcType, jc.place, cx, rowY, px, CREAM, a, t, JC_T_PLACE, 2);
+        rowY += 40 * s_ju;
+        px = JC_Fit(s_jcType, jc.date, 19 * s_ju, s_jW * 0.86f);
+        JC_Typed(s_jcType, jc.date, cx, rowY, px, BRASS, a, t, JC_T_DATE, 4);
+    }
 
-        // the service fields
-        rowY = s_jH * 0.5f + 130 * s_ju;
-        JC_Box(cx - 300 * s_ju, rowY - 26 * s_ju, 600 * s_ju, (float)(int)(1 * s_ju + 0.5f) > 1 ? (float)(int)(1 * s_ju + 0.5f) : 1, GREY[0], GREY[1], GREY[2], 0.45f * a * JC_Ramp(t, tSub + 300, 500));
-        {
-            const char *lab[3];
-            const char *val[3];
-            char        who[112];
-            int         i;
-            if (jc.rank[0]) {
-                Com_sprintf(who, sizeof(who), "%s %s", jc.rank, jc.name);
-            } else {
-                Q_strncpyz(who, jc.name, sizeof(who));
-            }
-            lab[0] = "SOLDIER";
-            val[0] = who;
-            lab[1] = "LOCATION";
-            val[1] = jc.place;
-            lab[2] = "DATE";
-            val[2] = jc.date;
-            for (i = 0; i < 3; i++) {
-                float ra = a * JC_Ramp(t, tSub + 450 + i * 180, 450);
-                if (!val[i][0]) {
-                    continue;
-                }
-                JC_Text(s_jcType, lab[i], cx - 24 * s_ju, rowY, 14 * s_ju, 2, BRASS[0], BRASS[1], BRASS[2], ra, -1);
-                px = JC_Fit(s_jcType, val[i], 19 * s_ju, s_jW * 0.5f - 60 * s_ju);
-                JC_Text(s_jcType, val[i], cx + 4 * s_ju, rowY - 3 * s_ju, px, 0, CREAM[0], CREAM[1], CREAM[2], ra, -1);
-                rowY += 44 * s_ju;
-            }
-        }
-
-        // what happens next
-        onTeam = cg.snap && (cg.snap->ps.stats[STAT_TEAM] == TEAM_ALLIES || cg.snap->ps.stats[STAT_TEAM] == TEAM_AXIS);
-        {
-            float pulse = 0.65f + 0.35f * (float)sin(cg.time * 0.0035f);
-            JC_Text(
-                s_jcType,
-                onTeam ? "AWAITING A TEAMMATE IN THE FIELD" : "PRESS FIRE TO JOIN THE BATTLE",
-                cx,
-                s_jH - 96 * s_ju,
-                15 * s_ju,
-                1,
-                GREY[0],
-                GREY[1],
-                GREY[2],
-                a * pulse * JC_Ramp(t, tSub + 1100, 600),
-                -1
-            );
-        }
+    // 6. what happens next
+    onTeam = cg.snap && (cg.snap->ps.stats[STAT_TEAM] == TEAM_ALLIES || cg.snap->ps.stats[STAT_TEAM] == TEAM_AXIS);
+    {
+        float pulse = 0.65f + 0.35f * (float)sin(cg.time * 0.0035f);
+        JC_Text(s_jcType, onTeam ? "AWAITING A TEAMMATE IN THE FIELD" : "PRESS FIRE TO JOIN THE BATTLE", cx, s_jH - 96 * s_ju,
+                15 * s_ju, 1, GREY[0], GREY[1], GREY[2], a * pulse * JC_Ramp(t, JC_T_FOOT, 600), -1);
     }
     cgi.R_SetColor(NULL);
 }
@@ -409,9 +428,11 @@ void CG_CoopJoinCardTest_f(void)
         Q_strncpyz(jc.rank, "Staff Sergeant", sizeof(jc.rank));
         Q_strncpyz(jc.name, "Barnes", sizeof(jc.name));
         Q_strncpyz(jc.place, "Ardennes Forest, Belgium", sizeof(jc.place));
-        Q_strncpyz(jc.date, "December 25, 1944", sizeof(jc.date));
+        Q_strncpyz(jc.date, "December 25, 1944 - 0700 hrs", sizeof(jc.date));
+        Q_strncpyz(jc.unit, "501st PIR, 101st Airborne Division", sizeof(jc.unit));
     }
     jc.test  = 1;
     jc.showT = 0;
     jc.alpha = 0;
+    jc.played = 0; // replay the reveal
 }
