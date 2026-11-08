@@ -472,6 +472,11 @@ void G_ShutdownGame()
 {
     gi.Printf("==== ShutdownGame ====\n");
 
+    {   // HZM coop [v1.10.64] nothing earned is lost when the server quits (g_coopsync.cpp)
+        extern void G_CoopSave_FlushAll(const char *why);
+        G_CoopSave_FlushAll("shutdown");
+    }
+
     // write all the client session data so we can get it back
     G_WriteSessionData();
 
@@ -1459,6 +1464,11 @@ void G_WritePersistant(const char *name)
 void G_Cleanup(qboolean samemap)
 {
     gi.Printf("==== CleanupGame ====\n");
+
+    {   // HZM coop [v1.10.64] ... nor on a map change (g_coopsync.cpp)
+        extern void G_CoopSave_FlushAll(const char *why);
+        G_CoopSave_FlushAll("mapchange");
+    }
 
     G_WriteSessionData();
 

@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // HZM coop [bug-3903] progression follows the player - g_coopsync.cpp
 void G_CoopSync_ClientConnect(int cn);
 void G_CoopSync_ClientDisconnect(int cn);
+void G_CoopSave_FlushClient(gentity_t *ent, const char *why); // HZM coop [v1.10.64] g_coopsync.cpp
 void G_CoopSync_PushVar(gentity_t *ent);
 
 // g_client.c -- client functions that don't happen every frame
@@ -1127,6 +1128,8 @@ server system housekeeping.
 void G_ClientDisconnect(gentity_t *ent)
 {
     try {
+        // HZM coop [v1.10.64] write what this player earned (session cvars) to disk before he goes
+        G_CoopSave_FlushClient(ent, "disconnect");
         // HZM coop [bug-3903] stop routing this slot's save writes to a client that has gone
         if (ent) {
             G_CoopSync_ClientDisconnect(ent - g_entities);

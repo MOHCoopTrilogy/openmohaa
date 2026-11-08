@@ -95,6 +95,74 @@ static void CoopSync_Reset(int cn)
     }
 }
 
+/*
+====================
+HZM coop [v1.10.64] SAVE FLUSH on disconnect / map change / shutdown.
+
+The scripts keep every save record twice: a session cvar (coop_xp_<id>, coop_chal_<id> ...: written at once, it is
+what the next map reads first) and the file (coop_mod/save/<type>_<id>.dat). Coop writes the file on a 30 s flush and
+multiplayer throttles xp_flush to 30 s, so anything earned in the last seconds before the PROCESS ends - the server
+quits - existed only in the session cvar and was lost (a Daily Order paid then the server quit: the XP was gone).
+Here the engine writes each record whose session cvar differs from its file, for one player (disconnect) or every
+connected player (G_Cleanup on a map change, G_ShutdownGame on quit). The id is the one the scripts save under:
+xp.scr::xp_identify publishes it as the player var coop_saveId. Players never identified are skipped.
+====================
+*/
+void G_CoopSave_FlushClient(gentity_t *ent, const char *why)
+{
+    ScriptVariable *v;
+    str             id;
+    int             t, wrote = 0;
+
+    if (!ent || !ent->inuse || !ent->client || !ent->entity || !ent->entity->IsSubclassOfPlayer()) {
+        return;
+    }
+    v = ent->entity->Vars()->GetVariable("coop_saveId");
+    if (!v) {
+        return;
+    }
+    id = v->stringValue();
+    if (!CoopSync_ValidId(id.c_str())) {
+        return;
+    }
+    for (t = 0; t < COOPSYNC_NTYPES; t++) {
+        cvar_t     *cv;
+        const char *path;
+        void       *buf = NULL;
+        long        len;
+        int         same = 0;
+
+        if (!coopSyncSessionCvar[t]) {
+            continue;
+        }
+        cv = gi.Cvar_Get(va("%s%s", coopSyncSessionCvar[t], id.c_str()), "", 0);
+        if (!cv || !cv->string || !cv->string[0]) {
+            continue;
+        }
+        path = va("coop_mod/save/%s_%s.dat", coopSyncTypes[t], id.c_str());
+        len  = gi.FS_ReadFile(path, &buf, qtrue);
+        if (len == (long)strlen(cv->string) && buf && !memcmp(buf, cv->string, len)) {
+            same = 1;
+        }
+        if (buf) {
+            gi.FS_FreeFile(buf);
+        }
+        if (!same) {
+            gi.FS_WriteFile(va("coop_mod/save/%s_%s.dat", coopSyncTypes[t], id.c_str()), cv->string, strlen(cv->string));
+            wrote++;
+        }
+    }
+    gi.Printf("^~^~^ COOPSAVE flush cl=%d id=%s why=%s wrote=%d\n", (int)(ent - g_entities), id.c_str(), why, wrote);
+}
+
+void G_CoopSave_FlushAll(const char *why)
+{
+    int i;
+    for (i = 0; i < game.maxclients; i++) {
+        G_CoopSave_FlushClient(&g_entities[i], why);
+    }
+}
+
 void G_CoopSync_ClientConnect(int cn)
 {
     if (cn >= 0 && cn < MAX_CLIENTS) {
