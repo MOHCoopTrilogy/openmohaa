@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../fgame/bg_voteoptions.h"
 #include "cg_servercmds_filter.h"
 qboolean CG_CoopFeedIntercept(const char *msg); // HZM coop [user 2026-10-05] event feed (cg_coopfeed.c)
+qboolean CG_CoopJoinCardIntercept(const char *msg); // HZM coop [joincard 2026-11-08] join card (cg_coopjoincard.c)
 qboolean CG_CoopDebriefIntercept(const char *msg); // HZM coop [user 2026-11-03] end-of-mission debrief (cg_coopdebrief.c)
 qboolean CG_CoopFeedRouteUntagged(const char *msg); // HZM coop [bug-4005] every untagged yellow / bold print in a coop session
 
@@ -462,6 +463,9 @@ static void CG_ServerCommand(qboolean modelOnly)
             return;
         }
         // HZM coop [user 2026-11-03] ~d-tagged lines carry the end-of-mission debrief (cg_coopdebrief.c), never printed
+        if (CG_CoopJoinCardIntercept(cgi.Argv(1))) { // HZM coop [joincard] ~j-tagged lines carry the join card, never printed
+            return;
+        }
         if (CG_CoopDebriefIntercept(cgi.Argv(1))) {
             return;
         }

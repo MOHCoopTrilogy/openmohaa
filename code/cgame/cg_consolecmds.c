@@ -719,6 +719,7 @@ static void CG_HzmArmory_f(void)
     cgi.Cmd_Execute(EXEC_NOW, "pushmenu coop_loadout\n");
 }
 
+void CG_CoopJoinCardTest_f(void); // HZM coop [joincard 2026-11-08] cg_coopjoincard.c: stage a local join card (QA)
 void CG_CoopDebriefTest_f(void); // HZM coop [user 2026-11-03] cg_coopdebrief.c: stage a local debrief (QA)
 
 // HZM coop [demofix probe] demo_probe [radius]: every entity near the watched player, and everything attached to him
@@ -801,6 +802,7 @@ static void CG_DemoProbe_f(void)
 static consoleCommand_t commands[] = {
     {"demo_probe",             &CG_DemoProbe_f             }, // HZM coop [demofix probe]
     {"demo_probewatch",        &CG_DemoProbeWatch_f        }, // HZM coop [demofix probe]
+    {"jc_test",                &CG_CoopJoinCardTest_f      }, // HZM coop [joincard] join card QA (local only)
     {"db2_test",               &CG_CoopDebriefTest_f       }, // HZM coop [user 2026-11-03] end-of-mission debrief QA (local only)
     {"demoed_cs",              &CG_DemoEdCs_f              }, // HZM coop demo editor: a configstring changed in a seek
     {"demoed_reset",           &CG_DemoEdReset_f           }, // HZM coop demo editor: rebuild the snapshots after a seek

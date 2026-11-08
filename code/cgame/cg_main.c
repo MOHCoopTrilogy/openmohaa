@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "cg_local.h"
 void CG_CoopFeedInit(void); // HZM coop [user 2026-10-05] event feed (cg_coopfeed.c)
 void CG_CoopDebriefInit(void); // HZM coop [user 2026-11-03] end-of-mission debrief (cg_coopdebrief.c)
+void CG_CoopJoinCardInit(void); // HZM coop [joincard 2026-11-08] join card (cg_coopjoincard.c)
 #include <stddef.h> // HZM coop [SEC2] offsetof
 #include "cg_parsemsg.h"
 #include "cg_archive.h"
@@ -1028,6 +1029,7 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
         // configstring of the new gamestate is processed
         CG_HzmLt_Init();
         CG_CoopFeedInit(); // HZM coop [user 2026-10-05] event feed: cvars + the cg_hzmFeed userinfo capability
+        CG_CoopJoinCardInit(); // HZM coop [joincard 2026-11-08] card text reset per map + the cg_hzmJoinCard userinfo capability
         CG_CoopDebriefInit(); // HZM coop [user 2026-11-03] debrief state reset per map + the cg_hzmDebrief userinfo capability
         // [user 2026-09-06, bug-2507] the drowning air ramp is inverted the same way: 1.0 = full
         // air = no effect. coop_uwAir is the server-stuffed input, r_ppUnderwaterAir the

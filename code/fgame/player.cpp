@@ -4893,10 +4893,25 @@ float Player::CheckMoveDist(Vector& move)
     return endpos.length();
 }
 
+// HZM coop [joincard 2026-11-08] see the spectator block in ClientThink
+bool Player::CoopSpecHold(void)
+{
+    return coop_specHold && coop_specHold->integer && g_gametype->integer != GT_SINGLE_PLAYER;
+}
+
 void Player::ClientMove(usercmd_t *ucmd)
 {
     pmove_t pm;
     Vector  move;
+    // HZM coop [joincard] a spectator with nobody to follow does not fly the map: no move input, no drift
+    const bool bCoopSpecHeld = IsSpectator() && !m_iPlayerSpectating && CoopSpecHold();
+
+    if (bCoopSpecHeld && ucmd) {
+        ucmd->forwardmove = 0;
+        ucmd->rightmove   = 0;
+        ucmd->upmove      = 0;
+        velocity          = vec_zero;
+    }
 
 #ifdef OPM_FEATURES
     int  touch[MAX_GENTITIES];
@@ -4943,6 +4958,9 @@ void Player::ClientMove(usercmd_t *ucmd)
     if ((flags & FL_IMMOBILE) || (flags & FL_PARTIAL_IMMOBILE)) {
         client->ps.pm_flags |= PMF_NO_MOVE;
         client->ps.pm_flags |= PMF_NO_PREDICTION;
+    }
+    if (bCoopSpecHeld) {
+        client->ps.pm_flags |= PMF_NO_PREDICTION; // [joincard] the client must not predict a move the server refuses
     }
 
     if (m_pGlueMaster) {
@@ -6722,6 +6740,15 @@ void Player::Think(void)
                         SetPlayerSpectateRandom();
                     }
                 }
+            }
+
+            // HZM coop [joincard 2026-11-08] "prevent the player from spectating freely on the whole map": while
+            // coop_specHold is on (coop mission maps only, coop_mod/joincard.scr), a spectator always follows a live
+            // player - one who was free when nobody was alive picks up the first teammate who spawns, and USE no
+            // longer drops the follow. With nobody to follow, ClientMove holds him still (the client draws the
+            // join card over that view, cgame/cg_coopjoincard.c).
+            if (CoopSpecHold() && !m_iPlayerSpectating) {
+                SetPlayerSpectateRandom();
             }
         } else {
             m_iPlayerSpectating = 0;
