@@ -1867,8 +1867,13 @@ qboolean G_CoopCoverClear(const vec3_t s, const vec3_t e, void *ctx)
     return (tr.fraction >= 1.0f && !tr.startsolid && !tr.allsolid) ? qtrue : qfalse;
 }
 
+int g_coopAiShots = 0; // HZM [v1.10.64] coop_aiStat: rounds fired by AI (A/B probe for coop_ffLine)
+
 void Weapon::Shoot(Event *ev)
 {
+    if (owner && owner->IsSubclassOfActor()) {
+        g_coopAiShots++;
+    }
     Vector     pos, forward, right, up, vBarrel, delta;
     firemode_t mode = FIRE_PRIMARY;
     qboolean   mc;

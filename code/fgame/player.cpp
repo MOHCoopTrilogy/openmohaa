@@ -3711,8 +3711,11 @@ static bool Player_UsesFemaleVoice(Player *p, int voiceType)
     return p->model.length() && Q_stristr(p->model.c_str(), "manon") != NULL;
 }
 
+int g_coopPlayerDeaths = 0; // HZM [v1.10.64] coop_aiStat
+
 void Player::Killed(Event *ev)
 {
+    g_coopPlayerDeaths++;
     Entity *attacker;
     Entity *inflictor;
     int     meansofdeath;
