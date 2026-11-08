@@ -1875,7 +1875,7 @@ void Weapon::Shoot(Event *ev)
     // [v1.10.51] carried-MG heat: every round fired adds its share; a cook-off locks the gun and hisses (turret recipe)
     if (CoopHandHeatGun()) {
         CoopHandHeatDecay();
-        m_fCoopHandHeat += (m_bCoopHandHot ? 125.0f : 50.0f) * FireDelay(FIRE_PRIMARY);
+        m_fCoopHandHeat += BG_CoopHandHeatPerRound(item_name.c_str()) * (m_bCoopHandHot ? 2.5f : 1.0f);   // [v1.10.64] per-gun table
         if (m_fCoopHandHeat >= 100.0f) {
             m_fCoopHandHeat = 100.0f;
             if (!m_bCoopHandHot) {
@@ -3200,8 +3200,8 @@ bool Weapon::CoopHandHeatGun(void)
     if (!pOn) { pOn = gi.Cvar_Get("coop_handMgHeat", "1", 0); }
     if (!pOn->integer) { return false; }
     if (m_iCoopHandHeatGun < 0) {
-        const char *m = model.c_str();
-        m_iCoopHandHeatGun = (strstr(m, "mg42portable") || strstr(m, "30calportable")) ? 1 : 0;
+        // [v1.10.64 wpnfix] every carried MG in the bg_misc.cpp heat table (was: the MG42 / .30 cal models only)
+        m_iCoopHandHeatGun = BG_CoopHandHeatPerRound(item_name.c_str()) > 0.0f ? 1 : 0;
     }
     return m_iCoopHandHeatGun == 1 && owner && owner->IsSubclassOfPlayer();
 }

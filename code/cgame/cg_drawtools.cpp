@@ -2519,15 +2519,11 @@ static void CG_DrawMGHeat(void)
         static float s_fHeat     = 0.0f;
         static int   s_bHot      = 0;
         const char  *wn;
-        float        fd = 0.0f, dt;
+        float        fd = 0.0f, dt;   // fd: heat per round now (bg_misc.cpp BG_CoopHandHeatPerRound, v1.10.64)
         int          wi = cg.snap->ps.activeItems[1], clip = cg.snap->ps.stats[STAT_CLIPAMMO];
 
         wn = (wi >= 0) ? CG_ConfigString(CS_WEAPONS + wi) : NULL;
-        if (wn && !Q_stricmp(wn, "MG42")) {
-            fd = 0.07f;
-        } else if (wn && !Q_stricmp(wn, "M1919 30cal")) {
-            fd = 0.09f;
-        }
+        fd = BG_CoopHandHeatPerRound(wn);
         dt       = (s_iLastT && cg.time > s_iLastT) ? (cg.time - s_iLastT) / 1000.0f : 0.0f;
         s_iLastT = cg.time;
         if (dt > 0.5f) { dt = 0.5f; }
@@ -2539,7 +2535,7 @@ static void CG_DrawMGHeat(void)
             if (fd <= 0.0f) { return; }
         }
         if (clip < s_iLastClip && s_iLastClip - clip <= 6) {
-            s_fHeat += (float)(s_iLastClip - clip) * (s_bHot ? 125.0f : 50.0f) * fd;
+            s_fHeat += (float)(s_iLastClip - clip) * (s_bHot ? 2.5f : 1.0f) * fd;
             if (s_fHeat >= 100.0f) { s_fHeat = 100.0f; s_bHot = 1; }
         }
         s_iLastClip = clip;

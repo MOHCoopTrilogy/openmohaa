@@ -926,6 +926,10 @@ movement on the server game.
 
     int BG_MapCGMToProtocol(int protocol, int messageNumber);
 
+    // [v1.10.64 wpnfix] carried-MG heat per round (bg_misc.cpp table), keyed by the weapon's item name - the same name the
+    // cgame sees in CS_WEAPONS, so game.dll (the cook-off) and cgame.dll (the red meter) run one model. 0 = no heat.
+    float BG_CoopHandHeatPerRound(const char *weaponName);
+
 #ifdef __cplusplus
 }
 #endif
