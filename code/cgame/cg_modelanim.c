@@ -3032,8 +3032,10 @@ static void CG_CoopBipodProbe(const refEntity_t *model)
         s_fDx = 0.0f; s_fDz = 0.0f;
         if (mdl && strstr(mdl, "mg42portable"))      { s_fDx = -11.1f; s_fDz = -4.5f; }
         else if (mdl && strstr(mdl, "30calportable")) { s_fDx = -2.7f;  s_fDz = -1.3f; }
+        else if (mdl && strstr(mdl, "bar_bar1918."))  { s_fDx = -10.0f; s_fDz = -3.0f; }   // [v1.10.64] the Lewis gun (its own gun now)
         else if (mdl && strstr(mdl, "bar"))           { s_fDx = -9.1f;  s_fDz = -1.5f; }
-        else if (mdl && (strstr(mdl, "breda") || strstr(mdl, "bren") || strstr(mdl, "fg42") || strstr(mdl, "mg34"))) {
+        else if (mdl && (strstr(mdl, "breda") || strstr(mdl, "bren") || strstr(mdl, "fg42") || strstr(mdl, "mg34")
+                         || strstr(mdl, "dp28") || strstr(mdl, "vickers"))) {   // [v1.10.64] + DP-28, Vickers-Berthier
             s_fDx = -10.0f; s_fDz = -3.0f;
         }
     }

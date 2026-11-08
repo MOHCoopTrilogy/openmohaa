@@ -389,6 +389,50 @@ This is done after each set of usercmd_t on the server,
 and after local prediction on the client
 ========================
 */
+/*
+===============
+BG_CoopHandHeatPerRound  [v1.10.64 wpnfix]
+
+Carried machine guns overheat (v1.10.51 MG42 / .30 cal; v1.10.64 every bipod MG in the HEAVY class). The meter climbs by
+this much per round fired (x2.5 while the gun is cooked) and cools 8 / s (25 / s cooked; a reload is ~3.3 s of cooling).
+Tuned to the magazine each gun empties: magazines fired back to back with prompt reloads cook it off at
+    MG42             3.5    (0.07 s, 120 belt)  ~ 34 rounds         - the v1.10.51 value (50 x firedelay), unchanged
+    M1919 30cal      4.5    (0.09 s, 120 belt)  ~ 26 rounds         - unchanged (tripod gun: heat, no bipod)
+    Lewis Gun        2.35   (0.115 s, 47 pan)   the 2nd pan         - air-cooled, the finned barrel inside the shroud
+    DP-28            2.6    (0.115 s, 47 pan)   early in the 2nd pan - the thin barrel the DP was known to overheat
+    Breda            4.5    (0.11 s, 20)        the 3rd charger     - its charger reload is ~6 s of cooling (measured), hence the higher rate
+    Vickers-Berthier 3.0    (0.14 s, 30)        the 3rd magazine
+The BAR is deliberately absent (user 2026-11-04: "Bar probably doesn't need to overheat"): it keeps the brace, not the heat.
+Names are the tiks' `name` lines (CS_WEAPONS), compared case-insensitively.
+===============
+*/
+float BG_CoopHandHeatPerRound(const char *weaponName)
+{
+    static const struct {
+        const char *name;
+        float       perRound;
+    } table[] = {
+        {"MG42", 3.5f}, {"M1919 30cal", 4.5f}, {"Lewis Gun", 2.35f}, {"DP-28", 2.6f}, {"Breda", 4.5f}, {"Vickers-Berthier", 3.0f},
+    };
+    char        base[64];
+    const char *cut;
+    if (!weaponName || !weaponName[0]) {
+        return 0.0f;
+    }
+    // a finish / model variant is "<Base Gun> (<Finish>)" (TRAPS: variant suffixes): it heats like its base gun
+    Q_strncpyz(base, weaponName, sizeof(base));
+    cut = strstr(base, " (");
+    if (cut) {
+        base[cut - base] = 0;
+    }
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        if (!Q_stricmp(base, table[i].name)) {
+            return table[i].perRound;
+        }
+    }
+    return 0.0f;
+}
+
 int BG_MapCGMToProtocol(int protocol, int messageNumber)
 {
     int newMessageNumber = messageNumber;
