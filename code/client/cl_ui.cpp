@@ -3376,6 +3376,8 @@ void UI_PushReturnMenu_f(void)
 UI_MenuEscape
 ====================
 */
+void UI_ApplyName_f(void);
+
 void UI_MenuEscape(const char *name)
 {
     if (server_loading) {
@@ -3405,6 +3407,11 @@ void UI_MenuEscape(const char *name)
     if (uWinMan.DialogExists()) {
         uWinMan.RemoveAllDialogBoxes();
         return;
+    }
+
+    // [HZM v1.10.64] ESC / pad B leaving the ARMORY screen (mpoptions) keeps the typed name, like its BACK button (ui_applyname)
+    if (menuManager.CurrentMenu() && !menuManager.CurrentMenu()->m_name.icmp("mpoptions")) {
+        UI_ApplyName_f();
     }
 
     // [HZM menu-next2, E5] a menu camera move is running: ESC / pad B skips it (to its end) instead of popping anything
@@ -3832,6 +3839,38 @@ void UI_ApplyPlayerModel_f(void)
     }
 
     Cvar_Set("name", CvarGetForUI("ui_name", "UnnamedSoldier"));
+}
+
+/*
+====================
+UI_ApplyName_f
+====================
+HZM coop [v1.10.64] user 2026-11-08: "ensure players name changes save between game restarts". The 3D multiplayer
+room's ARMORY screen (coop_mp_options.urc, make_mpui.py) edits ui_name, but its BACK never copied it to the archived
+'name' cvar (the stock BACK ran ui_applyplayermodel, which also re-applies the player models from the ui_* copies and
+could undo an Armory model pick). This copies ONLY the name, trimmed; an empty field keeps the current name.
+====================
+*/
+void UI_ApplyName_f(void)
+{
+    char        buf[MAX_STRING_CHARS];
+    const char *src = CvarGetForUI("ui_name", "");
+    int         n;
+
+    while (*src == ' ') {
+        src++;
+    }
+    Q_strncpyz(buf, src, sizeof(buf));
+    n = (int)strlen(buf);
+    while (n > 0 && buf[n - 1] == ' ') {
+        buf[--n] = 0;
+    }
+    if (!buf[0]) {
+        return;
+    }
+    if (strcmp(buf, Cvar_VariableString("name"))) {
+        Cvar_Set("name", buf);
+    }
 }
 
 /*
@@ -5840,6 +5879,7 @@ void CL_ShutdownUI(void)
     Cmd_RemoveCommand("finishloadingscreen");
     Cmd_RemoveCommand("playermodel");
     Cmd_RemoveCommand("ui_applyplayermodel");
+    Cmd_RemoveCommand("ui_applyname");
     Cmd_RemoveCommand("ui_getplayermodel");
     Cmd_RemoveCommand("devcon");
     Cmd_RemoveCommand("+statistics");
@@ -6152,6 +6192,7 @@ void CL_InitializeUI(void)
     Cmd_AddCommand("playermodel", UI_PlayerModel_f);
     Cmd_AddCommand("ui_applyplayermodel", UI_ApplyPlayerModel_f);
     Cmd_AddCommand("ui_getplayermodel", UI_GetPlayerModel_f);
+    Cmd_AddCommand("ui_applyname", UI_ApplyName_f);
     Cmd_AddCommand("+statistics", UI_ShowStatistics_f);
     Cmd_AddCommand("-statistics", UI_HideStatistics_f);
     Cmd_AddCommand("setreturnmenu", UI_SetReturnMenuToCurrent);
