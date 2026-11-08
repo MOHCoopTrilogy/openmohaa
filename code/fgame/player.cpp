@@ -19518,7 +19518,7 @@ bool Player::CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vect
     // [coverlook2] the throw pose's hand at the release frame is the origin, when it is out in the open: reachable from
     // the blind-fire muzzle without crossing the cover, and with clear air ahead of it toward the target
     bHand = false;
-    if (m_bCoopThrowHandOk) {
+    if (m_bCoopThrowHandOk && !m_iCoopCoverThrow && level.time - m_fCoopThrowT0 < 0.3f) {
         vec3_t hp, he, hd;
 
         m_vCoopThrowHand.copyTo(hp);
@@ -19750,34 +19750,43 @@ void Player::TickCoopCoverThrow()
                 vBest = p;
             }
         }
-        // the clips wind up first (the hand goes BACK, the metric falls), then swing out: arm the peak only once the
-        // hand has risen coop_coverThrowRise units above its lowest point, so the wind-up is never taken for the throw
+        // [coverlook2] RELEASE FRAME, measured (hand tags logged every think over each whole clip, harness 'prof'): the
+        // hand is furthest out at corner_throwgrenade_right 0.43, _left 0.50, grenade_throw_overhand 0.59,
+        // grenade_crate_throw 0.60 - a peak-follower took the wind-up's small early bumps for the throw. The clips also
+        // open with a long lead-in (the AI's peek and pin pull), so the pose starts part-way in (coop_coverThrowSkip x
+        // the release point): the grenade leaves ~0.7-0.9 s after the key instead of ~2 s.
         {
-            static cvar_t *pRise = NULL;
+            static cvar_t *pSkip = NULL;
+            float          rf, sf;
 
-            if (!pRise) { pRise = gi.Cvar_Get("coop_coverThrowRise", "6", CVAR_ARCHIVE); }
-            if (best < m_fCoopThrowMin) {
-                m_fCoopThrowMin = best;
+            if (!pSkip) { pSkip = gi.Cvar_Get("coop_coverThrowSkip", "0.55", CVAR_ARCHIVE); }
+            if (cs.type == COOPCOVER_TYPE_LOW) {
+                rf = 0.60f;
+            } else if (cs.side != 0 && cs.edge < 40) {
+                rf = (m_iCoopCoverSide < 0) ? 0.43f : 0.50f; // COOP_COVER_OPENRIGHT plays _right
+            } else {
+                rf = 0.59f;
             }
-            if (best > m_fCoopThrowMin + pRise->value) {
-                if (best > m_fCoopThrowPeak) {
-                    m_fCoopThrowPeak = best;
-                    m_vCoopThrowHand = vBest;
-                } else if (best < m_fCoopThrowPeak - 1.5f) {
-                    bRelease = true; // past the peak: the hand is on its way back - it let go at the peak
+            sf = rf * pSkip->value;
+            if (m_fCoopThrowMin > 1e8f) {
+                m_fCoopThrowMin = 0.0f; // first think in the pose: skip the lead-in once
+                if (frac < sf && tEnd > 0.1f) {
+                    SetTime(iLs, sf * tEnd);
+                    frac = sf;
                 }
             }
+            m_fCoopThrowPeak = best;
+            m_vCoopThrowHand = vBest;
+            if (frac >= rf) {
+                bRelease = true;
+            }
             if (gi.Cvar_Get("coop_coverProbe", "0", 0)->integer >= 2) {
-                gi.Printf("^~^~^ COVERTHROWM frac=%.3f m=%.1f min=%.1f peak=%.1f hand=%.0f %.0f %.0f\n", frac, best,
-                          m_fCoopThrowMin, m_fCoopThrowPeak, vBest[0], vBest[1], vBest[2]);
+                gi.Printf("^~^~^ COVERTHROWM frac=%.3f m=%.1f rf=%.2f hand=%.0f %.0f %.0f\n", frac, best, rf, vBest[0],
+                          vBest[1], vBest[2]);
             }
         }
-        if (frac > 0.85f || level.time - m_fCoopThrowT0 > 2.0f) {
+        if (level.time - m_fCoopThrowT0 > 2.5f) {
             bRelease = true;
-            if (m_fCoopThrowPeak < -1e8f && best > -1e8f) {
-                m_fCoopThrowPeak = best; // never armed: the hand where the clip is now
-                m_vCoopThrowHand = vBest;
-            }
         }
     }
     if (!bRelease) {
@@ -19785,6 +19794,7 @@ void Player::TickCoopCoverThrow()
     }
     m_iCoopCoverThrow  = 0;
     m_bCoopThrowHandOk = bPose && m_fCoopThrowPeak > -1e8f;
+    m_fCoopThrowT0     = level.time; // from here: when the hand was recorded
     if (gi.Cvar_Get("coop_coverProbe", "0", 0)->integer) {
         gi.Printf("^~^~^ COVERTHROW t=%.2f kind=%d pose=%d frac=%.2f hand=%.0f %.0f %.0f peak=%.1f legs=%s\n", level.time,
                   m_iCoopThrowKind, bPose ? 1 : 0, frac, m_vCoopThrowHand[0], m_vCoopThrowHand[1], m_vCoopThrowHand[2],
@@ -19798,7 +19808,8 @@ void Player::TickCoopCoverThrow()
             ReleaseFireWeapon(WEAPON_MAIN, FIRE_PRIMARY);
         }
     }
-    m_bCoopThrowHandOk = false;
+    // m_bCoopThrowHandOk stays set: the weapon path spawns the projectile a frame later (Weapon::ReleaseFire), and
+    // CoopCoverThrowApply consumes it (or it lapses after 0.3 s)
 }
 
 void Player::CoopCoverThrowApply(Projectile *pr)
@@ -19806,8 +19817,10 @@ void Player::CoopCoverThrowApply(Projectile *pr)
     Vector vS, vV;
 
     if (!pr || !CoopCoverThrowSolve(pr->gravity, pr->m_fExplodeAt - level.time, vS, vV)) {
+        m_bCoopThrowHandOk = false;
         return;
     }
+    m_bCoopThrowHandOk = false; // consumed
     pr->setOrigin(vS);
     pr->origin.copyTo(pr->edict->s.origin2);
     pr->velocity = vV;
