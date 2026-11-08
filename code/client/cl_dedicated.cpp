@@ -7,7 +7,8 @@ UI_StartDMMap_f turns ui_dedicated into `set dedicated 1` IN THIS PROCESS, which
 down (and crashed a player's GPU driver, bug-2671). This file runs a REAL dedicated server instead, as a separate
 process, and joins it as an ordinary client. The client itself never touches `dedicated`.
 
-  coop_dedStart [campaign]  the Dedicated variants of APPLY / BEGIN FULL CAMPAIGN (ui/coop_start.urc). Launches
+  coop_dedStart [campaign|chrono|chronocontinue]  the Dedicated variants of APPLY / BEGIN FULL CAMPAIGN / BEGIN
+                            CHRONOLOGICAL CAMPAIGN (and its CONTINUE: coop_mod/chrono.scr) (ui/coop_start.urc). Launches
                             <the folder of this exe>\omohaaded.exe (fixed name, no shell, no search path) with the
                             same fs_basepath / fs_homepath / com_target_game as this client, the map in ui_dmmap and
                             the host settings on the screen, each one validated. Then CL_DedicatedFrame polls the
@@ -305,7 +306,10 @@ static void CL_DedStart_f( void ) {
 	char                exePath[MAX_PATH], exeDir[MAX_PATH], basePath[MAX_OSPATH], homePath[MAX_OSPATH];
 	char                hostName[32], ipStr[32], map[64];
 	const char         *s;
-	qboolean            campaign = ( Cmd_Argc() > 1 && !Q_stricmp( Cmd_Argv( 1 ), "campaign" ) ) ? qtrue : qfalse;
+	const char         *mode     = Cmd_Argc() > 1 ? Cmd_Argv( 1 ) : "";
+	// [chrono 2026-11-08] the Chronological Campaign is campaign mode plus coop_campaignChrono 1 (begin) / 2 (continue)
+	int                 chrono   = !Q_stricmp( mode, "chrono" ) ? 1 : ( !Q_stricmp( mode, "chronocontinue" ) ? 2 : 0 );
+	qboolean            campaign = ( !Q_stricmp( mode, "campaign" ) || chrono ) ? qtrue : qfalse;
 	int                 maxClients, port, i, logToServer;
 	struct in_addr      ip;
 	dedCmd_t           *cmd;
@@ -492,6 +496,10 @@ static void CL_DedStart_f( void ) {
 		Ded_Add( cmd, " +set rconPassword \"%s\"", s_rcon );
 	}
 	Ded_Add( cmd, " +set coop_campaign %d", campaign ? 1 : 0 );
+	if ( chrono ) {
+		// only when asked, so an ordinary launch keeps its '+' budget (DED_MAX_PLUS)
+		Ded_Add( cmd, " +set coop_campaignChrono %d", chrono );
+	}
 	for ( i = 0; i < (int)ARRAY_LEN( s_hostInts ); i++ ) {
 		s = Cvar_VariableString( s_hostInts[i] );
 		if ( Ded_IsInt( s ) ) {
@@ -736,6 +744,7 @@ void CL_DedicatedInit( void ) {
 	coop_dedStatus  = Cvar_Get( "coop_dedStatus", "Dedicated: your game starts a separate server, then joins it", 0 );
 	coop_dedLog     = Cvar_Get( "coop_dedLog", "0", 0 );
 	coop_dedTimeout = Cvar_Get( "coop_dedTimeout", "120", 0 );
+	Cvar_Get( "coop_dedChrono", "1", CVAR_ROM );	// [chrono 2026-11-08] the coop start screen shows the Dedicated chrono buttons only then
 	Cmd_AddCommand( "coop_dedStart", CL_DedStart_f );
 	Cmd_AddCommand( "coop_dedStop", CL_DedStop_f );
 }
