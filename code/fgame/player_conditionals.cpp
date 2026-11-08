@@ -1247,6 +1247,20 @@ qboolean Player::CondCoopBlindfire(Conditional& condition)
     return m_bCoopBlindfire;
 }
 
+// [coverlook2] a grenade throw from cover is pending: the legs play the cover throw clip (COVER_*_THROW)
+qboolean Player::CondCoopCoverThrow(Conditional& condition)
+{
+    return m_iCoopCoverThrow == 1;
+}
+
+// [coverlook2] wall cover with an open edge in reach (the corner framing / corner blind fire): the throw leans round it
+qboolean Player::CondCoopCoverAtEdge(Conditional& condition)
+{
+    coopCoverState_t cs;
+
+    return m_bCoopCoverWall && client && BG_CoopCoverUnpack(&client->ps, &cs) && cs.side != 0 && cs.edge < 40;
+}
+
 qboolean Player::CondPositionType(Conditional& condition)
 {
     int flags = 0;
@@ -2360,7 +2374,9 @@ Condition<Player> Player::m_conditions[] = {
     {"COOP_COVER_MOVE_RIGHT",           &Player::CondCoopCoverMoveRight      }, // HZM coop cover v3 - sliding to the body's right
     {"COOP_TURRET_LOW",                 &Player::CondCoopTurretLow           }, // HZM coop - the gun he mans is low: crouched pose
     {"COOP_ON_TURRET",                  &Player::CondCoopOnTurret            }, // HZM coop - manning any turret (m_pTurret set) [216]
-    {"COOP_BLINDFIRE",                  &Player::CondCoopBlindfire           }, // HZM coop - take cover: blind-fire (covered + fire held) [214]
+    {"COOP_BLINDFIRE",                  &Player::CondCoopBlindfire           },
+    {"COOP_COVER_THROW",                &Player::CondCoopCoverThrow          }, // [coverlook2] cover throw pose pending
+    {"COOP_COVER_ATEDGE",               &Player::CondCoopCoverAtEdge         }, // [coverlook2] wall cover at an open edge // HZM coop - take cover: blind-fire (covered + fire held) [214]
     {"CHECK_MOVEMENT_SPEED",            &Player::CondCheckMovementSpeed      },
 
     //

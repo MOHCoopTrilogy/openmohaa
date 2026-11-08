@@ -2464,6 +2464,13 @@ Player::Player()
     m_fCoopBfPoseT    = -99.0f;
     m_fCoopBfClearAt  = -1.0f;
     m_iCoopBfPoseShots = 0;
+    m_iCoopCoverThrow  = 0;
+    m_iCoopThrowKind   = 0;
+    m_fCoopThrowT0     = -99.0f;
+    m_fCoopThrowPeak   = -1e9f;
+    m_fCoopThrowMin    = 1e9f;
+    m_bCoopThrowHandOk = false;
+    m_iCoopThrowBtn    = 0;
     m_bCoopBfLogged   = false;
     m_bCoopNavRec     = false;
     m_bCoopNavFull    = false;
@@ -6062,6 +6069,7 @@ void Player::ClientThink(void)
     TickSprint();
     TickSlide(); // HZM coop - MUST follow TickSprint: it reads m_bCoopSprinting for THIS frame
     TickCoopNade(); // HZM coop - quick grenade (bind g "+coopnade")
+    TickCoopCoverThrow(); // [coverlook2] cover throw pose: release at the hand's peak (after TickCoopNade asks for it)
     // HZM coop - quick-draw sidearm (bind h "+coopsidearm"). MUST follow TickCoopNade, which owns
     // the hands when both are requested in the same frame. Every test inside is an ELAPSED-time
     // comparison against level.time rather than an integration of level.frametime, because
@@ -17870,7 +17878,20 @@ void Player::TickCoopNade()
             return;
         }
         if (!m_bCoopNadeHeld) {
+            if (StartCoopCoverThrow(1)) {
+                m_iCoopNadeState = 5; // [coverlook2] the pose releases it at the hand's peak
+                return;
+            }
             ReleaseFireWeapon(WEAPON_MAIN, FIRE_PRIMARY);
+            m_iCoopNadeState = 3;
+            m_fCoopNadeThrow = level.time;
+        }
+        return;
+    }
+
+    // ---- 5: [coverlook2] waiting for the cover throw pose to release it --------------------------
+    if (m_iCoopNadeState == 5) {
+        if (!m_iCoopCoverThrow) {
             m_iCoopNadeState = 3;
             m_fCoopNadeThrow = level.time;
         }
@@ -17883,7 +17904,9 @@ void Player::TickCoopNade()
     if (m_iCoopNadeState == 4) {
         // direct-throw hold. Release throws; a hard cap stops a forgotten key cooking forever.
         if (!m_bCoopNadeHeld || level.time - m_fCoopNadeT0 > 1.5f) {
-            CoopDirectThrow();
+            if (!(AmmoCount("grenade") >= 1 && StartCoopCoverThrow(2))) {
+                CoopDirectThrow(); // [coverlook2] in cover the pose throws it (TickCoopCoverThrow)
+            }
             m_iCoopNadeState = 0;
             m_bCoopNadeHeld  = false;
         }
@@ -19425,6 +19448,9 @@ bool Player::CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vect
 {
     static cvar_t   *pOn = NULL, *pMax = NULL, *pVmax = NULL, *pRaise = NULL, *pPr = NULL;
     static const float aTh[] = {60.0f, 50.0f, 70.0f, 45.0f, 35.0f, 25.0f, 15.0f}; // steep first: less roll, lands near the fuse
+    static const float aLow[] = {25.0f, 35.0f, 15.0f, 45.0f, 55.0f, 65.0f};       // [coverlook2] short tosses: low first
+    static cvar_t     *pShort = NULL, *pRoll = NULL;
+    bool               bHand, bShort;
     coopCoverState_t cs;
     vec3_t           eye, fwd, mz;
     Vector           vT, vFlat, vBest;
@@ -19438,6 +19464,8 @@ bool Player::CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vect
         pVmax  = gi.Cvar_Get("coop_coverThrowSpeed", "1150", CVAR_ARCHIVE);
         pRaise = gi.Cvar_Get("coop_blindfireRaise", "32", CVAR_ARCHIVE);
         pPr    = gi.Cvar_Get("coop_coverProbe", "0", 0);
+        pShort = gi.Cvar_Get("coop_coverThrowShort", "450", CVAR_ARCHIVE);
+        pRoll  = gi.Cvar_Get("coop_coverThrowRoll", "0.4", CVAR_ARCHIVE);
     }
     if (!pOn->integer || !CoopCoverThrowActive() || !BG_CoopCoverUnpack(&client->ps, &cs)) {
         return false;
@@ -19487,8 +19515,43 @@ bool Player::CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vect
         vT[2] = mz[2] - 40.0f;
         dx    = 72.0f;
     }
+    // [coverlook2] the throw pose's hand at the release frame is the origin, when it is out in the open: reachable from
+    // the blind-fire muzzle without crossing the cover, and with clear air ahead of it toward the target
+    bHand = false;
+    if (m_bCoopThrowHandOk) {
+        vec3_t hp, he, hd;
+
+        m_vCoopThrowHand.copyTo(hp);
+        VectorSubtract(vT, hp, hd);
+        hd[2] = 0.0f;
+        VectorNormalize(hd);
+        VectorMA(hp, 40.0f, hd, he);
+        he[2] += 20.0f;
+        if (G_CoopCoverClear(mz, hp, this) && G_CoopCoverClear(hp, he, this)) {
+            VectorCopy(hp, mz);
+            bHand = true;
+            vFlat    = vT - Vector(mz);
+            vFlat[2] = 0.0f;
+            dx       = vFlat.length();
+            if (dx < 1.0f) {
+                vFlat = Vector(hd[0], hd[1], 0.0f);
+                dx    = 0.0f;
+            } else {
+                vFlat *= 1.0f / dx;
+            }
+            if (dx < 72.0f) {
+                vT    = Vector(mz) + vFlat * 72.0f;
+                vT[2] = mz[2] - 40.0f;
+                dx    = 72.0f;
+            }
+        }
+    }
     dz = vT[2] - mz[2];
     g  = sv_gravity->value * (gravMul > 0.0f ? gravMul : 1.0f);
+    // [coverlook2, user] "short throws lob up to about 79 degrees": a short toss is a LOW arc (an underhand lob, not a
+    // mortar): under coop_coverThrowShort the timed arcs are skipped and the angles run low first. They roll further
+    // than a steep one, so the aim point is pulled back by coop_coverThrowRoll x the horizontal speed (measured).
+    bShort = dx < pShort->value;
 
     // candidates: first TIMED arcs - the flight lasts nearly the whole fuse, so the grenade goes off where it lands
     // instead of bouncing and rolling on (measured: 150-370u past an 800-1100u cue with fixed angles); then the
@@ -19498,7 +19561,13 @@ bool Player::CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vect
         Vector p0, p1, vv;
         bool   bHit = false;
 
+        if (bShort && i >= 4 + (int)(sizeof(aLow) / sizeof(aLow[0]))) {
+            continue;
+        }
         if (i < 4) {
+            if (bShort) {
+                continue;
+            }
             static const float aLead[] = {0.25f, 0.6f, 1.0f, 1.5f};
             float              T = fuse - aLead[i];
 
@@ -19513,15 +19582,31 @@ bool Player::CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vect
             v     = vv.length();
             thDeg = RAD2DEG(atan2(vv[2], dx / T));
         } else {
-            float th = DEG2RAD(aTh[i - 4]), c = cos(th), den = 2.0f * c * c * (dx * tan(th) - dz);
+            float a  = bShort ? aLow[i - 4] : aTh[i - 4];
+            float th = DEG2RAD(a), c = cos(th), dxe = dx, den;
 
+            // short + low: pull the landing back by the expected roll (two passes: the roll depends on the speed)
+            for (int k = 0; k < (bShort && pRoll->value > 0.0f ? 3 : 1); k++) {
+                den = 2.0f * c * c * (dxe * tan(th) - dz);
+                if (den <= 1.0f) {
+                    break;
+                }
+                v = sqrt(g * dxe * dxe / den);
+                if (bShort && pRoll->value > 0.0f) {
+                    dxe = dx - pRoll->value * v * c;
+                    if (dxe < dx * 0.4f) {
+                        dxe = dx * 0.4f;
+                    }
+                }
+            }
+            den = 2.0f * c * c * (dxe * tan(th) - dz);
             if (den <= 1.0f) {
                 continue;
             }
-            v     = sqrt(g * dx * dx / den);
+            v     = sqrt(g * dxe * dxe / den);
             vv    = vFlat * (v * c);
             vv[2] = v * sin(th);
-            thDeg = aTh[i - 4];
+            thDeg = a;
         }
         if (v > pVmax->value) {
             continue;
@@ -19564,10 +19649,156 @@ bool Player::CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vect
     vStart = Vector(mz);
     vVel   = vBest;
     if (pPr->integer) {
-        gi.Printf("^~^~^ NADECOVER t=%.2f type=%d side=%d edge=%d from=%.0f %.0f %.0f target=%.0f %.0f %.0f dx=%.0f dz=%.0f th=%.0f v=%.0f ok=%.2f\n",
-                  level.time, cs.type, cs.side, cs.edge, mz[0], mz[1], mz[2], vT[0], vT[1], vT[2], dx, dz, bestTh, bestV, best, fuse);
+        gi.Printf("^~^~^ NADECOVER t=%.2f type=%d side=%d edge=%d from=%.0f %.0f %.0f target=%.0f %.0f %.0f dx=%.0f dz=%.0f th=%.0f v=%.0f ok=%.2f fuse=%.2f hand=%d\n",
+                  level.time, cs.type, cs.side, cs.edge, mz[0], mz[1], mz[2], vT[0], vT[1], vT[2], dx, dz, bestTh, bestV, best, fuse, bHand ? 1 : 0);
     }
     return true;
+}
+
+// [coverlook2, user] "grenades thrown from cover still use the stock standing throw". In cover the throw is a POSE:
+// the legs play the AI's own cover throws (the recipe the stock TIKIs use: cornering/corner_throwgrenade_left/right at
+// a wall edge, weapon_grenade/grenade_crate_throw over low cover - turned to face the cover for it - and the overhand
+// throw from the middle of a wall), and the grenade leaves from the HAND at the frame it is furthest out past the
+// cover (both hand tags tracked every think: past the edge at a corner, highest over low cover, furthest out from a
+// wall). That hand is CoopCoverThrowSolve's origin when it is clear of the cover; otherwise the blind-fire muzzle.
+bool Player::CoopThrowInPose() const
+{
+    const char *s = currentState_Legs ? currentState_Legs->getName() : NULL;
+
+    return s && !Q_stricmpn(s, "COVER_", 6) && strstr(s, "_THROW") != NULL;
+}
+
+bool Player::StartCoopCoverThrow(int kind)
+{
+    static cvar_t *pOn = NULL;
+
+    if (!pOn) { pOn = gi.Cvar_Get("coop_coverThrowPose", "1", CVAR_ARCHIVE); }
+    if (!pOn->integer || !CoopCoverThrowActive() || m_iCoopCoverThrow) {
+        return false;
+    }
+    m_iCoopCoverThrow = 1;
+    m_iCoopThrowKind  = kind;
+    m_fCoopThrowT0    = level.time;
+    m_fCoopThrowPeak  = -1e9f;
+    m_fCoopThrowMin   = 1e9f;
+    m_bCoopThrowHandOk = false;
+    return true;
+}
+
+void Player::TickCoopCoverThrow()
+{
+    coopCoverState_t cs;
+    Weapon          *w;
+    bool             bRelease = false, bPose;
+    float            frac = 0.0f, best = -1e9f;
+    Vector           vBest;
+
+    // a grenade IN HAND + fire in cover: the press charges (cooking as normal), the release throws through the pose.
+    // COVER_TORSO has no attack rows, so before this the button did nothing at all in cover.
+    w = GetActiveWeapon(WEAPON_MAIN);
+    if (CoopCoverThrowActive() && w && (w->GetWeaponClass() & WEAPON_CLASS_GRENADE) && !m_iCoopNadeState
+        && !m_iCoopCoverThrow) {
+        int b = last_ucmd.buttons & BUTTON_ATTACKLEFT, pb = m_iCoopThrowBtn & BUTTON_ATTACKLEFT;
+
+        if (b && !pb && w->ReadyToFire(FIRE_PRIMARY)) {
+            ChargeWeapon(WEAPON_MAIN, FIRE_PRIMARY);
+        } else if (!b && pb && charge_start_time) {
+            if (!StartCoopCoverThrow(1)) {
+                ReleaseFireWeapon(WEAPON_MAIN, FIRE_PRIMARY);
+            }
+        }
+    }
+    m_iCoopThrowBtn = last_ucmd.buttons;
+
+    if (m_iCoopCoverThrow != 1) {
+        return;
+    }
+    bPose = CoopThrowInPose();
+    if (deadflag || !client) {
+        m_iCoopCoverThrow = 0;
+        return;
+    }
+    if (!CoopCoverThrowActive() || !BG_CoopCoverUnpack(&client->ps, &cs)) {
+        bRelease = true; // cover lost mid-throw: throw now, from wherever (never keep a cooking grenade)
+    } else if (!bPose) {
+        bRelease = level.time - m_fCoopThrowT0 > 0.4f; // the legs never took the pose: do not hang
+    } else {
+        static const char *sTag[2] = {"tag_weapon_right", "tag_weapon_left"};
+        int                iLs     = m_iPartSlot[legs], i;
+        vec3_t             tv, sv;
+        float              tEnd    = animtimes[iLs];
+
+        frac = (tEnd > 0.01f) ? GetTime(iLs) / tEnd : 1.0f;
+        BG_CoopCoverTangent(&cs, tv);
+        VectorScale(tv, (float)(cs.side ? cs.side : 1), sv);
+        for (i = 0; i < 2; i++) {
+            Vector p;
+            float  m;
+
+            if (!GetTag(sTag[i], &p, NULL, NULL, NULL)) {
+                continue;
+            }
+            if (cs.type == COOPCOVER_TYPE_LOW) {
+                m = p[2];
+            } else if (cs.side != 0 && cs.edge < 40) {
+                m = (p[0] - origin[0]) * sv[0] + (p[1] - origin[1]) * sv[1];
+            } else {
+                m = (p[0] - origin[0]) * cs.normal[0] + (p[1] - origin[1]) * cs.normal[1] + 0.5f * (p[2] - origin[2]);
+            }
+            if (m > best) {
+                best  = m;
+                vBest = p;
+            }
+        }
+        // the clips wind up first (the hand goes BACK, the metric falls), then swing out: arm the peak only once the
+        // hand has risen coop_coverThrowRise units above its lowest point, so the wind-up is never taken for the throw
+        {
+            static cvar_t *pRise = NULL;
+
+            if (!pRise) { pRise = gi.Cvar_Get("coop_coverThrowRise", "6", CVAR_ARCHIVE); }
+            if (best < m_fCoopThrowMin) {
+                m_fCoopThrowMin = best;
+            }
+            if (best > m_fCoopThrowMin + pRise->value) {
+                if (best > m_fCoopThrowPeak) {
+                    m_fCoopThrowPeak = best;
+                    m_vCoopThrowHand = vBest;
+                } else if (best < m_fCoopThrowPeak - 1.5f) {
+                    bRelease = true; // past the peak: the hand is on its way back - it let go at the peak
+                }
+            }
+            if (gi.Cvar_Get("coop_coverProbe", "0", 0)->integer >= 2) {
+                gi.Printf("^~^~^ COVERTHROWM frac=%.3f m=%.1f min=%.1f peak=%.1f hand=%.0f %.0f %.0f\n", frac, best,
+                          m_fCoopThrowMin, m_fCoopThrowPeak, vBest[0], vBest[1], vBest[2]);
+            }
+        }
+        if (frac > 0.85f || level.time - m_fCoopThrowT0 > 2.0f) {
+            bRelease = true;
+            if (m_fCoopThrowPeak < -1e8f && best > -1e8f) {
+                m_fCoopThrowPeak = best; // never armed: the hand where the clip is now
+                m_vCoopThrowHand = vBest;
+            }
+        }
+    }
+    if (!bRelease) {
+        return;
+    }
+    m_iCoopCoverThrow  = 0;
+    m_bCoopThrowHandOk = bPose && m_fCoopThrowPeak > -1e8f;
+    if (gi.Cvar_Get("coop_coverProbe", "0", 0)->integer) {
+        gi.Printf("^~^~^ COVERTHROW t=%.2f kind=%d pose=%d frac=%.2f hand=%.0f %.0f %.0f peak=%.1f legs=%s\n", level.time,
+                  m_iCoopThrowKind, bPose ? 1 : 0, frac, m_vCoopThrowHand[0], m_vCoopThrowHand[1], m_vCoopThrowHand[2],
+                  m_fCoopThrowPeak, currentState_Legs ? currentState_Legs->getName() : "?");
+    }
+    if (m_iCoopThrowKind == 2) {
+        CoopDirectThrow();
+    } else {
+        w = GetActiveWeapon(WEAPON_MAIN);
+        if (w && (w->GetWeaponClass() & WEAPON_CLASS_GRENADE)) {
+            ReleaseFireWeapon(WEAPON_MAIN, FIRE_PRIMARY);
+        }
+    }
+    m_bCoopThrowHandOk = false;
 }
 
 void Player::CoopCoverThrowApply(Projectile *pr)
@@ -20353,7 +20584,11 @@ void Player::CoopCoverBodyYaw(vec3_t vAngles)
         m_fCoopCoverBodyYaw = vAngles[YAW];
         return;
     }
-    if (bCovered && !m_bCoopCoverPeek) {
+    if (bCovered && !m_bCoopCoverPeek && m_bCoopCoverLow && (m_iCoopCoverThrow == 1 || CoopThrowInPose())) {
+        // [coverlook2] the over-the-top throw (grenade_crate_throw) is played facing the cover, as the AI does
+        fTarget = vectoyaw(m_vCoopCoverNormal) + 180.0f;
+        fRate   = 900.0f;
+    } else if (bCovered && !m_bCoopCoverPeek) {
         // [v3.2, user 2026-11-02] BACK TO THE COVER, low cover too ("same as wall cover, MGS-style": he faces away
         // from the threat, the camera in front of him on his own side). Measured before: low cover body yaw was
         // the cover normal + 180 (facing the bags). The low blind-fire burst stays back to the bags too: the

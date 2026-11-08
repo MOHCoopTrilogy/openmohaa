@@ -586,6 +586,14 @@ public:
     float     m_fCoopBfPoseT;       // when the blind-fire pose (legs COVER_*_FIRE) was entered
     float     m_fCoopBfClearAt;     // [coverlook] legs anim time the barrel first cleared in this fire clip (-1 = not yet)
     int       m_iCoopBfPoseShots;   // [coverlook] rounds fired since the pose was entered
+    int       m_iCoopCoverThrow;    // [coverlook2] 1 = a cover throw pose is pending (COOP_COVER_THROW), 0 = none
+    int       m_iCoopThrowKind;     // [coverlook2] 1 = ReleaseFireWeapon (grenade in hand), 2 = CoopDirectThrow
+    float     m_fCoopThrowT0;       // [coverlook2] level.time the throw was asked for
+    float     m_fCoopThrowPeak;     // [coverlook2] best hand "out past the cover" metric so far
+    float     m_fCoopThrowMin;      // [coverlook2] lowest metric so far (the wind-up)
+    Vector    m_vCoopThrowHand;     // [coverlook2] the hand at the release frame (CoopCoverThrowSolve's origin)
+    bool      m_bCoopThrowHandOk;   // [coverlook2] m_vCoopThrowHand is the origin for the throw being released now
+    int       m_iCoopThrowBtn;      // [coverlook2] last buttons seen by the grenade-in-hand fire edge
     bool      m_bCoopBfLogged;      // the first-shot probe line for this pose went out
     bool   m_bCoopNavRec;        // HZM coop - nav node recording active
     Vector m_vCoopNavLast;       // last node dropped
@@ -1353,6 +1361,11 @@ public:
     bool  CoopCoverThrowActive() const;                                   // [coverlook] in cover, not popped out
     bool  CoopCoverThrowSolve(float gravMul, float fuse, Vector& vStart, Vector& vVel); // [coverlook] grenade to the cue point
     void  CoopCoverThrowApply(class Projectile *pr);                        // [coverlook] re-launch a spawned grenade
+    bool  StartCoopCoverThrow(int kind);                                     // [coverlook2] play the cover throw pose
+    void  TickCoopCoverThrow();                                              // [coverlook2] release at the hand's peak
+    bool  CoopThrowInPose() const;                                           // [coverlook2] legs in COVER_*_THROW
+    qboolean CondCoopCoverThrow(Conditional& condition);                     // [coverlook2] COOP_COVER_THROW
+    qboolean CondCoopCoverAtEdge(Conditional& condition);                    // [coverlook2] COOP_COVER_ATEDGE
     bool  CoopBfMuzzleClear(float *pPast, int *pKind);
     bool  IsCoopCoverWall() const { return m_bCoopCoverWall; }
     int   GetCoopCoverSide() const { return m_iCoopCoverSide; }

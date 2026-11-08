@@ -1500,6 +1500,60 @@ static void CG_CoopCoverHugCam(void)
         }
     }
 
+    // [coverlook2, user] MID-WALL AIM. In the middle of a wall the front (MGS) camera faces him while blind fire goes
+    // OUT of the wall - toward and past the camera - so the aim cue was behind the lens and never drawn. Projecting it
+    // anyway cannot work (it is behind the camera), and turning the rest framing round would throw away the approved
+    // look. So the camera swings to his SHOULDER only while he is aiming: when the mouse/stick turned the view in the
+    // last coop_coverAimHold ms, or fire is held. It sits beside his head on the side he is looking toward (a little
+    // out from the wall, never behind it) and looks along the view, so the cue sits near the centre and follows the
+    // mouse 1:1; at rest it eases back to the front framing. Edges keep their own (round-the-corner) framing.
+    // coop_coverAimCam 0 = off.
+    {
+        static cvar_t *pAc = NULL, *pAh = NULL;
+        static float   s_aimEnv = 0.0f, s_lastYaw = 0.0f, s_side = 1.0f;
+        static int     s_lastLookT = -100000;
+        usercmd_t      uc;
+        float          tg = 0.0f, st, vy = cg.predicted_player_state.viewangles[YAW], dyv;
+
+        if (!pAc) {
+            pAc = cgi.Cvar_Get("coop_coverAimCam", "1", CVAR_ARCHIVE);
+            pAh = cgi.Cvar_Get("coop_coverAimHold", "1500", CVAR_ARCHIVE);
+        }
+        if (fabs(AngleNormalize180(vy - s_lastYaw)) > 0.05f) {
+            s_lastLookT = cg.time;
+        }
+        s_lastYaw = vy;
+        memset(&uc, 0, sizeof(uc));
+        cgi.GetUserCmd(cgi.GetCurrentCmdNumber(), &uc);
+        if (pAc->integer && s_coverCs.type == COOPCOVER_TYPE_WALL && w < 0.3f
+            && (cg.time - s_lastLookT < pAh->integer || (uc.buttons & BUTTON_ATTACKLEFT))) {
+            tg = 1.0f;
+        }
+        st = ((cg.frametime > 0) ? (float)cg.frametime / 1000.0f : 0.0f) * 4.0f; // ~0.25 s in or out
+        s_aimEnv += (tg > s_aimEnv) ? ((s_aimEnv + st > tg) ? tg - s_aimEnv : st)
+                                     : ((s_aimEnv - st < tg) ? tg - s_aimEnv : -st);
+        dyv = AngleNormalize180(vy - RAD2DEG(atan2(s_coverCs.normal[1], s_coverCs.normal[0])));
+        if (dyv > 8.0f) {
+            s_side = 1.0f;   // looking toward +T (world wall-left): the camera on that side of his head
+        } else if (dyv < -8.0f) {
+            s_side = -1.0f;
+        }
+        if (s_aimEnv > 0.001f) {
+            vec3_t sp, sl, vf;
+            float  e = s_aimEnv * s_aimEnv * (3.0f - 2.0f * s_aimEnv);
+
+            VectorMA(head, 22.0f, s_coverCs.normal, sp);
+            VectorMA(sp, 36.0f * s_side, tv, sp);
+            sp[2] += 8.0f;
+            AngleVectors(cg.predicted_player_state.viewangles, vf, NULL, NULL);
+            VectorMA(sp, 300.0f, vf, sl);
+            for (int i = 0; i < 3; i++) {
+                want[i] += (sp[i] - want[i]) * e;
+                look[i] += (sl[i] - look[i]) * e;
+            }
+        }
+    }
+
     // never inside geometry, and never parked at the head. Trace in two legs - straight up from the head to the
     // camera height first (over low cover, under nothing), then out - and if what is left is too short (an open
     // door panel, a bush, a low ceiling: harness h1_door_glide_06, h1_low_in) try the same framing without the
