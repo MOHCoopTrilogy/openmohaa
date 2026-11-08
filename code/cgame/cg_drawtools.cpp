@@ -1615,6 +1615,7 @@ void CG_DrawInstantMessageMenu()
     );
 }
 
+extern "C" int CG_CoopJoinCardMap(void);           // HZM coop [joincard] this map runs the join card (server sends its text)
 void CG_DrawSpectatorView_ver_15()
 {
     const char *pszString;
@@ -1665,7 +1666,8 @@ void CG_DrawSpectatorView_ver_15()
         );
     }
 
-    if (!bOnTeam && (cg.predicted_player_state.pm_flags & PMF_CAMERA_VIEW)) {
+    if (!bOnTeam && (cg.predicted_player_state.pm_flags & PMF_CAMERA_VIEW)
+        && !CG_CoopJoinCardMap()) { // HZM coop [joincard] coop_specHold: USE no longer leaves the follow
         cgi.Key_GetKeysForCommand("+use", &iKey1, &iKey2);
         pszString =
             cgi.LV_ConvertString(va("Press Use(%s) to enter free spectate mode.", CG_KeyText(iKey1)));
@@ -2389,6 +2391,7 @@ rebuilding the client for each nudge is a bad loop. Defaults are the computed va
 extern "C" void CG_DrawCoopFeed(qboolean cineHide); // HZM coop [user 2026-10-05] event feed (cg_coopfeed.c)
 extern "C" void CG_DrawCoopLoot(void);             // HZM coop [user 2026-10-05] use-to-loot prompt (cg_coopfeed.c)
 extern "C" void CG_DrawLobbyKeys(void);            // HZM coop [user 2026-10-21] lobby button keys / pad glyphs (cg_coopfeed.c)
+extern "C" void CG_DrawCoopJoinCard(void);         // HZM coop [joincard 2026-11-08] join card (cg_coopjoincard.c)
 extern "C" void CG_DrawCoopDebrief(void);          // HZM coop [user 2026-11-03] end-of-mission debrief (cg_coopdebrief.c)
 extern "C" void CG_DrawCoopAct(void);              // HZM coop [user 2026-10-18] icon action prompts (cg_coopfeed.c)
 
@@ -4614,6 +4617,7 @@ void CG_Draw2D(void)
     CG_DrawMGHeat();
     CG_DrawStaminaArc();
     CG_DrawCoopFeed(CG_CoopCineHudActive()); // HZM coop [user 2026-10-05] event feed, bottom-left above health
+    CG_DrawCoopJoinCard(); // HZM coop [joincard 2026-11-08] free-roam spectator: black screen + title card over the HUD
     CG_DrawCoopDebrief(); // HZM coop [user 2026-11-03] end-of-mission debrief: over every HUD layer (it darkens the screen itself)
     CG_DrawMagazines();
     CG_SeedAdsTuneFromBaked(); // seed live cvars from the baked table so tune mode doesn't snap the gun

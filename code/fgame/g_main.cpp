@@ -460,6 +460,8 @@ void G_SpawnEntities(char *entities, int svsTime)
     // HZM coop - Hardcore is latched per map by coop hardcore.scr::init; clear it before any script runs so an MP
     // map (which never runs that init) cannot inherit the last coop map's value. gi.cvar_set forces through ROM.
     gi.cvar_set("g_coopHardcore", "0");
+    // HZM coop [joincard 2026-11-08] the spectator follow/hold is opted into per map by coop_mod/joincard.scr
+    gi.cvar_set("coop_specHold", "0");
     level.SpawnEntities(entities, svsTime);
 }
 

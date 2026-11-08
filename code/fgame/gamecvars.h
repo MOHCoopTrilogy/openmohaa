@@ -234,6 +234,7 @@ extern cvar_t *g_mission;
 extern cvar_t *g_lastsave;
 
 extern cvar_t *g_forceteamspectate;
+extern cvar_t *coop_specHold; // HZM coop [joincard 2026-11-08] spectators always follow a live player, else hold still
 extern cvar_t *g_spectatefollow_forward;
 extern cvar_t *g_spectatefollow_right;
 extern cvar_t *g_spectatefollow_up;
