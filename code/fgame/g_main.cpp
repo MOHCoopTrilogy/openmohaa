@@ -675,6 +675,39 @@ Advances the non-player objects in the world
 */
 void G_CoopSync_Frame(void); // HZM coop [bug-3903] g_coopsync.cpp
 
+extern int g_coopAiShots;
+extern int g_coopAiDeaths;
+extern int g_coopPlayerDeaths;
+
+// HZM [v1.10.64] coop_aiStat N: every N seconds of level time, the running totals of AI rounds fired, AI deaths and player
+// deaths since the map started (A/B probe for coop_ffLine; one line per N s, nothing when 0)
+static void G_CoopAiStat(void)
+{
+    static cvar_t *pAS   = NULL;
+    static int     iNext = 0;
+    static int     iLast = 0;
+    if (!pAS) {
+        pAS = gi.Cvar_Get("coop_aiStat", "0", 0);
+    }
+    if (!pAS || pAS->integer <= 0) {
+        return;
+    }
+    if (iNext == 0 || level.inttime < iLast) {
+        // first use, or a new map (level time went back): start the counts afresh
+        iNext              = level.inttime + pAS->integer * 1000;
+        g_coopAiShots      = 0;
+        g_coopAiDeaths     = 0;
+        g_coopPlayerDeaths = 0;
+    }
+    iLast = level.inttime;
+    if (level.inttime >= iNext) {
+        iNext = level.inttime + pAS->integer * 1000;
+        gi.Printf("^~^~^ AISTAT t=%d map=%s ai_shots=%d ai_deaths=%d player_deaths=%d ffline=%d\n", level.inttime / 1000,
+                  level.mapname.c_str(), g_coopAiShots, g_coopAiDeaths, g_coopPlayerDeaths,
+                  gi.Cvar_Get("coop_ffLine", "1", 0)->integer);
+    }
+}
+
 void G_RunFrame(int levelTime, int frameTime)
 {
     gentity_t         *edict;
@@ -687,6 +720,7 @@ void G_RunFrame(int levelTime, int frameTime)
 
     try {
         g_iInThinks = 0;
+        G_CoopAiStat(); // HZM [v1.10.64]
 
         if (g_showmem->integer) {
             DisplayMemoryUsage();
