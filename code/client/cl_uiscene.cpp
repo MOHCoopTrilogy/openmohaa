@@ -557,10 +557,35 @@ static void WxAmbience(const wxState_t& w, int now)
             WxAmbPlay("wx_owl", 0.26f * master, dbg);
         }
     }
+    // a tank through the streets out of sight, and soldiers talking in the street below - never over the loudspeaker or each other
+    static int nextTank = 0, nextChat = 0, busyUntil = 0, lastChat = 0;
+    if (!nextTank) {
+        nextTank = now + (int)WxRand(180000, 420000);
+        nextChat = now + (int)WxRand(60000, 150000);
+    }
+    if (now >= nextTank) {
+        nextTank = now + (int)WxRand(300000, 720000);
+        if (w.storm < 0.5f) {
+            WxAmbPlay(rand() & 1 ? "wx_tank1" : "wx_tank2", 0.26f * master * (1.0f - 0.4f * w.rain), dbg);
+        }
+    }
+    if (now >= nextChat && now >= busyUntil) {
+        nextChat = now + (int)WxRand(150000, 360000);
+        if (w.rain < 0.3f && w.storm < 0.3f) {
+            int n = 1 + rand() % 6;
+            if (n == lastChat) {
+                n = n % 6 + 1;
+            }
+            lastChat  = n;
+            busyUntil = now + 16000;
+            WxAmbPlay(va("wx_chat%d", n), 0.24f * master, dbg);
+        }
+    }
     // a German loudspeaker announcement across the town (the game's own m2l2 base PA lines): rarely, by day, never in a storm
     if (now >= nextPA) {
         nextPA = now + (int)WxRand(240000, 540000);
-        if (night < 0.5f && calm && w.flash < 0.01f) {
+        if (night < 0.5f && calm && w.flash < 0.01f && now >= busyUntil) {
+            busyUntil = now + 13000;
             WxAmbPlay(va("wx_pa%d", 1 + rand() % 4), 0.20f * master, dbg);
         }
     }
