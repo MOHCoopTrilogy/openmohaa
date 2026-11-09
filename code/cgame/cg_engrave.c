@@ -22,6 +22,8 @@ measurement the anchor tool reads).
 */
 #include "cg_local.h"
 
+extern float cg_fAdsWeaponFov; // cg_view.c: the fov the first-person gun is drawn with
+
 #define ENGRAVE_MAX_ANCHORS 256
 #define ENGRAVE_MAX_USES    1024
 
@@ -119,6 +121,7 @@ void CG_Engrave_Init(void)
     s_lastTiki      = NULL;
     s_lastAnchor    = -1;
     CG_Engrave_Load();
+    cgi.DPrintf("^~^~^ ENGRAVE init quad=%d tiki=%p wood=%d metal=%d\n", s_quad, (void *)cgi.R_Model_GetHandle(s_quad), s_shWood, s_shMetal);
     s_loaded = 1;
 }
 
@@ -148,7 +151,7 @@ static int CG_Engrave_AnchorFor(dtiki_t *tiki)
 static void CG_Engrave_Debug(const refEntity_t *gun)
 {
     static int s_next;
-    vec3_t     d, cam, fwd, f2;
+    vec3_t     d, cam, fwd, rgt, up, f2, r2, u2;
     int        i;
 
     if (cg.time < s_next && cg.time > s_next - 2000) {
@@ -156,14 +159,37 @@ static void CG_Engrave_Debug(const refEntity_t *gun)
     }
     s_next = cg.time + 1000;
     VectorSubtract(cg.refdef.vieworg, gun->origin, d);
-    AngleVectors(cg.refdefViewAngles, fwd, NULL, NULL);
+    // the view axes as drawn this frame (refdef.viewaxis: forward, LEFT, up)
+    VectorCopy(cg.refdef.viewaxis[0], fwd);
+    VectorNegate(cg.refdef.viewaxis[1], rgt);
+    VectorCopy(cg.refdef.viewaxis[2], up);
     for (i = 0; i < 3; i++) {
         cam[i] = DotProduct(d, gun->axis[i]);
         f2[i]  = DotProduct(fwd, gun->axis[i]);
+        r2[i]  = DotProduct(rgt, gun->axis[i]);
+        u2[i]  = DotProduct(up, gun->axis[i]);
     }
-    cgi.Printf("^~^~^ ENGRAVECAM tiki=%s scale=%.4f cam=%.3f %.3f %.3f fwd=%.4f %.4f %.4f fov=%.2f anchor=%d\n",
-               cgi.TIKI_Name(gun->tiki), gun->scale, cam[0], cam[1], cam[2], f2[0], f2[1], f2[2], cg.refdef.fov_x,
-               CG_Engrave_AnchorFor(gun->tiki));
+    cgi.Printf("^~^~^ ENGRAVECAM tiki=%s scale=%.4f cam=%.3f %.3f %.3f fwd=%.4f %.4f %.4f right=%.4f %.4f %.4f up=%.4f %.4f %.4f "
+               "fov=%.2f %.2f wfov=%.2f anchor=%d\n",
+               cgi.TIKI_Name(gun->tiki), gun->scale, cam[0], cam[1], cam[2], f2[0], f2[1], f2[2], r2[0], r2[1], r2[2], u2[0], u2[1],
+               u2[2], cg.refdef.fov_x, cg.refdef.fov_y, cg_fAdsWeaponFov, CG_Engrave_AnchorFor(gun->tiki));
+    {
+        // tags in the same space, to check the offline mesh against the engine's pose
+        int t;
+        for (t = 0; t < 64; t++) {
+            const char *tn = cgi.Tag_NameForNum(gun->tiki, t);
+            if (!tn || !tn[0]) {
+                continue; // past the last channel (NULL) or an unnamed one
+            }
+            {
+                orientation_t or = cgi.TIKI_Orientation((refEntity_t *)gun, t);
+                cgi.Printf("^~^~^ ENGRAVETAG tiki=%s num=%d tag=\"%s\" org=%.4f %.4f %.4f ax0=%.5f %.5f %.5f ax1=%.5f %.5f %.5f "
+                           "ax2=%.5f %.5f %.5f\n",
+                           cgi.TIKI_Name(gun->tiki), t, tn, or.origin[0], or.origin[1], or.origin[2], or.axis[0][0], or.axis[0][1],
+                           or.axis[0][2], or.axis[1][0], or.axis[1][1], or.axis[1][2], or.axis[2][0], or.axis[2][1], or.axis[2][2]);
+            }
+        }
+    }
 }
 
 // called after the first-person gun was added to the scene (cg_modelanim.c)
@@ -249,4 +275,12 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
     q.actionWeight         = 1.0f;
     q.entityNumber         = gun->entityNumber;
     cgi.R_AddRefEntityToScene(&q, ENTITYNUM_NONE);
+    if (cg_engraveDebug->integer > 1) {
+        static int s_n;
+        if (cg.time > s_n) {
+            s_n = cg.time + 1000;
+            cgi.Printf("^~^~^ ENGRAVEDRAW key=%s o=%.2f %.2f %.2f w=%.2f fx=%d sh=%d\n", an->key, q.origin[0], q.origin[1], q.origin[2],
+                       q.scale, q.renderfx, q.customShader);
+        }
+    }
 }

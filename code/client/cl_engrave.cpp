@@ -69,7 +69,7 @@ static const engraveGlyph_t s_glyphs[] = {
     {'X', "0,6 4,0 | 4,6 0,0"},
     {'Y', "0,6 2,3.2 4,6 | 2,3.2 2,0"},
     {'Z', "0,6 4,6 0,0 4,0"},
-    {'0', "1,0 0,1 0,5 1,6 3,6 4,5 4,1 3,0 1,0 | 0.7,1 3.3,5"},
+    {'0', "1,0 0,1 0,5 1,6 3,6 4,5 4,1 3,0 1,0"},
     {'1', "0.6,4.8 2,6 2,0 | 0.8,0 3.2,0"},
     {'2', "0,5 1,6 3,6 4,5 4,3.8 0,0 4,0"},
     {'3', "0,5 1,6 3,6 4,5 4,4.1 3,3.1 1.6,3.1 | 3,3.1 4,2.2 4,1 3,0 1,0 0,1"},
@@ -450,7 +450,7 @@ static void Engrave_Carve(const char *text, byte *rgba)
                     int                  X = px * ENGRAVE_SS + sx, Y = py * ENGRAVE_SS + sy;
                     const engraveCell_t *c   = &buf[Y * W + X];
                     float                fib = 0.88f + 0.12f * Engrave_Noise1(X * 0.9f + Engrave_Noise1(Y * 0.07f, 5) * 6.0f, 9); // grain
-                    float                mod = 0.5f * (1.0f + 1.45f * c->scr * fib) * (1.0f - 0.32f * c->dark * (1.0f - c->scr));
+                    float                mod = 0.5f * (1.0f + 0.8f * c->scr * fib) * (1.0f - 0.32f * c->dark * (1.0f - c->scr));
                     m += mod;
                     a += c->scr;
                 }
