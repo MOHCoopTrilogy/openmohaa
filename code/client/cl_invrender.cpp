@@ -384,6 +384,11 @@ void CL_Draw3DModel(
 
     CL_InvHideLooseClips(ent);
     re.AddRefEntityToScene(&ent, ENTITYNUM_NONE);
+    {
+        // HZM coop [Customize bench 2026-11-09] the player's engraving / emblems on a gun preview (cl_engrave.cpp)
+        void CL_Engrave_AddToEntity(const refEntity_t *ent);
+        CL_Engrave_AddToEntity(&ent);
+    }
 
     // Drop the attached models onto their tags (after the base is in the scene). ForceUpdatePose inside the
     // helper poses the operator at the current idle frame, so both helmet and weapon track the animation.
