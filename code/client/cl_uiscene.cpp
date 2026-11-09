@@ -120,6 +120,9 @@ class UIScene3D : public UIWidget
         bool      ovOnce;    // hold the last frame of the last anim instead of looping it
         float     ovOffset;  // seconds into the sequence at the restart (e.g. a groove position along a long `play` anim)
         int       ovStart;   // uid.time of the restart
+        // [v1.10.66] scenemodelcvar: drawn only while a cvar holds a value (the gramophone's 3D sleeve / record of the playing track)
+        str       gateCvar;
+        str       gateVal;
     };
     struct sceneHot_t {
         str    name;
@@ -255,6 +258,7 @@ public:
     void SceneLight(Event *ev);
     void SceneModelAnim(Event *ev);
     void SceneModelHide(Event *ev);
+    void SceneModelCvar(Event *ev);
     bool ModelMatches(int i, const sceneModel_t *m, const str& key) const;
     float OverrideAnim(sceneModel_t *m, dtiki_t *tiki, int *idxOut);
     void OnClick(Event *ev);
@@ -445,6 +449,16 @@ Event EV_Scene_ModelAnim
     "startsec = seconds into the sequence to start at."
 );
 
+Event EV_Scene_ModelCvar
+(
+    "scenemodelcvar",
+    EV_DEFAULT,
+    "sss",
+    "model cvar value",
+    "Scene3D: draw scene model(s) only while `cvar` equals `value` (case-insensitive; numbers compare as numbers) - model as for "
+    "scenemodelanim. The attic gramophone: one 3D sleeve / record per track, gated on ui_mmSleeve."
+);
+
 Event EV_Scene_ModelHide
 (
     "scenemodelhide",
@@ -457,6 +471,7 @@ Event EV_Scene_ModelHide
 CLASS_DECLARATION(UIWidget, UIScene3D, NULL) {
     {&EV_Scene_ModelAnim, &UIScene3D::SceneModelAnim},
     {&EV_Scene_ModelHide, &UIScene3D::SceneModelHide},
+    {&EV_Scene_ModelCvar, &UIScene3D::SceneModelCvar},
     {&EV_Scene_Model,  &UIScene3D::SceneModel},
     {&EV_Scene_Cam,    &UIScene3D::SceneCam  },
     {&EV_Scene_Fly,    &UIScene3D::SceneFly  },
@@ -620,6 +635,23 @@ void UIScene3D::SceneModelHide(Event *ev)
     }
     if (!hits) {
         Com_Printf("scenemodelhide: no scene model '%s'\n", key.c_str());
+    }
+}
+
+void UIScene3D::SceneModelCvar(Event *ev)
+{
+    const str key  = ev->GetString(1);
+    int       hits = 0;
+    for (int i = 1; i <= m_models.NumObjects(); i++) {
+        sceneModel_t *m = m_models.ObjectAt(i);
+        if (ModelMatches(i, m, key)) {
+            m->gateCvar = ev->GetString(2);
+            m->gateVal  = ev->GetString(3);
+            hits++;
+        }
+    }
+    if (!hits) {
+        Com_Printf("scenemodelcvar: no scene model '%s'\n", key.c_str());
     }
 }
 
@@ -1554,6 +1586,15 @@ void UIScene3D::Draw(void)
         }
         if (m->handle <= 0 || m->hidden) {
             continue;          // scenemodelhide: registered, not drawn
+        }
+        if (m->gateCvar.length()) {
+            const char *cv = Cvar_VariableString(m->gateCvar.c_str());
+            char       *e1, *e2;
+            const double a = strtod(cv, &e1), b = strtod(m->gateVal.c_str(), &e2);
+            const bool numeric = *cv && !*e1 && m->gateVal.length() && !*e2;
+            if (numeric ? a != b : Q_stricmp(cv, m->gateVal.c_str()) != 0) {
+                continue;      // scenemodelcvar: not this one's turn
+            }
         }
         refEntity_t ent {};
         ent.scale        = 1.0f;
