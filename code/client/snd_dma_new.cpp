@@ -647,6 +647,26 @@ void S_StartLocalSound(const char *sound_name, qboolean force_load)
 
 /*
 ==============
+S_StartLocalSoundVolume
+
+[HZM v1.10.67] a local (listener) sound at a given volume on CHAN_AUTO, so it neither cuts nor is cut by the menu's CHAN_MENU
+clicks (the attic window's ambience one-shots)
+==============
+*/
+void S_StartLocalSoundVolume(const char *sound_name, float volume)
+{
+    if (!s_bSoundStarted || !sound_name) {
+        return;
+    }
+    const sfxHandle_t sfxHandle = S_RegisterSound(sound_name, qfalse, qfalse);
+    if (!sfxHandle) {
+        return;
+    }
+    S_StartSound(NULL, s_iListenerNumber, CHAN_AUTO, sfxHandle, volume, -1.0, 1.0, -1.0, qfalse);
+}
+
+/*
+==============
 S_StartLocalSoundChannel
 
 Added in 2.0
