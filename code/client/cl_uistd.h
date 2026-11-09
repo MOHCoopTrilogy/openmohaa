@@ -53,6 +53,7 @@ protected:
     str                       m_sDrawModelName;
     qboolean                  m_rendermodel;
     qboolean                  m_rendermodelfit; // HZM coop: frame the model's REAL bounds, not the standing-player box
+    float                     m_fitaspect;      // HZM v1.10.66 armoryfix: the screen aspect the modelxformcvar values were tuned at (0 = off)
     statbar_orientation_t     m_statbar_or;
     float                     m_statbar_min;
     float                     m_statbar_max;
@@ -110,6 +111,7 @@ public:
     void LayoutStatbarTileShader_Flash(Event *ev);
     void LayoutRenderModel(Event *ev);
     void LayoutRenderModelFit(Event *ev); // HZM coop
+    void LayoutRenderModelFitAspect(Event *ev); // HZM v1.10.66 armoryfix
     void LayoutRenderModelOffset(Event *ev);
     void LayoutRenderModelRotateOffset(Event *ev);
     void LayoutRenderModelAngles(Event *ev);

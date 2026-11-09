@@ -162,7 +162,8 @@ void CL_Draw3DModel(
     const char *attachTag,
     qhandle_t attachModel2,     // HZM coop: 2nd optional model composited onto attachTag2 (weapon in operator's hand)
     const char *attachTag2,
-    const vec3_t *axisIn        // HZM v1.10.63 weapon viewer: whole entity axis (orbit); NULL = AnglesToAxis(angle)
+    const vec3_t *axisIn,       // HZM v1.10.63 weapon viewer: whole entity axis (orbit); NULL = AnglesToAxis(angle)
+    float fitBoxAspect          // HZM v1.10.66 armoryfix: box width / height at the tuned screen aspect; 0 = off
 )
 {
     refdef_t    inv_refdef {};
@@ -179,7 +180,12 @@ void CL_Draw3DModel(
     if (w > 1.0f && h > 1.0f) {
         const double tanHalf = tan(30.0 * M_PI / 360.0);
 
-        if (w >= h) {
+        if (fitBoxAspect > 1.0f && w / h > fitBoxAspect) {
+            // HZM v1.10.66 armoryfix: the box is wider than at the tuned aspect - keep the tuned VERTICAL angle, widen the horizontal
+            const double tanY = tanHalf / (double)fitBoxAspect;
+            inv_refdef.fov_y = (float)(2.0 * atan(tanY) * 180.0 / M_PI);
+            inv_refdef.fov_x = (float)(2.0 * atan(tanY * (double)w / (double)h) * 180.0 / M_PI);
+        } else if (w >= h) {
             inv_refdef.fov_y = (float)(2.0 * atan(tanHalf * (double)h / (double)w) * 180.0 / M_PI);
         } else {
             inv_refdef.fov_x = (float)(2.0 * atan(tanHalf * (double)w / (double)h) * 180.0 / M_PI);

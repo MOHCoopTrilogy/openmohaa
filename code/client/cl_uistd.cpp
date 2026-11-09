@@ -172,6 +172,20 @@ Event EV_Layout_RenderModelFit
     "bool",
     "Frame the rendered model by its real bounds instead of the standing-player box."
 );
+// HZM v1.10.66 armoryfix: a widget whose per-model transform (modelxformcvar) was tuned at one SCREEN aspect keeps that framing on
+// a wider screen. The 640x480 menu is stretched to the screen, so on 21:9 (3440x1440) every model box is 1.34x wider than on 16:9
+// while CL_Draw3DModel keeps 30 degrees on the longer (horizontal) side: a model framed for 16:9 grew 1.34x against the box height
+// and pistols, grenades and the hero clipped top and bottom. With this set, a box WIDER than it was at the tuned aspect keeps the
+// tuned vertical field of view (the model is the same size against the box height, centred, with more room left and right); a
+// narrower box (4:3) keeps the 30 degrees across the width as before, so the model still fits.
+Event EV_Layout_RenderModelFitAspect
+(
+    "modelfitaspect",
+    EV_DEFAULT,
+    "f",
+    "aspect",
+    "Screen aspect (width / height) the model transforms of this widget were tuned at; 0 = off."
+);
 Event EV_Layout_RenderModelOffset
 (
     "modeloffset",
@@ -340,6 +354,7 @@ CLASS_DECLARATION(UILabel, UIFakkLabel, NULL) {
     {&EV_Layout_DrawModelName,             &UIFakkLabel::LayoutModelName              },
     {&EV_Layout_RenderModel,               &UIFakkLabel::LayoutRenderModel            },
     {&EV_Layout_RenderModelFit,            &UIFakkLabel::LayoutRenderModelFit         },
+    {&EV_Layout_RenderModelFitAspect,      &UIFakkLabel::LayoutRenderModelFitAspect   },
     {&EV_Layout_RenderModelOffset,         &UIFakkLabel::LayoutRenderModelOffset      },
     {&EV_Layout_RenderModelRotateOffset,   &UIFakkLabel::LayoutRenderModelRotateOffset},
     {&EV_Layout_RenderModelAngles,         &UIFakkLabel::LayoutRenderModelAngles      },
@@ -373,6 +388,7 @@ UIFakkLabel::UIFakkLabel()
     m_inventoryrendermodelindex   = -1;
     m_rendermodel                 = false;
     m_rendermodelfit              = false;
+    m_fitaspect                   = 0.0f;
     m_statbar_or                  = L_STATBAR_NONE;
     m_statbar_material            = NULL;
     m_statbar_material_flash      = NULL;
@@ -545,6 +561,11 @@ void UIFakkLabel::LayoutRenderModel(Event *ev)
 void UIFakkLabel::LayoutRenderModelFit(Event *ev)
 {
     m_rendermodelfit = ev->GetBoolean(1);
+}
+
+void UIFakkLabel::LayoutRenderModelFitAspect(Event *ev)
+{
+    m_fitaspect = ev->GetFloat(1);
 }
 
 void UIFakkLabel::LayoutRenderModelOffset(Event *ev)
@@ -2025,6 +2046,15 @@ void UIFakkLabel::Draw(void)
         }
     }
 
+    // HZM v1.10.66 armoryfix: the box aspect this widget had on the screen its transforms were tuned at (the virtual frame is the
+    // 640x480 layout; stretched to a screen of aspect A it gets the pixel aspect (vw / vh) * A / (4 / 3))
+    float fitBoxAspect = 0.0f;
+    if (m_fitaspect > 0.0f && m_rendermodelfit && m_vVirtualScale[0] > 0.0f && m_vVirtualScale[1] > 0.0f) {
+        const float vw = m_frame.size.width / m_vVirtualScale[0], vh = m_frame.size.height / m_vVirtualScale[1];
+        if (vw > 0.0f && vh > 0.0f) {
+            fitBoxAspect = (vw / vh) * m_fitaspect * 0.75f;
+        }
+    }
     CL_Draw3DModel(
         m_screenframe.pos.x,
         m_screenframe.pos.y,
@@ -2040,7 +2070,9 @@ void UIFakkLabel::Draw(void)
         attachHandle,
         attachTag,
         attachHandle2,
-        attachTag2
+        attachTag2,
+        NULL,
+        fitBoxAspect
     );
 
     set2D();
