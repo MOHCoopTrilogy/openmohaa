@@ -383,9 +383,9 @@ static void WxPlanes(const wxState_t& w, int now, float master, bool dbg)
             p.kind = 0, p.count = 3 + rand() % 3, p.speed = 220.0f, D = 1150.0f, tPk = 4.5f;
             VectorSet(p.step, -90.0f, 70.0f, 0.0f);
         } else if (force == 6) {   // a single fighter, low and fast
-            p.kind = 1, p.count = 1, p.speed = 1100.0f, D = 900.0f, tPk = 1.6f, snd = "wx_plane_over_fighter";
+            p.kind = 1, p.count = 1, p.speed = 750.0f, D = 620.0f, tPk = 1.5f, snd = "wx_plane_over_fighter";
         } else {                   // a pair
-            p.kind = 1, p.count = 2, p.speed = 900.0f, D = 1000.0f, tPk = 2.0f, snd = "wx_plane_over_pair";
+            p.kind = 1, p.count = 2, p.speed = 650.0f, D = 720.0f, tPk = 2.0f, snd = "wx_plane_over_pair";
             VectorSet(p.step, -60.0f, 90.0f, 0.0f);
         }
         const float sgn = (rand() & 1) ? 1.0f : -1.0f;
