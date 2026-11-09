@@ -47,7 +47,8 @@ static qhandle_t       s_quad, s_shWood, s_shMetal, s_quad2, s_shWood2, s_shMeta
 static dtiki_t        *s_lastTiki;
 static int             s_lastAnchor = -1;
 
-static cvar_t *cl_engrave, *cg_engraveDev, *cg_engraveDebug, *cg_engraveLift;
+static cvar_t *cl_engrave, *cg_engraveDev, *cg_engraveDebug, *cg_engraveLift, *cg_engraveCheck;
+static qhandle_t s_shCheck;
 
 static int CG_Engrave_FindAnchor(const char *key)
 {
@@ -123,6 +124,8 @@ void CG_Engrave_Init(void)
     cg_engraveDev   = cgi.Cvar_Get("cg_engraveDev", "", 0);
     cg_engraveDebug = cgi.Cvar_Get("cg_engraveDebug", "0", 0);
     cg_engraveLift  = cgi.Cvar_Get("cg_engraveLift", "0.03", 0);
+    cg_engraveCheck = cgi.Cvar_Get("cg_engraveCheck", "0", 0);
+    s_shCheck       = cgi.R_RegisterShader("textures/hzm/engrave_check");
     s_quad          = cgi.R_RegisterModel("models/hzm/engrave_quad.tik");
     s_shWood        = cgi.R_RegisterShader("textures/hzm/engrave_wood");
     s_shMetal       = cgi.R_RegisterShader("textures/hzm/engrave_metal");
@@ -201,6 +204,47 @@ static void CG_Engrave_Debug(const refEntity_t *gun)
             }
         }
     }
+}
+
+// the quad's corners on screen (pixels, weapon projection), once a second, for the harness's visibility count
+static void CG_Engrave_PrintQuad(const engraveAnchor_t *an, const refEntity_t *q, const vec3_t o, const vec3_t u, const vec3_t v)
+{
+    static int s_next;
+    float      hw = an->width * 0.5f, hh = an->width * 0.5f / (an->lines == 2 ? 4.0f : 8.0f), tx, ty;
+    int        c;
+    char       buf[256];
+
+    {
+        // cg_engraveQuadNow 1 (set in the same command line as the screenshot): print THIS frame's corners, so the
+        // polygon matches the shot exactly however the gun sways; otherwise once a second
+        static cvar_t *pNow;
+        if (!pNow) {
+            pNow = cgi.Cvar_Get("cg_engraveQuadNow", "0", 0);
+        }
+        if (pNow->integer) {
+            cgi.Cvar_Set("cg_engraveQuadNow", "0");
+        } else if (cg.time < s_next && cg.time > s_next - 2000) {
+            return;
+        } else {
+            s_next = cg.time + 1000;
+        }
+    }
+    tx     = (float)tan(DEG2RAD(cg_fAdsWeaponFov * 0.5f));
+    ty     = tx * (float)tan(DEG2RAD(cg.refdef.fov_y * 0.5f)) / (float)tan(DEG2RAD(cg.refdef.fov_x * 0.5f));
+    buf[0] = 0;
+    for (c = 0; c < 4; c++) {
+        vec3_t p, d;
+        float  a = (c == 0 || c == 3) ? -hw : hw, b = (c < 2) ? hh : -hh, z, sx, sy;
+        VectorMA(o, a, u, p);
+        VectorMA(p, b, v, p);
+        VectorSubtract(p, cg.refdef.vieworg, d);
+        z  = DotProduct(d, cg.refdef.viewaxis[0]);
+        sx = z > 0.01f ? -DotProduct(d, cg.refdef.viewaxis[1]) / (z * tx) : 9;
+        sy = z > 0.01f ? DotProduct(d, cg.refdef.viewaxis[2]) / (z * ty) : 9;
+        Q_strcat(buf, sizeof(buf), va(" %.1f %.1f", (sx + 1.0f) * 0.5f * cg.refdef.width + cg.refdef.x,
+                                      (1.0f - sy) * 0.5f * cg.refdef.height + cg.refdef.y));
+    }
+    cgi.Printf("^~^~^ ENGRAVEQUAD key=%s px%s\n", an->key, buf);
 }
 
 // called after the first-person gun was added to the scene (cg_modelanim.c)
@@ -285,7 +329,16 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
     } else {
         q.customShader = an->metal ? s_shMetal : s_shWood;
     }
+    if (cg_engraveCheck->integer) {
+        // the QA check: the whole quad in flat magenta, depth-tested against the gun and the hands; the harness counts
+        // the magenta pixels against the projected area printed below (ENGRAVEQUAD) - a hand over it shows as missing
+        q.customShader = s_shCheck;
+        CG_Engrave_PrintQuad(an, &q, o, u, v);
+    }
     q.shaderRGBA[0]        = q.shaderRGBA[1] = q.shaderRGBA[2] = q.shaderRGBA[3] = 255;
+    if (cg_engraveCheck->integer) {
+        q.shaderRGBA[1] = 0; // magenta (rgbGen entity in textures/hzm/engrave_check)
+    }
     q.frameInfo[0].index   = 0;
     q.frameInfo[0].weight  = 1.0f;
     q.actionWeight         = 1.0f;
