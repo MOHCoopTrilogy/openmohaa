@@ -1123,6 +1123,27 @@ int SV_WriteDownloadToClient(client_t *cl, msg_t *msg)
 
 		cl->download = 0;
 
+		// HZM coop [v1.10.68, bring-your-own-disc] a pak converted from a player's own Frontline / European Assault disc
+		// (zzzz_coop_fl_*, zzzz_coop_ea_*, zzzz_fl_*, zzzz_ea_*) is never served, whatever sv_allowDownload says: each
+		// player converts their own disc in Settings -> YOUR OWN DISCS
+		{
+			const char *bn = strrchr( cl->downloadName, '/' );
+			bn = bn ? bn + 1 : cl->downloadName;
+			if ( !Q_stricmpn( bn, "zzzz_coop_fl_", 13 ) || !Q_stricmpn( bn, "zzzz_coop_ea_", 13 ) ||
+				 !Q_stricmpn( bn, "zzzz_fl_", 8 ) || !Q_stricmpn( bn, "zzzz_ea_", 8 ) ) {
+				Com_Printf( "clientDownload: %d : \"%s\" is a bring-your-own-disc pak and is never served\n", (int) (cl - svs.clients), cl->downloadName );
+				Com_sprintf( errorMessage, sizeof( errorMessage ),
+					"This mission needs your own copy of the game's disc.\n\n"
+					"Add it in Settings -> YOUR OWN DISCS (it is converted on your PC), then join again." );
+				MSG_WriteByte( msg, svc_download );
+				MSG_WriteShort( msg, 0 ); // client is expecting block zero
+				MSG_WriteLong( msg, -1 ); // illegal file size
+				MSG_WriteString( msg, errorMessage );
+				*cl->downloadName = 0;
+				return 1;
+			}
+		}
+
 		// HZM coop [film room] a demo of this server's own (demos/*.dm_N / .dmi / .jpg) is allowed on its own switch,
 		// sv_allowDemoDownload - the pk3 rules and sv_allowDownload stay as they were for everything else
 		demoOk = SVR_ResolveDemoDownload( cl->downloadName, sizeof( cl->downloadName ) );
