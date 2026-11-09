@@ -205,109 +205,135 @@ static float Engrave_Sym(float a)
     return (Engrave_Rand() * 2.0f - 1.0f) * a;
 }
 
+// A knife point does not carve a bevel: it scratches. Each letter stroke is 2-4 thin passes of the point, a little off
+// each other and diverging, at uneven pressure, skipping here and there, with fibres torn up along the edges and the odd
+// slip off the end. What the image stores per pixel is how much of the surface was scratched away (scr) and a thin dark
+// edge where the torn fibres catch grime (dark).
 typedef struct {
-    float depth;  // 0..1 V depth at this pixel (max over the cuts)
-    float nx, ny; // unit vector from the cut's centre line to this pixel (which wall)
-    float rim;    // 0..1 lip / burr just outside a cut
-    float chip;   // 0..1 torn chip
+    float scr;
+    float dark;
 } engraveCell_t;
 
-static void Engrave_Segment(engraveCell_t *buf, int W, int H, float ax, float ay, float bx, float by, float w0, float w1,
-                            float wob, float wobPhase, int capA, int capB, float lean)
+static float Engrave_Noise1(float x, unsigned int seed) // smooth value noise, -1..1
 {
-    float dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy, len = (float)sqrt(len2), wmax = (w0 > w1 ? w0 : w1) * 1.15f;
+    int          i = (int)floor(x);
+    float        f = x - i, u = f * f * (3 - 2 * f);
+    unsigned int h0 = ((unsigned int)i * 374761393u) ^ (seed * 668265263u), h1 = ((unsigned int)(i + 1) * 374761393u) ^ (seed * 668265263u);
+    float        a, b;
+    h0 = (h0 ^ (h0 >> 13)) * 1274126177u;
+    h1 = (h1 ^ (h1 >> 13)) * 1274126177u;
+    a  = (float)(h0 & 0xFFFF) / 32767.5f - 1.0f;
+    b  = (float)(h1 & 0xFFFF) / 32767.5f - 1.0f;
+    return a + (b - a) * u;
+}
+
+// one pass of the point from a to b: width w, pressure 0..1, with frayed edges and skips
+static void Engrave_Pass(engraveCell_t *buf, int W, int H, float ax, float ay, float bx, float by, float w, float pressure,
+                         unsigned int seed, float skip)
+{
+    float dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy, len = (float)sqrt(len2), m = w * 2.2f + 2;
     int   x0, x1, y0, y1, x, y;
 
     if (len < 0.5f) {
         return;
     }
-    x0 = (int)floor((ax < bx ? ax : bx) - wmax - 3);
-    x1 = (int)ceil((ax > bx ? ax : bx) + wmax + 3);
-    y0 = (int)floor((ay < by ? ay : by) - wmax - 3);
-    y1 = (int)ceil((ay > by ? ay : by) + wmax + 3);
+    x0 = (int)floor((ax < bx ? ax : bx) - m);
+    x1 = (int)ceil((ax > bx ? ax : bx) + m);
+    y0 = (int)floor((ay < by ? ay : by) - m);
+    y1 = (int)ceil((ay > by ? ay : by) + m);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > W - 1) x1 = W - 1;
     if (y1 > H - 1) y1 = H - 1;
     for (y = y0; y <= y1; y++) {
         for (x = x0; x <= x1; x++) {
-            float          px = x + 0.5f - ax, py = y + 0.5f - ay, t = (px * dx + py * dy) / len2, cx, cy, ex, ey, d, d0, w, k;
+            float px = x + 0.5f - ax, py = y + 0.5f - ay, t = (px * dx + py * dy) / len2, ex, ey, d, s, ww, pr;
             engraveCell_t *c;
-
             if (t < 0) t = 0;
             if (t > 1) t = 1;
-            cx = ax + dx * t;
-            cy = ay + dy * t;
-            ex = x + 0.5f - cx;
-            ey = y + 0.5f - cy;
+            ex = px - dx * t;
+            ey = py - dy * t;
             d  = (float)sqrt(ex * ex + ey * ey);
-            d0 = d;
-            // the blade's width along the cut: from w0 to w1, a slow wobble, and a taper where the knife goes in and out
-            w = w0 + (w1 - w0) * t;
-            w *= 1.0f + wob * (float)sin(wobPhase + t * len * 0.21f) + wob * 0.5f * (float)sin(wobPhase * 1.7f + t * len * 0.63f);
-            k = 1.0f;
-            if (capA && t * len < w * 1.4f) {
-                k = 0.5f + 0.5f * (t * len) / (w * 1.4f);
+            s  = t * len; // arc length along the pass
+            // the point skips where the grain fights it
+            if (skip > 0 && Engrave_Noise1(s * 0.045f, seed + 7) > 1.0f - skip * 2.0f) {
+                continue;
             }
-            if (capB && (1.0f - t) * len < w * 1.4f) {
-                float k2 = 0.5f + 0.5f * ((1.0f - t) * len) / (w * 1.4f);
-                k        = k < k2 ? k : k2;
+            // frayed width: fast noise per side, pressure easing on and off along the pass, faint at the ends
+            ww = w * (1.0f + 0.45f * Engrave_Noise1(s * 0.6f + ((ex * dy - ey * dx) > 0 ? 50.0f : 0.0f), seed)
+                      + 0.25f * Engrave_Noise1(s * 0.13f, seed + 3));
+            pr = pressure * (0.7f + 0.3f * Engrave_Noise1(s * 0.05f, seed + 11));
+            {
+                float endf = (s < w * 3 ? s / (w * 3) : 1.0f) * ((len - s) < w * 2 ? (len - s) / (w * 2) : 1.0f);
+                pr *= 0.35f + 0.65f * endf;
             }
-            w *= k;
+            if (ww < 0.3f) ww = 0.3f;
             c = &buf[y * W + x];
-            if (t > 0.0f && t < 1.0f) {
-                // inside the cut's length: the knife leans, so one wall is wide and shallow, the other narrow and steep
-                float sd = (dx * ey - dy * ex) / len, ws = sd >= 0 ? w * (1.0f + lean) : w * (1.0f - lean);
-                d0 = sd >= 0 ? sd : -sd;
-                d  = d0 * w / ws;
-            }
-            if (d < w) {
-                float depth = 1.0f - d / w;
-                if (depth > c->depth) {
-                    c->depth = depth;
-                    if (d0 > 1e-4f) {
-                        c->nx = ex / d0;
-                        c->ny = ey / d0;
-                    } else {
-                        c->nx = -dy / len;
-                        c->ny = dx / len;
-                    }
-                }
-            } else if (c->depth <= 0 && d < w + 2.6f * ENGRAVE_SS) {
-                float r = 1.0f - (d - w) / (2.6f * ENGRAVE_SS);
-                if (r > c->rim) {
-                    c->rim = r;
-                    c->nx  = d0 > 1e-4f ? ex / d0 : 0;
-                    c->ny  = d0 > 1e-4f ? ey / d0 : 0;
-                }
+            if (d < ww) {
+                float q = d / ww, I = pr * (1.0f - q * q);
+                c->scr = 1.0f - (1.0f - c->scr) * (1.0f - I);
+            } else if (d < ww * 1.9f) {
+                float e = (1.0f - (d - ww) / (ww * 0.9f)) * pr * 0.5f;
+                if (e > c->dark) c->dark = e;
             }
         }
     }
 }
 
-static void Engrave_Chip(engraveCell_t *buf, int W, int H, float cx, float cy, float r, float ang)
-{
-    // a small torn triangle at the lip: the point toward the outside, ragged
-    float ax = cx + (float)cos(ang) * r * 1.05f, ay = cy + (float)sin(ang) * r * 1.05f;
-    float bx = cx + (float)cos(ang + 2.2f) * r, by = cy + (float)sin(ang + 2.2f) * r;
-    float qx = cx + (float)cos(ang - 2.2f) * r, qy = cy + (float)sin(ang - 2.2f) * r;
-    int   x, y, x0 = (int)(cx - 2 * r - 1), x1 = (int)(cx + 2 * r + 1), y0 = (int)(cy - 2 * r - 1), y1 = (int)(cy + 2 * r + 1);
+typedef struct {
+    float x, y;
+} engravePt_t;
 
-    for (y = y0; y <= y1; y++) {
-        for (x = x0; x <= x1; x++) {
-            float px = x + 0.5f, py = y + 0.5f, s1, s2, s3;
-            if (x < 0 || y < 0 || x >= W || y >= H) {
-                continue;
-            }
-            s1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
-            s2 = (qx - bx) * (py - by) - (qy - by) * (px - bx);
-            s3 = (ax - qx) * (py - qy) - (ay - qy) * (px - qx);
-            if ((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0)) {
-                engraveCell_t *c = &buf[y * W + x];
-                if (c->depth < 0.05f) {
-                    c->chip = 1.0f;
-                }
-            }
+// a stroke as the hand made it: a wobbling, slightly bowed line, cut in several passes
+static void Engrave_Stroke(engraveCell_t *buf, int W, int H, float ax, float ay, float bx, float by, float unit)
+{
+    float dx = bx - ax, dy = by - ay, len = (float)sqrt(dx * dx + dy * dy), tx, ty, nx, ny, bow;
+    int   passes, p, k, nsub;
+
+    if (len < 0.5f) {
+        return;
+    }
+    tx   = dx / len;
+    ty   = dy / len;
+    nx   = -ty;
+    ny   = tx;
+    bow  = Engrave_Sym(0.07f) * len; // not ruled: it bows a little
+    nsub = 2 + (int)(len / (unit * 0.9f));
+    if (nsub > 10) nsub = 10;
+    passes = 2 + (int)(Engrave_Rand() * 2.99f); // 2-4 passes of the point
+    for (p = 0; p < passes; p++) {
+        // each pass starts and ends a little off the others, and wanders on its own
+        float        o0 = Engrave_Sym(0.11f) * unit, o1 = Engrave_Sym(0.15f) * unit, e0 = Engrave_Sym(0.18f) * unit,
+              e1 = Engrave_Sym(0.22f) * unit;
+        float        w = unit * (0.07f + Engrave_Rand() * 0.06f), pr = p == 0 ? 0.85f + Engrave_Rand() * 0.15f : 0.3f + Engrave_Rand() * 0.6f;
+        float        skip = Engrave_Rand() < 0.35f ? 0.12f + Engrave_Rand() * 0.18f : 0.0f;
+        engravePt_t  q[12];
+        unsigned int ps = (unsigned int)(Engrave_Rand() * 65535.0f);
+        for (k = 0; k <= nsub; k++) {
+            float t = (float)k / nsub, ext = -e0 + (len + e0 + e1) * t, off = o0 + (o1 - o0) * t + bow * 4.0f * t * (1 - t);
+            off += Engrave_Noise1(t * 3.0f, ps) * unit * 0.05f;
+            q[k].x = ax + tx * ext + nx * off;
+            q[k].y = ay + ty * ext + ny * off;
+        }
+        for (k = 0; k < nsub; k++) {
+            Engrave_Pass(buf, W, H, q[k].x, q[k].y, q[k + 1].x, q[k + 1].y, w, pr, ps * 31u + 1u + k * 101u, skip);
+        }
+    }
+    // now and then the point slips off the end
+    if (Engrave_Rand() < 0.12f) {
+        float a = (float)atan2(ty, tx) + Engrave_Sym(0.6f), l = unit * (0.4f + Engrave_Rand() * 0.9f);
+        Engrave_Pass(buf, W, H, bx, by, bx + (float)cos(a) * l, by + (float)sin(a) * l, unit * 0.045f, 0.35f + Engrave_Rand() * 0.3f,
+                     (unsigned int)(Engrave_Rand() * 65535.0f), 0.0f);
+    }
+    // torn fibres: short hairlines off the edge, mostly along the stroke
+    {
+        int nf = (int)(len / (unit * 0.8f) * Engrave_Rand());
+        for (k = 0; k < nf; k++) {
+            float t = Engrave_Rand(), side = Engrave_Rand() < 0.5f ? -1.0f : 1.0f, cx = ax + dx * t + nx * side * unit * 0.12f,
+                  cy = ay + dy * t + ny * side * unit * 0.12f, a = (float)atan2(ty, tx) + side * (0.25f + Engrave_Rand() * 0.4f),
+                  l = unit * (0.15f + Engrave_Rand() * 0.25f);
+            Engrave_Pass(buf, W, H, cx, cy, cx + (float)cos(a) * l, cy + (float)sin(a) * l, unit * 0.03f, 0.3f + Engrave_Rand() * 0.3f,
+                         (unsigned int)(Engrave_Rand() * 65535.0f), 0.0f);
         }
     }
 }
@@ -326,80 +352,86 @@ static void Engrave_Carve(const char *text, byte *rgba)
 {
     const int      W = ENGRAVE_W * ENGRAVE_SS, H = ENGRAVE_H * ENGRAVE_SS;
     engraveCell_t *buf = (engraveCell_t *)Z_Malloc(sizeof(engraveCell_t) * W * H);
-    float          adv[ENGRAVE_MAXLEN + 1], total = 0, unit, x, base;
-    int            i, n = (int)strlen(text), px, py;
-    const float    LX = -0.55f, LY = -0.62f, LZ = 0.56f; // light from the upper left, in image space (y down)
+    float          adv[ENGRAVE_MAXLEN + 1], hf[ENGRAVE_MAXLEN + 1], wf[ENGRAVE_MAXLEN + 1], total = 0, unit, x, base, tilt, wanderA,
+          wanderF, wanderP;
+    int i, n = (int)strlen(text), px, py;
 
     memset(buf, 0, sizeof(engraveCell_t) * W * H);
     s_rng = Engrave_Hash(text) | 1u;
 
-    // advances: the glyph's own width + a gap; a space is 3 units
+    // the hand: every letter its own size; the spacing loose and uneven; the last few cramped as the room ran out
     for (i = 0; i < n; i++) {
         engraveStroke_t st[8];
-        float           mn, mx;
+        float           mn, mx, cramp = (n > 6 && i >= n - 3) ? 0.82f : 1.0f;
+        hf[i] = (1.0f + Engrave_Sym(0.12f)) * (cramp < 1 ? 0.93f : 1.0f);
+        wf[i] = (1.0f + Engrave_Sym(0.16f)) * cramp;
         if (text[i] == ' ') {
-            adv[i] = 3.0f;
+            adv[i] = (3.0f + Engrave_Rand() * 1.2f) * cramp;
         } else {
             Engrave_ParseGlyph(text[i], st, 8, &mn, &mx);
-            adv[i] = (mx - mn) + 1.5f;
+            adv[i] = (mx - mn) * wf[i] + (1.0f + Engrave_Rand() * 0.9f) * cramp;
         }
         total += adv[i];
     }
     if (n > 0) {
-        float hUnits = 6.0f + 2.2f; // cap height + room for the cut's width and descenders
-        unit         = (float)(H - 6 * ENGRAVE_SS) / hUnits;
-        if (total * unit > W - 16 * ENGRAVE_SS) {
-            unit = (float)(W - 16 * ENGRAVE_SS) / total;
+        float hUnits = 6.0f + 3.0f; // cap height + room for the wander and the slips
+        unit         = (float)(H - 18 * ENGRAVE_SS) / hUnits;
+        if (total * unit > W - 64 * ENGRAVE_SS) {
+            unit = (float)(W - 64 * ENGRAVE_SS) / total; // a clear margin at both ends: the quad's edge never cuts a letter
         }
-        x    = (W - total * unit) * 0.5f;
-        base = H * 0.5f + 3.0f * unit; // y down: the baseline sits below the middle by half the cap height
+        x       = (W - total * unit) * 0.5f;
+        base    = H * 0.5f + 3.0f * unit;             // y down: the baseline sits below the middle by half the cap height
+        tilt    = Engrave_Sym(0.035f);                // the whole line runs a little up or down hill...
+        wanderA = (0.25f + Engrave_Rand() * 0.25f) * unit; // ...and drifts
+        wanderF = 0.5f + Engrave_Rand() * 0.6f;
+        wanderP = Engrave_Rand() * 6.28f;
 
         for (i = 0; i < n; i++) {
             engraveStroke_t st[8];
-            float           mn, mx, rot = Engrave_Sym(0.045f), sc = 1.0f + Engrave_Sym(0.04f), dyl = Engrave_Sym(0.14f);
-            float           cs = (float)cos(rot), sn = (float)sin(rot);
-            int             ns, s, p;
+            float mn, mx, rot = tilt + Engrave_Sym(0.06f) + (Engrave_Rand() < 0.2f ? Engrave_Sym(0.08f) : 0.0f), cs, sn, bl;
+            int   ns, s, p;
 
             if (text[i] == ' ') {
                 x += adv[i] * unit;
                 continue;
             }
+            cs = (float)cos(rot);
+            sn = (float)sin(rot);
+            bl = base - (x - W * 0.5f) * (float)tan(tilt) + (float)sin(wanderP + x / unit * wanderF * 0.25f) * wanderA
+               + Engrave_Sym(0.15f) * unit;
             ns = Engrave_ParseGlyph(text[i], st, 8, &mn, &mx);
             for (s = 0; s < ns; s++) {
-                float w = unit * 0.40f * (0.86f + Engrave_Rand() * 0.24f), wob = 0.05f + Engrave_Rand() * 0.06f,
-                      ph = Engrave_Rand() * 6.28f, lean = 0.22f + Engrave_Rand() * 0.18f, gx[ENGRAVE_MAXPTS], gy[ENGRAVE_MAXPTS];
-                // jitter every point of the stroke a little; the knife overshoots the ends a touch
-                for (p = 0; p < st[s].n; p++) {
-                    float lx = (st[s].x[p] - mn - (mx - mn) * 0.5f) * sc + Engrave_Sym(0.10f),
-                          ly = (st[s].y[p] - 3.0f) * sc + Engrave_Sym(0.10f) + dyl;
-                    float rx = lx * cs - ly * sn, ry = lx * sn + ly * cs;
-                    gx[p]    = x + ((mx - mn) * 0.5f + rx) * unit;
-                    gy[p]    = base - (ry + 3.0f) * unit;
+                float gx[ENGRAVE_MAXPTS], gy[ENGRAVE_MAXPTS], bar = 0;
+                // a crossbar (a short level stroke in the middle of the letter) sits wherever the hand put it
+                if (st[s].n == 2 && (float)fabs(st[s].y[0] - st[s].y[1]) < 0.3f && st[s].y[0] > 1.2f && st[s].y[0] < 4.8f) {
+                    bar = Engrave_Sym(0.45f);
                 }
+                for (p = 0; p < st[s].n; p++) {
+                    float lx = (st[s].x[p] - mn - (mx - mn) * 0.5f) * wf[i] + Engrave_Sym(0.2f),
+                          ly = (st[s].y[p] + bar - 3.0f) * hf[i] + Engrave_Sym(0.2f);
+                    float rx = lx * cs - ly * sn, ry = lx * sn + ly * cs;
+                    gx[p]    = x + ((mx - mn) * 0.5f * wf[i] + rx) * unit;
+                    gy[p]    = bl - (ry + 3.0f * hf[i]) * unit;
+                }
+                // corners overshoot or fall short: each stroke end is pushed out or pulled in
                 if (st[s].n >= 2) {
-                    float ex = gx[1] - gx[0], ey = gy[1] - gy[0], el = (float)sqrt(ex * ex + ey * ey) + 1e-3f, o = 0.12f * unit;
-                    int   L  = st[s].n - 1;
-                    gx[0] -= ex / el * o;
-                    gy[0] -= ey / el * o;
-                    ex = gx[L] - gx[L - 1];
-                    ey = gy[L] - gy[L - 1];
-                    el = (float)sqrt(ex * ex + ey * ey) + 1e-3f;
-                    gx[L] += ex / el * o;
-                    gy[L] += ey / el * o;
+                    int L = st[s].n - 1, e;
+                    for (e = 0; e < 2; e++) {
+                        int   a0 = e ? L : 0, a1 = e ? L - 1 : 1;
+                        float ex = gx[a0] - gx[a1], ey = gy[a0] - gy[a1], el = (float)sqrt(ex * ex + ey * ey) + 1e-3f,
+                              o = (Engrave_Rand() * 0.55f - 0.2f) * unit;
+                        gx[a0] += ex / el * o;
+                        gy[a0] += ey / el * o;
+                    }
                 }
                 for (p = 0; p + 1 < st[s].n; p++) {
-                    float w0 = w * (0.9f + Engrave_Rand() * 0.2f), w1 = w * (0.9f + Engrave_Rand() * 0.2f);
-                    float sl = (float)sqrt((gx[p + 1] - gx[p]) * (gx[p + 1] - gx[p]) + (gy[p + 1] - gy[p]) * (gy[p + 1] - gy[p]));
-                    int   c, nc;
-                    Engrave_Segment(buf, W, H, gx[p], gy[p], gx[p + 1], gy[p + 1], w0, w1, wob, ph + p * 1.3f, p == 0, p + 2 == st[s].n, lean);
-                    // chips torn out along the lip, more on long cuts
-                    nc = (int)(sl / (unit * 2.2f) + Engrave_Rand() * 1.2f);
-                    for (c = 0; c < nc; c++) {
-                        float t = 0.15f + Engrave_Rand() * 0.7f, side = Engrave_Rand() < 0.5f ? -1.0f : 1.0f;
-                        float tx = (gx[p + 1] - gx[p]) / (sl + 1e-3f), ty = (gy[p + 1] - gy[p]) / (sl + 1e-3f);
-                        float nx = -ty * side, ny = tx * side, ww = (w0 + (w1 - w0) * t);
-                        float cxp = gx[p] + (gx[p + 1] - gx[p]) * t + nx * ww * 0.85f, cyp = gy[p] + (gy[p + 1] - gy[p]) * t + ny * ww * 0.85f;
-                        Engrave_Chip(buf, W, H, cxp, cyp, ww * (0.25f + Engrave_Rand() * 0.25f), (float)atan2(ny, nx) + Engrave_Sym(0.5f));
+                    if (Engrave_Rand() < 0.1f) {
+                        // the stroke was restarted: two cuts that do not quite line up
+                        float t = 0.35f + Engrave_Rand() * 0.3f, mx2 = gx[p] + (gx[p + 1] - gx[p]) * t, my2 = gy[p] + (gy[p + 1] - gy[p]) * t;
+                        Engrave_Stroke(buf, W, H, gx[p], gy[p], mx2 + Engrave_Sym(0.12f) * unit, my2 + Engrave_Sym(0.12f) * unit, unit);
+                        Engrave_Stroke(buf, W, H, mx2 + Engrave_Sym(0.15f) * unit, my2 + Engrave_Sym(0.15f) * unit, gx[p + 1], gy[p + 1], unit);
+                    } else {
+                        Engrave_Stroke(buf, W, H, gx[p], gy[p], gx[p + 1], gy[p + 1], unit);
                     }
                 }
             }
@@ -407,41 +439,26 @@ static void Engrave_Carve(const char *text, byte *rgba)
         }
     }
 
-    // shade, then box-filter the supersamples down
+    // RGB: 2x-modulate (128 = untouched). The scratch lifts the stain off: pale, fibrous raw wood (on steel, bright metal
+    // through the bluing - the alpha, used only by the steel shader). A thin grimy edge sits along the torn fibres.
     for (py = 0; py < ENGRAVE_H; py++) {
         for (px = 0; px < ENGRAVE_W; px++) {
             float m = 0, a = 0;
             int   sx, sy;
             for (sy = 0; sy < ENGRAVE_SS; sy++) {
                 for (sx = 0; sx < ENGRAVE_SS; sx++) {
-                    const engraveCell_t *c = &buf[(py * ENGRAVE_SS + sy) * W + px * ENGRAVE_SS + sx];
-                    float                mod = 0.5f, hi = 0;
-                    if (c->depth > 0) {
-                        // V wall: its normal leans toward the cut's centre line; steeper near the lip
-                        float k = 1.15f, nx = -c->nx * k, ny = -c->ny * k, nz = 1.0f, nl = (float)sqrt(nx * nx + ny * ny + nz * nz);
-                        float lam = (nx * LX + ny * LY + nz * LZ) / nl / LZ; // 1 = as lit as the flat surface
-                        float ao  = 1.0f - 0.38f * c->depth;                  // the floor of the cut sees less light
-                        if (lam < 0.12f) lam = 0.12f;
-                        mod = 0.5f * lam * ao * 1.18f; // fresh-cut wood paler than the stained surface
-                        if (mod > 0.95f) mod = 0.95f;
-                        hi = lam > 1.0f ? (lam - 1.0f) * 0.9f * (1.0f - 0.6f * c->depth) : 0;
-                    } else if (c->chip > 0) {
-                        mod = 0.68f;
-                        hi  = 0.22f;
-                    } else if (c->rim > 0) {
-                        // the raised burr: catches light on the side facing it
-                        float facing = -(c->nx * LX + c->ny * LY);
-                        mod          = 0.5f + c->rim * (facing > 0 ? 0.07f : -0.05f) * (facing > 0 ? facing : -facing) * 1.6f;
-                        hi           = facing > 0 ? c->rim * facing * 0.35f : 0;
-                    }
+                    int                  X = px * ENGRAVE_SS + sx, Y = py * ENGRAVE_SS + sy;
+                    const engraveCell_t *c   = &buf[Y * W + X];
+                    float                fib = 0.88f + 0.12f * Engrave_Noise1(X * 0.9f + Engrave_Noise1(Y * 0.07f, 5) * 6.0f, 9); // grain
+                    float                mod = 0.5f * (1.0f + 1.45f * c->scr * fib) * (1.0f - 0.32f * c->dark * (1.0f - c->scr));
                     m += mod;
-                    a += hi;
+                    a += c->scr;
                 }
             }
             m /= ENGRAVE_SS * ENGRAVE_SS;
             a /= ENGRAVE_SS * ENGRAVE_SS;
             {
-                int v = (int)(m * 255.0f + 0.5f), al = (int)(a * 255.0f + 0.5f);
+                int   v = (int)(m * 255.0f + 0.5f), al = (int)(a * 255.0f + 0.5f);
                 byte *o = &rgba[(py * ENGRAVE_W + px) * 4];
                 if (v < 0) v = 0;
                 if (v > 255) v = 255;
