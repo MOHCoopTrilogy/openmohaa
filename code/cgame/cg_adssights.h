@@ -55,14 +55,14 @@ static const adsSight_t s_adsSights[] = {
     {"models/weapons/colt45_guancolt.tik", "Colt 45 (Guanshire)", {10.4327f, -0.7252f, -3.4478f}, {0.5056f, -0.7574f, -3.1925f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // colt_45
     {"models/weapons/colt45_lv_ttcolt.tik", "Colt 45 (Team Tactics)", {10.4327f, -0.7252f, -3.4478f}, {0.5056f, -0.7574f, -3.1925f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // colt_45
     {"models/weapons/colt_silenced.tik", "Silenced Colt .45", {21.4745f, -0.5994f, -3.3279f}, {0.7817f, -0.6896f, -3.4430f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // silenced_colt_45
-    {"models/weapons/coop_fg42_irons.tik", "FG 42 Irons", {26.7700f, -0.8550f, -5.5000f}, {-6.2000f, -0.8550f, -5.4400f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 12.000f}, // fg42_irons
-    {"models/weapons/coop_fg42_irons_bloody.tik", "FG 42 Irons (Bloody)", {26.7700f, -0.8550f, -5.5000f}, {-6.2000f, -0.8550f, -5.4400f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 12.000f}, // fg42_irons
-    {"models/weapons/coop_fg42_irons_blued.tik", "FG 42 Irons (Blued)", {26.7700f, -0.8550f, -5.5000f}, {-6.2000f, -0.8550f, -5.4400f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 12.000f}, // fg42_irons
-    {"models/weapons/coop_fg42_irons_camo_desert.tik", "FG 42 Irons (Desert)", {26.7700f, -0.8550f, -5.5000f}, {-6.2000f, -0.8550f, -5.4400f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 12.000f}, // fg42_irons
-    {"models/weapons/coop_fg42_irons_camo_winter.tik", "FG 42 Irons (Winter)", {26.7700f, -0.8550f, -5.5000f}, {-6.2000f, -0.8550f, -5.4400f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 12.000f}, // fg42_irons
-    {"models/weapons/coop_fg42_irons_camo_woodland.tik", "FG 42 Irons (Woodland)", {26.7700f, -0.8550f, -5.5000f}, {-6.2000f, -0.8550f, -5.4400f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 12.000f}, // fg42_irons
-    {"models/weapons/coop_fg42_irons_chrome.tik", "FG 42 Irons (Chrome)", {26.7700f, -0.8550f, -5.5000f}, {-6.2000f, -0.8550f, -5.4400f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 12.000f}, // fg42_irons
-    {"models/weapons/coop_fg42_irons_gold.tik", "FG 42 Irons (Gold)", {26.7700f, -0.8550f, -5.5000f}, {-6.2000f, -0.8550f, -5.4400f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 12.000f}, // fg42_irons
+    {"models/weapons/coop_fg42_irons.tik", "FG 42 Irons", {26.5331f, -0.8531f, -6.7008f}, {-2.2055f, -0.8539f, -6.6447f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 5.000f}, // fg42_irons
+    {"models/weapons/coop_fg42_irons_bloody.tik", "FG 42 Irons (Bloody)", {26.5331f, -0.8531f, -6.7008f}, {-2.2055f, -0.8539f, -6.6447f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 5.000f}, // fg42_irons
+    {"models/weapons/coop_fg42_irons_blued.tik", "FG 42 Irons (Blued)", {26.5331f, -0.8531f, -6.7008f}, {-2.2055f, -0.8539f, -6.6447f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 5.000f}, // fg42_irons
+    {"models/weapons/coop_fg42_irons_camo_desert.tik", "FG 42 Irons (Desert)", {26.5331f, -0.8531f, -6.7008f}, {-2.2055f, -0.8539f, -6.6447f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 5.000f}, // fg42_irons
+    {"models/weapons/coop_fg42_irons_camo_winter.tik", "FG 42 Irons (Winter)", {26.5331f, -0.8531f, -6.7008f}, {-2.2055f, -0.8539f, -6.6447f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 5.000f}, // fg42_irons
+    {"models/weapons/coop_fg42_irons_camo_woodland.tik", "FG 42 Irons (Woodland)", {26.5331f, -0.8531f, -6.7008f}, {-2.2055f, -0.8539f, -6.6447f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 5.000f}, // fg42_irons
+    {"models/weapons/coop_fg42_irons_chrome.tik", "FG 42 Irons (Chrome)", {26.5331f, -0.8531f, -6.7008f}, {-2.2055f, -0.8539f, -6.6447f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 5.000f}, // fg42_irons
+    {"models/weapons/coop_fg42_irons_gold.tik", "FG 42 Irons (Gold)", {26.5331f, -0.8531f, -6.7008f}, {-2.2055f, -0.8539f, -6.6447f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 5.000f}, // fg42_irons
     {"models/weapons/coop_g43_irons.tik", "G 43 Irons", {41.9500f, -1.1565f, -4.3880f}, {12.0845f, -1.1565f, -5.3300f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 17.000f}, // g43_irons
     {"models/weapons/coop_g43_irons_bloody.tik", "G 43 Irons (Bloody)", {41.9500f, -1.1565f, -4.3880f}, {12.0845f, -1.1565f, -5.3300f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 17.000f}, // g43_irons
     {"models/weapons/coop_g43_irons_blued.tik", "G 43 Irons (Blued)", {41.9500f, -1.1565f, -4.3880f}, {12.0845f, -1.1565f, -5.3300f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 17.000f}, // g43_irons
