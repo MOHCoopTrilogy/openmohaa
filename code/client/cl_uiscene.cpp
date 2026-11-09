@@ -174,6 +174,14 @@ static const wxState_t& WxUpdate(void)
         }
     }
     st.overcast = amt[0];
+    {                                                  // banners and the like: their storm flap (scenemodelcvar ui_wxWindy)
+        static int windy = -1;
+        const int  wn    = amt[2] > 0.5f ? 1 : 0;
+        if (wn != windy) {
+            windy = wn;
+            Cvar_Set("ui_wxWindy", wn ? "1" : "0");
+        }
+    }
     st.rain     = amt[1];
     st.storm    = amt[2];
     // ---- lightning
@@ -200,6 +208,10 @@ static const wxState_t& WxUpdate(void)
         }
         st.flash = f > 1.0f ? 1.0f : f;
         st.roomFlash = st.flash;
+        const char *fh = Cvar_VariableString("ui_wxFlashHold");          // QA: freeze the strike at a level (stills)
+        if (fh[0] && atof(fh) >= 0.0) {
+            st.flash = st.roomFlash = (float)atof(fh);
+        }
         const char *g = Cvar_VariableString("ui_wxFlashGain");          // QA: scales the strike in the window layers
         if (g[0]) {
             st.flash *= (float)atof(g);
@@ -208,7 +220,11 @@ static const wxState_t& WxUpdate(void)
     if (thunderAt && now >= thunderAt) {
         thunderAt = 0;
         thunderN  = (thunderN % 3) + 1;
-        S_StartLocalSound(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), qtrue);
+        const char *onCv = Cvar_VariableString("ui_wxAmbience");
+        if (!onCv[0] || atoi(onCv) != 0) {
+            const float close = Cvar_VariableIntegerValue("ui_atcStop") == 3 ? 1.0f : 0.0f;
+            S_StartLocalSoundVolume(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), 0.55f + 0.45f * close);
+        }
     }
     // ---- the outside light (silhouettes, the tree): by time, dimmed by cloud, lifted by a flash
     static const float C[5][3] = {{0.20f, 0.24f, 0.38f}, {0.86f, 0.72f, 0.70f}, {1.0f, 1.0f, 1.0f}, {1.0f, 0.78f, 0.55f}, {0.58f, 0.50f, 0.66f}};
@@ -242,6 +258,173 @@ static const wxState_t& WxUpdate(void)
         }
     }
     return st;
+}
+
+
+// ---- [v1.10.67] the window's outdoor ambience (user: "I'd like to hear the ambience when you look out the windows too"): soft loops
+// and occasional one-shots from sound/menu/amb/ (gen: H:\hzm_work\wx\amb\tools), driven by the same hour / weather state as the
+// pictures. All of it rides under the menu music at the effects volume (s_volume); quieter in the home view (a muffled bed), louder
+// in the LOOK OUTSIDE view (ui_atcStop 3). Off: ui_wxAmbience 0 (archived; also the thunder). Level: ui_wxAmbVol (archived, 1).
+// ui_wxDebug 1 logs every one-shot and the loop levels ("^~^~^ WXAMB").
+static int s_wxAmbDrawn = -100000;      // last frame the attic drew its ambience
+static bool s_wxAmbLoops = false;       // our loops are in the sound system's loop list
+
+static float WxRand(float a, float b) { return a + (b - a) * (float)(rand() % 10000) / 10000.0f; }
+
+static void WxAmbPlay(const char *name, float vol, bool dbg)
+{
+    if (vol <= 0.002f) {
+        return;
+    }
+    S_StartLocalSoundVolume(va("sound/menu/amb/%s.wav", name), vol);
+    if (dbg) {
+        Com_Printf("^~^~^ WXAMB play %s vol %.3f\n", name, vol);
+    }
+}
+
+static void WxAmbience(const wxState_t& w, int now)
+{
+    struct loop_t {
+        const char *name;
+        sfxHandle_t h;
+    };
+    static loop_t L[6] = {{"wx_rain_roof", 0}, {"wx_rain_glass", 0}, {"wx_rain_heavy", 0}, {"wx_drips", 0}, {"wx_wind", 0}, {"wx_night", 0}};
+    static int    last = 0, nextBird = 0, nextGust = 0, nextDog = 0, nextTrain = 0, nextOwl = 0, nextPA = 0, lastDbg = 0;
+    static int    bellHour = -1, bellLeft = 0, bellNext = 0;
+    static float  wet = 0.0f, close = 0.0f;
+    static bool reg = false;
+    if (!reg) {
+        reg = true;
+        Cvar_Get("ui_wxAmbience", "1", CVAR_ARCHIVE);     // the off switch (the AUDIO options' Window Ambience)
+        Cvar_Get("ui_wxAmbVol", "1", CVAR_ARCHIVE);
+    }
+    const bool    dbg = Cvar_VariableIntegerValue("ui_wxDebug") != 0;
+    const char   *onCv = Cvar_VariableString("ui_wxAmbience");
+    const bool    on   = !onCv[0] || atoi(onCv) != 0;
+    const char   *vCv  = Cvar_VariableString("ui_wxAmbVol");
+    const float   user = vCv[0] ? (float)atof(vCv) : 1.0f;
+    const float   dt   = last ? (now - last) * 0.001f : 0.0f;
+    last               = now;
+    s_wxAmbDrawn       = Sys_Milliseconds();
+
+    if (clc.state == CA_ACTIVE) {
+        return;          // in a game the cgame owns the loop list
+    }
+    S_ClearLoopingSounds();
+    s_wxAmbLoops = false;
+    if (!on || user <= 0.0f) {
+        return;
+    }
+    // the LOOK OUTSIDE view: louder and clearer (eased ~1.5 s)
+    const float closeT = Cvar_VariableIntegerValue("ui_atcStop") == 3 ? 1.0f : 0.0f;
+    close += (closeT - close) * (dt > 0.0f ? 1.0f - expf(-dt / 0.6f) : 1.0f);
+    const float master = user * (0.32f + 0.68f * close);
+    // wetness: what drips after the rain stops (~2 min)
+    wet = w.rain > wet ? w.rain : wet * (dt > 0.0f ? expf(-dt / 120.0f) : 1.0f);
+    const float night = w.key[0] + 0.5f * w.key[4];
+    const float dayk  = w.key[1] + w.key[2] + 0.6f * w.key[3];
+    const float lv[6] = {
+        0.55f * w.rain * (0.7f + 0.3f * w.storm),                  // rain on the roof
+        0.45f * w.rain * (0.25f + 0.75f * close),                  // rain on the glass: mostly at the window
+        0.40f * w.rain * w.storm,                                  // the storm's heavy rain
+        0.30f * wet * (1.0f - w.rain),                             // dripping after it
+        0.12f + 0.12f * w.overcast + 0.26f * w.storm,              // wind
+        0.35f * (night > 1.0f ? 1.0f : night) * (1.0f - w.rain),   // crickets
+    };
+    for (int i = 0; i < 6; i++) {
+        if (!L[i].h) {
+            L[i].h = S_RegisterSound(va("sound/menu/amb/%s.wav", L[i].name), qfalse, qfalse);
+        }
+        const float v = lv[i] * master;
+        if (L[i].h && v > 0.003f) {
+            static const vec3_t zero = {0, 0, 0};
+            S_AddLoopingSound(zero, zero, L[i].h, v, -1.0f, -1.0f, 1.0f, 1 /* LOOPSOUND_FLAG_NO_PAN: centred, not spatialized */);
+            s_wxAmbLoops = true;
+        }
+    }
+    if (dbg && now - lastDbg > 2000) {
+        lastDbg = now;
+        Com_Printf("^~^~^ WXAMB loops roof %.3f glass %.3f heavy %.3f drips %.3f wind %.3f night %.3f | close %.2f master %.2f\n",
+                   lv[0] * master, lv[1] * master, lv[2] * master, lv[3] * master, lv[4] * master, lv[5] * master, close, master);
+    }
+    const char *test = Cvar_VariableString("ui_wxAmbTest");           // QA: play a named one-shot now (logged with ui_wxDebug)
+    if (test[0]) {
+        const str t = test;
+        Cvar_Set("ui_wxAmbTest", "");
+        WxAmbPlay(t.c_str(), 0.3f * master, true);
+    }
+    // one-shots, each on its own random clock
+    const bool calm = w.storm < 0.3f;
+    if (!nextBird) {
+        nextBird = now + (int)WxRand(4000, 12000);
+        nextGust = now + (int)WxRand(15000, 40000);
+        nextDog = now + (int)WxRand(60000, 180000);
+        nextTrain = now + (int)WxRand(150000, 420000);
+        nextOwl = now + (int)WxRand(30000, 90000);
+        nextPA = now + (int)WxRand(120000, 300000);
+    }
+    if (now >= nextBird) {
+        nextBird = now + (int)WxRand(5000, 16000);
+        if (dayk > 0.5f && w.rain < 0.3f) {
+            WxAmbPlay(va("wx_birds%d", 1 + rand() % 6), 0.30f * master * dayk * (1.0f - w.overcast * 0.5f), dbg);
+        }
+    }
+    if (now >= nextGust) {
+        nextGust = now + (int)WxRand(18000, 55000) * (w.storm > 0.5f ? 0.5f : 1.0f);
+        if (w.overcast > 0.3f || rand() % 3 == 0) {
+            WxAmbPlay(va("wx_gust%d", 1 + rand() % 4), (0.18f + 0.30f * w.storm) * master, dbg);
+        }
+    }
+    if (now >= nextDog) {
+        nextDog = now + (int)WxRand(120000, 360000);
+        if (calm) {
+            WxAmbPlay(va("wx_dog%d", 1 + rand() % 3), 0.22f * master, dbg);
+        }
+    }
+    if (now >= nextTrain) {
+        nextTrain = now + (int)WxRand(300000, 720000);
+        if (calm) {
+            WxAmbPlay(rand() % 3 ? "wx_train" : "wx_whistle", 0.22f * master, dbg);
+        }
+    }
+    if (now >= nextOwl) {
+        nextOwl = now + (int)WxRand(60000, 180000);
+        if (night > 0.6f && w.rain < 0.3f) {
+            WxAmbPlay("wx_owl", 0.26f * master, dbg);
+        }
+    }
+    // a German loudspeaker announcement across the town (the game's own m2l2 base PA lines): rarely, by day, never in a storm
+    if (now >= nextPA) {
+        nextPA = now + (int)WxRand(240000, 540000);
+        if (night < 0.5f && calm && w.flash < 0.01f) {
+            WxAmbPlay(va("wx_pa%d", 1 + rand() % 4), 0.20f * master, dbg);
+        }
+    }
+    // the church bell strikes the hour (07-21 h): the hour's count, gently, 2.8 s apart
+    const int hr = (int)floorf(w.hour + 1e-4f);
+    if (bellHour < 0) {
+        bellHour = hr;           // no strike for the hour the menu opened in
+    } else if (hr != bellHour) {
+        bellHour = hr;
+        if (hr >= 7 && hr <= 21) {
+            bellLeft = hr % 12 ? hr % 12 : 12;
+            bellNext = now + 400;
+        }
+    }
+    if (bellLeft > 0 && now >= bellNext) {
+        bellLeft--;
+        bellNext = now + 2800;
+        WxAmbPlay("wx_bell", 0.30f * master * (1.0f - 0.4f * w.rain), dbg);
+    }
+}
+
+// called every client frame: when the attic stopped drawing (another menu, the console's full screen) its loops must stop too
+void UI_SceneAmbienceTick(void)
+{
+    if (s_wxAmbLoops && clc.state != CA_ACTIVE && Sys_Milliseconds() - s_wxAmbDrawn > 300) {
+        S_ClearLoopingSounds();
+        s_wxAmbLoops = false;
+    }
 }
 
 static void WxEntityColor(const wxState_t& w, int role, int key, byte *rgba)
@@ -2235,30 +2418,9 @@ void UIScene3D::Draw(void)
     set2D();
     if (m_hasWx) {                       // [v1.10.67] a lightning flash lights the room through the window: a faint cool additive wash
         const wxState_t& w = WxUpdate();
-        // drawn like the hover glow (the same soft radial, the same screen-space path): a broad cool burst from the window's
-        // place on screen and a faint wash over the whole view (a full-widget white quad here first came out solid white)
-        static UIReggedMaterial *s_flash = NULL;
-        if (!s_flash) {
-            s_flash = uWinMan.RegisterShader("hzm_hot_glow");
-        }
-        const char *rg = Cvar_VariableString("ui_wxRoomFlash");          // QA: scales the strike's glow in the room (default 1)
-        const float roomGain = rg[0] ? (float)atof(rg) : 1.0f;
-        if (w.roomFlash * roomGain > 0.01f && s_flash) {
-            static const vec3_t WINC = {358.0f, 225.7f, 97.1f};
-            float sx, sy, depth;
-            Project(WINC, rd.vieworg, rd.viewaxis, W, H, fovx, fovy, &sx, &sy, &depth);
-            const float I = w.roomFlash * roomGain;
-            vec4_t      col = {0.075f * I, 0.07f * I, 0.065f * I, 1.0f};          // B,G,R,A in the 2D path: a cool white
-            uii.Rend_SetColor(col);
-            uii.Rend_DrawPicStretched(W * 0.5f - m_screenframe.pos.x - W * 0.85f, H * 0.5f - m_screenframe.pos.y - H * 0.95f, W * 1.7f, H * 1.9f, 0, 0, 1, 1,
-                                      s_flash->GetMaterial());
-            if (depth > 1.0f) {
-                const float r = H * 0.75f;
-                vec4_t      c2 = {0.13f * I, 0.12f * I, 0.11f * I, 1.0f};
-                uii.Rend_SetColor(c2);
-                uii.Rend_DrawPicStretched(sx - m_screenframe.pos.x - r, sy - m_screenframe.pos.y - r, r * 2.0f, r * 2.0f, 0, 0, 1, 1, s_flash->GetMaterial());
-            }
-        }
+        WxAmbience(w, uid.time);
+        // (the strike's light in the room is a 3D model now - hzm_wx_roomflash, an additive box round the room drawn without a depth
+        // test, role flash: a 2D overlay here came out solid white whatever colour it was given)
     }
     // hover light: the hovered / focused hotspot brightens as if its lamp were turned up - an additive warm glow over the object / area, faded smoothly (~0.2 s) in and out.
     // (The room is baked, so a dynamic light cannot light it; the glow is the 2D stand-in.)  No ring, no caption: the name goes on the chalkboard (scenelabel).

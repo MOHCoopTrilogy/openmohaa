@@ -113,6 +113,7 @@ void S_SetGlobalAmbientVolumeLevel(float volume);
 void S_StartSound(const vec3_t origin, int entnum, int entchannel, sfxHandle_t sfxHandle, float volume, float min_dist, float pitch, float maxDist, int streamed);
 void S_StartLocalSound(const char* sound_name, qboolean force_load);
 void S_StartLocalSoundChannel(const char* sound_name, qboolean force_load, soundChannel_t channel);
+void S_StartLocalSoundVolume(const char* sound_name, float volume);
 void S_StopAllSounds(qboolean stop_music);
 void S_ClearLoopingSounds();
 void S_AddLoopingSound(const vec3_t origin, const vec3_t velocity, sfxHandle_t sfxHandle, float volume, float min_dist, float max_dist, float pitch, int flags);
