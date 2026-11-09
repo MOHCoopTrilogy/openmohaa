@@ -627,7 +627,13 @@ static void IN_PadOpenFirst( void )
 		n++;
 	}
 	Cvar_Set( "in_availableJoysticks", buf );
-	if ( in_padTestScript && in_padTestScript->string[0] && virt >= 0 ) {
+	if ( in_padTestScript && in_padTestScript->string[0] ) {
+		// [v1.10.66, bug-10635] a harness client (in_padTestScript) drives ONLY its own virtual pad: never open the user's real
+		// controller - a background test window read the user's pad, and pad Y in a menu ran osk.exe onto the user's screen
+		if ( virt < 0 ) {
+			IN_PadSetStatus( "no pad" );
+			return;
+		}
 		cand = virt;
 	} else if ( cand < 0 ) {
 		cand = first;
