@@ -333,6 +333,11 @@ int CG_GetVMAnimPrefixIndex()
         if (!Q_stricmp(szWeaponName, "Sten Mark II")) {
             return WPREFIX_STEN;
         }
+        // HZM coop [newguns 2026-11-09]: the MP 28 (BrendanStakenburg's CC BY model) is rigged on the Sten's bones:
+        // both feed from a magazine on the LEFT side.
+        if (!Q_stricmp(szWeaponName, "MP28")) {
+            return WPREFIX_STEN;
+        }
         if (!Q_stricmp(szWeaponName, "PPSH SMG")) {
             return WPREFIX_PPSH;
         }
@@ -395,6 +400,11 @@ int CG_GetVMAnimPrefixIndex()
             return WPREFIX_FG42;
         }
         if (!Q_stricmp(szWeaponName, "Vickers-Berthier")) {
+            return WPREFIX_VICKERS;
+        }
+        // HZM coop [newguns 2026-11-09]: the Bren (maximiliaanmaene's CC BY model) is rigged on the Vickers-Berthier's
+        // bones - the same .303 top-magazine LMG - so it uses the VB's hands (docs/proposals/newguns_2026-11-09).
+        if (!Q_stricmp(szWeaponName, "Bren")) {
             return WPREFIX_VICKERS;
         }
         if (!Q_stricmp(szWeaponName, "Breda")) {

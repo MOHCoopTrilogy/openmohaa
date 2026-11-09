@@ -402,6 +402,7 @@ Tuned to the magazine each gun empties: magazines fired back to back with prompt
     DP-28            2.6    (0.115 s, 47 pan)   early in the 2nd pan - the thin barrel the DP was known to overheat
     Breda            4.5    (0.11 s, 20)        the 3rd charger     - its charger reload is ~6 s of cooling (measured), hence the higher rate
     Vickers-Berthier 3.0    (0.14 s, 30)        the 3rd magazine
+    Bren             2.8    (0.12 s, 30)        the 3rd magazine     - the VB's twin (newguns 2026-11-09); its quick-change barrel is not modelled
 The BAR is deliberately absent (user 2026-11-04: "Bar probably doesn't need to overheat"): it keeps the brace, not the heat.
 Names are the tiks' `name` lines (CS_WEAPONS), compared case-insensitively.
 ===============
@@ -413,6 +414,7 @@ float BG_CoopHandHeatPerRound(const char *weaponName)
         float       perRound;
     } table[] = {
         {"MG42", 3.5f}, {"M1919 30cal", 4.5f}, {"Lewis Gun", 2.35f}, {"DP-28", 2.6f}, {"Breda", 4.5f}, {"Vickers-Berthier", 3.0f},
+        {"Bren", 2.8f},   // [newguns 2026-11-09] .303, 30-rd top magazine like the VB but 0.12 s: cooks in the 3rd magazine
     };
     char        base[64];
     const char *cut;
