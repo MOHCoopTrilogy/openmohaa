@@ -25,7 +25,7 @@ retail scope exactly as before (overlay, server fov, no pass).
 */
 #include "cg_local.h"
 
-enum { HO_ZF39, HO_ZF4, HO_M73B1, HO_M84, HO_PU, HO_NO32, HO_TYPE97, HO_CARCANO, HO_NUM };
+enum { HO_ZF39, HO_ZF4, HO_M73B1, HO_M84, HO_PU, HO_NO32, HO_TYPE97, HO_CARCANO, HO_ZFG42, HO_NUM };
 
 typedef struct {
     const char *tex;    // textures/hud/coop_scope/ret_<tex>
@@ -35,13 +35,14 @@ typedef struct {
 
 static const hzmOptic_t s_hzmOptics[HO_NUM] = {
     {"zf39",    4.0f,  0.045f}, // Zeiss / Hensoldt ZF39 4x - Kar98k
-    {"zf4",     4.0f,  0.035f}, // ZF4 4x - G43, StG 44, (ZFG42 4x on the FG 42)
+    {"zf4",     4.0f,  0.035f}, // ZF4 4x - G43, StG 44
     {"m73b1",   2.5f, -0.025f}, // Weaver 330 / M73B1 2.5x - Springfield '03
     {"m84",     2.2f, -0.020f}, // M84 2.2x - M1 Garand sniper
     {"pu",      3.5f,  0.055f}, // PU 3.5x - Mosin-Nagant, SVT-40
     {"no32",    3.0f,  0.015f}, // No.32 3x - Lee-Enfield No.4(T), L42A1
     {"type97",  2.5f,  0.040f}, // Type 97 2.5x - Arisaka
     {"carcano", 2.2f,  0.040f}, // Italian 2.2x - Carcano
+    {"zfg42",   4.0f,  0.035f}, // [v1.10.66 fg42hd] ZFG 42 4x - FG 42: its own fine post + lines (user QA: the ZF4 post read chunky)
 };
 
 typedef struct {
@@ -55,7 +56,7 @@ static const hzmScopeWeap_t s_hzmScopeWeaps[] = {
     {"G43 Sniper",             HO_ZF4    },
     {"G 43",                   HO_ZF4    },
     {"StG44 Scoped",           HO_ZF4    },
-    {"FG 42",                  HO_ZF4    },
+    {"FG 42",                  HO_ZFG42  },
     {"Springfield '03 Sniper", HO_M73B1  },
     {"M1 Garand Sniper",       HO_M84    },
     {"Silenced M1 Garand",     HO_M84    },   // [scopes1025] a scoped Garand too (garand_silenced.tik carries zoom 20)
