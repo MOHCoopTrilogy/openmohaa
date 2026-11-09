@@ -32,6 +32,7 @@ typedef struct {
     vec3_t o, u, v;
     float  width;
     int    metal;
+    int    lines; // 1 = one line (8:1 quad), 2 = two lines (4:1 quad) for short surfaces
 } engraveAnchor_t;
 
 typedef struct {
@@ -42,7 +43,7 @@ typedef struct {
 static engraveAnchor_t s_anchors[ENGRAVE_MAX_ANCHORS];
 static engraveUse_t    s_uses[ENGRAVE_MAX_USES];
 static int             s_numAnchors, s_numUses, s_loaded;
-static qhandle_t       s_quad, s_shWood, s_shMetal;
+static qhandle_t       s_quad, s_shWood, s_shMetal, s_quad2, s_shWood2, s_shMetal2;
 static dtiki_t        *s_lastTiki;
 static int             s_lastAnchor = -1;
 
@@ -96,6 +97,13 @@ static void CG_Engrave_Load(void)
             VectorSet(an->v, f[6], f[7], f[8]);
             an->width = f[9];
             an->metal = !Q_stricmp(mat, "metal");
+            an->lines = 1;
+            {
+                int ln = 1;
+                if (sscanf(line, "%*s %*s %*f %*f %*f %*f %*f %*f %*f %*f %*f %*f %*s %d", &ln) == 1 && ln == 2) {
+                    an->lines = 2;
+                }
+            }
         } else if (!Q_stricmp(kw, "use") && s_numUses < ENGRAVE_MAX_USES && sscanf(line, "%*s %63s %63s", a, b) == 2) {
             int k = CG_Engrave_FindAnchor(b);
             if (k >= 0) {
@@ -118,6 +126,9 @@ void CG_Engrave_Init(void)
     s_quad          = cgi.R_RegisterModel("models/hzm/engrave_quad.tik");
     s_shWood        = cgi.R_RegisterShader("textures/hzm/engrave_wood");
     s_shMetal       = cgi.R_RegisterShader("textures/hzm/engrave_metal");
+    s_quad2         = cgi.R_RegisterModel("models/hzm/engrave_quad2.tik");
+    s_shWood2       = cgi.R_RegisterShader("textures/hzm/engrave_wood2");
+    s_shMetal2      = cgi.R_RegisterShader("textures/hzm/engrave_metal2");
     s_lastTiki      = NULL;
     s_lastAnchor    = -1;
     CG_Engrave_Load();
@@ -220,6 +231,7 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
             VectorSet(dev.v, f[6], f[7], f[8]);
             dev.width = f[9];
             dev.metal = 0;
+            dev.lines = 1;
             an        = &dev;
         }
     }
@@ -249,8 +261,8 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
 
     memset(&q, 0, sizeof(q));
     q.reType = RT_MODEL;
-    q.hModel = s_quad;
-    q.tiki   = cgi.R_Model_GetHandle(s_quad);
+    q.hModel = an->lines == 2 && s_quad2 ? s_quad2 : s_quad;
+    q.tiki   = cgi.R_Model_GetHandle(q.hModel);
     if (!q.tiki) {
         return;
     }
@@ -268,7 +280,11 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
         VectorCopy(gun->origin, q.lightingOrigin);
         q.renderfx |= RF_LIGHTING_ORIGIN;
     }
-    q.customShader         = an->metal ? s_shMetal : s_shWood;
+    if (an->lines == 2 && s_quad2) {
+        q.customShader = an->metal ? s_shMetal2 : s_shWood2;
+    } else {
+        q.customShader = an->metal ? s_shMetal : s_shWood;
+    }
     q.shaderRGBA[0]        = q.shaderRGBA[1] = q.shaderRGBA[2] = q.shaderRGBA[3] = 255;
     q.frameInfo[0].index   = 0;
     q.frameInfo[0].weight  = 1.0f;

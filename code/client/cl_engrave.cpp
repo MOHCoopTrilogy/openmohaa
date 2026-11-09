@@ -24,7 +24,8 @@ the same words always carve the same way and no two letters are identical.
 */
 #include "client.h"
 
-#define ENGRAVE_IMAGE   "textures/hzm/engrave_dyn.tga"
+#define ENGRAVE_IMAGE   "textures/hzm/engrave_dyn.tga"   // one line, 1024 x 128
+#define ENGRAVE_IMAGE2  "textures/hzm/engrave_dyn2.tga"  // two lines, 512 x 128
 #define ENGRAVE_W       1024
 #define ENGRAVE_H       128
 #define ENGRAVE_SS      2            // supersampling of the cut
@@ -305,7 +306,7 @@ static void Engrave_Stroke(engraveCell_t *buf, int W, int H, float ax, float ay,
         // each pass starts and ends a little off the others, and wanders on its own
         float        o0 = Engrave_Sym(0.11f) * unit, o1 = Engrave_Sym(0.15f) * unit, e0 = Engrave_Sym(0.18f) * unit,
               e1 = Engrave_Sym(0.22f) * unit;
-        float        w = unit * (0.07f + Engrave_Rand() * 0.06f), pr = p == 0 ? 0.85f + Engrave_Rand() * 0.15f : 0.3f + Engrave_Rand() * 0.6f;
+        float        w = unit * (0.10f + Engrave_Rand() * 0.07f), pr = p == 0 ? 0.95f + Engrave_Rand() * 0.05f : 0.45f + Engrave_Rand() * 0.5f;
         float        skip = Engrave_Rand() < 0.35f ? 0.12f + Engrave_Rand() * 0.18f : 0.0f;
         engravePt_t  q[12];
         unsigned int ps = (unsigned int)(Engrave_Rand() * 65535.0f);
@@ -347,19 +348,13 @@ static unsigned int Engrave_Hash(const char *s)
     return h;
 }
 
-// fills rgba (ENGRAVE_W x ENGRAVE_H); an empty text leaves it neutral
-static void Engrave_Carve(const char *text, byte *rgba)
+// the hand's layout of one line: every letter its own size; the spacing loose and uneven; the last few cramped as the
+// room ran out. Returns the line's total advance in glyph units (filled in adv/hf/wf).
+static float Engrave_Measure(const char *text, int n, float *adv, float *hf, float *wf)
 {
-    const int      W = ENGRAVE_W * ENGRAVE_SS, H = ENGRAVE_H * ENGRAVE_SS;
-    engraveCell_t *buf = (engraveCell_t *)Z_Malloc(sizeof(engraveCell_t) * W * H);
-    float          adv[ENGRAVE_MAXLEN + 1], hf[ENGRAVE_MAXLEN + 1], wf[ENGRAVE_MAXLEN + 1], total = 0, unit, x, base, tilt, wanderA,
-          wanderF, wanderP;
-    int i, n = (int)strlen(text), px, py;
+    float total = 0;
+    int   i;
 
-    memset(buf, 0, sizeof(engraveCell_t) * W * H);
-    s_rng = Engrave_Hash(text) | 1u;
-
-    // the hand: every letter its own size; the spacing loose and uneven; the last few cramped as the room ran out
     for (i = 0; i < n; i++) {
         engraveStroke_t st[8];
         float           mn, mx, cramp = (n > 6 && i >= n - 3) ? 0.82f : 1.0f;
@@ -373,76 +368,116 @@ static void Engrave_Carve(const char *text, byte *rgba)
         }
         total += adv[i];
     }
-    if (n > 0) {
-        float hUnits = 6.0f + 3.0f; // cap height + room for the wander and the slips
-        unit         = (float)(H - 18 * ENGRAVE_SS) / hUnits;
-        if (total * unit > W - 64 * ENGRAVE_SS) {
-            unit = (float)(W - 64 * ENGRAVE_SS) / total; // a clear margin at both ends: the quad's edge never cuts a letter
-        }
-        x       = (W - total * unit) * 0.5f;
-        base    = H * 0.5f + 3.0f * unit;             // y down: the baseline sits below the middle by half the cap height
-        tilt    = Engrave_Sym(0.035f);                // the whole line runs a little up or down hill...
-        wanderA = (0.25f + Engrave_Rand() * 0.25f) * unit; // ...and drifts
-        wanderF = 0.5f + Engrave_Rand() * 0.6f;
-        wanderP = Engrave_Rand() * 6.28f;
+    return total;
+}
 
-        for (i = 0; i < n; i++) {
-            engraveStroke_t st[8];
-            float mn, mx, rot = tilt + Engrave_Sym(0.06f) + (Engrave_Rand() < 0.2f ? Engrave_Sym(0.08f) : 0.0f), cs, sn, bl;
-            int   ns, s, p;
+// cut one line of n characters, centred on the band's middle (cy), at unit px per glyph unit
+static void Engrave_Line(engraveCell_t *buf, int W, int H, const char *text, int n, const float *adv, const float *hf, const float *wf,
+                         float total, float unit, float cy)
+{
+    float x = (W - total * unit) * 0.5f, base = cy + 3.0f * unit, tilt = Engrave_Sym(0.035f);
+    float wanderA = (0.25f + Engrave_Rand() * 0.25f) * unit, wanderF = 0.5f + Engrave_Rand() * 0.6f, wanderP = Engrave_Rand() * 6.28f;
+    int   i;
 
-            if (text[i] == ' ') {
-                x += adv[i] * unit;
-                continue;
-            }
-            cs = (float)cos(rot);
-            sn = (float)sin(rot);
-            bl = base - (x - W * 0.5f) * (float)tan(tilt) + (float)sin(wanderP + x / unit * wanderF * 0.25f) * wanderA
-               + Engrave_Sym(0.15f) * unit;
-            ns = Engrave_ParseGlyph(text[i], st, 8, &mn, &mx);
-            for (s = 0; s < ns; s++) {
-                float gx[ENGRAVE_MAXPTS], gy[ENGRAVE_MAXPTS], bar = 0;
-                // a crossbar (a short level stroke in the middle of the letter) sits wherever the hand put it
-                if (st[s].n == 2 && (float)fabs(st[s].y[0] - st[s].y[1]) < 0.3f && st[s].y[0] > 1.2f && st[s].y[0] < 4.8f) {
-                    bar = Engrave_Sym(0.45f);
-                }
-                for (p = 0; p < st[s].n; p++) {
-                    float lx = (st[s].x[p] - mn - (mx - mn) * 0.5f) * wf[i] + Engrave_Sym(0.2f),
-                          ly = (st[s].y[p] + bar - 3.0f) * hf[i] + Engrave_Sym(0.2f);
-                    float rx = lx * cs - ly * sn, ry = lx * sn + ly * cs;
-                    gx[p]    = x + ((mx - mn) * 0.5f * wf[i] + rx) * unit;
-                    gy[p]    = bl - (ry + 3.0f * hf[i]) * unit;
-                }
-                // corners overshoot or fall short: each stroke end is pushed out or pulled in
-                if (st[s].n >= 2) {
-                    int L = st[s].n - 1, e;
-                    for (e = 0; e < 2; e++) {
-                        int   a0 = e ? L : 0, a1 = e ? L - 1 : 1;
-                        float ex = gx[a0] - gx[a1], ey = gy[a0] - gy[a1], el = (float)sqrt(ex * ex + ey * ey) + 1e-3f,
-                              o = (Engrave_Rand() * 0.55f - 0.2f) * unit;
-                        gx[a0] += ex / el * o;
-                        gy[a0] += ey / el * o;
-                    }
-                }
-                for (p = 0; p + 1 < st[s].n; p++) {
-                    if (Engrave_Rand() < 0.1f) {
-                        // the stroke was restarted: two cuts that do not quite line up
-                        float t = 0.35f + Engrave_Rand() * 0.3f, mx2 = gx[p] + (gx[p + 1] - gx[p]) * t, my2 = gy[p] + (gy[p + 1] - gy[p]) * t;
-                        Engrave_Stroke(buf, W, H, gx[p], gy[p], mx2 + Engrave_Sym(0.12f) * unit, my2 + Engrave_Sym(0.12f) * unit, unit);
-                        Engrave_Stroke(buf, W, H, mx2 + Engrave_Sym(0.15f) * unit, my2 + Engrave_Sym(0.15f) * unit, gx[p + 1], gy[p + 1], unit);
-                    } else {
-                        Engrave_Stroke(buf, W, H, gx[p], gy[p], gx[p + 1], gy[p + 1], unit);
-                    }
-                }
-            }
+    for (i = 0; i < n; i++) {
+        engraveStroke_t st[8];
+        float mn, mx, rot = tilt + Engrave_Sym(0.06f) + (Engrave_Rand() < 0.2f ? Engrave_Sym(0.08f) : 0.0f), cs, sn, bl;
+        int   ns, s, p;
+
+        if (text[i] == ' ') {
             x += adv[i] * unit;
+            continue;
         }
+        cs = (float)cos(rot);
+        sn = (float)sin(rot);
+        bl = base - (x - W * 0.5f) * (float)tan(tilt) + (float)sin(wanderP + x / unit * wanderF * 0.25f) * wanderA + Engrave_Sym(0.15f) * unit;
+        ns = Engrave_ParseGlyph(text[i], st, 8, &mn, &mx);
+        for (s = 0; s < ns; s++) {
+            float gx[ENGRAVE_MAXPTS], gy[ENGRAVE_MAXPTS], bar = 0;
+            // a crossbar (a short level stroke in the middle of the letter) sits wherever the hand put it
+            if (st[s].n == 2 && (float)fabs(st[s].y[0] - st[s].y[1]) < 0.3f && st[s].y[0] > 1.2f && st[s].y[0] < 4.8f) {
+                bar = Engrave_Sym(0.45f);
+            }
+            for (p = 0; p < st[s].n; p++) {
+                float lx = (st[s].x[p] - mn - (mx - mn) * 0.5f) * wf[i] + Engrave_Sym(0.2f), ly = (st[s].y[p] + bar - 3.0f) * hf[i] + Engrave_Sym(0.2f);
+                float rx = lx * cs - ly * sn, ry = lx * sn + ly * cs;
+                gx[p]    = x + ((mx - mn) * 0.5f * wf[i] + rx) * unit;
+                gy[p]    = bl - (ry + 3.0f * hf[i]) * unit;
+            }
+            // corners overshoot or fall short: each stroke end is pushed out or pulled in
+            if (st[s].n >= 2) {
+                int L = st[s].n - 1, e;
+                for (e = 0; e < 2; e++) {
+                    int   a0 = e ? L : 0, a1 = e ? L - 1 : 1;
+                    float ex = gx[a0] - gx[a1], ey = gy[a0] - gy[a1], el = (float)sqrt(ex * ex + ey * ey) + 1e-3f,
+                          o = (Engrave_Rand() * 0.55f - 0.2f) * unit;
+                    gx[a0] += ex / el * o;
+                    gy[a0] += ey / el * o;
+                }
+            }
+            for (p = 0; p + 1 < st[s].n; p++) {
+                if (Engrave_Rand() < 0.1f) {
+                    // the stroke was restarted: two cuts that do not quite line up
+                    float t = 0.35f + Engrave_Rand() * 0.3f, mx2 = gx[p] + (gx[p + 1] - gx[p]) * t, my2 = gy[p] + (gy[p + 1] - gy[p]) * t;
+                    Engrave_Stroke(buf, W, H, gx[p], gy[p], mx2 + Engrave_Sym(0.12f) * unit, my2 + Engrave_Sym(0.12f) * unit, unit);
+                    Engrave_Stroke(buf, W, H, mx2 + Engrave_Sym(0.15f) * unit, my2 + Engrave_Sym(0.15f) * unit, gx[p + 1], gy[p + 1], unit);
+                } else {
+                    Engrave_Stroke(buf, W, H, gx[p], gy[p], gx[p + 1], gy[p + 1], unit);
+                }
+            }
+        }
+        x += adv[i] * unit;
+    }
+}
+
+// fills rgba (OW x OH) with the text cut in `lines` lines (1, or 2 split at the space nearest the middle); empty = neutral
+static void Engrave_Carve(const char *text, byte *rgba, int OW, int OH, int lines)
+{
+    const int      W = OW * ENGRAVE_SS, H = OH * ENGRAVE_SS;
+    engraveCell_t *buf = (engraveCell_t *)Z_Malloc(sizeof(engraveCell_t) * W * H);
+    float          adv[2][ENGRAVE_MAXLEN + 1], hf[2][ENGRAVE_MAXLEN + 1], wf[2][ENGRAVE_MAXLEN + 1], total[2] = {0, 0}, unit = 1e9f;
+    int            i, n = (int)strlen(text), px, py, start[2] = {0, 0}, len[2] = {0, 0}, nl = 1;
+
+    memset(buf, 0, sizeof(engraveCell_t) * W * H);
+    s_rng = Engrave_Hash(text) | 1u;
+    len[0] = n;
+    if (lines >= 2 && n >= 6) {
+        // split at the space nearest the middle (a word never breaks); one long word splits in the middle
+        int best = -1;
+        for (i = 1; i < n - 1; i++) {
+            if (text[i] == ' ' && (best < 0 || abs(i - n / 2) < abs(best - n / 2))) {
+                best = i;
+            }
+        }
+        if (best < 0) {
+            len[0]   = n / 2;
+            start[1] = n / 2;
+        } else {
+            len[0]   = best;
+            start[1] = best + 1;
+        }
+        len[1] = n - start[1];
+        nl     = 2;
+    }
+    for (i = 0; i < nl; i++) {
+        float bandH = (float)H / nl, u;
+        total[i]    = Engrave_Measure(text + start[i], len[i], adv[i], hf[i], wf[i]);
+        u           = (bandH - (nl == 1 ? 14 : 6) * ENGRAVE_SS) / (6.0f + (nl == 1 ? 2.4f : 1.4f)); // cap height + room for the wander
+        if (total[i] > 0 && total[i] * u > W - 48 * ENGRAVE_SS) {
+            u = (float)(W - 48 * ENGRAVE_SS) / total[i]; // a clear margin at both ends: the quad's edge never cuts a letter
+        }
+        if (len[i] > 0 && u < unit) {
+            unit = u; // both lines at the same letter size
+        }
+    }
+    for (i = 0; i < nl && n > 0; i++) {
+        Engrave_Line(buf, W, H, text + start[i], len[i], adv[i], hf[i], wf[i], total[i], unit, (float)H / nl * (i + 0.5f));
     }
 
     // RGB: 2x-modulate (128 = untouched). The scratch lifts the stain off: pale, fibrous raw wood (on steel, bright metal
     // through the bluing - the alpha, used only by the steel shader). A thin grimy edge sits along the torn fibres.
-    for (py = 0; py < ENGRAVE_H; py++) {
-        for (px = 0; px < ENGRAVE_W; px++) {
+    for (py = 0; py < OH; py++) {
+        for (px = 0; px < OW; px++) {
             float m = 0, a = 0;
             int   sx, sy;
             for (sy = 0; sy < ENGRAVE_SS; sy++) {
@@ -450,7 +485,7 @@ static void Engrave_Carve(const char *text, byte *rgba)
                     int                  X = px * ENGRAVE_SS + sx, Y = py * ENGRAVE_SS + sy;
                     const engraveCell_t *c   = &buf[Y * W + X];
                     float                fib = 0.88f + 0.12f * Engrave_Noise1(X * 0.9f + Engrave_Noise1(Y * 0.07f, 5) * 6.0f, 9); // grain
-                    float                mod = 0.5f * (1.0f + 0.8f * c->scr * fib) * (1.0f - 0.32f * c->dark * (1.0f - c->scr));
+                    float                mod = 0.5f * (1.0f + 1.0f * c->scr * fib) * (1.0f - 0.38f * c->dark * (1.0f - c->scr));
                     m += mod;
                     a += c->scr;
                 }
@@ -459,7 +494,7 @@ static void Engrave_Carve(const char *text, byte *rgba)
             a /= ENGRAVE_SS * ENGRAVE_SS;
             {
                 int   v = (int)(m * 255.0f + 0.5f), al = (int)(a * 255.0f + 0.5f);
-                byte *o = &rgba[(py * ENGRAVE_W + px) * 4];
+                byte *o = &rgba[(py * OW + px) * 4];
                 if (v < 0) v = 0;
                 if (v > 255) v = 255;
                 if (al > 255) al = 255;
@@ -472,6 +507,7 @@ static void Engrave_Carve(const char *text, byte *rgba)
 }
 
 // ------------------------------------------------------------------------------------------------- upload
+// two images: one line (8:1, the long anchors) and two lines (4:1, short surfaces); the anchor table says which a gun uses
 static void CL_Engrave_Upload(const char *text)
 {
     byte *rgba;
@@ -481,8 +517,10 @@ static void CL_Engrave_Upload(const char *text)
         return;
     }
     rgba = (byte *)Z_Malloc(ENGRAVE_W * ENGRAVE_H * 4);
-    Engrave_Carve(text, rgba);
+    Engrave_Carve(text, rgba, ENGRAVE_W, ENGRAVE_H, 1);
     re.SetDynamicImage(ENGRAVE_IMAGE, ENGRAVE_W, ENGRAVE_H, rgba);
+    Engrave_Carve(text, rgba, ENGRAVE_W / 2, ENGRAVE_H, 2);
+    re.SetDynamicImage(ENGRAVE_IMAGE2, ENGRAVE_W / 2, ENGRAVE_H, rgba);
     Z_Free(rgba);
     Q_strncpyz(s_engraveDone, text, sizeof(s_engraveDone));
     Com_DPrintf("^~^~^ ENGRAVE carved \"%s\" in %d ms\n", text, Sys_Milliseconds() - t0);
