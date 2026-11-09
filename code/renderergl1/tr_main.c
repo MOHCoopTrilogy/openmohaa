@@ -618,7 +618,15 @@ void R_SetupProjection( void ) {
 	// it to RF_DEPTHHACK surfaces in the backend. weaponFovActive=false => weapon uses world fov.
 	//
 	tr.viewParms.weaponFovActive = qfalse;
-	if ( r_weaponfovx && r_weaponfovx->value > 1.0f && fabs( r_weaponfovx->value - tr.refdef.fov_x ) > 0.05f ) {
+	// HZM coop [viewclip 2026-11-09] user: "some guns clip into the camera and you end up seeing inside of them or through
+	// them". This projection was built only while ADS made the weapon fov differ from the world's, so at the HIP the view
+	// weapon was drawn with the WORLD near plane (r_znear 4): every frame of every gun that came within 4 u of the eye
+	// (reloads, bolt work, sprint and lean poses, scope eyecups) was sliced open. r_weaponProjAlways 1 (default) builds it
+	// every frame, so the view weapon always gets r_weaponznear; at the hip it is otherwise identical (same fov, no shift).
+	static cvar_t *r_weaponProjAlways = NULL;
+	if ( !r_weaponProjAlways ) { r_weaponProjAlways = ri.Cvar_Get( "r_weaponProjAlways", "1", CVAR_ARCHIVE ); }
+	if ( r_weaponfovx && r_weaponfovx->value > 1.0f
+		&& ( r_weaponProjAlways->integer || fabs( r_weaponfovx->value - tr.refdef.fov_x ) > 0.05f ) ) {
 		float wxmax, wymax, wwidth, wheight;
 
 		wxmax = zNear * tan( r_weaponfovx->value * M_PI / 360.0f );
