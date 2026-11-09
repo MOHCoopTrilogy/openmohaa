@@ -3012,7 +3012,11 @@ CL_Frame
 
 ==================
 */
+void UI_SceneAmbienceTick(void);     // cl_uiscene.cpp [v1.10.67]: stop the attic window's loops when it is not drawn
+
 void CL_Frame ( int msec ) {
+	UI_SceneAmbienceTick();
+
 
 	if ( !com_cl_running->integer ) {
 		return;
