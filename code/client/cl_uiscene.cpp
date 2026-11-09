@@ -221,9 +221,9 @@ static const wxState_t& WxUpdate(void)
         thunderAt = 0;
         thunderN  = (thunderN % 3) + 1;
         const char *onCv = Cvar_VariableString("ui_wxAmbience");
-        if (!onCv[0] || atoi(onCv) != 0) {
+        if ((!onCv[0] || atoi(onCv) != 0) && Cvar_VariableIntegerValue("ui_wxAmbLevel") > 0) {
             const float close = Cvar_VariableIntegerValue("ui_atcStop") == 3 ? 1.0f : 0.0f;
-            S_StartLocalSoundVolume(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), 0.55f + 0.45f * close);
+            S_StartLocalSoundVolume(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), 0.5f * (0.16f + 0.16f * close) * Cvar_VariableValue("ui_wxAmbVol") * (Cvar_VariableIntegerValue("ui_wxAmbLevel") >= 2 ? 2.0f : 1.0f));
         }
     }
     // ---- the outside light (silhouettes, the tree): by time, dimmed by cloud, lifted by a flash
@@ -271,12 +271,26 @@ static bool s_wxAmbLoops = false;       // our loops are in the sound system's l
 
 static float WxRand(float a, float b) { return a + (b - a) * (float)(rand() % 10000) / 10000.0f; }
 
+static int s_wxOneUntil = 0;           // [v1.10.67 user: "overbearing"] at most one ambience one-shot at a time over the bed
+
 static void WxAmbPlay(const char *name, float vol, bool dbg)
 {
     if (vol <= 0.002f) {
         return;
     }
-    S_StartLocalSoundVolume(va("sound/menu/amb/%s.wav", name), vol);
+    const int now = Sys_Milliseconds();
+    if (now < s_wxOneUntil) {
+        if (dbg) {
+            Com_Printf("^~^~^ WXAMB skip %s (one already playing)\n", name);
+        }
+        return;
+    }
+    const int  stopV = Cvar_VariableIntegerValue("ui_atcStop");
+    const char *fn   = (stopV == 3 || stopV == 4) ? va("sound/menu/amb/%s.wav", name) : va("sound/menu/amb/%s_h.wav", name);   // the room hears it muffled
+    const sfxHandle_t h = S_RegisterSound(fn, qfalse, qfalse);
+    const float       len = h ? S_GetSoundTime(h) : 0.0f;
+    s_wxOneUntil          = now + (int)((len > 0.0f ? len : 8.0f) * 1000.0f) + 600;
+    S_StartLocalSoundVolume(fn, vol);
     if (dbg) {
         Com_Printf("^~^~^ WXAMB play %s vol %.3f\n", name, vol);
     }
@@ -396,7 +410,7 @@ static void WxPlanes(const wxState_t& w, int now, float master, bool dbg)
         p.tPeak = p.t0 + (int)(tPk * 1000.0f);
         sky     = p;
         skyOn   = true;
-        WxAmbSchedule(snd, p.t0, (0.5f + 0.5f * master), dbg);
+        WxAmbSchedule(snd, p.t0, 1.6f * master, dbg);
     }
     if (now >= nextGable || (force >= 1 && force <= 4)) {
         nextGable = now + (int)WxRand(180000, 420000);
@@ -450,9 +464,9 @@ static void WxAmbience(const wxState_t& w, int now)
 {
     struct loop_t {
         const char *name;
-        sfxHandle_t h;
+        sfxHandle_t h, hh;         // the window version, the room version (_h: through closed glass)
     };
-    static loop_t L[6] = {{"wx_rain_roof", 0}, {"wx_rain_glass", 0}, {"wx_rain_heavy", 0}, {"wx_drips", 0}, {"wx_wind", 0}, {"wx_night", 0}};
+    static loop_t L[6] = {{"wx_rain_roof", 0, 0}, {"wx_rain_glass", 0, 0}, {"wx_rain_heavy", 0, 0}, {"wx_drips", 0, 0}, {"wx_wind", 0, 0}, {"wx_night", 0, 0}};
     static int    last = 0, nextBird = 0, nextGust = 0, nextDog = 0, nextTrain = 0, nextOwl = 0, nextPA = 0, lastDbg = 0;
     static int    bellHour = -1, bellLeft = 0, bellNext = 0;
     static float  wet = 0.0f, close = 0.0f;
@@ -461,12 +475,14 @@ static void WxAmbience(const wxState_t& w, int now)
         reg = true;
         Cvar_Get("ui_wxAmbience", "1", CVAR_ARCHIVE);     // the off switch (the AUDIO options' Window Ambience)
         Cvar_Get("ui_wxAmbVol", "1", CVAR_ARCHIVE);
+        Cvar_Get("ui_wxAmbLevel", "1", CVAR_ARCHIVE);     // the window's SOUND tab: 0 off, 1 low (default), 2 med (+6 dB)
     }
     const bool    dbg = Cvar_VariableIntegerValue("ui_wxDebug") != 0;
     const char   *onCv = Cvar_VariableString("ui_wxAmbience");
     const bool    on   = !onCv[0] || atoi(onCv) != 0;
     const char   *vCv  = Cvar_VariableString("ui_wxAmbVol");
-    const float   user = vCv[0] ? (float)atof(vCv) : 1.0f;
+    const int     lvl  = Cvar_VariableIntegerValue("ui_wxAmbLevel");
+    const float   user = (vCv[0] ? (float)atof(vCv) : 1.0f) * (lvl <= 0 ? 0.0f : (lvl >= 2 ? 2.0f : 1.0f));
     const float   dt   = last ? (now - last) * 0.001f : 0.0f;
     last               = now;
     s_wxAmbDrawn       = Sys_Milliseconds();
@@ -480,9 +496,12 @@ static void WxAmbience(const wxState_t& w, int now)
         return;
     }
     // the LOOK OUTSIDE view: louder and clearer (eased ~1.5 s)
-    const float closeT = Cvar_VariableIntegerValue("ui_atcStop") == 3 ? 1.0f : 0.0f;
+    const float closeT = Cvar_VariableIntegerValue("ui_atcStop") >= 3 ? 1.0f : 0.0f;      // the window or the skylight
     close += (closeT - close) * (dt > 0.0f ? 1.0f - expf(-dt / 0.6f) : 1.0f);
-    const float master = user * (0.32f + 0.68f * close);
+    // [v1.10.67 user: "the generated ambient sounds are overbearing everything else"] -12 dB at home (0.32 -> 0.08), the window
+    // view only +6 dB over that; the beds are barely there unless you are at the window
+    const float master = user * (0.08f + 0.08f * close);
+    const float bed    = 0.35f + 0.65f * close;
     // wetness: what drips after the rain stops (~2 min)
     wet = w.rain > wet ? w.rain : wet * (dt > 0.0f ? expf(-dt / 120.0f) : 1.0f);
     const float night = w.key[0] + 0.5f * w.key[4];
@@ -497,12 +516,19 @@ static void WxAmbience(const wxState_t& w, int now)
     };
     for (int i = 0; i < 6; i++) {
         if (!L[i].h) {
-            L[i].h = S_RegisterSound(va("sound/menu/amb/%s.wav", L[i].name), qfalse, qfalse);
+            L[i].h  = S_RegisterSound(va("sound/menu/amb/%s.wav", L[i].name), qfalse, qfalse);
+            L[i].hh = S_RegisterSound(va("sound/menu/amb/%s_h.wav", L[i].name), qfalse, qfalse);
         }
-        const float v = lv[i] * master;
-        if (L[i].h && v > 0.003f) {
-            static const vec3_t zero = {0, 0, 0};
-            S_AddLoopingSound(zero, zero, L[i].h, v, -1.0f, -1.0f, 1.0f, 1 /* LOOPSOUND_FLAG_NO_PAN: centred, not spatialized */);
+        // the room hears the muffled version, the window the open one: crossfaded with the view; window rain x2 (QA mix: -17 dB)
+        const float v   = lv[i] * master * bed * (i <= 2 ? 1.0f + close : 1.0f);
+        static const vec3_t zero = {0, 0, 0};
+        const float vw = v * close, vh = v * (1.0f - close);
+        if (L[i].h && vw > 0.002f) {
+            S_AddLoopingSound(zero, zero, L[i].h, vw, -1.0f, -1.0f, 1.0f, 1 /* LOOPSOUND_FLAG_NO_PAN: centred, not spatialized */);
+            s_wxAmbLoops = true;
+        }
+        if (L[i].hh && vh > 0.002f) {
+            S_AddLoopingSound(zero, zero, L[i].hh, vh, -1.0f, -1.0f, 1.0f, 1);
             s_wxAmbLoops = true;
         }
     }
@@ -515,6 +541,7 @@ static void WxAmbience(const wxState_t& w, int now)
     if (test[0]) {
         const str t = test;
         Cvar_Set("ui_wxAmbTest", "");
+        s_wxOneUntil = 0;
         WxAmbPlay(t.c_str(), 0.3f * master, true);
     }
     // one-shots, each on its own random clock
@@ -530,7 +557,7 @@ static void WxAmbience(const wxState_t& w, int now)
     if (now >= nextBird) {
         nextBird = now + (int)WxRand(5000, 16000);
         if (dayk > 0.5f && w.rain < 0.3f) {
-            WxAmbPlay(va("wx_birds%d", 1 + rand() % 6), 0.30f * master * dayk * (1.0f - w.overcast * 0.5f), dbg);
+            WxAmbPlay(va("wx_birds%d", 1 + rand() % 6), (0.15f + 0.15f * close) * master * dayk * (1.0f - w.overcast * 0.5f), dbg);
         }
     }
     if (now >= nextGust) {
@@ -542,19 +569,19 @@ static void WxAmbience(const wxState_t& w, int now)
     if (now >= nextDog) {
         nextDog = now + (int)WxRand(120000, 360000);
         if (calm) {
-            WxAmbPlay(va("wx_dog%d", 1 + rand() % 3), 0.22f * master, dbg);
+            WxAmbPlay(va("wx_dog%d", 1 + rand() % 3), 0.11f * master, dbg);
         }
     }
     if (now >= nextTrain) {
         nextTrain = now + (int)WxRand(300000, 720000);
         if (calm) {
-            WxAmbPlay(rand() % 3 ? "wx_train" : "wx_whistle", 0.22f * master, dbg);
+            WxAmbPlay(rand() % 3 ? "wx_train" : "wx_whistle", 0.11f * master, dbg);
         }
     }
     if (now >= nextOwl) {
         nextOwl = now + (int)WxRand(60000, 180000);
         if (night > 0.6f && w.rain < 0.3f) {
-            WxAmbPlay("wx_owl", 0.26f * master, dbg);
+            WxAmbPlay("wx_owl", 0.13f * master, dbg);
         }
     }
     // a tank through the streets out of sight, and soldiers talking in the street below - never over the loudspeaker or each other
@@ -566,7 +593,7 @@ static void WxAmbience(const wxState_t& w, int now)
     if (now >= nextTank) {
         nextTank = now + (int)WxRand(300000, 720000);
         if (w.storm < 0.5f) {
-            WxAmbPlay(rand() & 1 ? "wx_tank1" : "wx_tank2", 0.26f * master * (1.0f - 0.4f * w.rain), dbg);
+            WxAmbPlay(rand() & 1 ? "wx_tank1" : "wx_tank2", 0.13f * master * (1.0f - 0.4f * w.rain), dbg);
         }
     }
     if (now >= nextChat && now >= busyUntil) {
@@ -586,7 +613,7 @@ static void WxAmbience(const wxState_t& w, int now)
         nextPA = now + (int)WxRand(240000, 540000);
         if (night < 0.5f && calm && w.flash < 0.01f && now >= busyUntil) {
             busyUntil = now + 13000;
-            WxAmbPlay(va("wx_pa%d", 1 + rand() % 4), 0.20f * master, dbg);
+            WxAmbPlay(va("wx_pa%d", 1 + rand() % 4), 0.10f * master, dbg);
         }
     }
     // the church bell strikes the hour (07-21 h): the hour's count, gently, 2.8 s apart
@@ -603,11 +630,12 @@ static void WxAmbience(const wxState_t& w, int now)
     if (bellLeft > 0 && now >= bellNext) {
         bellLeft--;
         bellNext = now + 2800;
-        WxAmbPlay("wx_bell", 0.30f * master * (1.0f - 0.4f * w.rain), dbg);
+        WxAmbPlay("wx_bell", 0.15f * master * (1.0f - 0.4f * w.rain), dbg);
     }
     WxPlanes(w, now, master, dbg);
     for (int i = 0; i < 6; i++) {
         if (s_wxQ[i].name[0] && now >= s_wxQ[i].at) {
+            s_wxOneUntil = 0;                  // a pass the picture shows always has its sound (it then holds the others off)
             WxAmbPlay(s_wxQ[i].name, s_wxQ[i].vol, dbg);
             s_wxQ[i].name[0] = 0;
         }
@@ -1360,6 +1388,9 @@ void UIScene3D::SceneCam(Event *ev)
 
 void UIScene3D::StartFly(const cam_t& to, float seconds)
 {
+    if (Cvar_VariableIntegerValue("ui_scene_debug")) {
+        Com_Printf("^~^~^ SCENE3D fly to %.1f %.1f %.1f in %.2f s\n", to.org[0], to.org[1], to.org[2], seconds);
+    }
     m_from     = m_cur;
     m_to       = to;
     m_flyStart = uid.time;
@@ -1403,7 +1434,21 @@ void UIScene3D::SceneReturn(Event *ev)
 
 void UIScene3D::SceneBack(Event *ev)
 {
-    if (Cvar_VariableIntegerValue("ui_atcStop") > 0) {
+    if (Cvar_VariableIntegerValue("ui_scene_debug")) {
+        Com_Printf("^~^~^ SCENE3D sceneback stop %d home %.1f %.1f %.1f cur %.1f %.1f %.1f\n", Cvar_VariableIntegerValue("ui_atcStop"),
+                   m_home.org[0], m_home.org[1], m_home.org[2], m_cur.org[0], m_cur.org[1], m_cur.org[2]);
+    }
+    // [v1.10.67 user: "going back doesn't actually push the camera back on either windows"] globalwidgetcommand reaches EVERY
+    // scene named atticscene - the copies in the other attic menus too. A hidden copy took the BACK first, cleared ui_atcStop and
+    // flew its own (unseen) camera, and the visible scene then saw stop 0 and only popped the menu. Only the scene being drawn acts,
+    // and it flies home whenever it is away from home.
+    if (!m_lastDraw || uid.time - m_lastDraw > 300) {
+        return;
+    }
+    vec3_t dHome;
+    VectorSubtract(m_cur.org, m_home.org, dHome);
+    const bool away = m_flying || VectorLength(dHome) > 1.0f;
+    if (Cvar_VariableIntegerValue("ui_atcStop") > 0 || away) {
         Cvar_Set("ui_atcStop", "0");
         m_retSet = false;
         StartFly(m_home, 0.6f);
@@ -1432,8 +1477,14 @@ void UIScene3D::SceneLeave(Event *ev)
 
 bool UIScene3D::TryEscape()
 {
+    if (Cvar_VariableIntegerValue("ui_scene_debug")) {
+        Com_Printf("^~^~^ SCENE3D tryescape root %d drawn %d stop %d\n", (int)m_root, uid.time - s_rootDrawn, Cvar_VariableIntegerValue("ui_atcStop"));
+    }
     const int stopNow = Cvar_VariableIntegerValue("ui_atcStop");      // 1 = the options shelf, 3 = the window, 4 = the skylight ([v1.10.67])
-    if (!m_root || uid.time - s_rootDrawn > 400 || (stopNow != 1 && stopNow != 3 && stopNow != 4)) {
+    vec3_t dHome;
+    VectorSubtract(m_cur.org, m_home.org, dHome);
+    const bool awayWin = (stopNow == 0 && (m_flying || VectorLength(dHome) > 1.0f) && !m_leaving);      // (a stop cleared by a hidden copy)
+    if (!m_root || uid.time - s_rootDrawn > 400 || (stopNow != 1 && stopNow != 3 && stopNow != 4 && !awayWin)) {
         return false;
     }
     Cvar_Set("ui_atcStop", "0");
