@@ -1853,15 +1853,44 @@ static void CL_CoopBV_Stop(const char *why)
     s_cbvPath[0] = 0;
 }
 
-// allowlisted name for `s` (case-insensitive exact match), or NULL
+// Bring-your-own-disc briefing films (Frontline flbrief<digits>.roq, European Assault ea<digits>intro.roq): they only
+// ever come from the player's own locally converted pak. Strict shape: fixed prefix + 1..4 digits + fixed suffix,
+// lowercase letters/digits only, so a server still can't make a client open an arbitrary file.
+static qboolean CL_CoopBV_LocalFilm(const char *s)
+{
+    static const char *pre[] = { "flbrief", "ea" };
+    static const char *suf[] = { ".roq", "intro.roq" };
+    size_t              n    = strlen(s);
+    int                 k;
+
+    for (k = 0; k < 2; k++) {
+        size_t lp = strlen(pre[k]), ls = strlen(suf[k]), i;
+        if (n <= lp + ls || n >= sizeof(s_cbvName) || Q_stricmpn(s, pre[k], lp) || Q_stricmp(s + n - ls, suf[k])) {
+            continue;
+        }
+        for (i = lp; i < n - ls && s[i] >= '0' && s[i] <= '9'; i++) {}
+        if (i == n - ls && i > lp && i - lp <= 4) {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
+// allowlisted name for `s` (case-insensitive exact match, or a BYO-disc film), or NULL
 static const char *CL_CoopBV_Allowed(const char *s)
 {
-    int i;
+    static char local[32];
+    int         i;
 
     for (i = 0; i < (int)ARRAY_LEN(s_cbvAllow); i++) {
         if (!Q_stricmp(s, s_cbvAllow[i])) {
             return s_cbvAllow[i];
         }
+    }
+    if (CL_CoopBV_LocalFilm(s)) {
+        Q_strncpyz(local, s, sizeof(local));
+        Q_strlwr(local);
+        return local;
     }
     return NULL;
 }
