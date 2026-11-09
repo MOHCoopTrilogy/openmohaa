@@ -1351,7 +1351,12 @@ static void IN_GamepadUI( void )
 			}
 			if ( pressed && i == SDL_CONTROLLER_BUTTON_Y ) {
 #ifdef _WIN32
-				Sys_OpenOnScreenKeyboard();
+				// only the window the player is actually using may pop the On-Screen Keyboard: a background
+				// client (a second instance, a test harness) reads the pad too and would open it over
+				// whatever else is in front (bug-10635)
+				if ( SDL_window && ( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_INPUT_FOCUS ) ) {
+					Sys_OpenOnScreenKeyboard();
+				}
 #endif
 			}
 			if ( dpad >= 0 && dpad < 4 && pressed ) {
