@@ -282,6 +282,170 @@ static void WxAmbPlay(const char *name, float vol, bool dbg)
     }
 }
 
+
+// a short queue of delayed one-shots (the aircraft passes start their sound when the picture's pass begins)
+struct wxAmbQ_t {
+    char  name[48];
+    int   at;
+    float vol;
+};
+static wxAmbQ_t s_wxQ[6];
+static void WxAmbPlay(const char *name, float vol, bool dbg);
+
+static void WxAmbSchedule(const char *name, int at, float vol, bool dbg)
+{
+    for (int i = 0; i < 6; i++) {
+        if (!s_wxQ[i].name[0]) {
+            Q_strncpyz(s_wxQ[i].name, name, sizeof(s_wxQ[i].name));
+            s_wxQ[i].at  = at;
+            s_wxQ[i].vol = vol;
+            return;
+        }
+    }
+}
+
+// ---- [v1.10.67] aircraft (user: "Occasionally seeing planes fly out in the distance and when you go to look at the top window"; then
+// "the planes should be triggered when you click look up, just not every single time"). The game's own flying models (Fw 190, Stuka,
+// P-47, C-47) as scene models with role "plane" and key kind*8+slot; this director moves them. Two kinds of pass:
+//   gable    rare and random (every 3-7 min): a high formation, a pair of fighters, a single Stuka, a low Fw 190 - crossing the town
+//   skylight LOOK UP (ui_atcStop 4) rolls 40 % per click, never twice running: a pass starts 3.2 s after the click, through the frame
+// Never in a storm (storm < 0.5), off with ui_wxAmbience 0. Sound: one-shots from sound/menu/amb (wx_plane_*), synced to the closest
+// approach. ui_wxPlane <n> forces a pass now (QA: 1-4 gable, 5-7 skylight).
+struct wxPlaneSlot_t {
+    bool   on;
+    vec3_t org;
+    float  yaw;
+};
+static wxPlaneSlot_t s_wxPl[4][8];
+
+struct wxPass_t {
+    int    kind, count;
+    vec3_t mid, dir, step;         // the lead's position at tPeak, the flight direction (unit), the formation offset per slot
+    float  speed, half;            // units / s, half the visible duration (s)
+    int    t0, tPeak;              // ms
+};
+
+static void WxPassPlace(const wxPass_t& p, int now)
+{
+    const float t = (now - p.tPeak) * 0.001f;
+    if (now < p.t0 || fabsf(t) > p.half + 2.0f) {
+        return;
+    }
+    for (int k = 0; k < p.count && k < 8; k++) {
+        wxPlaneSlot_t& s = s_wxPl[p.kind][k];
+        const float     tk = t - 0.18f * k;           // the wingmen a beat behind
+        for (int c = 0; c < 3; c++) {
+            s.org[c] = p.mid[c] + p.dir[c] * p.speed * tk + p.step[c] * k;
+        }
+        s.yaw = RAD2DEG(atan2f(p.dir[1], p.dir[0]));
+        s.on  = true;
+    }
+}
+
+static void WxPlanes(const wxState_t& w, int now, float master, bool dbg)
+{
+    static wxPass_t gable = {}, sky = {};
+    static bool     gableOn = false, skyOn = false, lastHit = false;
+    static int      nextGable = 0;
+    for (int i = 0; i < 4; i++) {
+        for (int k = 0; k < 8; k++) {
+            s_wxPl[i][k].on = false;
+        }
+    }
+    const char *onCv = Cvar_VariableString("ui_wxAmbience");
+    const bool  on   = (!onCv[0] || atoi(onCv) != 0) && w.storm < 0.5f;
+    int         force = Cvar_VariableIntegerValue("ui_wxPlane");
+    if (force) {
+        Cvar_Set("ui_wxPlane", "0");
+    }
+    if (!nextGable) {
+        nextGable = now + (int)WxRand(90000, 240000);
+    }
+    // ---- LOOK UP: the click sets ui_wxLookUp 1
+    if (Cvar_VariableIntegerValue("ui_wxLookUp")) {
+        Cvar_Set("ui_wxLookUp", "0");
+        const bool hit = on && !lastHit && (rand() % 100) < 40;
+        lastHit        = hit;
+        if (hit) {
+            force = 5 + rand() % 3;
+        }
+        if (dbg) {
+            Com_Printf("^~^~^ WXPLANE look up: %s\n", hit ? "a pass" : "nothing this time");
+        }
+    }
+    if (force >= 5 && force <= 7 && (on || Cvar_VariableIntegerValue("ui_wxPlaneTest"))) {
+        // the skylight (game units): its centre and its outward normal; flights cross it along game x
+        static const vec3_t C = {202.7f, 152.3f, 157.0f}, N = {0.0f, 0.4205f, 0.9073f};
+        wxPass_t p = {};
+        const char *snd = "wx_plane_over_bombers";
+        float       D = 1300.0f, tPk = 1.6f;
+        if (force == 5) {          // a bomber formation, high
+            p.kind = 0, p.count = 3 + rand() % 3, p.speed = 220.0f, D = 1150.0f, tPk = 4.5f;
+            VectorSet(p.step, -90.0f, 70.0f, 0.0f);
+        } else if (force == 6) {   // a single fighter, low and fast
+            p.kind = 1, p.count = 1, p.speed = 1100.0f, D = 900.0f, tPk = 1.6f, snd = "wx_plane_over_fighter";
+        } else {                   // a pair
+            p.kind = 1, p.count = 2, p.speed = 900.0f, D = 1000.0f, tPk = 2.0f, snd = "wx_plane_over_pair";
+            VectorSet(p.step, -60.0f, 90.0f, 0.0f);
+        }
+        const float sgn = (rand() & 1) ? 1.0f : -1.0f;
+        VectorSet(p.dir, sgn, 0.0f, 0.0f);
+        VectorMA(C, D, N, p.mid);
+        p.half  = 1700.0f / p.speed;
+        p.t0    = now + 3200;
+        p.tPeak = p.t0 + (int)(tPk * 1000.0f);
+        sky     = p;
+        skyOn   = true;
+        WxAmbSchedule(snd, p.t0, (0.5f + 0.5f * master), dbg);
+    }
+    if (now >= nextGable || (force >= 1 && force <= 4)) {
+        nextGable = now + (int)WxRand(180000, 420000);
+        if (on || force) {
+            const int type = force ? force : 1 + rand() % 4;
+            wxPass_t  p    = {};
+            const char *snd = "wx_plane_far1";
+            float z = 260.0f, x = 1500.0f, tPk = 6.0f;
+            if (type == 1) {          // a high formation of transports / bombers
+                p.kind = 0, p.count = 3 + rand() % 4, p.speed = 160.0f, z = 300.0f, x = 1650.0f, snd = "wx_plane_far1";
+                VectorSet(p.step, 70.0f, 60.0f, 4.0f);
+            } else if (type == 2) {   // a pair of fighters, high
+                p.kind = 3, p.count = 2, p.speed = 260.0f, z = 260.0f, snd = "wx_plane_far2";
+                VectorSet(p.step, 40.0f, 50.0f, 6.0f);
+            } else if (type == 3) {   // a single Stuka
+                p.kind = 2, p.count = 1, p.speed = 220.0f, z = 230.0f, snd = "wx_plane_far3";
+            } else {                  // a low Fw 190 over the rooftops
+                p.kind = 1, p.count = 1, p.speed = 380.0f, z = 175.0f, x = 1050.0f, tPk = 3.5f, snd = "wx_plane_far2";
+            }
+            const float sgn = (rand() & 1) ? 1.0f : -1.0f;
+            VectorSet(p.dir, 0.0f, sgn, 0.0f);
+            VectorSet(p.mid, x, 160.0f, z);
+            p.half  = 1300.0f / p.speed;
+            p.t0    = now;
+            p.tPeak = now + (int)(tPk * 1000.0f);
+            gable   = p;
+            gableOn = true;
+            WxAmbSchedule(snd, now, 0.30f * master, dbg);
+            if (dbg) {
+                Com_Printf("^~^~^ WXPLANE gable pass type %d kind %d x%d\n", type, p.kind, p.count);
+            }
+        }
+    }
+    if (gableOn) {
+        WxPassPlace(gable, now);
+        static int lastPl = 0;
+        if (dbg && now - lastPl > 1000) {
+            lastPl = now;
+            const wxPlaneSlot_t& L0 = s_wxPl[gable.kind][0];
+            Com_Printf("^~^~^ WXPLANE lead on %d at %.0f %.0f %.0f yaw %.0f\n", L0.on, L0.org[0], L0.org[1], L0.org[2], L0.yaw);
+        }
+        gableOn = now < gable.tPeak + (int)((gable.half + 3.0f) * 1000.0f);
+    }
+    if (skyOn) {
+        WxPassPlace(sky, now);
+        skyOn = now < sky.tPeak + (int)((sky.half + 3.0f) * 1000.0f);
+    }
+}
+
 static void WxAmbience(const wxState_t& w, int now)
 {
     struct loop_t {
@@ -416,6 +580,13 @@ static void WxAmbience(const wxState_t& w, int now)
         bellNext = now + 2800;
         WxAmbPlay("wx_bell", 0.30f * master * (1.0f - 0.4f * w.rain), dbg);
     }
+    WxPlanes(w, now, master, dbg);
+    for (int i = 0; i < 6; i++) {
+        if (s_wxQ[i].name[0] && now >= s_wxQ[i].at) {
+            WxAmbPlay(s_wxQ[i].name, s_wxQ[i].vol, dbg);
+            s_wxQ[i].name[0] = 0;
+        }
+    }
 }
 
 // called every client frame: when the attic stopped drawing (another menu, the console's full screen) its loops must stop too
@@ -444,6 +615,7 @@ static void WxEntityColor(const wxState_t& w, int role, int key, byte *rgba)
         b = l * (0.98f + 0.04f * w.key[0]);
         break;
     }
+    case 7:                                                    // aircraft: lit by the outside light like the town
     case 3:                                                    // tint: the outside light
         r = w.tint[0], g = w.tint[1], b = w.tint[2];
         break;
@@ -1076,16 +1248,16 @@ void UIScene3D::SceneModelCvar(Event *ev)
 
 void UIScene3D::SceneWx(Event *ev)
 {
-    static const char *roles[] = {"", "sky", "cloud", "tint", "lights", "rain", "flash"};
+    static const char *roles[] = {"", "sky", "cloud", "tint", "lights", "rain", "flash", "plane"};
     const str key  = ev->GetString(1);
     const str role = ev->GetString(2);
     int       r    = 0;
-    for (int i = 1; i < 7; i++) {
+    for (int i = 1; i < 8; i++) {
         if (!Q_stricmp(role.c_str(), roles[i])) {
             r = i;
         }
     }
-    const int k = ev->NumArgs() >= 3 ? WxKeyIndex(ev->GetString(3)) : 2;
+    const int k = ev->NumArgs() >= 3 ? (r == 7 ? atoi(ev->GetString(3)) : WxKeyIndex(ev->GetString(3))) : 2;      // plane: kind*8+slot
     int hits = 0;
     for (int i = 1; i <= m_models.NumObjects(); i++) {
         sceneModel_t *m = m_models.ObjectAt(i);
@@ -1235,8 +1407,8 @@ void UIScene3D::SceneLeave(Event *ev)
 
 bool UIScene3D::TryEscape()
 {
-    const int stopNow = Cvar_VariableIntegerValue("ui_atcStop");      // 1 = the options shelf, 3 = the window ([v1.10.67])
-    if (!m_root || uid.time - s_rootDrawn > 400 || (stopNow != 1 && stopNow != 3)) {
+    const int stopNow = Cvar_VariableIntegerValue("ui_atcStop");      // 1 = the options shelf, 3 = the window, 4 = the skylight ([v1.10.67])
+    if (!m_root || uid.time - s_rootDrawn > 400 || (stopNow != 1 && stopNow != 3 && stopNow != 4)) {
         return false;
     }
     Cvar_Set("ui_atcStop", "0");
@@ -2184,6 +2356,19 @@ void UIScene3D::Draw(void)
         }
         if (m->wxRole) {
             WxEntityColor(WxUpdate(), m->wxRole, m->wxKey, ent.shaderRGBA);
+            if (m->wxRole == 7) {
+                const wxPlaneSlot_t& pl = s_wxPl[(m->wxKey >> 3) & 3][m->wxKey & 7];
+                if (!pl.on) {
+                    continue;
+                }
+                VectorCopy(pl.org, ent.origin);
+                const vec3_t pa = {0.0f, pl.yaw, 0.0f};
+                AnglesToAxis(pa, ent.axis);
+                if (Cvar_VariableIntegerValue("ui_wxDebug") > 1) {
+                    Com_Printf("^~^~^ WXPLANE draw %s at %.0f %.0f %.0f rgba %d %d %d %d\n", m->name.c_str(), ent.origin[0], ent.origin[1], ent.origin[2],
+                               ent.shaderRGBA[0], ent.shaderRGBA[1], ent.shaderRGBA[2], ent.shaderRGBA[3]);
+                }
+            }
             if ((m->wxRole == 1 || m->wxRole == 4 || m->wxRole == 6) ? !(ent.shaderRGBA[0] | ent.shaderRGBA[1] | ent.shaderRGBA[2]) : !ent.shaderRGBA[3]) {
                 continue;      // an invisible layer this frame: not drawn
             }
