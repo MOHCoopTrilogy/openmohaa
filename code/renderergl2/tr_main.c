@@ -2104,9 +2104,16 @@ void R_GenerateDrawSurfs( void ) {
 	// so no zProj factor is needed. Mono only - the stereo path has its own projection swap.
 	//
 	tr.viewParms.weaponFovActive = qfalse;
+	// HZM coop [viewclip 2026-11-09] user: "some guns clip into the camera and you end up seeing inside of them or through
+	// them". This projection was built only while ADS made the weapon fov differ from the world's, so at the HIP the view
+	// weapon was drawn with the WORLD near plane (r_znear 4): every frame of every gun that came within 4 u of the eye
+	// (reloads, bolt work, sprint and lean poses, scope eyecups) was sliced open. r_weaponProjAlways 1 (default) builds it
+	// every frame, so the view weapon always gets r_weaponznear; at the hip it is otherwise identical (same fov, no shift).
+	static cvar_t *r_weaponProjAlways = NULL;
+	if ( !r_weaponProjAlways ) { r_weaponProjAlways = ri.Cvar_Get( "r_weaponProjAlways", "1", CVAR_ARCHIVE ); }
 	if ( tr.viewParms.stereoFrame == STEREO_CENTER
 		&& r_weaponfovx && r_weaponfovx->value > 1.0f
-		&& ( fabs( r_weaponfovx->value - tr.viewParms.fovX ) > 0.05f || onlyVm ) )   // [scopes1025] the rifle layer always gets the weapon near plane
+		&& ( r_weaponProjAlways->integer || fabs( r_weaponfovx->value - tr.viewParms.fovX ) > 0.05f || onlyVm ) )   // [scopes1025] the rifle layer always gets the weapon near plane
 	{
 		float wxmax, wymax, xmax, ymax;
 		float zFar  = tr.viewParms.zFar;
