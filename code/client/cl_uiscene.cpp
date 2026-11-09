@@ -66,6 +66,223 @@ static float SceneClockAngle(int kind)
     return kind >= 1 && kind <= 3 ? ang[kind] : 0.0f;
 }
 
+/*
+[v1.10.67] THE ATTIC WINDOW'S OUTSIDE (scenewx). User: "make the window in the main menu actually show outside ... a tree and the sky?
+With the time of day mirroring the time of day in real life. Also, occasionally rain and thunderstorms other times sunny".
+One director for the whole UI (static: the weather holds across menus and widgets):
+  * hour      local time (the attic clock's source), or ui_wxHour (0..24, -1 = real) to force it
+  * keyframes night / dawn / day / golden / dusk weights, piecewise-linear blends between set hours (no hard switch)
+  * weather   fair / overcast / rain / storm, picked at random (fair 55 %, overcast 22 %, rain 16 %, storm 7 %) and held 20-40
+              minutes, then picked again; ui_wxWeather 1..4 forces one (0 = auto). Amounts ease towards the state over ~20 s
+  * lightning in a storm every 7-22 s: a double flash, then the thunder 1.2-4 s later (sound/menu/hzm_wx_thunder<n>.wav, quiet
+              copies of the mod's own thunder); ui_wxFlash 1 fires one now
+Scene models tagged `scenewx <model> <role> [key]` get their entity colour from it each frame (their shaders use rgbGen / alphaGen
+entity): sky <key> (additive, rgb = weight), cloud (blend, alpha = overcast, rgb = daylight), tint (rgb = the outside light), lights
+(additive, rgb = night-ness: lit windows), rain (alpha = rain), flash (additive, rgb = lightning). While a flash is up, a scene that
+has wx models also lays a faint additive white over itself (the room lit through the window).
+*/
+struct wxState_t {
+    float hour;
+    float key[5];          // night, dawn, day, golden, dusk
+    float overcast, rain, storm;
+    float roomFlash;       // the strike as the room glow sees it (before ui_wxFlashGain)
+    float flash;
+    vec3_t tint;
+    float daylight;
+};
+static const char *s_wxKeys[5] = {"night", "dawn", "day", "golden", "dusk"};
+
+static int WxKeyIndex(const char *k)
+{
+    for (int i = 0; i < 5; i++) {
+        if (!Q_stricmp(k, s_wxKeys[i])) {
+            return i;
+        }
+    }
+    return 2;
+}
+
+static const wxState_t& WxUpdate(void)
+{
+    static wxState_t st;
+    static int       last = -1;
+    static int       cur = -1, holdUntil = 0, nextFlash = 0, flashAt = -100000, thunderAt = 0, thunderN = 0;
+    static float     amt[3] = {0, 0, 0};
+    static int       lastAmt = 0;
+    if (uid.time == last) {
+        return st;
+    }
+    const int now = uid.time;
+    last          = now;
+    // ---- the hour
+    double h = Cvar_VariableValue("ui_wxHour");
+    if (!Cvar_VariableString("ui_wxHour")[0] || h < 0.0) {
+        const auto   n  = std::chrono::system_clock::now();
+        const time_t tt = std::chrono::system_clock::to_time_t(n);
+        struct tm    lt;
+#ifdef _WIN32
+        localtime_s(&lt, &tt);
+#else
+        localtime_r(&tt, &lt);
+#endif
+        h = lt.tm_hour + lt.tm_min / 60.0 + lt.tm_sec / 3600.0;
+    }
+    h       = fmod(fmod(h, 24.0) + 24.0, 24.0);
+    st.hour = (float)h;
+    // ---- keyframe weights: (hour, key) stops, linear between neighbours
+    static const float T[] = {0.0f, 5.0f, 6.4f, 8.2f, 17.2f, 18.7f, 19.9f, 21.2f, 24.0f};
+    static const int   K[] = {0, 0, 1, 2, 2, 3, 4, 0, 0};
+    for (int i = 0; i < 5; i++) {
+        st.key[i] = 0.0f;
+    }
+    for (int i = 0; i < 8; i++) {
+        if (h >= T[i] && h <= T[i + 1]) {
+            const float u = (float)((h - T[i]) / (T[i + 1] - T[i]));
+            const float e = u * u * (3.0f - 2.0f * u);
+            st.key[K[i]] += 1.0f - e;
+            st.key[K[i + 1]] += e;
+            break;
+        }
+    }
+    // ---- the weather: forced, or a random pick held 20-40 min
+    const int forced = Cvar_VariableIntegerValue("ui_wxWeather");
+    int       want   = cur;
+    if (forced >= 1 && forced <= 4) {
+        want = forced - 1;
+    } else if (cur < 0 || now >= holdUntil) {
+        const int r = rand() % 100;
+        want        = r < 55 ? 0 : (r < 77 ? 1 : (r < 93 ? 2 : 3));
+        holdUntil   = now + (20 + rand() % 21) * 60000;
+    }
+    static int lastForced = 0;
+    const bool snap       = forced >= 1 && forced <= 4 && forced != lastForced;      // a forced change (QA / the menu cvar) cuts, no 20 s fade
+    lastForced            = forced;
+    if (cur < 0 || snap) {
+        static const float A0[4][3] = {{0, 0, 0}, {0.80f, 0, 0}, {0.92f, 1, 0}, {1, 1, 1}};
+        for (int k = 0; k < 3; k++) {
+            amt[k] = A0[want][k];                       // the first frame starts in the state, no fade-in
+        }
+    }
+    cur = want;
+    {
+        static const float A[4][3] = {{0, 0, 0}, {0.80f, 0, 0}, {0.92f, 1, 0}, {1, 1, 1}};
+        const float dt = lastAmt ? (now - lastAmt) * 0.001f : 0.0f;
+        lastAmt        = now;
+        const float a  = dt > 0.0f ? 1.0f - expf(-dt / 6.0f) : 0.0f;
+        for (int k = 0; k < 3; k++) {
+            amt[k] += (A[cur][k] - amt[k]) * a;
+        }
+    }
+    st.overcast = amt[0];
+    st.rain     = amt[1];
+    st.storm    = amt[2];
+    // ---- lightning
+    if (st.storm < 0.5f) {
+        nextFlash = 0;                                 // a strike still pending when the storm ended never comes
+    }
+    if (Cvar_VariableIntegerValue("ui_wxFlash")) {
+        Cvar_Set("ui_wxFlash", "0");
+        nextFlash = now;
+    }
+    if (st.storm > 0.5f && !nextFlash) {
+        nextFlash = now + 4000 + rand() % 6000;
+    }
+    if (nextFlash && now >= nextFlash) {
+        flashAt   = now;
+        thunderAt = now + 1200 + rand() % 2800;
+        nextFlash = st.storm > 0.5f ? now + 7000 + rand() % 15000 : 0;
+    }
+    {
+        const float t = (now - flashAt) * 0.001f;
+        float       f = 0.0f;
+        if (t >= 0.0f && t < 1.2f) {
+            f = expf(-t / 0.07f) + (t > 0.16f ? 0.75f * expf(-(t - 0.16f) / 0.12f) : 0.0f) + (t > 0.42f ? 0.25f * expf(-(t - 0.42f) / 0.12f) : 0.0f);
+        }
+        st.flash = f > 1.0f ? 1.0f : f;
+        st.roomFlash = st.flash;
+        const char *g = Cvar_VariableString("ui_wxFlashGain");          // QA: scales the strike in the window layers
+        if (g[0]) {
+            st.flash *= (float)atof(g);
+        }
+    }
+    if (thunderAt && now >= thunderAt) {
+        thunderAt = 0;
+        thunderN  = (thunderN % 3) + 1;
+        S_StartLocalSound(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), qtrue);
+    }
+    // ---- the outside light (silhouettes, the tree): by time, dimmed by cloud, lifted by a flash
+    static const float C[5][3] = {{0.20f, 0.24f, 0.38f}, {0.86f, 0.72f, 0.70f}, {1.0f, 1.0f, 1.0f}, {1.0f, 0.78f, 0.55f}, {0.58f, 0.50f, 0.66f}};
+    static const float D[5]    = {0.12f, 0.55f, 1.0f, 0.85f, 0.40f};
+    st.daylight = 0.0f;
+    for (int c = 0; c < 3; c++) {
+        st.tint[c] = 0.0f;
+    }
+    for (int i = 0; i < 5; i++) {
+        for (int c = 0; c < 3; c++) {
+            st.tint[c] += C[i][c] * st.key[i];
+        }
+        st.daylight += D[i] * st.key[i];
+    }
+    const float dim = 1.0f - 0.36f * st.overcast - 0.20f * st.rain;            // rain: wet, darker roofs
+    const float lum = 0.3f * st.tint[0] + 0.59f * st.tint[1] + 0.11f * st.tint[2];
+    static const float WET[3] = {0.90f, 0.95f, 1.06f};                            // ... and a little colder and greyer
+    for (int c = 0; c < 3; c++) {
+        st.tint[c] += (lum * WET[c] - st.tint[c]) * 0.35f * st.rain;
+        st.tint[c] = st.tint[c] * dim + st.flash * 0.25f;
+        if (st.tint[c] > 1.0f) {
+            st.tint[c] = 1.0f;
+        }
+    }
+    if (Cvar_VariableIntegerValue("ui_wxDebug")) {
+        static int lastDbg = 0;
+        if (now - lastDbg > 2000) {
+            lastDbg = now;
+            Com_Printf("^~^~^ WX hour %.2f night %.2f dawn %.2f day %.2f golden %.2f dusk %.2f | overcast %.2f rain %.2f storm %.2f flash %.2f\n",
+                       st.hour, st.key[0], st.key[1], st.key[2], st.key[3], st.key[4], st.overcast, st.rain, st.storm, st.flash);
+        }
+    }
+    return st;
+}
+
+static void WxEntityColor(const wxState_t& w, int role, int key, byte *rgba)
+{
+    float r = 1, g = 1, b = 1, a = 1;
+    switch (role) {
+    case 1: {                                                  // sky <key>: additive, its weight; cloud cover hides it
+        const float k = w.key[key] * (1.0f - 0.92f * w.overcast);
+        r = g = b = k;
+        break;
+    }
+    case 2: {                                                  // cloud deck: blended over the sky, lit by the daylight
+        a = w.overcast;
+        const float l = (0.18f + 0.82f * w.daylight) * (1.0f - 0.42f * w.rain - 0.22f * w.storm) + 0.2f * w.flash;   // rain and storm decks run darker
+        r = l * (0.92f + 0.08f * w.key[3]);
+        g = l * 0.94f;
+        b = l * (0.98f + 0.04f * w.key[0]);
+        break;
+    }
+    case 3:                                                    // tint: the outside light
+        r = w.tint[0], g = w.tint[1], b = w.tint[2];
+        break;
+    case 4: {                                                  // lit windows: night-ness
+        const float k = w.key[0] + 0.55f * w.key[4] + 0.25f * w.overcast * (1.0f - w.key[2]);
+        r = g = b = k > 1.0f ? 1.0f : k;
+        break;
+    }
+    case 5:                                                    // rain
+        a = w.rain;
+        r = g = b = 0.45f + 0.55f * w.daylight + 0.5f * w.flash;
+        break;
+    case 6:                                                    // flash
+        r = g = b = 0.45f * w.flash;
+        break;
+    }
+    rgba[0] = (byte)(255.0f * (r < 0 ? 0 : (r > 1 ? 1 : r)));
+    rgba[1] = (byte)(255.0f * (g < 0 ? 0 : (g > 1 ? 1 : g)));
+    rgba[2] = (byte)(255.0f * (b < 0 ? 0 : (b > 1 ? 1 : b)));
+    rgba[3] = (byte)(255.0f * (a < 0 ? 0 : (a > 1 ? 1 : a)));
+}
+
 // bumped after every renderer restart (vid_restart): the cached model handles of every Scene3D are stale then and must be registered again
 static int s_sceneRendererEpoch = 0;
 void       UI_SceneRendererRestart(void)
@@ -123,6 +340,8 @@ class UIScene3D : public UIWidget
         // [v1.10.66] scenemodelcvar: drawn only while a cvar holds a value (the gramophone's 3D sleeve / record of the playing track)
         str       gateCvar;
         str       gateVal;
+        int       wxRole;    // [v1.10.67] scenewx: 0 none, 1 sky, 2 cloud, 3 tint, 4 lights, 5 rain, 6 flash
+        int       wxKey;
     };
     struct sceneHot_t {
         str    name;
@@ -259,6 +478,8 @@ public:
     void SceneModelAnim(Event *ev);
     void SceneModelHide(Event *ev);
     void SceneModelCvar(Event *ev);
+    void SceneWx(Event *ev);
+    bool m_hasWx;
     bool ModelMatches(int i, const sceneModel_t *m, const str& key) const;
     float OverrideAnim(sceneModel_t *m, dtiki_t *tiki, int *idxOut);
     void OnClick(Event *ev);
@@ -449,6 +670,17 @@ Event EV_Scene_ModelAnim
     "startsec = seconds into the sequence to start at."
 );
 
+Event EV_Scene_Wx
+(
+    "scenewx",
+    EV_DEFAULT,
+    "ssS",
+    "model role [key]",
+    "Scene3D: the attic window's outside - the model takes its entity colour from the time-of-day / weather director each frame. "
+    "role: sky <night|dawn|day|golden|dusk>, cloud, tint, lights, rain, flash. Cvars: ui_wxHour (-1 = local time), ui_wxWeather "
+    "(0 auto, 1 fair, 2 overcast, 3 rain, 4 storm), ui_wxFlash 1 (a lightning flash now), ui_wxDebug."
+);
+
 Event EV_Scene_ModelCvar
 (
     "scenemodelcvar",
@@ -472,6 +704,7 @@ CLASS_DECLARATION(UIWidget, UIScene3D, NULL) {
     {&EV_Scene_ModelAnim, &UIScene3D::SceneModelAnim},
     {&EV_Scene_ModelHide, &UIScene3D::SceneModelHide},
     {&EV_Scene_ModelCvar, &UIScene3D::SceneModelCvar},
+    {&EV_Scene_Wx,     &UIScene3D::SceneWx},
     {&EV_Scene_Model,  &UIScene3D::SceneModel},
     {&EV_Scene_Cam,    &UIScene3D::SceneCam  },
     {&EV_Scene_Fly,    &UIScene3D::SceneFly  },
@@ -514,6 +747,7 @@ UIScene3D::UIScene3D()
     m_peeked   = false;
     m_peekArm  = true;
     m_peekCvar = -1;
+    m_hasWx    = false;
     m_drawn    = 0;
     m_dirOn    = false;
     m_stageLast = 0;
@@ -557,6 +791,8 @@ void UIScene3D::SceneModel(Event *ev)
     m->ovOnce       = false;
     m->ovOffset     = 0.0f;
     m->ovStart      = 0;
+    m->wxRole       = 0;
+    m->wxKey        = 2;
     m_models.AddObject(m);
 }
 
@@ -652,6 +888,35 @@ void UIScene3D::SceneModelCvar(Event *ev)
     }
     if (!hits) {
         Com_Printf("scenemodelcvar: no scene model '%s'\n", key.c_str());
+    }
+}
+
+void UIScene3D::SceneWx(Event *ev)
+{
+    static const char *roles[] = {"", "sky", "cloud", "tint", "lights", "rain", "flash"};
+    const str key  = ev->GetString(1);
+    const str role = ev->GetString(2);
+    int       r    = 0;
+    for (int i = 1; i < 7; i++) {
+        if (!Q_stricmp(role.c_str(), roles[i])) {
+            r = i;
+        }
+    }
+    const int k = ev->NumArgs() >= 3 ? WxKeyIndex(ev->GetString(3)) : 2;
+    int hits = 0;
+    for (int i = 1; i <= m_models.NumObjects(); i++) {
+        sceneModel_t *m = m_models.ObjectAt(i);
+        if (ModelMatches(i, m, key)) {
+            m->wxRole = r;
+            m->wxKey  = k;
+            hits++;
+        }
+    }
+    if (r) {
+        m_hasWx = true;
+    }
+    if (!hits || !r) {
+        Com_Printf("scenewx: no scene model '%s' or no role '%s'\n", key.c_str(), role.c_str());
     }
 }
 
@@ -787,7 +1052,8 @@ void UIScene3D::SceneLeave(Event *ev)
 
 bool UIScene3D::TryEscape()
 {
-    if (!m_root || uid.time - s_rootDrawn > 400 || Cvar_VariableIntegerValue("ui_atcStop") != 1) {
+    const int stopNow = Cvar_VariableIntegerValue("ui_atcStop");      // 1 = the options shelf, 3 = the window ([v1.10.67])
+    if (!m_root || uid.time - s_rootDrawn > 400 || (stopNow != 1 && stopNow != 3)) {
         return false;
     }
     Cvar_Set("ui_atcStop", "0");
@@ -1733,6 +1999,12 @@ void UIScene3D::Draw(void)
                 }
             }
         }
+        if (m->wxRole) {
+            WxEntityColor(WxUpdate(), m->wxRole, m->wxKey, ent.shaderRGBA);
+            if ((m->wxRole == 1 || m->wxRole == 4 || m->wxRole == 6) ? !(ent.shaderRGBA[0] | ent.shaderRGBA[1] | ent.shaderRGBA[2]) : !ent.shaderRGBA[3]) {
+                continue;      // an invisible layer this frame: not drawn
+            }
+        }
         if (dbg && m->anim.length()) Com_Printf("^~^~^ SCENE3D actor add idx tiki=%p surfs=%d\n", (void *)ent.tiki, ent.tiki->num_surfaces);
         re.AddRefEntityToScene(&ent, ENTITYNUM_NONE);
         if (m->stage && lifeOn) {
@@ -1961,6 +2233,33 @@ void UIScene3D::Draw(void)
         }
     }
     set2D();
+    if (m_hasWx) {                       // [v1.10.67] a lightning flash lights the room through the window: a faint cool additive wash
+        const wxState_t& w = WxUpdate();
+        // drawn like the hover glow (the same soft radial, the same screen-space path): a broad cool burst from the window's
+        // place on screen and a faint wash over the whole view (a full-widget white quad here first came out solid white)
+        static UIReggedMaterial *s_flash = NULL;
+        if (!s_flash) {
+            s_flash = uWinMan.RegisterShader("hzm_hot_glow");
+        }
+        const char *rg = Cvar_VariableString("ui_wxRoomFlash");          // QA: scales the strike's glow in the room (default 1)
+        const float roomGain = rg[0] ? (float)atof(rg) : 1.0f;
+        if (w.roomFlash * roomGain > 0.01f && s_flash) {
+            static const vec3_t WINC = {358.0f, 225.7f, 97.1f};
+            float sx, sy, depth;
+            Project(WINC, rd.vieworg, rd.viewaxis, W, H, fovx, fovy, &sx, &sy, &depth);
+            const float I = w.roomFlash * roomGain;
+            vec4_t      col = {0.075f * I, 0.07f * I, 0.065f * I, 1.0f};          // B,G,R,A in the 2D path: a cool white
+            uii.Rend_SetColor(col);
+            uii.Rend_DrawPicStretched(W * 0.5f - m_screenframe.pos.x - W * 0.85f, H * 0.5f - m_screenframe.pos.y - H * 0.95f, W * 1.7f, H * 1.9f, 0, 0, 1, 1,
+                                      s_flash->GetMaterial());
+            if (depth > 1.0f) {
+                const float r = H * 0.75f;
+                vec4_t      c2 = {0.13f * I, 0.12f * I, 0.11f * I, 1.0f};
+                uii.Rend_SetColor(c2);
+                uii.Rend_DrawPicStretched(sx - m_screenframe.pos.x - r, sy - m_screenframe.pos.y - r, r * 2.0f, r * 2.0f, 0, 0, 1, 1, s_flash->GetMaterial());
+            }
+        }
+    }
     // hover light: the hovered / focused hotspot brightens as if its lamp were turned up - an additive warm glow over the object / area, faded smoothly (~0.2 s) in and out.
     // (The room is baked, so a dynamic light cannot light it; the glow is the 2D stand-in.)  No ring, no caption: the name goes on the chalkboard (scenelabel).
     {
