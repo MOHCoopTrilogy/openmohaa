@@ -192,6 +192,8 @@ typedef struct {
     void (*GoreKillSplash)(int entityNumber); // bug-780: killing blow -> corpse blood splashes
     // HZM coop [v1.10.59] the JPEG encoder, for tiled demo renders (RGB, bottom-up rows, `padding` bytes per row)
     size_t (*SaveJPGToBuffer)(byte *buffer, size_t bufSize, int quality, int image_width, int image_height, byte *image_buffer, int padding);
+    // HZM coop [engraving 2026-11-09] create / replace a named RGBA image from client pixels (tr_hzm_dynimage.c)
+    void (*SetDynamicImage)(const char *name, int width, int height, const byte *rgba);
 } refexport_t;
 
 //
