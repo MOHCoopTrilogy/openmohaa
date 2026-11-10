@@ -4532,6 +4532,60 @@ and gl2 was picking main's copy even under Breakthrough. gl1 picks maintt's. Mat
 point - it is the reference implementation for this engine.
 ====================
 */
+static char *FindShaderInShaderText( const char *shadername );
+
+/*
+====================
+R_HzmShaderTextHasPath
+
+HZM [menuload 2026-11-10] does the script body of shader `name` name a file under one of `prefixes` (space separated,
+case-insensitive substring match)? A text scan of the already-loaded shader scripts: nothing is parsed, no image is
+loaded. qfalse for a shader with no script (an implicit image shader: the caller tests the name itself).
+====================
+*/
+qboolean R_HzmShaderTextHasPath( const char *name, const char *prefixes )
+{
+	char        stripped[MAX_QPATH];
+	const char *p;
+	int         depth = 0;
+
+	if ( !name || !name[0] || !prefixes || !prefixes[0] ) {
+		return qfalse;
+	}
+	COM_StripExtension( name, stripped, sizeof( stripped ) );
+	p = FindShaderInShaderText( stripped );
+	if ( !p ) {
+		return qfalse;
+	}
+	for ( ; *p; p++ ) {
+		if ( *p == '{' ) {
+			depth++;
+		} else if ( *p == '}' ) {
+			if ( --depth <= 0 ) {
+				break;
+			}
+		} else if ( depth > 0 && ( *p == 't' || *p == 'T' || *p == 'm' || *p == 'M' ) ) {
+			const char *q = prefixes;
+
+			while ( *q ) {
+				int n = 0;
+
+				while ( *q == ' ' ) {
+					q++;
+				}
+				while ( q[n] && q[n] != ' ' ) {
+					n++;
+				}
+				if ( n && !Q_stricmpn( p, q, n ) ) {
+					return qtrue;
+				}
+				q += n;
+			}
+		}
+	}
+	return qfalse;
+}
+
 static char *FindShaderInShaderText( const char *shadername ) {
 
 	char *token, *p;
