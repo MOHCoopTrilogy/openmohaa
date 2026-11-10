@@ -3957,6 +3957,15 @@ static qboolean R_HZM_KeepImage( const image_t *img )
 	if ( !keepOn->integer || !img || !img->imgName[0] || !img->texnum ) {
 		return qfalse;
 	}
+	{
+		// a small card keeps the old behaviour (the menu reloads behind its loading veil): the kept art sits in VRAM all game.
+		// r_gpuVramMB is the detected dedicated VRAM (tr_msaa.c), 0 = unknown -> keep
+		const int vramMB = ri.Cvar_VariableIntegerValue( "r_gpuVramMB" );
+
+		if ( vramMB > 0 && vramMB < 4096 ) {
+			return qfalse;
+		}
+	}
 	if ( img->dynamicallyUpdated || ( img->flags & ( IMGFLAG_CUBEMAP | IMGFLAG_MULTISAMPLE ) ) ) {
 		return qfalse;
 	}
