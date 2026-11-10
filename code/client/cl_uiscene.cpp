@@ -749,6 +749,8 @@ static void SceneHzpPause(bool pause)
 void       UI_SceneRendererRestart(void)
 {
     s_sceneRendererEpoch++;
+    extern bool s_sceneBgPending;
+    s_sceneBgPending = true; // every room has to register again: the ones not on screen in the background
 }
 
 class UIScene3D : public UIWidget
@@ -1412,7 +1414,15 @@ static void SceneBenchPump(void)
     }
 }
 
-// one loading step: this scene first, then every other one; returns what is left over all of them
+// [menuload] at boot every room loads behind the first veil (their textures are not loaded yet: one of them can take ~1 s);
+// after that (a map load or a disconnect: the textures were kept, a model is a few ms) the room on screen gates its own
+// reveal and the other rooms follow in the background, one model a frame, before anybody can walk into them
+static bool s_sceneBootAll = true;
+bool        s_sceneBgPending = true;
+static int  s_bgStart;
+
+// one loading step: this scene first, then every other one; returns what is left over all of them.
+// budgetMs 0 = exactly one model (the background pump)
 static int SceneLoadStep(UIScene3D *first, int budgetMs)
 {
     const int deadline = Sys_Milliseconds() + budgetMs;
@@ -1427,7 +1437,7 @@ static int SceneLoadStep(UIScene3D *first, int budgetMs)
     }
     SceneHzpPause(false);
     s_loadModels += done;
-    if (left) {
+    if (left && budgetMs) {
         s_loadProgress = (float)s_loadModels / (float)(s_loadModels + left);
     }
     return left;
@@ -2372,17 +2382,21 @@ void UIScene3D::Draw(void)
     const float W = (float)uid.vidWidth, H = (float)uid.vidHeight;
 
     CheckEpoch();
-    if (m_readyEpoch != s_sceneRendererEpoch) {
-        // [menuload] something of this or another room is not registered: the loading veil and a step of the load, never a part-built room
+    if (m_readyEpoch != s_sceneRendererEpoch || s_sceneBootAll) {
+        // [menuload] this room (at boot: any room) is not registered: the loading veil and a step of the load, never a part-built room
         if (!s_loadMark) {
             UI_SceneLoadMark("menu");
         }
         s_loadFrames++;
-        if (SceneLoadStep(this, 50) > 0) {
+        const int left   = SceneLoadStep(this, 50);
+        s_sceneBootAll   = s_sceneBootAll && left > 0;
+        s_sceneBgPending = left > 0;
+        if (m_readyEpoch != s_sceneRendererEpoch || s_sceneBootAll) {
             UIWidget::VeilSnap(1.0f);
             m_loadVeil = true;
             return;
         }
+        s_bgStart = Sys_Milliseconds();
         s_loadProgress = -1.0f;
         if (m_loadVeil) {
             m_loadVeil = false;
@@ -2390,10 +2404,31 @@ void UIScene3D::Draw(void)
             UIWidget::VeilTo(0.0f, 0.3f);
         }
     }
+    if (s_loadMark && Cvar_VariableIntegerValue("ui_scene_debug")) {
+        for (int i = 0; i < s_numScenes; i++) {
+            UIScene3D *s = s_allScenes[i];
+            int        n = 0;
+            for (int k = 1; k <= s->m_models.NumObjects(); k++) {
+                n += s->m_models.ObjectAt(k)->handle == 0;
+            }
+            Com_Printf("^~^~^ SCENELIST %d %p '%s' models=%d unreg=%d ready=%d epoch=%d/%d\n", i, (void *)s, s->getName(), s->m_models.NumObjects(), n,
+                       s->m_readyEpoch, s->m_rendEpoch, s_sceneRendererEpoch);
+        }
+    }
     if (s_loadMark) {
         Com_Printf("^~^~^ MENULOAD ready why=%s ms=%d models=%d reg_ms=%d frames=%d scenes=%d\n", s_loadWhy, Sys_Milliseconds() - s_loadMark,
                    s_loadModels, s_loadRegMs, s_loadFrames, s_numScenes);
         s_loadMark = 0;
+    } else if (s_sceneBgPending) {
+        // the other rooms, one model a frame, while this one is on screen
+        if (!s_bgStart) {
+            s_bgStart = Sys_Milliseconds();
+        }
+        s_sceneBgPending = SceneLoadStep(this, 0) > 0;
+        if (!s_sceneBgPending) {
+            Com_Printf("^~^~^ MENULOAD background done ms=%d models=%d\n", Sys_Milliseconds() - s_bgStart, s_loadModels);
+            s_bgStart = 0;
+        }
     } else {
         SceneBenchPump(); // the menu is up and nothing is loading: the bench's next guns
     }
