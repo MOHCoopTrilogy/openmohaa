@@ -123,6 +123,27 @@ Event EV_World_GetFarPlane_Color
     "Get the color of the far clipping plane fog",
     EV_GETTER
 );
+// HZM [flpolish] worldspawn keys the ENGINE reads (server/sv_init.c: wide entity coordinates, the map's step
+// height). The game accepts them silently - without these, every converted map logged "Event 'hzm_widecoords' does
+// not exist" / "Failed execution of event for class 'World'" at load.
+Event EV_World_HzmWideCoords
+(
+    "hzm_widecoords",
+    EV_DEFAULT,
+    "i",
+    "wide",
+    "Engine key (server reads it): entity coordinates past +-8192 for this map",
+    EV_NORMAL
+);
+Event EV_World_HzmStepSize
+(
+    "hzm_stepsize",
+    EV_DEFAULT,
+    "i",
+    "step",
+    "Engine key (server reads it): the player/actor step height for this map",
+    EV_NORMAL
+);
 Event EV_World_SetFarPlane_Color
 (
     "farplane_color",
@@ -508,6 +529,8 @@ CLASS_DECLARATION(Entity, World, "worldspawn") {
     {&EV_World_SetLavaAlpha,             &World::SetLavaAlpha            },
     {&EV_World_GetFarPlane_Color,        &World::GetFarPlane_Color       },
     {&EV_World_SetFarPlane_Color,        &World::SetFarPlane_Color       },
+    {&EV_World_HzmWideCoords,            &World::HzmEngineKey            },
+    {&EV_World_HzmStepSize,              &World::HzmEngineKey            },
     {&EV_World_SetFarPlane_Color2,       &World::SetFarPlane_Color       },
     {&EV_World_SetFarPlane_Cull,         &World::SetFarPlane_Cull        },
     {&EV_World_GetFarPlane,              &World::GetFarPlane             },

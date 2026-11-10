@@ -170,6 +170,7 @@ public:
     void SetLavaAlpha(Event *ev);
     void GetFarPlane_Color(Event *ev);
     void SetFarPlane_Color(Event *ev);
+    void HzmEngineKey(Event *ev) {} // HZM [flpolish] worldspawn keys the engine reads (worldspawn.cpp)
     void GetFarPlaneBias(Event *ev);
     void SetFarPlaneBias(Event *ev);
     void SetFarPlane_Cull(Event *ev);
