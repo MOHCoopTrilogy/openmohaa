@@ -1601,6 +1601,10 @@ void CL_Disconnect_f( void ) {
 		S_StopAllSounds2(1);
 		S_TriggeredMusic_PlayIntroMusic();
 		Com_Printf("^~^~^ MENULOAD disconnect %d ms (renderer %s)\n", Sys_Milliseconds() - t0, keep ? "kept" : "re-registered");
+		{
+			extern void UI_SceneLoadMark(const char *why);
+			UI_SceneLoadMark("disconnect"); // the menu's next frame prints MENULOAD ready why=disconnect
+		}
 	}
 
 	UI_FocusMenuIfExists();
