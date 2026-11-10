@@ -16290,8 +16290,10 @@ up if you don't already own the weapon itself ... Cycling ammo just lets you tak
 get one clips worth ... Hold Use to search body which will allow you to scavenge for ammo, grenades or canteens. It
 should be random and honestly not lean towards the player always finding stuff."
 
-TAP Use on an enemy's dropped gun you do not own = take the gun (its loaded magazine, nothing more).
-HOLD Use (coop_lootHoldTime, 0.5 s) on any such gun = one magazine of its ammo type into your pool; the gun is gone.
+TAP Use on any such gun = one magazine of its ammo type into your pool; the gun is gone.
+HOLD Use (coop_lootHoldTime, 0.5 s) on an enemy's dropped gun you do not own = take the gun (its loaded magazine).
+[v1.10.74 usefix, user 2026-11-10] FLIPPED: it was tap = take the gun, hold = its ammo. Ammo is the common act, so
+it gets the tap; swapping a gun in is the deliberate one and now needs the hold (no setting - one rule everywhere).
 HOLD Use (coop_lootSearchTime, 1.75 s) on an enemy body = search it, once, for whoever finishes first; moving,
 taking damage, firing or letting go cancels and leaves the body unsearched. What it yields is decided by
 coop_mod/loot.scr::searched, so the odds are tuned without an engine build.
@@ -16320,10 +16322,10 @@ coop_lootH = length of the hold in progress in ms (0 = none). cgame draws the pr
 
 enum {
     HZM_LOOT_NONE = 0,
-    HZM_LOOT_GUN_NEW,       // tap = take the gun, hold = take its ammo
-    HZM_LOOT_GUN_OWNED,     // hold = take its ammo
+    HZM_LOOT_GUN_NEW,       // tap = take its ammo, hold = take the gun
+    HZM_LOOT_GUN_OWNED,     // tap (or hold) = take its ammo
     HZM_LOOT_GUN_OWNED_FULL,// nothing to do: that ammo pool is full
-    HZM_LOOT_GUN_NEW_FULL,  // tap = take the gun
+    HZM_LOOT_GUN_NEW_FULL,  // hold = take the gun (a tap has no ammo to take)
     HZM_LOOT_BODY           // hold = search
 };
 
@@ -16874,23 +16876,30 @@ void Player::TickCoopLoot()
             } else {
                 Weapon *pWeap = static_cast<Weapon *>(pHold);
 
+                // [v1.10.74 usefix] tap = its ammo, hold = the gun (was the other way round)
+                const bool bNew = (iKind == HZM_LOOT_GUN_NEW || iKind == HZM_LOOT_GUN_NEW_FULL);
+
                 if (!bHeld) {
                     // released before the hold time: a tap
-                    if (iKind == HZM_LOOT_GUN_NEW || iKind == HZM_LOOT_GUN_NEW_FULL) {
-                        pWeap->CoopLootPickup(this);
-                        pszDid = "pickup";
-                    } else {
-                        pszWhy = "tap-owned";
-                    }
-                } else if (bRawUse && fFor >= fHoldTime) {
-                    // fires AT the threshold, not on release
                     if (iKind == HZM_LOOT_GUN_NEW || iKind == HZM_LOOT_GUN_OWNED) {
                         iResult = pWeap->CoopLootTakeAmmo(this);
                         pszDid  = "ammo";
                     } else {
                         pszWhy = "ammo-full";
                     }
-                } else if (iKind == HZM_LOOT_GUN_NEW || iKind == HZM_LOOT_GUN_OWNED) {
+                } else if (bRawUse && fFor >= fHoldTime) {
+                    // fires AT the threshold, not on release
+                    if (bNew) {
+                        pWeap->CoopLootPickup(this);
+                        pszDid = "pickup";
+                    } else if (iKind == HZM_LOOT_GUN_OWNED) {
+                        // a gun you already carry has nothing to swap in: held past the tap, it still tops you up
+                        iResult = pWeap->CoopLootTakeAmmo(this);
+                        pszDid  = "ammo";
+                    } else {
+                        pszWhy = "ammo-full";
+                    }
+                } else if (bNew) {
                     iHoldMs = (int)(fHoldTime * 1000.0f);
                 }
             }
