@@ -381,13 +381,13 @@ static void HZE_WriteCust(const hzeTables_t *t, const hzeCust_t *c, char *out, i
     if (c->notext) n += snprintf(out + n, size - n, "notext;");
     if (c->nofinish && n < size) n += snprintf(out + n, size - n, "nofinish;");
     if (!c->notext && n < size && (c->text.spot[0] || c->text.du || c->text.dv || c->text.rot || c->text.scale != 1.0f || c->text.mirror)) {
-        n += snprintf(out + n, size - n, "t %s %.2f %.2f %.0f %.2f %d;", c->text.spot[0] ? c->text.spot : "engrave", c->text.du, c->text.dv,
+        n += snprintf(out + n, size - n, "t %s %.3f %.3f %.0f %.2f %d;", c->text.spot[0] ? c->text.spot : "engrave", c->text.du, c->text.dv,
                       c->text.rot, c->text.scale, c->text.mirror);
     }
     for (i = 0; i < c->numEmb && n < size; i++) {
         const hzeItem_t *e = &c->emb[i];
         if (e->decal < 0 || e->decal >= t->numDecals) continue;
-        n += snprintf(out + n, size - n, "d %s %s %.2f %.2f %.0f %.2f %d;", t->decals[e->decal].name, e->spot[0] ? e->spot : "engrave",
+        n += snprintf(out + n, size - n, "d %s %s %.3f %.3f %.0f %.2f %d;", t->decals[e->decal].name, e->spot[0] ? e->spot : "engrave",
                       e->du, e->dv, e->rot, e->scale, e->mirror);
     }
     if (n > 0 && n < size && out[n - 1] == ';') out[n - 1] = 0;
@@ -475,6 +475,26 @@ static void HZE_ClampOnFace(const hzeSpot_t *s, float hw, float hh, float r, flo
     float lo = 0.0f, hi = 1.0f;
     int   k;
     if (HZE_Fits(s, *du, *dv, hw, hh, r)) return;
+    if (HZE_Fits(s, *du, 0.0f, hw, hh, r)) {
+        // the along-the-gun place is fine, only the height overshoots: keep the place, clamp the height (a press of ^ at
+        // the top edge must not throw the piece back to the middle)
+        for (k = 0; k < 14; k++) {
+            float m = 0.5f * (lo + hi);
+            if (HZE_Fits(s, *du, *dv * m, hw, hh, r)) lo = m;
+            else hi = m;
+        }
+        *dv *= lo * 0.98f; // a hair inside: the value is stored as text and read back
+        return;
+    }
+    if (HZE_Fits(s, 0.0f, *dv, hw, hh, r)) {
+        for (k = 0; k < 14; k++) {
+            float m = 0.5f * (lo + hi);
+            if (HZE_Fits(s, *du * m, *dv, hw, hh, r)) lo = m;
+            else hi = m;
+        }
+        *du *= lo * 0.99f;
+        return;
+    }
     if (!HZE_Fits(s, 0.0f, 0.0f, hw, hh, r)) {
         *du = *dv = 0.0f;
         return;
@@ -484,7 +504,7 @@ static void HZE_ClampOnFace(const hzeSpot_t *s, float hw, float hh, float r, flo
         if (HZE_Fits(s, *du * m, *dv * m, hw, hh, r)) lo = m;
         else hi = m;
     }
-    *du *= lo, *dv *= lo;
+    *du *= lo * 0.99f, *dv *= lo * 0.99f;
 }
 
 static int HZE_Place(const hzeSpot_t *s, float width, float aspect, const hzeItem_t *it, hzeQuad_t *q)
@@ -496,7 +516,18 @@ static int HZE_Place(const hzeSpot_t *s, float width, float aspect, const hzeIte
     width *= sc;
     grow = (sc - 1.0f) * 0.5f;
     if (s->fnu > 0) {
-        // [benchfix] anywhere on the face: the whole quad stays on usable cells (no edge, no corner, no hand)
+        // [benchfix] anywhere on the face: the whole quad stays on usable cells (no edge, no corner, no hand); a piece too big
+        // for the face even at the spot's centre is made smaller until it fits (down to 40 %), so it can still be moved
+        if (!HZE_Fits(s, 0.0f, 0.0f, width * 0.5f, width * 0.5f / aspect, r)) {
+            float lo = 0.4f, hi = 1.0f;
+            int   k;
+            for (k = 0; k < 10; k++) {
+                float m = 0.5f * (lo + hi);
+                if (HZE_Fits(s, 0.0f, 0.0f, width * m * 0.5f, width * m * 0.5f / aspect, r)) lo = m;
+                else hi = m;
+            }
+            width *= lo;
+        }
         HZE_ClampOnFace(s, width * 0.5f, width * 0.5f / aspect, r, &du, &dv);
     } else {
         // no face grid (an older table): the centre's range shrinks as the quad grows, so the quad stays on its patch

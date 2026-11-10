@@ -787,17 +787,31 @@ void CL_Engrave_ZoomEntity(refEntity_t *ent, const refdef_t *rd)
         for (i = 0; i < 3; i++) {
             VectorCopy(ax[i], ent->axis[i]);
         }
-        // the piece and ~60 % of its width of gun around it (at least 5 units across)
-        float hw = q->width * 0.8f, hh = q->width / q->aspect * 0.8f;
-        if (hw < 2.5f) hw = 2.5f;
-        if (hh < 1.0f) hh = 1.0f;
-        for (k = 0; k < 4; k++) {
-            VectorCopy(ent->origin, pts[npts]);
-            for (i = 0; i < 3; i++) {
-                float off = q->o[i] + q->u[i] * ((k & 1) ? hw : -hw) + q->v[i] * ((k & 2) ? hh : -hh);
-                VectorMA(pts[npts], off * ent->scale, ent->axis[i], pts[npts]);
+        const hzeSpot_t *fs = hze_spot(s_bt, key, q->spot);
+        if (Cvar_VariableIntegerValue("cl_custZoom") == 1 && fs && fs->fnu > 0) {
+            // [benchfix] ZOOM 1: the whole face the piece can move on, so its place along the gun shows
+            float a0 = fs->fu0, a1 = fs->fu0 + fs->fnu * fs->fcu, b0 = fs->fv0, b1 = fs->fv0 + fs->fnv * fs->fcv;
+            for (k = 0; k < 4; k++) {
+                float du = (k & 1) ? a1 : a0, dv = (k & 2) ? b1 : b0;
+                VectorCopy(ent->origin, pts[npts]);
+                for (i = 0; i < 3; i++) {
+                    VectorMA(pts[npts], (fs->o[i] + fs->u[i] * du + fs->v[i] * dv) * ent->scale, ent->axis[i], pts[npts]);
+                }
+                npts++;
             }
-            npts++;
+        } else {
+            // the piece and ~60 % of its width of gun around it (at least 5 units across)
+            float hw = q->width * 0.8f, hh = q->width / q->aspect * 0.8f;
+            if (hw < 2.5f) hw = 2.5f;
+            if (hh < 1.0f) hh = 1.0f;
+            for (k = 0; k < 4; k++) {
+                VectorCopy(ent->origin, pts[npts]);
+                for (i = 0; i < 3; i++) {
+                    float off = q->o[i] + q->u[i] * ((k & 1) ? hw : -hw) + q->v[i] * ((k & 2) ? hh : -hh);
+                    VectorMA(pts[npts], off * ent->scale, ent->axis[i], pts[npts]);
+                }
+                npts++;
+            }
         }
     } else {
         if (!HZE_Bounds(s_bt, key, mins, maxs)) {
@@ -1130,7 +1144,8 @@ static void CL_Bench_f(void)
         Cvar_Set("cl_custSpin", va("%g", (float)atof(Cvar_VariableString("cl_custSpin")) + (float)atof(Cmd_Argv(2))));
         changed = 0;
     } else if (!Q_stricmp(a, "zoom")) {
-        Cvar_Set("cl_custZoom", Cvar_VariableIntegerValue("cl_custZoom") ? "0" : "1");
+        // [benchfix] ZOOM cycles: the whole gun -> the face the piece sits on (where it is along it) -> the piece close up
+        Cvar_Set("cl_custZoom", va("%d", (Cvar_VariableIntegerValue("cl_custZoom") + 1) % 3));
         changed = 0;
     } else if (!Q_stricmp(a, "center")) {
         it->du = it->dv = it->rot = 0;
