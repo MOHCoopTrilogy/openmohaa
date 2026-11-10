@@ -6206,6 +6206,44 @@ void ClientGameCommandManager::EventViewKick(Event *ev)
         }
     }
 
+    // HZM coop [recoil, user 2026-11-10] while the gun in hand fires a server recoil PATTERN (coop_recoilPatOn, published
+    // change-only by the server - fgame Player ClientThink), the real aim climbs per round and the crosshair follows it. The
+    // TIK camera kick would add a second, random, camera-only climb on top (an SMG pinned it at 8.5 deg) that the rounds do
+    // not follow, so it is trimmed to a short punch: cg_recoilPatCam of the pitch, cg_recoilPatCamYaw of the random yaw, and
+    // a recentre fast enough that it never accumulates between rounds. The feel of each shot stays; the lie goes. Never on
+    // a turret (its own kick model) and 1 = the old camera exactly.
+    {
+        static cvar_t *pPatOn = NULL, *pPatCam = NULL, *pPatCamYaw = NULL;
+        if (!pPatOn) {
+            pPatOn     = cgi.Cvar_Get("coop_recoilPatOn", "0", 0);
+            pPatCam    = cgi.Cvar_Get("cg_recoilPatCam", "0.3", CVAR_ARCHIVE);
+            pPatCamYaw = cgi.Cvar_Get("cg_recoilPatCamYaw", "0.15", CVAR_ARCHIVE);
+        }
+        if (pPatOn->integer && cg.snap && !(cg.snap->ps.pm_flags & PMF_TURRET)) {
+            float fP = pPatCam->value, fY = pPatCamYaw->value;
+            if (fP < 0.0f) { fP = 0.0f; } else if (fP > 1.0f) { fP = 1.0f; }
+            if (fY < 0.0f) { fY = 0.0f; } else if (fY > 1.0f) { fY = 1.0f; }
+            vkmin[0] *= fP;
+            vkmax[0] *= fP;
+            if (sPattern == "T") {
+                vkmin[1] *= fY;
+                vkmax[1] *= fY;
+            } else if (fP > 0.001f) {
+                // 'V' yaw multiplies the accumulated pitch (already cut by fP): bring it to fY overall
+                vkmin[1] *= fY / fP;
+                vkmax[1] *= fY / fP;
+            } else {
+                vkmin[1] = vkmax[1] = 0.0f;
+            }
+            if (fP < 1.0f) {
+                if (cg.viewkickMinDecay < 20.0f) { cg.viewkickMinDecay = 20.0f; }
+                if (cg.viewkickMaxDecay < 40.0f) { cg.viewkickMaxDecay = 40.0f; }
+                fScatterPitchMax = 1000.0f; // no scatter wobble on top of a punch this small
+                if (fPitchMax > 2.5f) { fPitchMax = 2.5f; }
+            }
+        }
+    }
+
     cg.viewkick[0] += vkmin[0] + random() * (vkmax[0] - vkmin[0]);
     if (sPattern == "T") {
         cg.viewkick[1] += vkmin[1] + random() * (vkmax[1] - vkmin[1]);

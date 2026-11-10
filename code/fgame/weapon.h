@@ -273,6 +273,8 @@ protected:
     const struct coopRecoil_s *CoopFindRecoil();     // HZM coop - this weapon's authored recoil row
     float    CoopHeft();                             // HZM coop - 0..1 handling weight from that row
     qboolean CoopApplyAuthoredKick(Player *player); // HZM coop - per-gun recoil from the TIKI data
+    const struct coopRecoilPat_s *CoopFindRecoilPattern(); // HZM coop [recoil] this gun's learnable recoil pattern row (coop_mod/recoil_pattern.txt)
+    qboolean CoopApplyPatternKick(Player *player, float fMult); // HZM coop [recoil] one shot of that pattern
     virtual void ApplyFireKickback(const Vector& org, float kickback);
     void         SetAimAnim(Event *ev);
     virtual void Shoot(Event *ev);
