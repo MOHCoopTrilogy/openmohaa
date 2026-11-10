@@ -54,10 +54,10 @@ static const hzmOpsSkill_t hzmOpsSkills[] = {
 };
 static const hzmOpsMod_t hzmOpsMods[] = {
     {"", "NONE", 50},
-    {"HARDCORE", "HARDCORE (half health)", 12},
+    {"HARDCORE", "HARDCORE - half health", 12},
     {"RIFLES", "RIFLES ONLY", 12},
     {"SNIPERS", "SNIPERS ONLY", 8},
-    {"STORM", "STORM  (rain, thunder)", 18},
+    {"STORM", "STORM - rain, thunder", 18},
 };
 static const char *const hzmOpsAdj[] = {"IRON", "COPPER", "SILENT", "GREY", "NORTHERN", "BRASS", "HOLLOW", "WINTER", "STONE", "AMBER", "DISTANT", "BROKEN", "SILVER", "QUIET", "FROZEN", "BITTER", "PALE", "EARLY", "SALT", "OAKEN", "WESTERN", "LEADEN", "RUSTY", "SLOW", "COLD", "DUSTY", "HIDDEN", "LONELY", "STEEL", "WOODEN", "FADED", "NARROW"};
 static const char *const hzmOpsNoun[] = {"KETTLE", "LANTERN", "HARROW", "PLOUGH", "LADDER", "FERRY", "ORCHARD", "MILLSTONE", "SPARROW", "HERON", "BADGER", "TOLLGATE", "CHAPEL", "CISTERN", "FURROW", "HAYRICK", "TANKARD", "THIMBLE", "CANDLE", "BARROW", "WHISTLE", "ROOK", "OTTER", "HEARTH", "SPINDLE", "CAUSEWAY", "WEATHERVANE", "MILLRACE", "BELLTOWER", "HAYLOFT", "SATCHEL", "WAGON"};

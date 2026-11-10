@@ -243,9 +243,9 @@ static void OPS_WriteCard(long long utc)
     OPS_SetIfChanged("ui_opsCLoc1", s->loc1);
     OPS_SetIfChanged("ui_opsCLoc2", s->loc2);
     OPS_SetIfChanged("ui_opsCMap", e->name);
-    OPS_SetIfChanged("ui_opsCMode", e->gt == 4 ? "OBJECTIVE  (OBJ)" : "TEAM MATCH  (TDM)");
+    OPS_SetIfChanged("ui_opsCMode", e->gt == 4 ? "OBJECTIVE - OBJ" : "TEAM MATCH - TDM");
     OPS_SetIfChanged("ui_opsCF1", e->gt == 4 ? va("You + %d %s sappers", friends, ownSide) : va("You + %d %s", friends, ownSide));
-    OPS_SetIfChanged("ui_opsCF2", va("vs %d %s (%d bots)", foes, foeSide, c->bots));
+    OPS_SetIfChanged("ui_opsCF2", va("vs %d %s, %d bots", foes, foeSide, c->bots));
     OPS_SetIfChanged("ui_opsCSkill", hzmOpsSkills[c->skill].name);
     OPS_SetIfChanged("ui_opsCMod", hzmOpsMods[c->mod].card);
     OPS_SetIfChanged("ui_opsCLimit", e->gt == 4 ? "One round, no respawns" : va("%d min or %d kills", HZM_OPS_TIMELIMIT, 20 + 2 * c->bots));
@@ -258,6 +258,15 @@ static void OPS_WriteCard(long long utc)
         OPS_SetIfChanged("ui_opsCExp", va("%d min %02d sec", left / 60, left % 60));
     }
     OPS_SetIfChanged("ui_opsCRes", va("%d", s_cardRes));
+    // QA: ui_opsCharset 1 types every character a card or slip can print into the value lines (the font check)
+    if (Cvar_VariableIntegerValue("ui_opsCharset")) {
+        OPS_SetIfChanged("ui_opsCLoc1", "ABCDEFGHIJKLM");
+        OPS_SetIfChanged("ui_opsCLoc2", "NOPQRSTUVWXYZ");
+        OPS_SetIfChanged("ui_opsCMap", "abcdefghijklm");
+        OPS_SetIfChanged("ui_opsCMode", "nopqrstuvwxyz");
+        OPS_SetIfChanged("ui_opsCF1", "0123456789");
+        OPS_SetIfChanged("ui_opsCF2", "+ - , . : /");
+    }
 }
 
 static void OPS_Board(void)
