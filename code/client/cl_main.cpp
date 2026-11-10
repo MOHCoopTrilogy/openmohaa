@@ -3037,6 +3037,13 @@ void CL_Frame ( int msec ) {
 		CL_HzmRecommend_Update();
 	}
 
+	/* HZM coop [Live Operations, v1.10.71]: the contract board on the NEW GAME war map and the bot-match return
+	   watcher (cl_hzm_ops.cpp). Board work once a second, out of a game only. */
+	{
+		void CL_HzmOps_Frame(void);
+		CL_HzmOps_Frame();
+	}
+
 	/* HZM coop: mirror "actually playing" into ui_ingame so menus can gate widgets with
 	   enabledcvar "ui_ingame" (e.g. the multiplayer room's DISCONNECT FROM GAME button,
 	   which vanilla draws even at the pre-game menu). Works for hosts and joining clients
