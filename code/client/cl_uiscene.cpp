@@ -85,6 +85,8 @@ struct wxState_t {
     float hour;
     float key[5];          // night, dawn, day, golden, dusk
     float overcast, rain, storm;
+    float intensity;       // [rain73] the continuous rain intensity 0..1 (drizzle < .15, light < .35, steady < .6, heavy < .85, storm)
+    float fog;             // [rain73] fog 0..1: calm morning fog, or the storm's haze
     float roomFlash;       // the strike as the room glow sees it (before ui_wxFlashGain)
     float flash;
     vec3_t tint;
@@ -151,35 +153,110 @@ static const wxState_t& WxUpdate(void)
             break;
         }
     }
-    // ---- the weather: forced, or a random pick held 20-40 min
+    // ---- [rain73] the weather: a regime held 20-40 min (fair 55 % / overcast 22 % / rain 16 % / storm 7 %, as before), and inside it a
+    // CONTINUOUS rain intensity I: showers that build (1-3 min), peak, hold and ease, over the regime's base. Fog F: a calm morning
+    // fog (dawn / morning, fair or overcast, about as often as storms) that rolls in over ~a minute, holds and lifts, or the storm's
+    // haze (F follows I past 0.75). The old consumers keep st.overcast / st.rain / st.storm, now derived from I.
+    // QA: ui_wxWeather 1..4 forces a regime (as before); ui_wxForce "I F" holds intensity and fog (both 0..1); "" = live.
+    // Mirrors for content / logs: ui_wxRainI, ui_wxFogF (twice a second).
     const int forced = Cvar_VariableIntegerValue("ui_wxWeather");
-    int       want   = cur;
+    static int   showerT0 = 0, showerUp = 0, showerHold = 0, showerDown = 0, nextShower = 0;
+    static float showerPk = 0.0f, I = 0.0f, F = 0.0f, fogTarget = 0.0f;
+    static int   fogUntil = 0, lastMirror = 0;
+    int          want     = cur;
     if (forced >= 1 && forced <= 4) {
         want = forced - 1;
     } else if (cur < 0 || now >= holdUntil) {
         const int r = rand() % 100;
         want        = r < 55 ? 0 : (r < 77 ? 1 : (r < 93 ? 2 : 3));
         holdUntil   = now + (20 + rand() % 21) * 60000;
+        // a calm morning fog: dawn / morning (05:00-10:30), only in a fair or overcast regime, ~1 regime in 12 (storms are ~1 in 14)
+        fogTarget = 0.0f;
+        if (want <= 1 && h >= 5.0 && h <= 10.5 && rand() % 12 == 0) {
+            fogTarget = 0.45f + 0.5f * (rand() % 100) / 100.0f;
+            fogUntil  = now + (8 + rand() % 18) * 60000;
+        }
     }
     static int lastForced = 0;
-    const bool snap       = forced >= 1 && forced <= 4 && forced != lastForced;      // a forced change (QA / the menu cvar) cuts, no 20 s fade
+    const bool snap       = forced >= 1 && forced <= 4 && forced != lastForced;      // a forced change (QA / the menu cvar) cuts, no fade
     lastForced            = forced;
-    if (cur < 0 || snap) {
-        static const float A0[4][3] = {{0, 0, 0}, {0.80f, 0, 0}, {0.92f, 1, 0}, {1, 1, 1}};
-        for (int k = 0; k < 3; k++) {
-            amt[k] = A0[want][k];                       // the first frame starts in the state, no fade-in
+    cur                   = want;
+    // the regime's base and its showers' peaks
+    static const float BASE[4] = {0.0f, 0.0f, 0.18f, 0.55f}, PK0[4] = {0.0f, 0.10f, 0.32f, 0.85f}, PK1[4] = {0.0f, 0.16f, 0.62f, 1.00f};
+    static const float OVC[4]  = {0.0f, 0.80f, 0.92f, 1.0f};
+    if (cur >= 1 && now >= nextShower && (!showerT0 || now > showerT0 + showerUp + showerHold + showerDown)) {
+        // the next shower (overcast: an occasional drizzle only)
+        if (cur >= 2 || rand() % 3 == 0) {
+            showerT0   = now;
+            showerUp   = (60 + rand() % 121) * 1000;                    // builds 1-3 min
+            showerHold = (cur == 3 ? 60 + rand() % 181 : 30 + rand() % 91) * 1000;      // a storm's peak holds 1-4 min
+            showerDown = (90 + rand() % 150) * 1000;                    // eases 1.5-4 min
+            showerPk   = PK0[cur] + (PK1[cur] - PK0[cur]) * (rand() % 100) / 100.0f;
         }
+        nextShower = now + (2 + rand() % 6) * 60000;
     }
-    cur = want;
+    float target = BASE[cur];
+    if (showerT0 && cur >= 1) {
+        const float ts = (float)(now - showerT0);
+        float       e  = 0.0f;
+        if (ts < showerUp) {
+            const float u = ts / showerUp;
+            e             = u * u * (3.0f - 2.0f * u);
+        } else if (ts < showerUp + showerHold) {
+            e = 1.0f;
+        } else if (ts < showerUp + showerHold + showerDown) {
+            const float u = (ts - showerUp - showerHold) / showerDown;
+            e             = 1.0f - u * u * (3.0f - 2.0f * u);
+        }
+        target = target + (showerPk - target) * e * (showerPk > target ? 1.0f : 0.0f);
+    }
+    if (cur == 0) {
+        target = 0.0f;
+    }
+    const float fogMorning = (fogTarget > 0.0f && now < fogUntil) ? fogTarget : 0.0f;
+    const char *fc = Cvar_VariableString("ui_wxForce");
+    float       fI = -1.0f, fF = -1.0f;
+    if (fc[0]) {
+        sscanf(fc, "%f %f", &fI, &fF);
+    }
     {
-        static const float A[4][3] = {{0, 0, 0}, {0.80f, 0, 0}, {0.92f, 1, 0}, {1, 1, 1}};
         const float dt = lastAmt ? (now - lastAmt) * 0.001f : 0.0f;
         lastAmt        = now;
-        const float a  = dt > 0.0f ? 1.0f - expf(-dt / 6.0f) : 0.0f;
-        for (int k = 0; k < 3; k++) {
-            amt[k] += (A[cur][k] - amt[k]) * a;
+        const float aI = dt > 0.0f ? 1.0f - expf(-dt / 20.0f) : 0.0f;          // intensity eases over ~20 s
+        const float aF = dt > 0.0f ? 1.0f - expf(-dt / 45.0f) : 0.0f;          // fog rolls in / lifts over ~a minute
+        const float aO = dt > 0.0f ? 1.0f - expf(-dt / 6.0f) : 0.0f;
+        const float fT = fogMorning > 0.0f ? fogMorning : 0.0f;
+        if (fI >= 0.0f) {
+            I = fI > 1.0f ? 1.0f : fI;
+        } else if (cur < 0 || snap || !lastAmt) {
+            I = target;
+        } else {
+            I += (target - I) * aI;
+        }
+        const float haze = I > 0.75f ? (I - 0.75f) / 0.25f * 0.9f : 0.0f;    // the storm's haze swallows the town at its peak
+        const float fogT = fT > haze ? fT : haze;
+        if (fF >= 0.0f) {
+            F = fF > 1.0f ? 1.0f : fF;
+        } else if (snap) {
+            F = fogT;
+        } else {
+            F += (fogT - F) * aF;
+        }
+        const float ovT = OVC[cur] > I ? OVC[cur] : (I > 0.05f ? 0.9f + 0.1f * I : OVC[cur]);
+        if (snap || cur < 0) {
+            amt[0] = ovT;
+        } else {
+            amt[0] += (ovT - amt[0]) * aO;
+        }
+        if (fF >= 0.0f || fI >= 0.0f) {
+            amt[0] = ovT > F ? ovT : F;
         }
     }
+    // the old consumers: rain = it is raining (drizzle already shows), storm = the heavy end
+    const float rainA = I < 0.03f ? 0.0f : (I > 0.30f ? 1.0f : (I - 0.03f) / 0.27f);
+    const float stormA = I < 0.70f ? 0.0f : (I > 0.95f ? 1.0f : (I - 0.70f) / 0.25f);
+    amt[1] = rainA * (0.35f + 0.65f * (I > 0.6f ? 1.0f : I / 0.6f));        // a drizzle is a light rain layer, not a full one
+    amt[2] = stormA;
     st.overcast = amt[0];
     {                                                  // banners and the like: their storm flap (scenemodelcvar ui_wxWindy)
         static int windy = -1;
@@ -189,8 +266,15 @@ static const wxState_t& WxUpdate(void)
             Cvar_Set("ui_wxWindy", wn ? "1" : "0");
         }
     }
-    st.rain     = amt[1];
-    st.storm    = amt[2];
+    st.rain      = amt[1];
+    st.storm     = amt[2];
+    st.intensity = I;
+    st.fog       = F;
+    if (now - lastMirror > 500) {
+        lastMirror = now;
+        Cvar_Set("ui_wxRainI", va("%.2f", I));
+        Cvar_Set("ui_wxFogF", va("%.2f", F));
+    }
     // ---- lightning
     if (st.storm < 0.5f) {
         nextFlash = 0;                                 // a strike still pending when the storm ended never comes
@@ -205,7 +289,7 @@ static const wxState_t& WxUpdate(void)
     if (nextFlash && now >= nextFlash) {
         flashAt   = now;
         thunderAt = now + 1200 + rand() % 2800;
-        nextFlash = st.storm > 0.5f ? now + 7000 + rand() % 15000 : 0;
+        nextFlash = st.storm > 0.5f ? now + (int)((7000 + rand() % 15000) / (0.5f + st.storm)) : 0;      // [rain73] denser at the peak
     }
     {
         const float t = (now - flashAt) * 0.001f;
@@ -517,7 +601,8 @@ static void WxAmbience(const wxState_t& w, int now)
     // rain layers clearly under the music at home, muffled (the _h copies) - the roof and skylight drumming ~-14 dB, the patter on
     // the window ~-16 dB, the wide wash outside ~-18 dB (a storm adds ~+6 dB of heavy rain) - and open and louder at the window or
     // the skylight (~-6 to -8 dB). Wind, drips and night sounds stay low (~-26 dB). LOW -6 dB, HIGH +5 dB.
-    const float master = user * (lvl >= 2 ? 2.0f : 1.0f) * 0.08f * (1.0f + close);      // = v1.10.72 (HIGH = MED here)
+    // [rain73] fog damps the distant one-shots (-6 dB at thick fog); planes and the loudspeaker stay away in fog (below)
+    const float master = user * (lvl >= 2 ? 2.0f : 1.0f) * 0.08f * (1.0f + close) * (1.0f - 0.5f * w.fog);
     const float beds   = user * lg;
     // wetness: what drips after the rain stops (~2 min)
     wet = w.rain > wet ? w.rain : wet * (dt > 0.0f ? expf(-dt / 120.0f) : 1.0f);
@@ -526,10 +611,12 @@ static void WxAmbience(const wxState_t& w, int now)
     // home (muffled, _h) and window (open) gains per bed at full rain / storm / wind; crossfaded with the view
     static const float gHome[6] = {0.75f, 0.55f, 0.50f, 0.13f, 0.10f, 0.10f};
     static const float gWin[6]  = {1.00f, 1.00f, 0.90f, 0.30f, 0.30f, 0.25f};
+    // [rain73] the three rain layers follow the continuous intensity: a drizzle is a gentle patter, a storm heavy drumming
+    const float I_ = w.intensity;
     const float lv[6] = {
-        w.rain * (0.55f + 0.45f * w.storm),                        // rain on the roof and the skylight: soft drumming, heavier in a storm
-        w.rain * (0.65f + 0.35f * w.storm),                        // patter on the window glass
-        w.rain * (0.45f + 0.55f * w.storm),                        // the wide wash of rain outside; a storm doubles it
+        w.rain * (0.30f + 0.70f * I_),                             // rain on the roof and the skylight: soft drumming -> heavy
+        w.rain * (0.45f + 0.55f * I_),                             // patter on the window glass
+        w.rain * (0.20f + 0.80f * I_ * I_),                        // the wide wash of rain outside: grows fastest at the heavy end
         wet * (1.0f - w.rain),                                     // dripping after it
         0.40f + 0.25f * w.overcast + 0.35f * w.storm,              // wind
         (night > 1.0f ? 1.0f : night) * (1.0f - w.rain),           // crickets
@@ -633,7 +720,7 @@ static void WxAmbience(const wxState_t& w, int now)
     // a German loudspeaker announcement across the town (the game's own m2l2 base PA lines): rarely, by day, never in a storm
     if (now >= nextPA) {
         nextPA = now + (int)WxRand(240000, 540000);
-        if (night < 0.5f && calm && w.flash < 0.01f && now >= busyUntil) {
+        if (night < 0.5f && calm && w.fog < 0.4f && w.flash < 0.01f && now >= busyUntil) {
             busyUntil = now + 13000;
             WxAmbPlay(va("wx_pa%d", 1 + rand() % 4), 0.10f * master, dbg);
         }
@@ -706,6 +793,16 @@ static void WxEntityColor(const wxState_t& w, int role, int key, byte *rgba)
     case 6:                                                    // flash
         r = g = b = 0.45f * w.flash;
         break;
+    case 8: {                                                  // [rain73] fog bank <weight %>: alpha = fog x the card's depth weight;
+        // grey lit by the daylight and the outside tint, lit up by a lightning strike, a faint warm glow from the lit windows at night
+        a = w.fog * (float)key / 100.0f;
+        const float l = 0.22f + 0.66f * w.daylight;
+        const float glow = 0.10f * w.key[0];
+        r = l * (0.55f + 0.45f * w.tint[0]) + glow * 1.0f + 0.55f * w.flash;
+        g = l * (0.55f + 0.45f * w.tint[1]) + glow * 0.75f + 0.55f * w.flash;
+        b = l * (0.58f + 0.45f * w.tint[2]) + glow * 0.45f + 0.60f * w.flash;
+        break;
+    }
     }
     rgba[0] = (byte)(255.0f * (r < 0 ? 0 : (r > 1 ? 1 : r)));
     rgba[1] = (byte)(255.0f * (g < 0 ? 0 : (g > 1 ? 1 : g)));
@@ -770,7 +867,7 @@ class UIScene3D : public UIWidget
         // [v1.10.66] scenemodelcvar: drawn only while a cvar holds a value (the gramophone's 3D sleeve / record of the playing track)
         str       gateCvar;
         str       gateVal;
-        int       wxRole;    // [v1.10.67] scenewx: 0 none, 1 sky, 2 cloud, 3 tint, 4 lights, 5 rain, 6 flash
+        int       wxRole;    // [v1.10.67] scenewx: 0 none, 1 sky, 2 cloud, 3 tint, 4 lights, 5 rain, 6 flash, 7 plane, 8 fog [rain73]
         int       wxKey;
     };
     struct sceneHot_t {
@@ -1323,16 +1420,16 @@ void UIScene3D::SceneModelCvar(Event *ev)
 
 void UIScene3D::SceneWx(Event *ev)
 {
-    static const char *roles[] = {"", "sky", "cloud", "tint", "lights", "rain", "flash", "plane"};
+    static const char *roles[] = {"", "sky", "cloud", "tint", "lights", "rain", "flash", "plane", "fog"};
     const str key  = ev->GetString(1);
     const str role = ev->GetString(2);
     int       r    = 0;
-    for (int i = 1; i < 8; i++) {
+    for (int i = 1; i < 9; i++) {
         if (!Q_stricmp(role.c_str(), roles[i])) {
             r = i;
         }
     }
-    const int k = ev->NumArgs() >= 3 ? (r == 7 ? atoi(ev->GetString(3)) : WxKeyIndex(ev->GetString(3))) : 2;      // plane: kind*8+slot
+    const int k = ev->NumArgs() >= 3 ? ((r == 7 || r == 8) ? atoi(ev->GetString(3)) : WxKeyIndex(ev->GetString(3))) : (r == 8 ? 100 : 2);   // plane: kind*8+slot; fog: its weight %
     int hits = 0;
     for (int i = 1; i <= m_models.NumObjects(); i++) {
         sceneModel_t *m = m_models.ObjectAt(i);
