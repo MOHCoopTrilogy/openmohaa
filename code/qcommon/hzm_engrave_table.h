@@ -37,6 +37,7 @@ An empty value = the defaults: the engraving on its anchor + the equipped finish
 #define HZE_MAX_PLAYER  2
 #define HZE_SCALE_MIN   0.5f   // [benchsize] SIZE range; the face is the real limit above 100 %
 #define HZE_SCALE_MAX   2.0f
+#define HZE_TEXT_DEFAULT 0.75f // [benchsize] SIZE 100 % = 3/4 of the biggest rectangle the spot holds: + has room on every gun
 #define HZE_MIN_SQ      0.6f   // units: the smallest square an automatic emblem pick accepts on its first pass
 
 typedef struct {
@@ -638,7 +639,8 @@ static void HZE_PlaceText(const hzeSpot_t *s, const hzeItem_t *it, hzeQuad_t *q)
 {
     const int   base   = HZE_KindOfLines(s->lines);
     const float sc     = it ? hze_clamp(it->scale, HZE_SCALE_MIN, HZE_SCALE_MAX) : 1.0f;
-    const float cap0   = HZE_TextCapFrac(base) * s->width / HZE_AspectOfKind(base);
+    const float w0     = s->width * HZE_TEXT_DEFAULT;
+    const float cap0   = HZE_TextCapFrac(base) * w0 / HZE_AspectOfKind(base);
     const float target = cap0 * sc;
     static const int kinds[3] = {0, 1, 3};
     float       best = -1.0f;
@@ -647,7 +649,7 @@ static void HZE_PlaceText(const hzeSpot_t *s, const hzeItem_t *it, hzeQuad_t *q)
     hzeItem_t   ti;
 
     // the spot's own layout first (also the only one for SIZE <= 100 %)
-    HZE_Place(s, s->width, HZE_AspectOfKind(base), it, q);
+    HZE_Place(s, w0, HZE_AspectOfKind(base), it, q);
     q->kind = base;
     best    = HZE_TextCapFrac(base) * q->width / q->aspect;
     if (sc <= 1.0f || best >= target * 0.98f || s->fnu <= 0) {

@@ -4508,7 +4508,15 @@ void S_ServerLoaded(void)
 // harness that never touches the real keyboard or takes window focus
 void UI_HzmTypeIntoWidget(const char *widget, const char *text)
 {
-    menuManager.PassEventToWidget(widget, new Event(EV_Widget_Activate));
+    // [benchsize] the named field gets the keyboard for certain (a bare Activate left the keys with whichever control had
+    // them - the bench's second words field)
+    Menu     *m = menuManager.CurrentMenu();
+    UIWidget *w = m ? m->GetNamedWidget(widget) : NULL;
+    if (w) {
+        uWinMan.ActivateControl(w);
+    } else {
+        menuManager.PassEventToWidget(widget, new Event(EV_Widget_Activate));
+    }
     for (; text && *text; text++) {
         CL_CharEvent((unsigned char)*text);
     }

@@ -1341,6 +1341,11 @@ static void CL_Bench_f(void)
         Cvar_Set("cl_custZoom", "0");
         { void UI_PopMenu(qboolean restore_cvars); UI_PopMenu(qfalse); } // now, not queued: leave WITHOUT restoring linked cvars
         return;
+    } else if (!Q_stricmp(a, "focus")) {
+        // [benchsize] the bench opens with the keyboard in WORDS FOR THIS GUN (not the default words field)
+        void UI_HzmTypeIntoWidget(const char *widget, const char *text);
+        UI_HzmTypeIntoWidget("gunWordsField", "");
+        return;
     } else if (!Q_stricmp(a, "words")) {
         // [benchsize] "hzmcust words default": this gun goes back to the default words
         Cvar_Set("cl_custWords", "");
@@ -1394,7 +1399,7 @@ static void CL_Bench_f(void)
         if (atoi(Cmd_Argv(3))) {
             Cvar_Set("cl_custWords", ""); // an empty field (the field shows its linked cvar)
         }
-        UI_HzmTypeIntoWidget("words", Cmd_Argv(2));
+        UI_HzmTypeIntoWidget("gunWordsField", Cmd_Argv(2));
         return;
     } else if (!Q_stricmp(a, "tilt")) {
         // [benchfix] the preview's pitch (the drag's vertical axis), +-60 so the gun never turns upside down
