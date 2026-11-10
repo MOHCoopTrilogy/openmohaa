@@ -1650,6 +1650,8 @@ qboolean CoopStripSkinSuffix(const char *in, char *out, int outSize)
 // every shipped weapon name that resolves to no row.
 static const char *const s_adsDonor[][2] = {
     {"DP-28",         "Vickers-Berthier"}, // top-magazine LMG, offset irons like the VB
+    {"Bren",          "Vickers-Berthier"}, // [newguns 2026-11-09] the Bren rides the VB rig: same .303 top-magazine LMG, left-offset sights
+    {"MP28",          "Sten Mark II"    }, // [newguns 2026-11-09] side-magazine SMG on the Sten rig
     {"FG 42",         "StG 44"          }, // shoulder-fired automatic rifle
     {"FG 42 Irons",   "StG 44"          }, // [fg42 irons 2026-10-13] the FG 42 without its scope: iron-sight aim
     {"G 43",          "M1 Garand"       }, // semi-auto battle rifle

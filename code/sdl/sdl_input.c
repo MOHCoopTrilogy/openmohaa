@@ -403,7 +403,13 @@ static void IN_ActivateMouse( qboolean isFullscreen )
 	if (!mouseAvailable || !SDL_WasInit( SDL_INIT_VIDEO ) )
 		return;
 
-	if( !mouseActive )
+	// HZM coop [bug-10735] never grab / clip the cursor for a window without INPUT focus (a background test client
+	// beside the user's game), and never grab at all in windowed mode with in_nograb 1 - the old order grabbed FIRST
+	// and released on the in_nograb check below, a clip of the whole window for a frame. Same rule as the pad-Y OSK fix.
+	if( !SDL_window || !( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_INPUT_FOCUS ) )
+		return;
+
+	if( !mouseActive && ( isFullscreen || !in_nograb->integer ) )
 	{
 		SDL_SetRelativeMouseMode( SDL_TRUE );
 		SDL_SetWindowGrab( SDL_window, SDL_TRUE );
