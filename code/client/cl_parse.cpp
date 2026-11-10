@@ -1172,6 +1172,16 @@ void CL_ParseServerMessage( msg_t *msg ) {
 			break;
 		case svc_cgameMessage:
 			if( !cge ) {
+				// HZM coop [byo70, bug-10801] a LISTEN server changing map keeps the local client connected
+				// (CL_MapLoading "stay connected"), and CL_FlushMemory unloads the cgame while snapshots of the OLD map
+				// are still queued on the loopback. The loading screen pumps packets during the long load, so a stale
+				// cg message is parsed with no cgame: ERR_DROP here took the whole listen server down ("Server crashed",
+				// seen entering coop_fl_1_1 from the lobby right after the lobby loaded). The packet belongs to a
+				// gamestate that no longer exists: drop the rest of it (a cg block cannot be skipped without cgame).
+				if( clc.state < CA_ACTIVE ) {
+					Com_Printf( "^~^~^ CLPARSE stale cg message dropped (no cgame, state %d)\n", (int)clc.state );
+					return;
+				}
 				Com_Error(ERR_DROP,"CL_ParseServerMessage: tried to parse cg message without cgame loaded\n");
 			}
 			CL_ParseCGMessage( msg );
