@@ -722,6 +722,65 @@ void CL_Engrave_AddToEntity(const refEntity_t *ent)
 // one is tuned for the hero box and one side of the gun only: turned over or on another screen shape it ran out of the box).
 // The transform keeps only the ORIENTATION; the model is moved so that what should be seen - the whole gun, or with
 // cl_custZoom 1 the words / the selected emblem - is centred in the box and fills it, at any box shape.
+// [benchfix2] the Armory's big preview (the hero) is framed on the gun's right side, but the hip-view spots - and so the
+// engraving and most emblems - are on its left: once the inspected gun (coop_loPrev) carries a design, the hero shows it
+// turned half a turn about the screen's vertical axis through the gun's own centre, so the framing does not move. Only a
+// big widget (the hero, the weapon viewer is an orbit and is left alone); the small cards keep their pose.
+static void CL_Engrave_ShowDesignSide(refEntity_t *ent, const refdef_t *rd)
+{
+    const char *name, *key;
+    vec3_t      mins, maxs, c, fwd, rgt, d;
+    int         i;
+
+    if (rd->width < cls.glconfig.vidWidth * 0.3f || !Cvar_VariableIntegerValue("cl_engrave")) {
+        return;
+    }
+    name = TIKI_Name((dtiki_t *)ent->tiki);
+    if (Q_stricmp(name, Cvar_VariableString("coop_loPrev"))) {
+        return;
+    }
+    key = HZE_KeyForTiki(s_bt, name);
+    if (!key[0] || (!CL_Engrave_Letters() && !Cvar_VariableString(va("cl_cust_%s", key))[0])) {
+        return;
+    }
+    {
+        // only when the design really sits on the far side (the engraving's spot faces away from the camera)
+        hzeQuad_t q[HZE_MAX_QUADS];
+        vec3_t    n = {0, 0, 0};
+        int       nq = HZE_Build(s_bt, name, Cvar_VariableString(va("cl_cust_%s", key)), CL_Engrave_Letters(), q, HZE_MAX_QUADS);
+        if (nq <= 0) {
+            return;
+        }
+        for (i = 0; i < 3; i++) {
+            VectorMA(n, q[0].n[i], ent->axis[i], n);
+        }
+        if (DotProduct(n, rd->viewaxis[0]) <= 0.0f) {
+            return; // already facing the camera
+        }
+    }
+    if (!HZE_Bounds(s_bt, key, mins, maxs)) {
+        re.ModelBounds(ent->hModel, mins, maxs);
+    }
+    VectorCopy(ent->origin, c);
+    for (i = 0; i < 3; i++) {
+        VectorMA(c, 0.5f * (mins[i] + maxs[i]) * ent->scale, ent->axis[i], c);
+    }
+    VectorCopy(rd->viewaxis[0], fwd);
+    VectorNegate(rd->viewaxis[1], rgt);
+    for (i = 0; i < 3; i++) {
+        float a = DotProduct(ent->axis[i], rgt), b = DotProduct(ent->axis[i], fwd);
+        VectorMA(ent->axis[i], -2.0f * a, rgt, ent->axis[i]);
+        VectorMA(ent->axis[i], -2.0f * b, fwd, ent->axis[i]);
+    }
+    // keep the centre where it was: origin = c - (centre offset in the new axes)
+    VectorCopy(c, d);
+    for (i = 0; i < 3; i++) {
+        VectorMA(d, -0.5f * (mins[i] + maxs[i]) * ent->scale, ent->axis[i], d);
+    }
+    VectorCopy(d, ent->origin);
+    VectorCopy(d, ent->oldorigin);
+}
+
 void CL_Engrave_ZoomEntity(refEntity_t *ent, const refdef_t *rd)
 {
     hzeQuad_t   quads[HZE_MAX_QUADS], *q = NULL;
@@ -731,6 +790,10 @@ void CL_Engrave_ZoomEntity(refEntity_t *ent, const refdef_t *rd)
     float       tx, ty, need, depth, x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
     int         npts = 0;
 
+    if (ent && ent->tiki && s_bt && !s_editKey[0]) {
+        CL_Engrave_ShowDesignSide(ent, rd); // [benchfix2] the Armory hero shows the side the design is on
+        return;
+    }
     if (!ent || !ent->tiki || !s_bt || !s_editKey[0] || !Cvar_VariableString("cl_custEditKey")[0]) {
         return;
     }
@@ -1064,7 +1127,7 @@ static void CL_Bench_f(void)
     if (!s_bt) {
         CL_Bench_Load();
     }
-    if (!Q_stricmp(a, "open") || !s_editKey[0] && Q_stricmp(a, "close")) {
+    if (!Q_stricmp(a, "open") || (!s_editKey[0] && Q_stricmp(a, "close") && Q_stricmp(a, "done"))) {
         CL_Bench_Load_Gun();
         if (!Q_stricmp(a, "open")) {
             Cvar_Set("cl_custSpin", "0");
@@ -1093,6 +1156,30 @@ static void CL_Bench_f(void)
         s_editDirty = 0;
         changed     = 0;
         Com_DPrintf("^~^~^ CUSTOM saved cl_cust_%s \"%s\"\n", s_editKey, buf);
+    } else if (!Q_stricmp(a, "esc")) {
+        // QA: the ESC key's own menu path (UI_MenuEscape), for a cfg-only harness that never presses a real key
+        void UI_MenuEscape(const char *name);
+        UI_MenuEscape("main");
+        return;
+    } else if (!Q_stricmp(a, "done")) {
+        // [benchfix2] SAVE, BACK and ESC all end here: keep the work (save), drop the edit state, and leave with
+        // "popmenu 0" - never "popmenu 1", which restores every cvar the bench's widgets link to (the words field) to its
+        // value from when the bench opened: that silently undid the typed words on every exit (bug, v1.10.68-72)
+        if (s_editKey[0]) {
+            char buf[256];
+            HZE_WriteCust(s_bt, &s_edit, buf, sizeof(buf));
+            Cvar_Get(va("cl_cust_%s", s_editKey), "", CVAR_ARCHIVE);
+            Cvar_Set(va("cl_cust_%s", s_editKey), buf);
+            Com_DPrintf("^~^~^ CUSTOM done: saved cl_cust_%s \"%s\"\n", s_editKey, buf);
+        }
+        Cvar_Get("cl_engraveText", "", CVAR_ARCHIVE); // the words are archived whatever created the cvar first
+        s_editKey[0] = 0;
+        s_editDirty  = 0;
+        Cvar_Set("cl_custEditKey", "");
+        Cvar_Set("cl_custEdit", "");
+        Cvar_Set("cl_custZoom", "0");
+        { void UI_PopMenu(qboolean restore_cvars); UI_PopMenu(qfalse); } // now, not queued: leave WITHOUT restoring linked cvars
+        return;
     } else if (!Q_stricmp(a, "reset")) {
         HZE_ParseCust(s_bt, "", &s_edit);
         HZE_ItemDefaults(&s_edit.emb[0], -1);
@@ -1151,7 +1238,7 @@ static void CL_Bench_f(void)
         it->du = it->dv = it->rot = 0;
         it->scale = 1.0f;
     } else {
-        Com_Printf("hzmcust open|close|save|reset|item <0-2>|spot <+1|-1>|emblem <+1|-1>|move <du> <dv>|rot <deg>|scale <d>|mirror|finish|text|turn|zoom|tilt <deg>|spin <deg>|center\n");
+        Com_Printf("hzmcust open|close|save|reset|item <0-2>|spot <+1|-1>|emblem <+1|-1>|move <du> <dv>|rot <deg>|scale <d>|mirror|finish|text|done|turn|zoom|tilt <deg>|spin <deg>|center\n");
         return;
     }
     if (changed) {

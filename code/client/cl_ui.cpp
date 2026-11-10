@@ -3429,7 +3429,8 @@ void UI_MenuEscape(const char *name)
     // [HZM menu-next2, E5] a menu may name its own ESC command (a radio: BACK with the camera pull-back)
     if (menuManager.CurrentMenu() && menuManager.CurrentMenu()->GetContainerWidget()
         && menuManager.CurrentMenu()->GetContainerWidget()->GetEscapeCommand().length()) {
-        Cbuf_AddText(va("%s\n", menuManager.CurrentMenu()->GetContainerWidget()->GetEscapeCommand().c_str()));
+        Cbuf_InsertTextOrigin(   // [benchfix2] run the menu ESC command next, not behind a running cfg or a bind tail
+            va("%s\n", menuManager.CurrentMenu()->GetContainerWidget()->GetEscapeCommand().c_str()), CMD_ORIGIN_LOCAL);
         return;
     }
 
