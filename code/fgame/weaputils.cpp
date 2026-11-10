@@ -2808,6 +2808,15 @@ float BulletAttack(
         vDir = vTraceEnd - start;
 
         VectorNormalizeFast(vDir);
+        {
+            // HZM coop [recoil] coop_recoilDebug 1: every player round's real direction (after spread), for the impact sheets
+            static cvar_t *pRpDbg = NULL;
+            if (!pRpDbg) { pRpDbg = gi.Cvar_Get("coop_recoilDebug", "0", 0); }
+            if (pRpDbg->integer && owner && owner->IsSubclassOfPlayer()) {
+                Vector vA = vDir.toAngles();
+                gi.Printf("^~^~^ RECOILSHOT t=%.3f pitch=%.3f yaw=%.3f\n", level.time, vA[0], vA[1]);
+            }
+        }
 
         iContinueCount = 0;
         iTravelDist    = 0;
