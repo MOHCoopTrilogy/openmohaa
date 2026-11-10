@@ -2817,8 +2817,12 @@ static void CoopLoadRecoilTable(void)
 // falls through to the legacy flat kick and nothing regresses.
 const coopRecoil_t *Weapon::CoopFindRecoil()
 {
-    str key;
-    int i, slash;
+    // [recoil 2026-11-10] plain char buffers: the str version (key = key.c_str() + slash, then str(key.c_str(), ...))
+    // returned the row on one call and NULL on the next for the same weapon - measured on the pattern lookup, which
+    // was a copy of this code (RECOILPATON flapped 1/0 every think; with char buffers it is stable)
+    char        key[128];
+    const char *m, *base;
+    int         i, len;
 
     if (s_coopRecoilCount < 0) {
         CoopLoadRecoilTable();
@@ -2827,12 +2831,15 @@ const coopRecoil_t *Weapon::CoopFindRecoil()
         return NULL;
     }
     // model is 'models/weapons/<name>.tik' - match on the bare name the table is keyed by
-    key   = model;
-    slash = key.length();
-    while (slash > 0 && key[slash - 1] != '/' && key[slash - 1] != 92) { slash--; } // 92 = backslash
-    key = key.c_str() + slash;
-    if (key.length() > 4 && !Q_stricmp(key.c_str() + key.length() - 4, ".tik")) {
-        key = str(key.c_str(), 0, key.length() - 4);
+    m    = model.c_str();
+    base = m;
+    for (; *m; m++) {
+        if (*m == '/' || *m == 92) { base = m + 1; } // 92 = backslash
+    }
+    Q_strncpyz(key, base, sizeof(key));
+    len = (int)strlen(key);
+    if (len > 4 && !Q_stricmp(key + len - 4, ".tik")) {
+        key[len - 4] = 0;
     }
     // [vet, bug-2140] THE VARIANT SUFFIX, for the fifth time in this project's history (TRAPS.md).
     // The mod ships 481 weapon TIKs, but only ~41 are base guns - the rest are finish variants named
@@ -2843,18 +2850,17 @@ const coopRecoil_t *Weapon::CoopFindRecoil()
     // a time - which resolves a variant to its base and never truncates a base gun, because the base
     // matched before any stripping could happen.
     for (;;) {
-        int cut;
+        char *cut;
         for (i = 0; i < s_coopRecoilCount; i++) {
-            if (!Q_stricmp(s_coopRecoil[i].name, key.c_str())) {
+            if (!Q_stricmp(s_coopRecoil[i].name, key)) {
                 return &s_coopRecoil[i];
             }
         }
-        cut = key.length();
-        while (cut > 0 && key[cut - 1] != '_') { cut--; }
-        if (cut <= 1) {
+        cut = strrchr(key, '_');
+        if (!cut || cut == key) {
             break;   // no underscore left to drop
         }
-        key = str(key.c_str(), 0, cut - 1);
+        *cut = 0;
     }
     return NULL;
 }
@@ -2947,8 +2953,10 @@ static void CoopLoadRecoilPatterns(void)
 // and matches before any stripping)
 const coopRecoilPat_t *Weapon::CoopFindRecoilPattern()
 {
-    str key;
-    int i, slash;
+    // plain char buffers, no str juggling: the stem of models/weapons/<stem>.tik, then trailing _segments dropped
+    char        key[128];
+    const char *m, *base;
+    int         i, len;
 
     if (s_coopRecoilPatCount < 0) {
         CoopLoadRecoilPatterns();
@@ -2956,26 +2964,28 @@ const coopRecoilPat_t *Weapon::CoopFindRecoilPattern()
     if (s_coopRecoilPatCount <= 0) {
         return NULL;
     }
-    key   = model;
-    slash = key.length();
-    while (slash > 0 && key[slash - 1] != '/' && key[slash - 1] != 92) { slash--; } // 92 = backslash
-    key = key.c_str() + slash;
-    if (key.length() > 4 && !Q_stricmp(key.c_str() + key.length() - 4, ".tik")) {
-        key = str(key.c_str(), 0, key.length() - 4);
+    m    = model.c_str();
+    base = m;
+    for (; *m; m++) {
+        if (*m == '/' || *m == 92) { base = m + 1; } // 92 = backslash
+    }
+    Q_strncpyz(key, base, sizeof(key));
+    len = (int)strlen(key);
+    if (len > 4 && !Q_stricmp(key + len - 4, ".tik")) {
+        key[len - 4] = 0;
     }
     for (;;) {
-        int cut;
+        char *cut;
         for (i = 0; i < s_coopRecoilPatCount; i++) {
-            if (!Q_stricmp(s_coopRecoilPat[i].name, key.c_str())) {
+            if (!Q_stricmp(s_coopRecoilPat[i].name, key)) {
                 return &s_coopRecoilPat[i];
             }
         }
-        cut = key.length();
-        while (cut > 0 && key[cut - 1] != '_') { cut--; }
-        if (cut <= 1) {
-            break;
+        cut = strrchr(key, '_');
+        if (!cut || cut == key) {
+            break;   // no underscore left to drop
         }
-        key = str(key.c_str(), 0, cut - 1);
+        *cut = 0;
     }
     return NULL;
 }
@@ -3011,7 +3021,10 @@ qboolean Weapon::CoopApplyPatternKick(Player *player, float fMult)
         player->m_fCoopRecoilHeat   = 0.0f;
     }
     dt     = level.time - player->m_fCoopRecoilShotT;
-    excess = dt - interval * 1.25f;
+    // [measured] rounds leave on server frames (sv_fps 40 = 0.025 s), so a 0.09 s fire delay fires every 0.1 - 0.125 s:
+    // 1.25 x the delay bled the heat a little every round and a PPSh's pattern never got past round 3. The burst counts
+    // as unbroken for 1.5 x the delay plus two server frames.
+    excess = dt - (interval * 1.5f + 0.05f);
     if (excess > 0.0f) {
         float k = 1.0f - excess / r->settle;
         player->m_fCoopRecoilHeat *= (k > 0.0f) ? k : 0.0f;

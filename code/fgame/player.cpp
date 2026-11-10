@@ -6132,6 +6132,9 @@ void Player::ClientThink(void)
             m_iCoopRecoilPatSent  = iOn;
             m_fCoopRecoilPatSentT = level.time + 3.0f;
             gi.SendServerCommand(edict - g_entities, "stufftext \"set coop_recoilPatOn %d\"", iOn);
+            if (gi.Cvar_Get("coop_recoilDebug", "0", 0)->integer) {
+                gi.Printf("^~^~^ RECOILPATON %d gun=%s ent=%d pat=%d row=%p lt=%.3f\n", iOn, w ? w->model.c_str() : "none", entnum, pPat->integer, w ? (const void *)w->CoopFindRecoilPattern() : NULL, level.time);
+            }
         }
     }
 
@@ -15877,7 +15880,9 @@ void Player::TickCoopRecoil()
     // view now is the player's own input (ClientThink applied the usercmd before this tick); only motion AGAINST the debt
     // pays it off, so looking further up, or across, changes nothing. Pattern-owed recoil only: coop_recoilPattern 0 and
     // the guns without a row recover exactly as before.
-    if (m_bCoopRecoilPat && (m_vCoopRecoilOwed[0] != 0.0f || m_vCoopRecoilOwed[1] != 0.0f)) {
+    static cvar_t *pPullComp = NULL;
+    if (!pPullComp) { pPullComp = gi.Cvar_Get("coop_recoilPullComp", "1", CVAR_ARCHIVE); }
+    if (m_bCoopRecoilPat && pPullComp->integer && (m_vCoopRecoilOwed[0] != 0.0f || m_vCoopRecoilOwed[1] != 0.0f)) {
         Vector vNow = GetViewAngles();
         for (ax = 0; ax < 2; ax++) {
             float d    = AngleSubtract(vNow[ax], m_vCoopRecoilViewLast[ax]);
