@@ -5435,6 +5435,11 @@ void Player::ClientMove(usercmd_t *ucmd)
         Vector oldpos(origin);
 
         SetMoveInfo(&pm, ucmd);
+        {
+            // HZM [flpolish] this map's step height (bg_public.h pm_hzmStepSize; engine serverinfo sv_stepSize)
+            static cvar_t *sv_stepSize = gi.Cvar_Get("sv_stepSize", "0", 0);
+            pm_hzmStepSize = sv_stepSize->value > 0 ? sv_stepSize->value : STEPSIZE;
+        }
         Pmove(&pm);
         GetMoveInfo(&pm);
 
