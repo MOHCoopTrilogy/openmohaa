@@ -796,7 +796,7 @@ static void WxEntityColor(const wxState_t& w, int role, int key, byte *rgba)
     case 8: {                                                  // [rain73] fog bank <weight %>: alpha = fog x the card's depth weight;
         // grey lit by the daylight and the outside tint, lit up by a lightning strike, a faint warm glow from the lit windows at night
         a = w.fog * (float)key / 100.0f;
-        const float l = 0.22f + 0.66f * w.daylight;
+        const float l = (0.16f + 0.52f * w.daylight) * (1.0f - 0.25f * w.storm);     // [rain73 v2] the overcast sky's grey (QA: read as white glass)
         const float glow = 0.10f * w.key[0];
         r = l * (0.55f + 0.45f * w.tint[0]) + glow * 1.0f + 0.55f * w.flash;
         g = l * (0.55f + 0.45f * w.tint[1]) + glow * 0.75f + 0.55f * w.flash;
@@ -846,7 +846,7 @@ static wxDrop_t s_wxDrops[2][WX_MAXDROPS];
 static int      s_wxNDrops[2];
 static float    s_wxStreak[WX_MAXSTREAK][4];          // x y z, phase
 static bool     s_wxRainInit = false;
-static qhandle_t s_wxShStreak, s_wxShDrop, s_wxShTrail;
+static qhandle_t s_wxShStreak, s_wxShDrop, s_wxShTrail, s_wxShDrop2, s_wxShDrop3;
 static int      s_wxRainEpoch = -1;
 
 static float WxFrand(void) { return (rand() & 32767) / 32767.0f; }
@@ -920,6 +920,8 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
         s_wxShStreak  = re.RegisterShader("hzm_wx_streak");
         s_wxShDrop    = re.RegisterShader("hzm_wx_glassdrop");
         s_wxShTrail   = re.RegisterShader("hzm_wx_glasstrail");
+        s_wxShDrop2   = re.RegisterShader("hzm_wx_glassdrop2");
+        s_wxShDrop3   = re.RegisterShader("hzm_wx_glassdrop3");
     }
     dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
     const float I    = w.intensity;
@@ -957,12 +959,13 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
             vec3_t side;
             CrossProduct(vel, toEye, side);
             VectorNormalize(side);
-            const float len = 6.0f + 0.010f * dist;                      // a streak's length (motion blur), longer far off
-            const float wid = 0.18f + 0.0016f * dist;
+            const float var = 0.55f + 0.9f * s[3];                       // [rain73 v2] each streak its own length / weight (less regular)
+            const float len = (4.0f + 0.009f * dist) * var;              // a streak's length (motion blur), longer far off
+            const float wid = 0.08f + 0.0009f * dist;                     // thinner (QA)
             vec3_t a, b;
             VectorScale(side, wid, a);
             VectorScale(vel, len, b);
-            const float al = (0.10f + 0.30f * I) * (dist < 60.0f ? dist / 60.0f : 1.0f);
+            const float al = (0.08f + 0.26f * I) * (0.6f + 0.5f * (1.0f - s[3])) * (dist < 60.0f ? dist / 60.0f : 1.0f);
             byte c[4] = {(byte)(255.0f * (lit > 1 ? 1 : lit) * 0.86f), (byte)(255.0f * (lit > 1 ? 1 : lit) * 0.90f),
                          (byte)(255.0f * (lit > 1 ? 1 : lit)), (byte)(255.0f * (al > 1 ? 1 : al))};
             WxQuad(s_wxShStreak, p, a, b, c);
@@ -985,10 +988,10 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
             land -= 1.0f;
             wxDrop_t& d = D[n++];
             d.x = WxFrand() * pn.w, d.y = WxFrand() * pn.h;
-            d.r = 0.12f + 0.22f * WxFrand() * WxFrand(), d.vy = 0.0f, d.life = 1.0f, d.trail = 0;
+            d.r = 0.07f + 0.16f * WxFrand() * WxFrand() * WxFrand() + 0.05f * WxFrand(), d.vy = 0.0f, d.life = 1.0f, d.trail = 0;   // [rain73 v2] smaller
         }
         // grow (fine spray), run, trail, dry
-        const float runAt = pi ? 0.62f : 0.48f;                          // a drop runs once heavier than this (the skylight's grip is longer)
+        const float runAt = pi ? 0.44f : 0.34f;                          // a drop runs once heavier than this (the skylight's grip is longer)
         for (int i = 0; i < n; i++) {
             wxDrop_t& d = D[i];
             if (d.trail) {
@@ -1006,9 +1009,9 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
                 d.y += d.vy * dt;
                 d.x += (WxFrand() - 0.5f) * dt * 2.0f;                     // a little wander
                 d.r -= dt * 0.035f;                                      // it leaves water behind
-                if (n < WX_MAXDROPS && (int)(y0 / 0.9f) != (int)(d.y / 0.9f)) {
+                if (n < WX_MAXDROPS && (int)(y0 / 0.6f) != (int)(d.y / 0.6f)) {
                     wxDrop_t& tr = D[n++];
-                    tr.x = d.x, tr.y = y0, tr.r = d.r * 0.42f, tr.vy = 0.0f, tr.life = 1.0f, tr.trail = 1;
+                    tr.x = d.x, tr.y = y0, tr.r = d.r * 0.30f, tr.vy = 0.0f, tr.life = 1.0f, tr.trail = 1;
                 }
             }
         }
@@ -1045,14 +1048,18 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
         for (int i = 0; i < n; i++) {
             const wxDrop_t& d = D[i];
             vec3_t c, a, b;
-            WxPanePoint(pn, d.x, d.y, 0.25f, c);
-            const float rr = d.trail ? d.r : d.r * (1.0f + 0.25f * (d.vy > 0.0f));
-            VectorScale(pn.u, d.r, a);
-            VectorScale(pn.v, -rr, b);                                  // texture v up = up the pane
-            const float al = d.trail ? 0.45f * d.life : 0.85f;
+            const float run = d.trail ? 0.0f : (d.vy > 0.0f ? (d.vy / (4.0f * pn.slope) > 2.5f ? 2.5f : d.vy / (4.0f * pn.slope)) : 0.0f);
+            const float rx = d.trail ? d.r * 0.8f : d.r * (1.0f - 0.18f * run);
+            const float ry = d.trail ? d.r * 1.6f : d.r * (1.0f + 0.15f + 0.9f * run);      // [rain73 v2] a running drop stretches up the pane
+            WxPanePoint(pn, d.x, d.y - (ry - d.r), 0.25f, c);                              // (its head stays where the drop is)
+            VectorScale(pn.u, rx, a);
+            VectorScale(pn.v, -ry, b);                                  // texture v up = up the pane
+            const float al = d.trail ? 0.38f * d.life : 0.72f;
             const float l  = 0.55f + 0.45f * w.daylight + 0.6f * w.flash;
             byte col[4] = {(byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * al)};
-            WxQuad(d.trail ? s_wxShTrail : s_wxShDrop, c, a, b, col);
+            const int shape = (int)(d.x * 7.31f + d.r * 113.0f) % 3;
+            const qhandle_t dsh = d.trail ? s_wxShTrail : (run > 0.3f && s_wxShDrop3 ? s_wxShDrop3 : (shape == 1 && s_wxShDrop2 ? s_wxShDrop2 : s_wxShDrop));
+            WxQuad(dsh, c, a, b, col);
         }
     }
 }
