@@ -3060,9 +3060,15 @@ qboolean Weapon::CoopApplyPatternKick(Player *player, float fMult)
     player->m_fCoopRecoilShotT = level.time;
     // recovery waits while the burst runs - one and a half fire intervals and a beat after this round. Capped, so a bolt
     // action's 1.5 s cycle does not leave its kick hanging: a single shot starts coming back within a quarter second.
-    fHoldGap = interval * 1.5f;
-    if (fHoldGap > 0.2f) { fHoldGap = 0.2f; }
-    player->m_fCoopRecoilHold = level.time + fHoldGap + 0.05f;
+    // A semi-auto / bolt / pistol cadence (fire delay 0.125 s and over) recovers between deliberate rounds: only a beat.
+    if (interval < 0.125f) {
+        fHoldGap = interval * 1.5f;
+        if (fHoldGap > 0.2f) { fHoldGap = 0.2f; }
+        fHoldGap += 0.05f;
+    } else {
+        fHoldGap = 0.06f;
+    }
+    player->m_fCoopRecoilHold = level.time + fHoldGap;
     player->m_fCoopRecoilRet  = r->ret;
     player->m_bCoopRecoilPat  = true;
 
