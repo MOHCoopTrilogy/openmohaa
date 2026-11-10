@@ -3534,6 +3534,7 @@ CL_RefCIN_UploadCinematic
 ============
 */
 void CL_RefCIN_UploadCinematic(int handle) {
+	CIN_UploadCinematic(handle);     // [HZM v1.10.68] was an empty stub: a shader videoMap never reached its texture
 }
 
 /*
