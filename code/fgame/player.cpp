@@ -2562,6 +2562,7 @@ Player::Player()
     m_vCoopRecoilOwed     = Vector(0, 0, 0);
     CoopResetRecoilPattern(); // HZM coop [recoil]
     m_iCoopRecoilPatSent  = -1;
+    m_fCoopRecoilPatSentT = 0.0f;
     m_iCoopSpeedBase      = 0;   // [vet] was never assigned anywhere - the SPEEDPROBE read it raw
     if (LoadingSavegame) {
         return;
@@ -6125,8 +6126,11 @@ void Player::ClientThink(void)
         int            iOn;
         if (!pPat) { pPat = gi.Cvar_Get("coop_recoilPattern", "1", CVAR_ARCHIVE); }
         iOn = (pPat->integer && w && w->CoopFindRecoilPattern()) ? 1 : 0;
-        if (iOn != m_iCoopRecoilPatSent) {
-            m_iCoopRecoilPatSent = iOn;
+        // change-only, plus a refresh every 3 s: the cgame zeroes it in CG_Init (an old server never sends it), and a map
+        // restart re-inits the cgame without re-constructing this Player, so a change-only publish alone went unheard
+        if (iOn != m_iCoopRecoilPatSent || level.time >= m_fCoopRecoilPatSentT) {
+            m_iCoopRecoilPatSent  = iOn;
+            m_fCoopRecoilPatSentT = level.time + 3.0f;
             gi.SendServerCommand(edict - g_entities, "stufftext \"set coop_recoilPatOn %d\"", iOn);
         }
     }

@@ -501,6 +501,7 @@ public:
     float  m_fCoopRecoilRet;     // the patterned gun's recovered fraction (replaces coop_recoilRecover)
     bool   m_bCoopRecoilPat;     // the owed recoil came from a pattern: pull-down compensation is live
     int    m_iCoopRecoilPatSent; // change-only publish of coop_recoilPatOn (the cgame's camera-kick trim)
+    float  m_fCoopRecoilPatSentT;// level.time of the next refresh of that publish
     Vector m_vCoopRecoilViewLast;// view angles as the recoil code last left them - the delta is the player's own pull
     const void *m_pCoopRecoilPatRow; // which pattern row the heat belongs to (a weapon swap restarts it)
     float m_fCoopBraceRest;      // distance to the support surface - where the weapon rests
