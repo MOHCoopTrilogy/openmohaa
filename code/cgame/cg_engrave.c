@@ -31,6 +31,7 @@ static qhandle_t   s_quad, s_shWood, s_shMetal, s_quad2, s_shWood2, s_shMetal2, 
 static qhandle_t   s_qa[HZE_NUM_ASPECTS], s_shDecal[HZE_MAX_DECALS];
 
 static cvar_t *cg_engraveFaceCheck;
+static qhandle_t s_shSlot1[8]; // [benchsize] the own-words shaders, kind * 2 + metal
 static cvar_t *cl_engrave, *cl_engraveText, *cg_engraveDev, *cg_engraveDebug, *cg_engraveLift, *cg_engraveCheck, *cl_custEditKey, *cl_custEdit;
 
 static void CG_Engrave_ReadInto(const char *path, void (*parse)(hzeTables_t *, const char *))
@@ -86,6 +87,15 @@ void CG_Engrave_Init(void)
     cg_engraveFaceCheck = cgi.Cvar_Get("cg_engraveFaceCheck", "", 0);
     cl_custEditKey  = cgi.Cvar_Get("cl_custEditKey", "", 0);
     cl_custEdit     = cgi.Cvar_Get("cl_custEdit", "", 0);
+    {
+        // [benchsize] the gun in hand's own words are carved by the client into slot 1 (its shaders end in _s1)
+        static const char *const base[8] = {"engrave_wood", "engrave_metal", "engrave_wood2", "engrave_metal2", "", "", "engrave_wood3",
+                                            "engrave_metal3"};
+        int k;
+        for (k = 0; k < 8; k++) {
+            s_shSlot1[k] = base[k][0] ? cgi.R_RegisterShader(va("textures/hzm/%s_s1", base[k])) : 0;
+        }
+    }
     CG_Engrave_Load();
     s_loaded = 1;
 }
@@ -200,6 +210,26 @@ static qhandle_t CG_Engrave_QuadModel(const hzeQuad_t *hq)
 }
 
 // the letters of the words (spaces not counted, at most the 20 the client cuts)
+// [benchsize] the gun's own words (raw): the bench's edit while it edits this gun, else the archived cl_words_<gun>
+static const char *CG_Engrave_OwnWords(const char *key)
+{
+    if (cl_custEditKey->string[0] && !Q_stricmp(cl_custEditKey->string, key)) {
+        return cgi.Cvar_Get("cl_custWords", "", 0)->string;
+    }
+    return cgi.Cvar_Get(va("cl_words_%s", key), "", 0)->string;
+}
+
+static int CG_Engrave_CountLetters(const char *p)
+{
+    int n = 0;
+    for (; *p && n < 20; p++) {
+        if (*p > ' ') {
+            n++;
+        }
+    }
+    return n;
+}
+
 static int CG_Engrave_HaveText(void)
 {
     const char *p;
@@ -312,7 +342,7 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
 {
     hzeQuad_t   quads[HZE_MAX_QUADS];
     const char *name, *key, *cust = "";
-    int         nq, k, i;
+    int         nq, k, i, useSlot1 = 0;
 
     if (!s_loaded || !gun || !gun->tiki) {
         return;
@@ -349,7 +379,24 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
         CG_Engrave_FaceCheck(key, gun, now);
         return;
     }
-    nq = HZE_Build(&s_t, name, cust, CG_Engrave_HaveText(), quads, HZE_MAX_QUADS);
+    {
+        // [benchsize] per-gun words: a gun with its own words shows the client's slot 1 - once the client has carved them
+        // for THIS gun (cl_engraveSlot1Key); until then (the frame of a weapon switch) no words rather than another gun's
+        static char    s_heldKey[48];
+        const char    *own = CG_Engrave_OwnWords(key);
+        int            letters;
+        if (Q_stricmp(s_heldKey, key)) {
+            Q_strncpyz(s_heldKey, key, sizeof(s_heldKey));
+            cgi.Cvar_Set("cg_engraveHeldKey", key);
+        }
+        useSlot1 = CG_Engrave_CountLetters(own) > 0;
+        if (useSlot1) {
+            letters = Q_stricmp(cgi.Cvar_Get("cl_engraveSlot1Key", "", 0)->string, key) ? 0 : CG_Engrave_CountLetters(own);
+        } else {
+            letters = CG_Engrave_HaveText();
+        }
+        nq = HZE_Build(&s_t, name, cust, letters, quads, HZE_MAX_QUADS);
+    }
     if (cg_engraveDev->string[0] && nq > 0 && quads[0].kind != 2) {
         float f[10];
         if (sscanf(cg_engraveDev->string, "%f %f %f %f %f %f %f %f %f %f", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8],
@@ -414,6 +461,8 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
                 s_shDecal[hq->decal] = cgi.R_RegisterShader(va("textures/hzm/decal/%s", s_t.decals[hq->decal].name));
             }
             q.customShader = s_shDecal[hq->decal];
+        } else if (useSlot1 && s_shSlot1[hq->kind * 2 + (hq->metal ? 1 : 0)]) {
+            q.customShader = s_shSlot1[hq->kind * 2 + (hq->metal ? 1 : 0)];
         } else if (hq->kind == 3 && s_quad3) {
             q.customShader = hq->metal ? s_shMetal3 : s_shWood3;
         } else if (hq->kind == 1 && s_quad2) {

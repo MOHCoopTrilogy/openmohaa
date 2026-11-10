@@ -35,6 +35,8 @@ An empty value = the defaults: the engraving on its anchor + the equipped finish
 #define HZE_MAX_FDECALS 160
 #define HZE_MAX_QUADS   6
 #define HZE_MAX_PLAYER  2
+#define HZE_SCALE_MIN   0.5f   // [benchsize] SIZE range; the face is the real limit above 100 %
+#define HZE_SCALE_MAX   2.0f
 #define HZE_MIN_SQ      0.6f   // units: the smallest square an automatic emblem pick accepts on its first pass
 
 typedef struct {
@@ -507,18 +509,46 @@ static void HZE_ClampOnFace(const hzeSpot_t *s, float hw, float hh, float r, flo
     *du *= lo * 0.99f, *dv *= lo * 0.99f;
 }
 
+// [benchsize] the place nearest (du, dv) where the whole quad fits on the face (every cell centre tried); 0 = nowhere
+static int HZE_FindRoom(const hzeSpot_t *s, float hw, float hh, float r, float *du, float *dv)
+{
+    float best = 1e9f, bu = 0, bv = 0;
+    int   i, j, found = 0;
+    if (s->fnu <= 0) return 0;
+    for (j = 0; j < s->fnv; j++) {
+        for (i = 0; i < s->fnu; i++) {
+            float cu = s->fu0 + (i + 0.5f) * s->fcu, cv = s->fv0 + (j + 0.5f) * s->fcv;
+            float d  = (cu - *du) * (cu - *du) + (cv - *dv) * (cv - *dv);
+            if (d < best && HZE_Fits(s, cu, cv, hw, hh, r)) {
+                best = d, bu = cu, bv = cv, found = 1;
+            }
+        }
+    }
+    if (found) *du = bu, *dv = bv;
+    return found;
+}
+
 static int HZE_Place(const hzeSpot_t *s, float width, float aspect, const hzeItem_t *it, hzeQuad_t *q)
 {
-    float sc = it ? hze_clamp(it->scale, 0.5f, 1.5f) : 1.0f, du = it ? it->du : 0, dv = it ? it->dv : 0;
+    float sc = it ? hze_clamp(it->scale, HZE_SCALE_MIN, HZE_SCALE_MAX) : 1.0f, du = it ? it->du : 0, dv = it ? it->dv : 0;
     float r = it ? hze_clamp(it->rot, -30.0f, 30.0f) * 0.01745329f : 0.0f, cr = cosf(r), sr = sinf(r), grow;
     int   i;
 
     width *= sc;
     grow = (sc - 1.0f) * 0.5f;
     if (s->fnu > 0) {
-        // [benchfix] anywhere on the face: the whole quad stays on usable cells (no edge, no corner, no hand); a piece too big
-        // for the face even at the spot's centre is made smaller until it fits (down to 40 %), so it can still be moved
-        if (!HZE_Fits(s, 0.0f, 0.0f, width * 0.5f, width * 0.5f / aspect, r)) {
+        // [benchfix] anywhere on the face: the whole quad stays on usable cells (no edge, no corner, no hand).
+        // [benchsize] a bigger piece first looks for room ELSEWHERE on the face (the nearest place it fits whole: the
+        // solver's rectangle sits where the hip view reads it best, rarely where the face is widest); only a piece the face
+        // has no room for anywhere is made smaller (down to 40 %), so SIZE + is limited by the face, never by the spot's
+        // first rectangle
+        if (!HZE_Fits(s, du, dv, width * 0.5f, width * 0.5f / aspect, r)) {
+            float bu = du, bv = dv;
+            if (HZE_FindRoom(s, width * 0.5f, width * 0.5f / aspect, r, &bu, &bv)) {
+                du = bu, dv = bv;
+            }
+        }
+        if (!HZE_Fits(s, du, dv, width * 0.5f, width * 0.5f / aspect, r) && !HZE_Fits(s, 0.0f, 0.0f, width * 0.5f, width * 0.5f / aspect, r)) {
             float lo = 0.4f, hi = 1.0f;
             int   k;
             for (k = 0; k < 10; k++) {
@@ -584,6 +614,66 @@ static const char *HZE_FinishOf(const char *tiki, const char *key)
 }
 
 // every quad for this gun: the engraving, the finish's decals, the player's emblems
+// [benchsize] the letters' height on a text quad of each layout: cap height = this x quad height (Engrave_Carve)
+static float HZE_TextCapFrac(int kind)
+{
+    return kind == 0 ? 0.50f : 0.39f;
+}
+
+static int HZE_KindOfLines(int lines)
+{
+    return lines == 3 ? 3 : (lines == 2 ? 1 : 0);
+}
+
+static float HZE_AspectOfKind(int kind)
+{
+    return kind == 3 ? 2.0f : (kind == 1 ? 4.0f : 8.0f);
+}
+
+// [benchsize] the words at SIZE s: the letters s times as tall as on the spot's own layout. The spot's rectangle is
+// already the biggest of its layout there, so for s > 1 the other layouts are tried too (one long line along a long
+// face, two lines on a tall one) - the layout that gets the letters nearest the asked height wins; the face is the
+// only limit (HZE_Place keeps every one of them whole on it)
+static void HZE_PlaceText(const hzeSpot_t *s, const hzeItem_t *it, hzeQuad_t *q)
+{
+    const int   base   = HZE_KindOfLines(s->lines);
+    const float sc     = it ? hze_clamp(it->scale, HZE_SCALE_MIN, HZE_SCALE_MAX) : 1.0f;
+    const float cap0   = HZE_TextCapFrac(base) * s->width / HZE_AspectOfKind(base);
+    const float target = cap0 * sc;
+    static const int kinds[3] = {0, 1, 3};
+    float       best = -1.0f;
+    int         k;
+    hzeQuad_t   tq;
+    hzeItem_t   ti;
+
+    // the spot's own layout first (also the only one for SIZE <= 100 %)
+    HZE_Place(s, s->width, HZE_AspectOfKind(base), it, q);
+    q->kind = base;
+    best    = HZE_TextCapFrac(base) * q->width / q->aspect;
+    if (sc <= 1.0f || best >= target * 0.98f || s->fnu <= 0) {
+        q->decal = -1;
+        return;
+    }
+    for (k = 0; k < 3; k++) {
+        float asp, w, cap;
+        if (kinds[k] == base) {
+            continue;
+        }
+        asp = HZE_AspectOfKind(kinds[k]);
+        w   = target / HZE_TextCapFrac(kinds[k]) * asp; // the width that carries letters of the asked height
+        ti       = *it;
+        ti.scale = 1.0f;
+        HZE_Place(s, w, asp, &ti, &tq);
+        cap = HZE_TextCapFrac(kinds[k]) * tq.width / tq.aspect;
+        if (cap > best * 1.02f && cap <= target * 1.02f) {
+            best    = cap;
+            *q      = tq;
+            q->kind = kinds[k];
+        }
+    }
+    q->decal = -1;
+}
+
 // textLen: the letters of the words (0 = none); words of up to HZE_SHORT_LEN letters use the gun's engrave_short spot (two
 // lines on a 2:1 quad: bigger letters) when it has one and the player kept the default place
 #define HZE_SHORT_LEN 10
@@ -609,8 +699,7 @@ static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr
             s = HZE_PickSpot(t, key, c.text.spot[0] ? c.text.spot : "engrave", 1, out, 0);
         }
         if (s) {
-            HZE_Place(s, s->width, HZE_TextAspect(s->lines), &c.text, &out[nq]);
-            out[nq].kind  = s->lines == 3 ? 3 : (s->lines == 2 ? 1 : 0);
+            HZE_PlaceText(s, &c.text, &out[nq]);
             out[nq].decal = -1;
             nq++;
         }
