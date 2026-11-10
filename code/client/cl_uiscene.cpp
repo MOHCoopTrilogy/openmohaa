@@ -1323,6 +1323,95 @@ int UIScene3D::RegisterPending(int deadline, int *done)
     return left;
 }
 
+/*
+[HZM menuload] THE BENCH'S NEXT GUNS, IN THE BACKGROUND
+The weapon bench (hzm_wpnview) shows ui_wvModel - one of 1620 finish variants, each its own tik - and its Label
+registered the model the frame the player picked it: a hitch on every step. Preloading all 1620 would cost minutes
+and gigabytes, so the six guns one step away (ui_wvNextE / PrevE / NextV / PrevV / NextG / PrevG, each an
+"exec ui/wpnview/eNNN.cfg") are registered in the background while the bench is up, one per frame, after
+the menu is ready; the next pick finds its model registered.
+*/
+static bool BenchModelOf(const char *cfg, char *out, int outSize)
+{
+    static char cacheCfg[16][MAX_QPATH], cacheMdl[16][MAX_QPATH];
+    static int  cacheNext;
+    void       *buf = NULL;
+    bool        ok  = false;
+
+    for (int i = 0; i < 16; i++) {
+        if (!Q_stricmp(cacheCfg[i], cfg)) {
+            Q_strncpyz(out, cacheMdl[i], outSize);
+            return out[0] != 0;
+        }
+    }
+    out[0] = 0;
+    const long len = FS_ReadFile(cfg, &buf);
+    if (len > 0 && buf) {
+        const char *p = strstr((const char *)buf, "set ui_wvModel \"");
+        if (p) {
+            p += 16;
+            int n = 0;
+            while (p[n] && p[n] != '"' && p[n] != '\n' && n < outSize - 1) {
+                out[n] = p[n];
+                n++;
+            }
+            out[n] = 0;
+            ok     = n > 0;
+        }
+    }
+    if (buf) {
+        FS_FreeFile(buf);
+    }
+    Q_strncpyz(cacheCfg[cacheNext], cfg, MAX_QPATH);
+    Q_strncpyz(cacheMdl[cacheNext], out, MAX_QPATH);
+    cacheNext = (cacheNext + 1) % 16;
+    return ok;
+}
+
+static void SceneBenchPump(void)
+{
+    static const char *nb[] = {"ui_wvNextE", "ui_wvPrevE", "ui_wvNextV", "ui_wvPrevV", "ui_wvNextG", "ui_wvPrevG"};
+    static char        done[64][MAX_QPATH];
+    static int         nDone, doneNext, doneEpoch = -1, lastFrame;
+
+    if (uid.time == lastFrame || !Cvar_VariableString("ui_wvModel")[0]) {
+        return;
+    }
+    lastFrame = uid.time;
+    if (doneEpoch != s_sceneRendererEpoch) {
+        doneEpoch = s_sceneRendererEpoch;
+        nDone = doneNext = 0;
+    }
+    for (int i = 0; i < 6; i++) {
+        const char *v = Cvar_VariableString(nb[i]);
+        char        mdl[MAX_QPATH];
+        bool        seen = false;
+
+        if (Q_stricmpn(v, "exec ", 5) || !BenchModelOf(v + 5, mdl, sizeof(mdl))) {
+            continue;
+        }
+        for (int k = 0; k < nDone && !seen; k++) {
+            seen = !Q_stricmp(done[k], mdl);
+        }
+        if (seen) {
+            continue;
+        }
+        Q_strncpyz(done[doneNext], mdl, MAX_QPATH);
+        doneNext = (doneNext + 1) % 64;
+        if (nDone < 64) {
+            nDone++;
+        }
+        SceneHzpPause(true);
+        const int t0 = Sys_Milliseconds();
+        re.RegisterModel(mdl);
+        SceneHzpPause(false);
+        if (Cvar_VariableIntegerValue("ui_scene_debug")) {
+            Com_Printf("^~^~^ BENCHPRE %s %d ms\n", mdl, Sys_Milliseconds() - t0);
+        }
+        return; // one a frame
+    }
+}
+
 // one loading step: this scene first, then every other one; returns what is left over all of them
 static int SceneLoadStep(UIScene3D *first, int budgetMs)
 {
@@ -2305,6 +2394,8 @@ void UIScene3D::Draw(void)
         Com_Printf("^~^~^ MENULOAD ready why=%s ms=%d models=%d reg_ms=%d frames=%d scenes=%d\n", s_loadWhy, Sys_Milliseconds() - s_loadMark,
                    s_loadModels, s_loadRegMs, s_loadFrames, s_numScenes);
         s_loadMark = 0;
+    } else {
+        SceneBenchPump(); // the menu is up and nothing is loading: the bench's next guns
     }
 
     // BACK from the opened menu: the widget is shown again away from home -> fly home by itself
