@@ -2667,7 +2667,10 @@ void UIScene3D::Draw(void)
         if (!h->fxSound.length() && !h->fxAnimModel.length() && !h->fxShow.length() && !h->fxHide.length()) {
             continue;
         }
-        const bool on = i - 1 == m_hover && !m_flying;
+        // [v1.10.68] ui_scene_fxon <hotspot name>: that hotspot's fx run without a hover and through a fly (the projector runs
+        // while the film room's PLAY flies to the screen); the cvar is cleared by the urc when the film starts
+        const char *fxon = Cvar_VariableString("ui_scene_fxon");
+        const bool on = (i - 1 == m_hover && !m_flying) || (fxon[0] && !str::icmp(h->name, fxon));
         if (on != h->fxOn) {
             HotFxApply(h, on);
         }

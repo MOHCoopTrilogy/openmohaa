@@ -1675,6 +1675,43 @@ void CIN_DrawCinematic (int handle) {
 	cinTable[handle].dirty = qfalse;
 }
 
+/*
+==================
+CIN_UploadCinematic
+
+[HZM v1.10.68] a shader videoMap's picture into its scratch image (the ioquake3 recipe). OpenMOHAA had the renderer's
+ri.CIN_UploadCinematic stubbed out, so a videoMap decoded every frame and drew a blank (white) texture - the attic's pull-down
+screen preview needs it. Called by the renderer (R_BindAnimatedImageToTMU) right after CIN_RunCinematic.
+==================
+*/
+void CIN_UploadCinematic(int handle) {
+	if (handle < 0 || handle >= MAX_VIDEO_HANDLES || !cinTable[handle].buf) {
+		return;
+	}
+	if (cinTable[handle].playonwalls <= 0 && cinTable[handle].dirty) {
+		if (cinTable[handle].playonwalls == 0) {
+			cinTable[handle].playonwalls = -1;
+		} else {
+			if (cinTable[handle].playonwalls == -1) {
+				cinTable[handle].playonwalls = -2;
+			} else {
+				cinTable[handle].dirty = qfalse;
+			}
+		}
+	}
+	if (cinTable[handle].dirty && (cinTable[handle].CIN_WIDTH != cinTable[handle].drawX || cinTable[handle].CIN_HEIGHT != cinTable[handle].drawY)) {
+		int *buf2 = (int *)Hunk_AllocateTempMemory(256 * 256 * 4);
+		CIN_ResampleCinematic(handle, buf2);
+		re.UploadCinematic(cinTable[handle].CIN_WIDTH, cinTable[handle].CIN_HEIGHT, 256, 256, (byte *)buf2, handle, qtrue);
+		cinTable[handle].dirty = qfalse;
+		Hunk_FreeTempMemory(buf2);
+		return;
+	}
+	re.UploadCinematic(cinTable[handle].CIN_WIDTH, cinTable[handle].CIN_HEIGHT, cinTable[handle].drawX, cinTable[handle].drawY,
+		cinTable[handle].buf, handle, cinTable[handle].dirty);
+	cinTable[handle].dirty = qfalse;
+}
+
 static unsigned short CL_PlayRoQ(const char* name, const char* arg, const char* s) {
 	unsigned short RoQID;
 
