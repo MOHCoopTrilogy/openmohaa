@@ -343,6 +343,13 @@ void UIHZMDemoList::PlayDemo(Event *ev)
     if (!name.length()) {
         return;
     }
+    // [v1.10.68] a framed start: when the menu defines ui_frTransition (the attic: fly to the pull-down screen while the projector
+    // runs), the demo command waits in ui_frPlayCmd and the transition runs it (vstr ui_frPlayCmd) once the screen fills the view
+    if (Cvar_VariableString("ui_frTransition")[0]) {
+        Cvar_Set("ui_frPlayCmd", va("demo \"%s\"", name.c_str()));
+        Cbuf_AddText("vstr ui_frTransition\n");
+        return;
+    }
     Cbuf_AddText(va("demo \"%s\"\n", name.c_str()));
 }
 
