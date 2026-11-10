@@ -1578,11 +1578,29 @@ void CL_Disconnect_f( void ) {
 
 	if (com_cl_running && com_cl_running->integer)
 	{
+		// HZM [menuload 2026-11-10] leaving a game keeps the renderer's registration. CL_FlushMemory cleared
+		// cls.rendererRegistered, so CL_StartHunkUsers ran re.BeginRegistration - on gl2 a full R_Init (~1-2 s) that
+		// deleted every texture, and the 3D main menu then registered all of its ~145 models again in ONE frozen
+		// frame (14 s measured on the user's settings, 17.3 s from the click to the menu). ioq3 never re-registers
+		// on a disconnect either: the old map simply stays loaded until the next map load's BeginRegistration
+		// replaces it, and the menu draws RDF_NOWORLDMODEL. Error drops (Com_Error) keep the full re-registration.
+		// cl_menuKeepRenderer 0 = the old path.
+		static cvar_t *keepRef = Cvar_Get("cl_menuKeepRenderer", "1", CVAR_ARCHIVE);
+		const bool     keep    = keepRef->integer && cls.rendererRegistered && cls.rendererReady;
+		const int      t0      = Sys_Milliseconds();
+
 		CL_AbnormalDisconnect();
-		CL_FlushMemory();
+		if (keep) {
+			CL_ShutdownCGame();
+			S_StopAllSounds2(qtrue);
+			UI_ClearState();
+		} else {
+			CL_FlushMemory();
+		}
 		CL_StartHunkUsers(qfalse);
 		S_StopAllSounds2(1);
 		S_TriggeredMusic_PlayIntroMusic();
+		Com_Printf("^~^~^ MENULOAD disconnect %d ms (renderer %s)\n", Sys_Milliseconds() - t0, keep ? "kept" : "re-registered");
 	}
 
 	UI_FocusMenuIfExists();
