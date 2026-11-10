@@ -1167,6 +1167,10 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
     CG_HzmStorm_Init();
 
     CG_InitConsoleCommands();
+    {
+        void CG_Engrave_Init(void);
+        CG_Engrave_Init(); // HZM coop [engraving] the anchor table, the quad and its shaders (cg_engrave.c)
+    }
 
     cg.vEyeOffsetMax[0]         = 40.0f;
     cg.vEyeOffsetMax[1]         = 45.0f;

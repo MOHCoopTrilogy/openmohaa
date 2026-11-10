@@ -5239,6 +5239,10 @@ coopOthersDone:;
             g_dfLastRef[1] = model;
         }
         cgi.R_AddRefEntityToScene(&model, s1->parent);
+        if (bCoopHandGun && cg.snap && s1->parent == cg.snap->ps.clientNum && (model.renderfx & RF_FIRST_PERSON)) {
+            void CG_Engrave_AddToGun(const refEntity_t *gun);
+            CG_Engrave_AddToGun(&model); // HZM coop [engraving] the player's words on the gun in hand (cg_engrave.c)
+        }
 
         // HZM coop [bug-2569] THE BODY COPIES GO IN AFTER THE RIG, AND ONLY WITH IT. RE_GetRenderEntity returns the FIRST
         // refEntity with this entity number (tr_scene.c:1038-1040) and CG_AttachEntity takes the weapon's tag pose from

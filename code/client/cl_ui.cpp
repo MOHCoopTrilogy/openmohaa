@@ -4502,6 +4502,17 @@ void S_ServerLoaded(void)
     }
 }
 
+// HZM coop [Customize bench QA 2026-11-09] "hzmcust typetest": focus a named widget of the current menu and feed it
+// characters through the same path a keyboard uses (CL_CharEvent), so the bench's words field can be tested by a cfg-only
+// harness that never touches the real keyboard or takes window focus
+void UI_HzmTypeIntoWidget(const char *widget, const char *text)
+{
+    menuManager.PassEventToWidget(widget, new Event(EV_Widget_Activate));
+    for (; text && *text; text++) {
+        CL_CharEvent((unsigned char)*text);
+    }
+}
+
 /*
 ====================
 UI_ServerLoaded

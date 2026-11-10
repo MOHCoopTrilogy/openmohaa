@@ -2349,6 +2349,8 @@ void R_DebugSkeleton(void);
 // HZM coop - gore tier 4 (UV wounds) - tr_gore.c
 // Per-entity UV-space wound painting on CPU-skinned TIKI characters.
 //
+void RE_SetDynamicImage(const char *name, int width, int height, const byte *rgba); // HZM coop [engraving] tr_hzm_dynimage.c
+void R_HZM_DynImagesRecreate(void);
 void RE_GoreImpact(const vec3_t vStart, const vec3_t vEnd); // exported to cgame (bullet segment)
 void RE_GoreReset(int entityNumber);                        // exported to cgame (entity fresh again)
 // HZM coop - ragdoll (tr_ragdoll.c): bridge exports + the Hook A/B lookup

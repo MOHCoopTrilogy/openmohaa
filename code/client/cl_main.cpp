@@ -3022,6 +3022,10 @@ void CL_Frame ( int msec ) {
 		return;
 	}
 	CL_FR_Frame(); // HZM coop [film room]
+	{
+		void CL_Engrave_Frame(void);
+		CL_Engrave_Frame(); // HZM coop [engraving] re-carve when the words change
+	}
 	CL_AviMp4_Frame(); // HZM coop [demo mode #6] finish / start an ffmpeg MP4 encode of a render
 	CL_DemoMontage_Frame(); // HZM coop [v1.10.59] a montage render: the next clip, then the join
 	CL_AviAudio_Frame(); // HZM coop [render sound] back to the speakers after a render
@@ -3345,6 +3349,11 @@ void CL_StartHunkUsers( qboolean rendererOnly ) {
 	if ( !cls.rendererRegistered ) {
 		cls.rendererRegistered = qtrue;
 		CL_BeginRegistration();
+		{
+			// HZM coop [engraving 2026-11-09] the carved-text image, before the UI / cgame register the shaders that sample it
+			void CL_Engrave_RendererStarted(void);
+			CL_Engrave_RendererStarted();
+		}
 		UI_ResolutionChange();
 		// [HZM mpui 2026-11-03] every (re-)registration invalidates the menu's 3D model handles, not only vid_restart: leaving a
 		// game (disconnect) restarts the renderer through here, and the attic / MP room then drew EMPTY (harness path C)

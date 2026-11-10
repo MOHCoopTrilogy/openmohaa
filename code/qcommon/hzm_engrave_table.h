@@ -1,0 +1,552 @@
+/*
+===========================================================================
+HZM coop [Customize bench 2026-11-09] - the engraving / decal placement table, shared by the cgame (the gun in hand,
+cg_engrave.c) and the client (the Armory / Customize bench model widgets, cl_engrave.cpp). Header only, plain C.
+
+Inputs (all text, read by the caller and handed in as buffers):
+  scripts/hzm_engrave_anchors.txt  (GENERATED, docs/tools/engrave/gen_engrave_anchors.py)
+      anchor <key> o(3) u(3) v(3) width wood|metal lines           - the engraving's default spot ("engrave")
+      spot <key> <name> o(3) u(3) v(3) width wood|metal lines sq du0 du1 dv0 dv1
+                                                                     - named spots; du/dv = how far the centre may move
+      use <tiki> <key>
+  scripts/hzm_decals.txt           (GENERATED, docs/tools/engrave/gen_engrave_decals.py)
+      decalinfo <name> <quad aspect w:h> <long side units> <category> <need image path | -> <label words...>
+  scripts/hzm_finish_decals.txt    (finishes agent, gen_skins.py)
+      decal <finish> <decal> <spot> <size|-> [du dv rot mirror]   - consecutive lines with the same finish + decal are
+                                                                     alternatives: the first spot the gun has wins
+Per gun, the player's bench choices (cvar cl_cust_<key>, items separated by ';'):
+      t <spot> du dv rot scale mirror          the engraving
+      d <decal> <spot> du dv rot scale mirror  a player emblem (at most HZE_MAX_PLAYER)
+      notext | nofinish
+An empty value = the defaults: the engraving on its anchor + the equipped finish's decals.
+===========================================================================
+*/
+#ifndef HZM_ENGRAVE_TABLE_H
+#define HZM_ENGRAVE_TABLE_H
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+#define HZE_MAX_SPOTS   1536
+#define HZE_MAX_USES    1024
+#define HZE_MAX_DECALS  64
+#define HZE_MAX_FDECALS 160
+#define HZE_MAX_QUADS   6
+#define HZE_MAX_PLAYER  2
+#define HZE_MIN_SQ      0.6f   // units: the smallest square an automatic emblem pick accepts on its first pass
+
+typedef struct {
+    char  key[48];
+    char  name[16];
+    float o[3], u[3], v[3];
+    float width;
+    int   metal, lines;
+    float sq;                     // the largest square that fits around the centre (emblem size cap)
+    float du0, du1, dv0, dv1;     // centre offset range on the patch (units, at the base size)
+} hzeSpot_t;
+
+typedef struct {
+    char tiki[64];
+    char key[48];
+} hzeUse_t;
+
+typedef struct {
+    char  key[48];
+    float mins[3], maxs[3];       // the posed first-person mesh (bench framing)
+} hzeBounds_t;
+
+typedef struct {
+    char  name[32];
+    char  category[16];
+    float aspect;                 // quad width / height (one of HZE_ASPECTS)
+    float size;                   // long side, units
+    char  label[48];              // what the bench shows
+    char  need[64];               // an image that must exist (MOH series art read from the player's own paks)
+    int   missing;                // set by the caller when 'need' is absent: never drawn, never offered
+} hzeDecal_t;
+
+typedef struct {
+    char  finish[32];
+    char  decal[32];
+    char  spot[16];
+    float size;                   // <= 0: the decal's own size
+    float du, dv, rot;
+    int   mirror;
+    int   group;
+} hzeFDecal_t;
+
+typedef struct {
+    hzeSpot_t   spots[HZE_MAX_SPOTS];
+    hzeUse_t    uses[HZE_MAX_USES];
+    hzeDecal_t  decals[HZE_MAX_DECALS];
+    hzeFDecal_t fdecals[HZE_MAX_FDECALS];
+    hzeBounds_t bounds[HZE_MAX_SPOTS / 4];
+    int         numSpots, numUses, numDecals, numFDecals, numBounds;
+} hzeTables_t;
+
+typedef struct {
+    float o[3], u[3], v[3];       // in the gun's entity space; u = along (image +s), v = up (image -t)
+    float n[3];                   // the surface's outward normal (u x v unless mirrored)
+    float width, aspect;
+    int   kind;                   // 0 = engraving (one line), 1 = engraving (two lines, 4:1), 2 = decal, 3 = engraving (2:1)
+    int   metal;
+    int   decal;                  // hzeTables_t.decals index (kind 2)
+    char  spot[16];
+} hzeQuad_t;
+
+typedef struct {
+    char  spot[16];
+    float du, dv, rot, scale;
+    int   mirror;
+    int   decal;                  // -1 = the engraving
+} hzeItem_t;
+
+typedef struct {
+    hzeItem_t text;
+    hzeItem_t emb[HZE_MAX_PLAYER];
+    int       numEmb;
+    int       notext, nofinish;
+} hzeCust_t;
+
+static const char *const hze_fallback[] = {"stock_l", "stock_r", "receiver_l", "receiver_r", "grip", "top", "butt", "engrave", NULL};
+static const float       HZE_ASPECTS[]  = {0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 8.0f};
+#define HZE_NUM_ASPECTS 8
+
+static int hze_stricmp(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return ca - cb;
+        if (!ca) return 0;
+    }
+}
+
+static void hze_cpy(char *d, const char *s, int n)
+{
+    strncpy(d, s, n - 1);
+    d[n - 1] = 0;
+}
+
+// next line of a text buffer into line[]; returns the rest or NULL
+static const char *hze_line(const char *p, char *line, int size)
+{
+    const char *e;
+    int         n;
+    if (!p || !*p) return NULL;
+    e = strchr(p, '\n');
+    n = e ? (int)(e - p) : (int)strlen(p);
+    if (n > size - 1) n = size - 1;
+    memcpy(line, p, n);
+    line[n] = 0;
+    if (n && line[n - 1] == '\r') line[n - 1] = 0;
+    return e ? e + 1 : p + strlen(p);
+}
+
+// the text layouts: 1 = one line on an 8:1 quad, 2 = two lines on 4:1, 3 = two lines on 2:1 (short words, engrave_short)
+static float HZE_TextAspect(int lines)
+{
+    return lines == 3 ? 2.0f : (lines == 2 ? 4.0f : 8.0f);
+}
+
+static hzeSpot_t *hze_spot(hzeTables_t *t, const char *key, const char *name)
+{
+    int i;
+    for (i = 0; i < t->numSpots; i++) {
+        if (!hze_stricmp(t->spots[i].key, key) && !hze_stricmp(t->spots[i].name, name)) return &t->spots[i];
+    }
+    return NULL;
+}
+
+static void HZE_ParseAnchors(hzeTables_t *t, const char *buf)
+{
+    char        line[512], kw[16], a[64], b[64], mat[16];
+    const char *p = buf;
+    while ((p = hze_line(p, line, sizeof(line))) != NULL) {
+        float f[16];
+        int   ln = 1;
+        if (sscanf(line, "%15s", kw) != 1 || kw[0] == '/' || kw[0] == '#') continue;
+        if (!hze_stricmp(kw, "anchor")
+            && sscanf(line, "%*s %63s %f %f %f %f %f %f %f %f %f %f %15s %d", a, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7],
+                      &f[8], &f[9], mat, &ln) >= 12) {
+            hzeSpot_t *s = hze_spot(t, a, "engrave");
+            if (!s) {
+                if (t->numSpots >= HZE_MAX_SPOTS) continue;
+                s = &t->spots[t->numSpots++];
+                memset(s, 0, sizeof(*s));
+            }
+            hze_cpy(s->key, a, sizeof(s->key));
+            hze_cpy(s->name, "engrave", sizeof(s->name));
+            memcpy(s->o, f, 3 * sizeof(float));
+            memcpy(s->u, f + 3, 3 * sizeof(float));
+            memcpy(s->v, f + 6, 3 * sizeof(float));
+            s->width = f[9];
+            s->metal = !hze_stricmp(mat, "metal");
+            s->lines = (ln == 2 || ln == 3) ? ln : 1;
+            if (s->sq <= 0) s->sq = s->width / HZE_TextAspect(s->lines);
+        } else if (!hze_stricmp(kw, "spot")
+                   && sscanf(line, "%*s %63s %63s %f %f %f %f %f %f %f %f %f %f %15s %d %f %f %f %f %f", a, b, &f[0], &f[1], &f[2], &f[3],
+                             &f[4], &f[5], &f[6], &f[7], &f[8], &f[9], mat, &ln, &f[10], &f[11], &f[12], &f[13], &f[14])
+                          == 19) {
+            hzeSpot_t *s = hze_spot(t, a, b);
+            if (!s) {
+                if (t->numSpots >= HZE_MAX_SPOTS) continue;
+                s = &t->spots[t->numSpots++];
+            }
+            memset(s, 0, sizeof(*s));
+            hze_cpy(s->key, a, sizeof(s->key));
+            hze_cpy(s->name, b, sizeof(s->name));
+            memcpy(s->o, f, 3 * sizeof(float));
+            memcpy(s->u, f + 3, 3 * sizeof(float));
+            memcpy(s->v, f + 6, 3 * sizeof(float));
+            s->width = f[9];
+            s->metal = !hze_stricmp(mat, "metal");
+            s->lines = (ln == 2 || ln == 3) ? ln : 1;
+            s->sq    = f[10];
+            s->du0   = f[11];
+            s->du1   = f[12];
+            s->dv0   = f[13];
+            s->dv1   = f[14];
+        } else if (!hze_stricmp(kw, "bounds") && t->numBounds < HZE_MAX_SPOTS / 4
+                   && sscanf(line, "%*s %47s %f %f %f %f %f %f", a, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5]) == 7) {
+            hzeBounds_t *bd = &t->bounds[t->numBounds++];
+            hze_cpy(bd->key, a, sizeof(bd->key));
+            memcpy(bd->mins, f, 3 * sizeof(float));
+            memcpy(bd->maxs, f + 3, 3 * sizeof(float));
+        } else if (!hze_stricmp(kw, "use") && t->numUses < HZE_MAX_USES && sscanf(line, "%*s %63s %47s", a, b) == 2) {
+            hze_cpy(t->uses[t->numUses].tiki, a, sizeof(t->uses[0].tiki));
+            hze_cpy(t->uses[t->numUses].key, b, sizeof(t->uses[0].key));
+            t->numUses++;
+        }
+    }
+}
+
+static int HZE_Bounds(const hzeTables_t *t, const char *key, float *mins, float *maxs)
+{
+    int i;
+    for (i = 0; i < t->numBounds; i++) {
+        if (!hze_stricmp(t->bounds[i].key, key)) {
+            memcpy(mins, t->bounds[i].mins, 3 * sizeof(float));
+            memcpy(maxs, t->bounds[i].maxs, 3 * sizeof(float));
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int HZE_FindDecal(const hzeTables_t *t, const char *name)
+{
+    int i;
+    for (i = 0; i < t->numDecals; i++) {
+        if (!hze_stricmp(t->decals[i].name, name)) return i;
+    }
+    return -1;
+}
+
+static void HZE_ParseDecals(hzeTables_t *t, const char *buf)
+{
+    char        line[512], kw[16], a[64], c[32], path[64];
+    const char *p = buf;
+    float       asp, sz;
+    int         used;
+    while ((p = hze_line(p, line, sizeof(line))) != NULL) {
+        if (sscanf(line, "%15s", kw) != 1 || hze_stricmp(kw, "decalinfo") || t->numDecals >= HZE_MAX_DECALS) continue;
+        used = 0;
+        if (sscanf(line, "%*s %31s %f %f %31s %63s %n", a, &asp, &sz, c, path, &used) >= 5 && HZE_FindDecal(t, a) < 0) {
+            hzeDecal_t *d = &t->decals[t->numDecals++];
+            memset(d, 0, sizeof(*d));
+            hze_cpy(d->name, a, sizeof(d->name));
+            hze_cpy(d->category, c, sizeof(d->category));
+            d->aspect = asp > 0 ? asp : 1.0f;
+            d->size   = sz > 0 ? sz : 2.0f;
+            if (strcmp(path, "-")) hze_cpy(d->need, path, sizeof(d->need));
+            hze_cpy(d->label, used > 0 ? line + used : a, sizeof(d->label));
+        }
+    }
+}
+
+static void HZE_ParseFinishDecals(hzeTables_t *t, const char *buf)
+{
+    char        line[512], kw[16], fin[32], dec[32], spot[16], size[16];
+    const char *p = buf;
+    int         group = 0;
+    while ((p = hze_line(p, line, sizeof(line))) != NULL) {
+        hzeFDecal_t *f;
+        float        du = 0, dv = 0, rot = 0;
+        int          mir = 0;
+        if (sscanf(line, "%15s", kw) != 1 || hze_stricmp(kw, "decal") || t->numFDecals >= HZE_MAX_FDECALS) continue;
+        if (sscanf(line, "%*s %31s %31s %15s %15s %f %f %f %d", fin, dec, spot, size, &du, &dv, &rot, &mir) < 4) continue;
+        f = &t->fdecals[t->numFDecals];
+        if (!(t->numFDecals > 0 && !hze_stricmp(f[-1].finish, fin) && !hze_stricmp(f[-1].decal, dec))) {
+            group++;
+        }
+        memset(f, 0, sizeof(*f));
+        hze_cpy(f->finish, fin, sizeof(f->finish));
+        hze_cpy(f->decal, dec, sizeof(f->decal));
+        hze_cpy(f->spot, spot, sizeof(f->spot));
+        f->size   = (size[0] == '-' && !size[1]) ? 0.0f : (float)atof(size);
+        f->du     = du;
+        f->dv     = dv;
+        f->rot    = rot;
+        f->mirror = mir;
+        f->group  = group;
+        t->numFDecals++;
+    }
+}
+
+// tiki path -> anchor key ("" when the gun has none)
+static const char *HZE_KeyForTiki(const hzeTables_t *t, const char *tiki)
+{
+    int i;
+    if (!tiki) return "";
+    for (i = 0; i < t->numUses; i++) {
+        if (!hze_stricmp(t->uses[i].tiki, tiki)) return t->uses[i].key;
+    }
+    return "";
+}
+
+static void HZE_ItemDefaults(hzeItem_t *it, int decal)
+{
+    memset(it, 0, sizeof(*it));
+    it->scale = 1.0f;
+    it->decal = decal;
+}
+
+static void HZE_ParseCust(const hzeTables_t *t, const char *s, hzeCust_t *c)
+{
+    char tok[128];
+    memset(c, 0, sizeof(*c));
+    HZE_ItemDefaults(&c->text, -1);
+    while (s && *s) {
+        const char *e = strchr(s, ';');
+        int         n = e ? (int)(e - s) : (int)strlen(s);
+        char        a[32], b[16];
+        float       du = 0, dv = 0, rot = 0, sc = 1;
+        int         mir = 0;
+        if (n > (int)sizeof(tok) - 1) n = sizeof(tok) - 1;
+        memcpy(tok, s, n);
+        tok[n] = 0;
+        s = e ? e + 1 : NULL;
+        if (sscanf(tok, " %31s", a) != 1) continue;
+        if (!hze_stricmp(a, "notext")) {
+            c->notext = 1;
+        } else if (!hze_stricmp(a, "nofinish")) {
+            c->nofinish = 1;
+        } else if (!hze_stricmp(a, "t") && sscanf(tok, " %*s %15s %f %f %f %f %d", b, &du, &dv, &rot, &sc, &mir) >= 1) {
+            hze_cpy(c->text.spot, b, sizeof(c->text.spot));
+            c->text.du = du, c->text.dv = dv, c->text.rot = rot, c->text.scale = sc, c->text.mirror = mir;
+        } else if (!hze_stricmp(a, "d") && c->numEmb < HZE_MAX_PLAYER) {
+            char nm[32];
+            int  k;
+            if (sscanf(tok, " %*s %31s %15s %f %f %f %f %d", nm, b, &du, &dv, &rot, &sc, &mir) < 2) continue;
+            k = HZE_FindDecal(t, nm);
+            if (k < 0) continue;
+            HZE_ItemDefaults(&c->emb[c->numEmb], k);
+            hze_cpy(c->emb[c->numEmb].spot, b, sizeof(c->emb[0].spot));
+            c->emb[c->numEmb].du = du, c->emb[c->numEmb].dv = dv, c->emb[c->numEmb].rot = rot;
+            c->emb[c->numEmb].scale = sc, c->emb[c->numEmb].mirror = mir;
+            c->numEmb++;
+        }
+    }
+}
+
+static void HZE_WriteCust(const hzeTables_t *t, const hzeCust_t *c, char *out, int size)
+{
+    int i, n;
+    out[0] = 0;
+    n      = 0;
+    if (c->notext) n += snprintf(out + n, size - n, "notext;");
+    if (c->nofinish && n < size) n += snprintf(out + n, size - n, "nofinish;");
+    if (!c->notext && n < size && (c->text.spot[0] || c->text.du || c->text.dv || c->text.rot || c->text.scale != 1.0f || c->text.mirror)) {
+        n += snprintf(out + n, size - n, "t %s %.2f %.2f %.0f %.2f %d;", c->text.spot[0] ? c->text.spot : "engrave", c->text.du, c->text.dv,
+                      c->text.rot, c->text.scale, c->text.mirror);
+    }
+    for (i = 0; i < c->numEmb && n < size; i++) {
+        const hzeItem_t *e = &c->emb[i];
+        if (e->decal < 0 || e->decal >= t->numDecals) continue;
+        n += snprintf(out + n, size - n, "d %s %s %.2f %.2f %.0f %.2f %d;", t->decals[e->decal].name, e->spot[0] ? e->spot : "engrave",
+                      e->du, e->dv, e->rot, e->scale, e->mirror);
+    }
+    if (n > 0 && n < size && out[n - 1] == ';') out[n - 1] = 0;
+}
+
+static float hze_clamp(float x, float a, float b)
+{
+    return x < a ? a : (x > b ? b : x);
+}
+
+// is this spot already covered by a placed quad: the same name, or a rectangle overlapping the quad on the same face
+// (a top and a side never overlap; a long engraving covers the whole patch it sits on)
+static int HZE_Taken(const hzeSpot_t *s, const hzeQuad_t *placed, int numPlaced)
+{
+    int j;
+    for (j = 0; j < numPlaced; j++) {
+        const hzeQuad_t *q = &placed[j];
+        float d[3], sn[3], du, dv, hs, hq, facing;
+        if (!hze_stricmp(q->spot, s->name)) return 1;
+        sn[0] = s->u[1] * s->v[2] - s->u[2] * s->v[1];
+        sn[1] = s->u[2] * s->v[0] - s->u[0] * s->v[2];
+        sn[2] = s->u[0] * s->v[1] - s->u[1] * s->v[0];
+        facing = sn[0] * q->n[0] + sn[1] * q->n[1] + sn[2] * q->n[2];
+        if (facing < 0.7f) continue;
+        d[0] = s->o[0] - q->o[0], d[1] = s->o[1] - q->o[1], d[2] = s->o[2] - q->o[2];
+        du = fabsf(d[0] * q->u[0] + d[1] * q->u[1] + d[2] * q->u[2]);
+        dv = fabsf(d[0] * q->v[0] + d[1] * q->v[1] + d[2] * q->v[2]);
+        hs = s->sq > 0 ? s->sq : s->width / HZE_TextAspect(s->lines);
+        hq = q->width / q->aspect;
+        if (du < 0.5f * (q->width + (s->sq > 0 ? s->sq : s->width)) * 0.9f && dv < 0.5f * (hq + hs) * 0.9f) return 1;
+    }
+    return 0;
+}
+
+// a spot of this gun by name (taken or not: the player's choice), or (when 'fallback') the first free one in the fallback order
+static const hzeSpot_t *HZE_PickSpot(const hzeTables_t *t, const char *key, const char *want, int fallback, const hzeQuad_t *placed, int numPlaced)
+{
+    int k, pass;
+    if (want && want[0]) {
+        const hzeSpot_t *s = hze_spot((hzeTables_t *)t, key, want);
+        if (s && (!fallback || !HZE_Taken(s, placed, numPlaced))) return s;
+        if (!fallback) return s;
+    }
+    // automatic picks prefer a spot an emblem can actually be seen on (a slide top or a sight face is a sliver)
+    for (pass = 0; pass < 2; pass++) {
+        for (k = 0; hze_fallback[k]; k++) {
+            const hzeSpot_t *s = hze_spot((hzeTables_t *)t, key, hze_fallback[k]);
+            if (s && !HZE_Taken(s, placed, numPlaced) && (pass || s->sq >= HZE_MIN_SQ)) return s;
+        }
+    }
+    return NULL;
+}
+
+// place a quad of the given base width / aspect on a spot, nudged; returns 1 when it was placed
+static int HZE_Place(const hzeSpot_t *s, float width, float aspect, const hzeItem_t *it, hzeQuad_t *q)
+{
+    float sc = it ? hze_clamp(it->scale, 0.5f, 1.5f) : 1.0f, du = it ? it->du : 0, dv = it ? it->dv : 0;
+    float r = it ? hze_clamp(it->rot, -30.0f, 30.0f) * 0.01745329f : 0.0f, cr = cosf(r), sr = sinf(r), grow;
+    int   i;
+
+    width *= sc;
+    grow = (sc - 1.0f) * 0.5f;
+    {
+        // the centre's range shrinks as the quad grows, so the quad stays on its patch
+        float g0 = grow > 0 ? grow * width / sc : 0, h0 = grow > 0 ? grow * width / sc / aspect : 0;
+        float a0 = s->du0 + g0, a1 = s->du1 - g0, b0 = s->dv0 + h0, b1 = s->dv1 - h0;
+        du = a0 <= a1 ? hze_clamp(du, a0, a1) : 0.5f * (s->du0 + s->du1);
+        dv = b0 <= b1 ? hze_clamp(dv, b0, b1) : 0.5f * (s->dv0 + s->dv1);
+    }
+    for (i = 0; i < 3; i++) {
+        q->o[i] = s->o[i] + s->u[i] * du + s->v[i] * dv;
+        q->u[i] = cr * s->u[i] + sr * s->v[i];
+        q->v[i] = -sr * s->u[i] + cr * s->v[i];
+        if (it && it->mirror) q->u[i] = -q->u[i];
+    }
+    q->n[0] = s->u[1] * s->v[2] - s->u[2] * s->v[1];
+    q->n[1] = s->u[2] * s->v[0] - s->u[0] * s->v[2];
+    q->n[2] = s->u[0] * s->v[1] - s->u[1] * s->v[0];
+    q->width  = width;
+    q->aspect = aspect;
+    q->metal  = s->metal;
+    hze_cpy(q->spot, s->name, sizeof(q->spot));
+    return 1;
+}
+
+static int HZE_PlaceDecal(const hzeTables_t *t, const hzeSpot_t *s, int decal, float size, const hzeItem_t *it, hzeQuad_t *q)
+{
+    const hzeDecal_t *d = &t->decals[decal];
+    float             L = size > 0 ? size : d->size, w, h, k = 1.0f, cap = s->sq > 0 ? s->sq * 1.15f : L;
+    w = d->aspect >= 1.0f ? L : L * d->aspect;
+    h = w / d->aspect;
+    if (h > cap) k = cap / h;
+    if (w * k > s->width * 1.05f) k = s->width * 1.05f / w;
+    HZE_Place(s, w * k, d->aspect, it, q);
+    q->kind  = 2;
+    q->decal = decal;
+    return 1;
+}
+
+static const char *HZE_FinishOf(const char *tiki, const char *key)
+{
+    const char *b = tiki, *p;
+    size_t      n = strlen(key);
+    for (p = tiki; *p; p++) {
+        if (*p == '/' || *p == '\\') b = p + 1;
+    }
+    if (!n || strlen(b) <= n + 4) return "";
+    {
+        char tmp[64];
+        hze_cpy(tmp, b, sizeof(tmp));
+        tmp[n] = 0;
+        if (hze_stricmp(tmp, key) || b[n] != '_') return "";
+    }
+    return b + n + 1; // "<finish>.tik"
+}
+
+// every quad for this gun: the engraving, the finish's decals, the player's emblems
+// textLen: the letters of the words (0 = none); words of up to HZE_SHORT_LEN letters use the gun's engrave_short spot (two
+// lines on a 2:1 quad: bigger letters) when it has one and the player kept the default place
+#define HZE_SHORT_LEN 10
+static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr, int textLen, hzeQuad_t *out, int maxq)
+{
+    const char *key = HZE_KeyForTiki(t, tiki), *fin;
+    hzeCust_t   c;
+    char        finish[32];
+    int         nq = 0, i, g;
+
+    if (!key[0]) return 0;
+    HZE_ParseCust(t, custStr, &c);
+    fin = HZE_FinishOf(tiki, key);
+    hze_cpy(finish, fin, sizeof(finish));
+    if (strlen(finish) > 4) finish[strlen(finish) - 4] = 0; // drop ".tik"
+
+    if (textLen > 0 && !c.notext && nq < maxq) {
+        const hzeSpot_t *s = NULL;
+        if (textLen <= HZE_SHORT_LEN && (!c.text.spot[0] || !hze_stricmp(c.text.spot, "engrave"))) {
+            s = hze_spot((hzeTables_t *)t, key, "engrave_short");
+        }
+        if (!s) {
+            s = HZE_PickSpot(t, key, c.text.spot[0] ? c.text.spot : "engrave", 1, out, 0);
+        }
+        if (s) {
+            HZE_Place(s, s->width, HZE_TextAspect(s->lines), &c.text, &out[nq]);
+            out[nq].kind  = s->lines == 3 ? 3 : (s->lines == 2 ? 1 : 0);
+            out[nq].decal = -1;
+            nq++;
+        }
+    }
+    for (i = 0; i < c.numEmb && nq < maxq; i++) {
+        const hzeSpot_t *s = HZE_PickSpot(t, key, c.emb[i].spot, 0, out, nq);
+        if (s && !t->decals[c.emb[i].decal].missing && HZE_PlaceDecal(t, s, c.emb[i].decal, 0, &c.emb[i], &out[nq])) {
+            nq++;
+        }
+    }
+    if (!c.nofinish) {
+        for (g = 0, i = 0; i < t->numFDecals && nq < maxq; i++) {
+            const hzeFDecal_t *f = &t->fdecals[i];
+            const hzeSpot_t   *s = NULL;
+            int                j, d;
+            hzeItem_t          it;
+            if (f->group == g) continue; // this group is already placed (or failed)
+            if (!(f->finish[0] == '*' || (finish[0] && !hze_stricmp(f->finish, finish)))) continue;
+            d = HZE_FindDecal(t, f->decal);
+            if (d < 0 || t->decals[d].missing) continue;
+            // the first spot of this group the gun has that is still free, then the general fallback order
+            for (j = i; j < t->numFDecals && t->fdecals[j].group == f->group && !s; j++) {
+                const hzeSpot_t *c2 = hze_spot((hzeTables_t *)t, key, t->fdecals[j].spot);
+                if (c2 && !HZE_Taken(c2, out, nq)) s = c2, f = &t->fdecals[j];
+            }
+            if (!s) s = HZE_PickSpot(t, key, NULL, 1, out, nq);
+            g = f->group;
+            if (!s) continue;
+            HZE_ItemDefaults(&it, d);
+            it.du = f->du, it.dv = f->dv, it.rot = f->rot, it.mirror = f->mirror;
+            HZE_PlaceDecal(t, s, d, f->size, &it, &out[nq]);
+            nq++;
+        }
+    }
+    return nq;
+}
+
+#endif

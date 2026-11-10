@@ -3791,6 +3791,7 @@ void R_CreateBuiltinImages( void ) {
 			tr.renderCubeImage = R_CreateImage("*renderCube", NULL, r_cubemapSize->integer, r_cubemapSize->integer, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE | IMGFLAG_MIPMAP | IMGFLAG_CUBEMAP, rgbFormat);
 		}
 	}
+	R_HZM_DynImagesRecreate(); // HZM coop [engraving] client-made images (tr_hzm_dynimage.c)
 }
 
 

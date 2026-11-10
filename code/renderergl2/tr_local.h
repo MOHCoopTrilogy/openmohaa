@@ -3882,6 +3882,8 @@ void R_FreeRawImage(byte *pic);
 
 // HZM coop - gore tier 4 (UV wounds) - tr_gore.c
 // HZM gl2 re-port (bug-gl2-gore), mirrors gl1 tr_local.h:2294-2304
+void RE_SetDynamicImage(const char *name, int width, int height, const byte *rgba); // HZM coop [engraving] tr_hzm_dynimage.c
+void R_HZM_DynImagesRecreate(void);
 void RE_GoreImpact(const vec3_t vStart, const vec3_t vEnd); // exported to cgame (bullet segment)
 void RE_GoreReset(int entityNumber);                        // exported to cgame (entity fresh again)
 // HZM coop - ragdoll (tr_ragdoll.cpp, gl2 lockstep)

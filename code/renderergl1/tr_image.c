@@ -2817,6 +2817,7 @@ void R_CreateBuiltinImages(void) {
 	tr.scratchImage->r_sequence = -1;
 
 	R_CreateDlightImage();
+	R_HZM_DynImagesRecreate(); // HZM coop [engraving] client-made images (tr_hzm_dynimage.c)
 }
 
 

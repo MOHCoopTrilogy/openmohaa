@@ -2157,6 +2157,7 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
     re.FreeRawImage = R_FreeRawImage;
 
     // HZM coop - gore tier 4 (UV wounds)
+    re.SetDynamicImage = RE_SetDynamicImage; // HZM coop [engraving]
     re.GoreImpact     = RE_GoreImpact;
     re.SetRagdollPose = RE_SetRagdollPose; // HZM coop - ragdoll bridge
     re.ClearRagdoll   = RE_ClearRagdoll;
