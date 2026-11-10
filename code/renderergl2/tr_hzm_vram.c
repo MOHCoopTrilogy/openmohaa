@@ -157,6 +157,53 @@ static void R_VramNoteUnknown(hzmVram_t *v, unsigned int fmt)
 }
 
 /*
+R_HzmVramImageBytes - one image's VRAM, mip chain and cube faces included (the walk below; KEEPIMG in tr_image.c).
+*/
+unsigned long long R_HzmVramImageBytes(const image_t *img, qboolean *allKnownOut)
+{
+    unsigned long long bytes = 0;
+    qboolean           known, allKnown = qtrue;
+    int                w, h;
+
+    if (allKnownOut) {
+        *allKnownOut = qtrue;
+    }
+    if (!img || !img->texnum) {
+        return 0;
+    }
+    w = img->uploadWidth > 0 ? img->uploadWidth : img->width;
+    h = img->uploadHeight > 0 ? img->uploadHeight : img->height;
+    if (w < 1 || h < 1) {
+        return 0;
+    }
+    if (img->flags & IMGFLAG_MULTISAMPLE) {
+        int samples = tr.msaaSamples > 1 ? tr.msaaSamples : 1;
+
+        bytes    = R_VramLevelBytes((unsigned int)img->internalFormat, w, h, &known) * (unsigned long long)samples;
+        allKnown = known;
+    } else {
+        for (;;) {
+            bytes += R_VramLevelBytes((unsigned int)img->internalFormat, w, h, &known);
+            if (!known) {
+                allKnown = qfalse;
+            }
+            if (!(img->flags & IMGFLAG_MIPMAP) || (w == 1 && h == 1)) {
+                break;
+            }
+            w = w > 1 ? w >> 1 : 1;
+            h = h > 1 ? h >> 1 : 1;
+        }
+        if (img->flags & IMGFLAG_CUBEMAP) {
+            bytes *= 6;
+        }
+    }
+    if (allKnownOut) {
+        *allKnownOut = allKnown;
+    }
+    return bytes;
+}
+
+/*
 R_HzmVramCount - the walk. Reads the renderer's own tables only; makes no GL call.
 */
 static void R_HzmVramCount(hzmVram_t *v)

@@ -3986,9 +3986,12 @@ static qboolean R_HZM_KeepImage( const image_t *img )
 	return qfalse;
 }
 
+extern unsigned long long R_HzmVramImageBytes( const image_t *img, qboolean *allKnownOut ); // tr_hzm_vram.c
+
 void R_HZM_DeleteTexturesKeepMenu( void )
 {
-	int i, kept = 0, keptKB = 0;
+	int                i, kept = 0;
+	unsigned long long keptBytes = 0;
 
 	s_hzmNumKept = 0;
 	for ( i = 0; i < tr.numImages; i++ ) {
@@ -3998,7 +4001,7 @@ void R_HZM_DeleteTexturesKeepMenu( void )
 			s_hzmKeptGen[s_hzmNumKept] = R_HZM_IsGeneratedNormal( img );
 			s_hzmKept[s_hzmNumKept++]  = *img;
 			kept++;
-			keptKB += img->bytesUsed / 1024;
+			keptBytes += R_HzmVramImageBytes( img, NULL );
 			continue;
 		}
 		qglDeleteTextures( 1, &img->texnum );
@@ -4007,7 +4010,8 @@ void R_HZM_DeleteTexturesKeepMenu( void )
 	tr.numImages = 0;
 	GL_BindNullTextures();
 	if ( kept ) {
-		ri.Printf( PRINT_ALL, "^~^~^ KEEPIMG kept %d menu images (%d MB) over the re-registration\n", kept, keptKB / 1024 );
+		ri.Printf( PRINT_ALL, "^~^~^ KEEPIMG kept %d menu images (%.1f MB VRAM) over the re-registration\n", kept,
+		           (double)keptBytes / ( 1024.0 * 1024.0 ) );
 	}
 }
 
