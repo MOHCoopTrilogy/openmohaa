@@ -2420,11 +2420,12 @@ void UIScene3D::Draw(void)
                    s_loadModels, s_loadRegMs, s_loadFrames, s_numScenes);
         s_loadMark = 0;
     } else if (s_sceneBgPending) {
-        // the other rooms, one model a frame, while this one is on screen
+        // the other rooms, a few ms of models a frame, while this one is on screen
         if (!s_bgStart) {
             s_bgStart = Sys_Milliseconds();
         }
-        s_sceneBgPending = SceneLoadStep(this, 0) > 0;
+        s_sceneBgPending = SceneLoadStep(this, 4) > 0; // ~4 ms of models (at least one) a frame
+        s_loadProgress   = -1.0f;        // (no bar over a live room)
         if (!s_sceneBgPending) {
             Com_Printf("^~^~^ MENULOAD background done ms=%d models=%d\n", Sys_Milliseconds() - s_bgStart, s_loadModels);
             s_bgStart = 0;
