@@ -3015,6 +3015,26 @@ CG_OffsetFirstPersonView
 */
 #include "cg_adssights.h"
 #include "cg_adssights_scope.h" // [scopes1025] scoped rifles (F = objective, R = ocular)
+#include "cg_adssights_alias.h" // [bug-10724] finish skins -> their base gun (gen_sight_alias.py)
+
+// HZM coop [bug-10724] the name form of CG_AdsSightAliasTiki (cg_modelanim.c): a finish skin's weapon name with no iron row of its own
+// is looked up as its base gun's name. Exact strings, one hop, generated and proven same-mesh - not a suffix strip.
+static const char *CG_AdsSightAliasName(const char *wpn)
+{
+    int i;
+
+    for (i = 0; i < (int)(sizeof(s_adsSights) / sizeof(s_adsSights[0])); i++) {
+        if (s_adsSights[i].name && !Q_stricmp(wpn, s_adsSights[i].name)) {
+            return wpn;
+        }
+    }
+    for (i = 0; i < (int)(sizeof(s_adsSightAlias) / sizeof(s_adsSightAlias[0])); i++) {
+        if (s_adsSightAlias[i].name && s_adsSightAlias[i].baseName && !Q_stricmp(wpn, s_adsSightAlias[i].name)) {
+            return s_adsSightAlias[i].baseName;
+        }
+    }
+    return wpn;
+}
 
 /*
 =================================================================================================
@@ -3085,6 +3105,7 @@ static const adsSight_t *CG_FindAdsSightByName(const char *wpn)
     if (!wpn || !*wpn) {
         return NULL;
     }
+    wpn = CG_AdsSightAliasName(wpn); // [bug-10724]
     // [scopes1025] a scoped rifle whose name ALSO has an iron-sight row (SVT 40, Silenced M1 Garand) must use the SCOPE row: the iron row aligns a sight that is not
     // the one in use (the eye ended up far from the ocular: tiny dark glass, rifle held out)
     if (CG_HzmScopeWeaponOptic(wpn) >= 0) {
