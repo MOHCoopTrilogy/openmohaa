@@ -344,6 +344,66 @@ A "connect" OOB command has been received
 ==================
 */
 
+
+/*
+==================
+HZM coop [v1.10.69] bring-your-own-disc maps (coop_fl_* Frontline, coop_ea_* European Assault). They exist only on a
+PC that converted its own disc, and their paks are never served (SV_WriteDownloadToClient). Each client advertises the
+BYO maps it has in userinfo "byo" (space separated, without the "coop_" prefix: "fl_1_1 ea_1_11"; CL_ByoInit). The
+server only enters such a map when every connected human client has it (SV_Map_f), and a joiner without it is turned
+away with a message that says where to get it (SV_DirectConnect).
+==================
+*/
+static const char *SV_ByoBase( const char *map ) {
+	const char *b = strrchr( map, '/' );
+	b = b ? b + 1 : map;
+	return b;
+}
+
+qboolean SV_ByoIsMap( const char *map ) {
+	const char *b = SV_ByoBase( map );
+	return !Q_stricmpn( b, "coop_fl_", 8 ) || !Q_stricmpn( b, "coop_ea_", 8 );
+}
+
+qboolean SV_ByoUserHas( const char *userinfo, const char *map ) {
+	char        want[MAX_QPATH];
+	const char *have = Info_ValueForKey( userinfo, "byo" );
+	const char *b    = SV_ByoBase( map ) + 5; // past "coop_"
+	size_t      n;
+	Q_strncpyz( want, b, sizeof( want ) );
+	n = strlen( want );
+	if ( n > 4 && !Q_stricmp( want + n - 4, ".bsp" ) ) {
+		want[n - 4] = 0;
+		n -= 4;
+	}
+	while ( have && *have ) {
+		while ( *have == ' ' ) {
+			have++;
+		}
+		if ( !Q_stricmpn( have, want, (int)n ) && ( have[n] == ' ' || have[n] == 0 ) ) {
+			return qtrue;
+		}
+		while ( *have && *have != ' ' ) {
+			have++;
+		}
+	}
+	return qfalse;
+}
+
+const char *SV_ByoMissionText( const char *map ) {
+	const char *b = SV_ByoBase( map );
+	if ( !Q_stricmpn( b, "coop_fl_1_1", 11 ) ) {
+		return "SEALED ORDERS, a mission from your own Medal of Honor: Frontline disc";
+	}
+	if ( !Q_stricmpn( b, "coop_ea_1_11", 12 ) ) {
+		return "THEIR DYING BREATH, a mission from your own Medal of Honor: European Assault disc";
+	}
+	if ( !Q_stricmpn( b, "coop_ea_", 8 ) ) {
+		return "a mission from your own Medal of Honor: European Assault disc";
+	}
+	return "a mission from your own Medal of Honor: Frontline disc";
+}
+
 void SV_DirectConnect( netadr_t from ) {
 	char		userinfo[MAX_INFO_STRING];
 	int			i;
@@ -420,6 +480,16 @@ void SV_DirectConnect( netadr_t from ) {
 			Com_DPrintf("    rejected connect from version %i\n", version);
 			return;
 		}
+	}
+
+	// HZM coop [v1.10.69] a bring-your-own-disc map is running and this player has not converted it: say where to get it
+	if ( com_sv_running->integer && SV_ByoIsMap( sv_mapname->string ) && !NET_IsLocalAddress( from )
+		 && !SV_ByoUserHas( userinfo, sv_mapname->string ) ) {
+		SV_NET_OutOfBandPrint( &svs.netprofile, from, "droperror\nThis server is playing %s.\n\n"
+			"Own it? Add it in Settings -> OWN DISCS (it is converted on your PC), restart the game, then join again.\n",
+			SV_ByoMissionText( sv_mapname->string ) );
+		Com_Printf( "    rejected connect: no %s (bring-your-own-disc)\n", sv_mapname->string );
+		return;
 	}
 
 	challenge = atoi( Info_ValueForKey( userinfo, "challenge" ) );

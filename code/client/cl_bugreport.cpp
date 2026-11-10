@@ -3795,6 +3795,35 @@ void CL_ByoFrame( void )
 
 void CL_ByoInit( void )
 {
+    // [v1.10.69] advertise the bring-your-own-disc maps this PC has (userinfo "byo": "fl_1_1 ea_1_11"), read by the
+    // server's all-clients rule (sv_ccmds.c SV_Map_f) and its join check (SV_DirectConnect). Paks only change across a
+    // restart, so once at init. ROM: neither a server nor a cfg can fake it.
+    {
+        char   have[256] = "";
+        int    n         = 0;
+        char **list      = FS_ListFiles( "maps", ".bsp", qfalse, &n );
+        for ( int i = 0; list && i < n; i++ ) {
+            const char *m = list[i];
+            if ( ( !Q_stricmpn( m, "coop_fl_", 8 ) || !Q_stricmpn( m, "coop_ea_", 8 ) ) && strlen( m ) > 9 ) {
+                char tok[64];
+                Q_strncpyz( tok, m + 5, sizeof( tok ) );
+                char *dot = strrchr( tok, '.' );
+                if ( dot ) {
+                    *dot = 0;
+                }
+                if ( strlen( have ) + strlen( tok ) + 2 < sizeof( have ) ) {
+                    Q_strcat( have, sizeof( have ), have[0] ? " " : "" );
+                    Q_strcat( have, sizeof( have ), tok );
+                }
+            }
+        }
+        if ( list ) {
+            FS_FreeFileList( list );
+        }
+        Cvar_Get( "byo", "", CVAR_USERINFO | CVAR_ROM );
+        Cvar_Set2( "byo", have, qtrue );
+        Com_Printf( "coop byo: own-disc maps here: %s\n", have[0] ? have : "(none)" );
+    }
     cl_byoBusy   = Cvar_Get( "coop_byoBusy", "0", 0 );
     cl_byoStatus = Cvar_Get( "coop_byoStatus", "", 0 );
     Cmd_AddCommand( "coop_byoconvert", CL_ByoConvert_f );
