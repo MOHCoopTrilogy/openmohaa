@@ -662,6 +662,16 @@ void UIFakkLabel::OnSpinDragged(Event *ev)
     Cvar_Set(m_spincvar.c_str(), va("%f", yaw));
     if (m_tiltcvar.length()) {
         float tilt = fmodf(m_tiltStartVal + (float)(uid.mouseY - m_spinStartY) * sens, 360.0f);
+        if (!m_orbit) {
+            // HZM [benchfix] the Customize bench preview (a framed, not orbiting, widget): pitch stays within +-60 degrees so the
+            // gun never turns upside down; at the limit the drag's start is re-based, so moving back answers at once
+            const float lim = 60.0f;
+            tilt            = m_tiltStartVal + (float)(uid.mouseY - m_spinStartY) * sens;
+            if (tilt > lim || tilt < -lim) {
+                tilt           = tilt > lim ? lim : -lim;
+                m_tiltStartVal = tilt - (float)(uid.mouseY - m_spinStartY) * sens;
+            }
+        }
         Cvar_Set(m_tiltcvar.c_str(), va("%f", tilt));
     }
 }

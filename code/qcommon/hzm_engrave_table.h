@@ -30,7 +30,7 @@ An empty value = the defaults: the engraving on its anchor + the equipped finish
 #include <stdlib.h>
 
 #define HZE_MAX_SPOTS   1536
-#define HZE_MAX_USES    1024
+#define HZE_MAX_USES    4096   // [benchfix] every finish variant has its own use line (1569 at v1.10.71): 1024 silently dropped guns
 #define HZE_MAX_DECALS  64
 #define HZE_MAX_FDECALS 160
 #define HZE_MAX_QUADS   6
@@ -45,6 +45,12 @@ typedef struct {
     int   metal, lines;
     float sq;                     // the largest square that fits around the centre (emblem size cap)
     float du0, du1, dv0, dv1;     // centre offset range on the patch (units, at the base size)
+    // [benchfix] the whole usable flat face around the spot (a 'face' line): a grid in the spot's own (u, v) frame, from
+    // (fu0, fv0), cells fcu x fcv units, fnu x fnv cells, a bit per cell (on the face, on screen, not hidden by the gun or
+    // a hand). MOVE may put the quad anywhere every corner and edge point of it lands on a set cell. fnu 0 = no grid.
+    float         fu0, fv0, fcu, fcv;
+    int           fnu, fnv;
+    unsigned char fbits[96];      // 48 x 16 cells
 } hzeSpot_t;
 
 typedef struct {
@@ -210,6 +216,20 @@ static void HZE_ParseAnchors(hzeTables_t *t, const char *buf)
             s->du1   = f[12];
             s->dv0   = f[13];
             s->dv1   = f[14];
+        } else if (!hze_stricmp(kw, "face")) {
+            char       hex[256];
+            int        nu = 0, nv = 0, k;
+            hzeSpot_t *sp;
+            if (sscanf(line, "%*s %63s %63s %f %f %f %f %d %d %255s", a, b, &f[0], &f[1], &f[2], &f[3], &nu, &nv, hex) == 9
+                && (sp = hze_spot(t, a, b)) != NULL && nu > 0 && nv > 0 && nu * nv <= 8 * (int)sizeof(sp->fbits)) {
+                sp->fu0 = f[0], sp->fv0 = f[1], sp->fcu = f[2], sp->fcv = f[3], sp->fnu = nu, sp->fnv = nv;
+                memset(sp->fbits, 0, sizeof(sp->fbits));
+                for (k = 0; k < (int)sizeof(sp->fbits) && hex[2 * k] && hex[2 * k + 1]; k++) {
+                    unsigned int byte = 0;
+                    sscanf(hex + 2 * k, "%2x", &byte);
+                    sp->fbits[k] = (unsigned char)byte;
+                }
+            }
         } else if (!hze_stricmp(kw, "bounds") && t->numBounds < HZE_MAX_SPOTS / 4
                    && sscanf(line, "%*s %47s %f %f %f %f %f %f", a, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5]) == 7) {
             hzeBounds_t *bd = &t->bounds[t->numBounds++];
@@ -422,6 +442,51 @@ static const hzeSpot_t *HZE_PickSpot(const hzeTables_t *t, const char *key, cons
 }
 
 // place a quad of the given base width / aspect on a spot, nudged; returns 1 when it was placed
+// is the point (du, dv) of the spot's frame on a usable cell of its face?
+static int HZE_FaceAt(const hzeSpot_t *s, float du, float dv)
+{
+    int i = (int)floorf((du - s->fu0) / s->fcu), j = (int)floorf((dv - s->fv0) / s->fcv), b;
+    if (i < 0 || j < 0 || i >= s->fnu || j >= s->fnv) return 0;
+    b = j * s->fnu + i;
+    return (s->fbits[b >> 3] >> (7 - (b & 7))) & 1;
+}
+
+// does a quad (half sizes hw x hh, turned r radians) centred at (du, dv) lie wholly on the face? 5 x 3 points on it
+static int HZE_Fits(const hzeSpot_t *s, float du, float dv, float hw, float hh, float r)
+{
+    float cr = cosf(r), sr = sinf(r);
+    int   a, b;
+    if (s->fnu <= 0) {
+        return du >= s->du0 - 1e-3f && du <= s->du1 + 1e-3f && dv >= s->dv0 - 1e-3f && dv <= s->dv1 + 1e-3f;
+    }
+    for (a = -2; a <= 2; a++) {
+        for (b = -1; b <= 1; b++) {
+            float x = hw * a * 0.5f * 0.98f, y = hh * b * 0.98f;
+            if (!HZE_FaceAt(s, du + cr * x - sr * y, dv + sr * x + cr * y)) return 0;
+        }
+    }
+    return 1;
+}
+
+// the nearest reachable placement to (du, dv): the furthest point on the straight line from the spot's own centre (which
+// always fits - it is the solver's rectangle) that keeps the quad on the face; a quad too big for the centre keeps the centre
+static void HZE_ClampOnFace(const hzeSpot_t *s, float hw, float hh, float r, float *du, float *dv)
+{
+    float lo = 0.0f, hi = 1.0f;
+    int   k;
+    if (HZE_Fits(s, *du, *dv, hw, hh, r)) return;
+    if (!HZE_Fits(s, 0.0f, 0.0f, hw, hh, r)) {
+        *du = *dv = 0.0f;
+        return;
+    }
+    for (k = 0; k < 14; k++) {
+        float m = 0.5f * (lo + hi);
+        if (HZE_Fits(s, *du * m, *dv * m, hw, hh, r)) lo = m;
+        else hi = m;
+    }
+    *du *= lo, *dv *= lo;
+}
+
 static int HZE_Place(const hzeSpot_t *s, float width, float aspect, const hzeItem_t *it, hzeQuad_t *q)
 {
     float sc = it ? hze_clamp(it->scale, 0.5f, 1.5f) : 1.0f, du = it ? it->du : 0, dv = it ? it->dv : 0;
@@ -430,8 +495,11 @@ static int HZE_Place(const hzeSpot_t *s, float width, float aspect, const hzeIte
 
     width *= sc;
     grow = (sc - 1.0f) * 0.5f;
-    {
-        // the centre's range shrinks as the quad grows, so the quad stays on its patch
+    if (s->fnu > 0) {
+        // [benchfix] anywhere on the face: the whole quad stays on usable cells (no edge, no corner, no hand)
+        HZE_ClampOnFace(s, width * 0.5f, width * 0.5f / aspect, r, &du, &dv);
+    } else {
+        // no face grid (an older table): the centre's range shrinks as the quad grows, so the quad stays on its patch
         float g0 = grow > 0 ? grow * width / sc : 0, h0 = grow > 0 ? grow * width / sc / aspect : 0;
         float a0 = s->du0 + g0, a1 = s->du1 - g0, b0 = s->dv0 + h0, b1 = s->dv1 - h0;
         du = a0 <= a1 ? hze_clamp(du, a0, a1) : 0.5f * (s->du0 + s->du1);
