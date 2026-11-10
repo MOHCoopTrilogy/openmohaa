@@ -3839,6 +3839,82 @@ the eye lag a moving body. cg_stanceEase 0 = shipped behaviour. cg_eyeDebug 1 = 
 static float s_seH = 0.0f, s_seV = 0.0f;
 static int   s_seLast = 0, s_seActive = 0, s_seProne = -1;
 
+// HZM coop [newguns2 2026-11-09] PEEP-SIGHT LOCK. A gun whose row puts the rear sight an APERTURE close to the eye (relief
+// 0 < r <= 4.5 u: the Bren's rebuilt drum / leaf, BREN_SIGHTS.md) is held with the aperture at the cheek: the feel layers
+// after the rig solve (ADS sway, breath, recoil shove, lag, ...) all TRANSLATE the gun, and a translation of t moves a ring
+// 3 u from the eye by t/3 but the post 44 u away by t/44 - the ring swam +-60 px around a steady post (run nb2) where every
+// other gun's rear sight is 10+ u out. Here, once all of them are applied, the gun is turned about its FRONT SIGHT so the
+// aperture is back on the eye -> post line: the post keeps every bit of the sway / kick, the ring rides it like a peep on a
+// cheek weld. Weighted by the rig's aim weight; never in a reload (class 2). cg_adsPeepLock 0 = off.
+static void CG_AdsPeepLock(refEntity_t *pREnt, const vec3_t E)
+{
+    static cvar_t    *pOn = NULL;
+    static int        s_iTag = -2, s_iTagTiki = 0;
+    const adsSight_t *s;
+    orientation_t     or;
+    vec3_t            G, A[3], F, R, d0, d1, ax, v, o;
+    float             ang, sn, w;
+    int               i, k;
+
+    if (!pOn) {
+        pOn = cgi.Cvar_Get("cg_adsPeepLock", "1", CVAR_ARCHIVE);
+    }
+    if (!pOn->integer || !pREnt || !pREnt->tiki || !cg.snap || cg.snap->ps.activeItems[1] < 0 || !CG_AdsRigSolveOwns()) {
+        return;
+    }
+    w = s_rigW;
+    if (w < 0.001f || s_rigAnimCls == 2) {
+        return;
+    }
+    s = CG_FindAdsSightByName(CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]));
+    if (!s || s->relief <= 0.0f || s->relief > 4.5f) {
+        return;
+    }
+    if (s_iTagTiki != (int)(size_t)pREnt->tiki) {
+        s_iTag     = cgi.Tag_NumForName(pREnt->tiki, "tag_weapon_right");
+        s_iTagTiki = (int)(size_t)pREnt->tiki;
+    }
+    if (s_iTag < 0) {
+        return;
+    }
+    or = cgi.TIKI_Orientation(pREnt, s_iTag);
+    VectorCopy(pREnt->origin, G);
+    for (i = 0; i < 3; i++) {
+        VectorMA(G, or.origin[i], pREnt->axis[i], G);
+    }
+    MatrixMultiply(or.axis, pREnt->axis, A);
+    VectorCopy(G, F);
+    VectorCopy(G, R);
+    for (i = 0; i < 3; i++) {
+        VectorMA(F, s->F[i], A[i], F);
+        VectorMA(R, s->R[i], A[i], R);
+    }
+    // where R should be: on the eye -> F line, at its own distance from F
+    VectorSubtract(R, F, d0);
+    VectorSubtract(E, F, d1);
+    VectorNormalize(d1);
+    VectorScale(d1, VectorLength(d0), d1);
+    VectorNormalize(d0);
+    VectorNormalize(d1);
+    CrossProduct(d0, d1, ax);
+    sn = VectorNormalize(ax);
+    if (sn < 1e-6f || sn > 0.2f) {   // already on the line, or not an aim pose (> 11.5 deg off): leave it
+        return;
+    }
+    ang = RAD2DEG(asin(sn)) * w;
+    RotatePointAroundVector(v, ax, d0, ang);
+    if (DotProduct(v, d1) < DotProduct(d0, d1)) {
+        ang = -ang;   // RotatePointAroundVector's handedness decides: check, never assume
+    }
+    VectorSubtract(pREnt->origin, F, o);
+    RotatePointAroundVector(v, ax, o, ang);
+    VectorAdd(F, v, pREnt->origin);
+    for (k = 0; k < 3; k++) {
+        RotatePointAroundVector(v, ax, pREnt->axis[k], ang);
+        VectorCopy(v, pREnt->axis[k]);
+    }
+}
+
 static float CG_StanceEyeHeight(void)
 {
     static cvar_t *pOn = NULL, *pRate = NULL;
@@ -7154,6 +7230,9 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
         cg.refdefViewAngles[2] += s_camRoll;
     }
 
+    if (!bUseWorldPosition) {
+        CG_AdsPeepLock(pREnt, origin);   // [newguns2] a peep sight (the Bren) stays on the eye -> post line after the feel layers
+    }
     CG_ScopeBoltJolt(pREnt, origin);   // [scopehold] bolt cycle at the eye: the rifle's weight (no-op otherwise)
 
     VectorCopy(origin, cg.playerHeadPos);
