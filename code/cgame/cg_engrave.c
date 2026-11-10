@@ -30,6 +30,7 @@ static int         s_loaded;
 static qhandle_t   s_quad, s_shWood, s_shMetal, s_quad2, s_shWood2, s_shMetal2, s_shCheck, s_quad3, s_shWood3, s_shMetal3;
 static qhandle_t   s_qa[HZE_NUM_ASPECTS], s_shDecal[HZE_MAX_DECALS];
 
+static cvar_t *cg_engraveFaceCheck;
 static cvar_t *cl_engrave, *cl_engraveText, *cg_engraveDev, *cg_engraveDebug, *cg_engraveLift, *cg_engraveCheck, *cl_custEditKey, *cl_custEdit;
 
 static void CG_Engrave_ReadInto(const char *path, void (*parse)(hzeTables_t *, const char *))
@@ -82,6 +83,7 @@ void CG_Engrave_Init(void)
     cg_engraveDebug = cgi.Cvar_Get("cg_engraveDebug", "0", 0);
     cg_engraveLift  = cgi.Cvar_Get("cg_engraveLift", "0.03", 0);
     cg_engraveCheck = cgi.Cvar_Get("cg_engraveCheck", "0", 0);
+    cg_engraveFaceCheck = cgi.Cvar_Get("cg_engraveFaceCheck", "", 0);
     cl_custEditKey  = cgi.Cvar_Get("cl_custEditKey", "", 0);
     cl_custEdit     = cgi.Cvar_Get("cl_custEdit", "", 0);
     CG_Engrave_Load();
@@ -210,6 +212,101 @@ static int CG_Engrave_HaveText(void)
     return n;
 }
 
+// [benchfix] the hand check of a spot's whole face: cg_engraveFaceCheck <spot> tiles the face's usable cells with flat
+// magenta squares (depth-tested against the gun and the hands) and prints each square's corners (ENGRAVETILE, the cells it
+// stands for); the harness clears the cells of the squares a hand covers (merge_engrave_spots.py EG_TILEFAIL)
+static void CG_Engrave_FaceCheck(const char *key, const refEntity_t *gun, int printNow)
+{
+    const hzeSpot_t *sp = hze_spot(&s_t, key, cg_engraveFaceCheck->string);
+    int              tu, tv, i0, j0, i, j, n = 0;
+    float            tx, ty;
+
+    if (!sp || sp->fnu <= 0) {
+        if (printNow) {
+            cgi.Printf("^~^~^ ENGRAVETILE key=%s spot=%s none\n", key, cg_engraveFaceCheck->string);
+        }
+        return;
+    }
+    tu = (int)(0.5f / sp->fcu + 0.5f);
+    tv = (int)(0.3f / sp->fcv + 0.5f);
+    if (tu < 1) tu = 1;
+    if (tv < 1) tv = 1;
+    tx = (float)tan(DEG2RAD(cg_fAdsWeaponFov * 0.5f));
+    ty = tx * (float)tan(DEG2RAD(cg.refdef.fov_y * 0.5f)) / (float)tan(DEG2RAD(cg.refdef.fov_x * 0.5f));
+    for (j0 = 0; j0 + tv <= sp->fnv; j0 += tv) {
+        for (i0 = 0; i0 + tu <= sp->fnu; i0 += tu) {
+            float       cu, cv, side, ww = tu * sp->fcu, hh = tv * sp->fcv;
+            vec3_t      o, u, v, nn, lo;
+            refEntity_t q;
+            int         full = 1, c, k;
+            for (j = j0; j < j0 + tv && full; j++) {
+                for (i = i0; i < i0 + tu && full; i++) {
+                    int b = j * sp->fnu + i;
+                    full  = (sp->fbits[b >> 3] >> (7 - (b & 7))) & 1;
+                }
+            }
+            if (!full || n >= 120) {
+                continue;
+            }
+            cu   = sp->fu0 + (i0 + 0.5f * tu) * sp->fcu;
+            cv   = sp->fv0 + (j0 + 0.5f * tv) * sp->fcv;
+            side = (ww < hh ? ww : hh) * 0.9f;
+            VectorCopy(gun->origin, o);
+            VectorClear(u);
+            VectorClear(v);
+            for (k = 0; k < 3; k++) {
+                VectorMA(o, sp->o[k] + sp->u[k] * cu + sp->v[k] * cv, gun->axis[k], o);
+                VectorMA(u, sp->u[k], gun->axis[k], u);
+                VectorMA(v, sp->v[k], gun->axis[k], v);
+            }
+            VectorNormalize(u);
+            VectorNormalize(v);
+            CrossProduct(u, v, nn);
+            VectorNormalize(nn);
+            VectorMA(o, cg_engraveLift->value, nn, o);
+            memset(&q, 0, sizeof(q));
+            q.reType = RT_MODEL;
+            q.hModel = s_qa[2]; // the 1:1 quad
+            q.tiki   = cgi.R_Model_GetHandle(q.hModel);
+            if (!q.tiki) {
+                return;
+            }
+            VectorCopy(u, q.axis[0]);
+            VectorNegate(nn, q.axis[1]);
+            VectorCopy(v, q.axis[2]);
+            VectorCopy(o, q.origin);
+            VectorCopy(o, q.oldorigin);
+            q.scale         = side;
+            q.renderfx      = (gun->renderfx & (RF_FIRST_PERSON | RF_THIRD_PERSON | RF_DEPTHHACK | RF_LIGHTING_ORIGIN)) | RF_NOSHADOW;
+            VectorCopy(gun->lightingOrigin, q.lightingOrigin);
+            q.customShader  = s_shCheck;
+            q.shaderRGBA[0] = q.shaderRGBA[2] = q.shaderRGBA[3] = 255;
+            q.frameInfo[0].weight = 1.0f;
+            q.actionWeight        = 1.0f;
+            q.entityNumber        = gun->entityNumber;
+            cgi.R_AddRefEntityToScene(&q, ENTITYNUM_NONE);
+            n++;
+            if (printNow) {
+                char buf[192];
+                buf[0] = 0;
+                for (c = 0; c < 4; c++) {
+                    vec3_t p2, d;
+                    float  a = (c == 0 || c == 3) ? -side * 0.5f : side * 0.5f, b = (c < 2) ? side * 0.5f : -side * 0.5f, z, sx, sy;
+                    VectorMA(o, a, u, p2);
+                    VectorMA(p2, b, v, p2);
+                    VectorSubtract(p2, cg.refdef.vieworg, d);
+                    z  = DotProduct(d, cg.refdef.viewaxis[0]);
+                    sx = z > 0.01f ? -DotProduct(d, cg.refdef.viewaxis[1]) / (z * tx) : 9;
+                    sy = z > 0.01f ? DotProduct(d, cg.refdef.viewaxis[2]) / (z * ty) : 9;
+                    Q_strcat(buf, sizeof(buf), va(" %.1f %.1f", (sx + 1.0f) * 0.5f * cg.refdef.width + cg.refdef.x,
+                                                  (1.0f - sy) * 0.5f * cg.refdef.height + cg.refdef.y));
+                }
+                cgi.Printf("^~^~^ ENGRAVETILE key=%s spot=%s cells=%d %d %d %d px%s\n", key, sp->name, i0, j0, i0 + tu, j0 + tv, buf);
+            }
+        }
+    }
+}
+
 // called after the first-person gun was added to the scene (cg_modelanim.c)
 void CG_Engrave_AddToGun(const refEntity_t *gun)
 {
@@ -238,6 +335,19 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
         cust = cl_custEdit->string; // the bench is editing this gun: show the unsaved choices live
     } else {
         cust = cgi.Cvar_Get(va("cl_cust_%s", key), "", 0)->string;
+    }
+    if (cg_engraveFaceCheck->string[0]) {
+        static cvar_t *pNow;
+        int            now;
+        if (!pNow) {
+            pNow = cgi.Cvar_Get("cg_engraveQuadNow", "0", 0);
+        }
+        now = pNow->integer;
+        if (now) {
+            cgi.Cvar_Set("cg_engraveQuadNow", "0");
+        }
+        CG_Engrave_FaceCheck(key, gun, now);
+        return;
     }
     nq = HZE_Build(&s_t, name, cust, CG_Engrave_HaveText(), quads, HZE_MAX_QUADS);
     if (cg_engraveDev->string[0] && nq > 0 && quads[0].kind != 2) {

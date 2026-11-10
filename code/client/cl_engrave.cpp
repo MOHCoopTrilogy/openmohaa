@@ -742,6 +742,19 @@ void CL_Engrave_ZoomEntity(refEntity_t *ent, const refdef_t *rd)
     VectorCopy(rd->viewaxis[0], fwd);
     VectorNegate(rd->viewaxis[1], rgt);
     VectorCopy(rd->viewaxis[2], up);
+    {
+        // [benchfix] pitch from the drag's vertical axis (cl_custTilt, the widget's modeltiltcvar): +-60 degrees about the
+        // screen's horizontal axis, so the gun shows its top or its belly but never turns over; ZOOM keeps its own face-on pose
+        float tilt = hze_clamp((float)atof(Cvar_VariableString("cl_custTilt")), -60.0f, 60.0f);
+        if (tilt != 0.0f && !Cvar_VariableIntegerValue("cl_custZoom")) {
+            float c = cosf(DEG2RAD(tilt)), sn = sinf(DEG2RAD(tilt));
+            for (i = 0; i < 3; i++) {
+                float a = DotProduct(ent->axis[i], fwd), b = DotProduct(ent->axis[i], up);
+                VectorMA(ent->axis[i], (c * a - sn * b) - a, fwd, ent->axis[i]);
+                VectorMA(ent->axis[i], (sn * a + c * b) - b, up, ent->axis[i]);
+            }
+        }
+    }
     if (Cvar_VariableIntegerValue("cl_custZoom")) {
         nq = HZE_Build(s_bt, name, Cvar_VariableString("cl_custEdit"), CL_Engrave_Letters() ? CL_Engrave_Letters() : 1, quads, HZE_MAX_QUADS);
         for (k = 0; k < nq && !q; k++) {
@@ -774,17 +787,31 @@ void CL_Engrave_ZoomEntity(refEntity_t *ent, const refdef_t *rd)
         for (i = 0; i < 3; i++) {
             VectorCopy(ax[i], ent->axis[i]);
         }
-        // the piece and ~60 % of its width of gun around it (at least 5 units across)
-        float hw = q->width * 0.8f, hh = q->width / q->aspect * 0.8f;
-        if (hw < 2.5f) hw = 2.5f;
-        if (hh < 1.0f) hh = 1.0f;
-        for (k = 0; k < 4; k++) {
-            VectorCopy(ent->origin, pts[npts]);
-            for (i = 0; i < 3; i++) {
-                float off = q->o[i] + q->u[i] * ((k & 1) ? hw : -hw) + q->v[i] * ((k & 2) ? hh : -hh);
-                VectorMA(pts[npts], off * ent->scale, ent->axis[i], pts[npts]);
+        const hzeSpot_t *fs = hze_spot(s_bt, key, q->spot);
+        if (Cvar_VariableIntegerValue("cl_custZoom") == 1 && fs && fs->fnu > 0) {
+            // [benchfix] ZOOM 1: the whole face the piece can move on, so its place along the gun shows
+            float a0 = fs->fu0, a1 = fs->fu0 + fs->fnu * fs->fcu, b0 = fs->fv0, b1 = fs->fv0 + fs->fnv * fs->fcv;
+            for (k = 0; k < 4; k++) {
+                float du = (k & 1) ? a1 : a0, dv = (k & 2) ? b1 : b0;
+                VectorCopy(ent->origin, pts[npts]);
+                for (i = 0; i < 3; i++) {
+                    VectorMA(pts[npts], (fs->o[i] + fs->u[i] * du + fs->v[i] * dv) * ent->scale, ent->axis[i], pts[npts]);
+                }
+                npts++;
             }
-            npts++;
+        } else {
+            // the piece and ~60 % of its width of gun around it (at least 5 units across)
+            float hw = q->width * 0.8f, hh = q->width / q->aspect * 0.8f;
+            if (hw < 2.5f) hw = 2.5f;
+            if (hh < 1.0f) hh = 1.0f;
+            for (k = 0; k < 4; k++) {
+                VectorCopy(ent->origin, pts[npts]);
+                for (i = 0; i < 3; i++) {
+                    float off = q->o[i] + q->u[i] * ((k & 1) ? hw : -hw) + q->v[i] * ((k & 2) ? hh : -hh);
+                    VectorMA(pts[npts], off * ent->scale, ent->axis[i], pts[npts]);
+                }
+                npts++;
+            }
         }
     } else {
         if (!HZE_Bounds(s_bt, key, mins, maxs)) {
@@ -1000,6 +1027,34 @@ static void CL_Bench_Turn(int turned)
     Cvar_Set("cl_custTurned", turned ? "1" : "0");
 }
 
+// [benchfix] build this gun's quads with the edit and read back where the edited piece landed (the face clamp in
+// HZE_Place), so the stored offset is always a reachable one
+static void CL_Bench_SettleItem(hzeItem_t *it)
+{
+    hzeQuad_t quads[HZE_MAX_QUADS];
+    char      buf[256];
+    int       nq, k;
+
+    HZE_WriteCust(s_bt, &s_edit, buf, sizeof(buf));
+    nq = HZE_Build(s_bt, s_editTiki, buf, CL_Engrave_Letters() ? CL_Engrave_Letters() : 1, quads, HZE_MAX_QUADS);
+    for (k = 0; k < nq; k++) {
+        const hzeQuad_t *q = &quads[k];
+        const hzeSpot_t *sp;
+        float            d[3];
+        if (s_editItem == 0 ? q->kind == 2 : (q->kind != 2 || q->decal != it->decal)) {
+            continue;
+        }
+        sp = hze_spot(s_bt, s_editKey, q->spot);
+        if (!sp) {
+            return;
+        }
+        d[0] = q->o[0] - sp->o[0], d[1] = q->o[1] - sp->o[1], d[2] = q->o[2] - sp->o[2];
+        it->du = d[0] * sp->u[0] + d[1] * sp->u[1] + d[2] * sp->u[2];
+        it->dv = d[0] * sp->v[0] + d[1] * sp->v[1] + d[2] * sp->v[2];
+        return;
+    }
+}
+
 static void CL_Bench_f(void)
 {
     const char *a = Cmd_Argv(1);
@@ -1013,6 +1068,7 @@ static void CL_Bench_f(void)
         CL_Bench_Load_Gun();
         if (!Q_stricmp(a, "open")) {
             Cvar_Set("cl_custSpin", "0");
+            Cvar_Set("cl_custTilt", "0");
             Cvar_Set("cl_custZoom", "0");
             CL_Bench_Turn(1); // open on the side the first-person engraving spots are on (the hip view sees the gun's left)
             CL_Bench_Publish();
@@ -1057,14 +1113,7 @@ static void CL_Bench_f(void)
     } else if (!Q_stricmp(a, "move")) {
         it->du += (float)atof(Cmd_Argv(2));
         it->dv += (float)atof(Cmd_Argv(3));
-        {
-            // keep the stored offset inside the spot's range, so a long press at the edge does not bank movement
-            const hzeSpot_t *s = hze_spot(s_bt, s_editKey, it->spot[0] ? it->spot : "engrave");
-            if (s) {
-                it->du = hze_clamp(it->du, s->du0, s->du1);
-                it->dv = hze_clamp(it->dv, s->dv0, s->dv1);
-            }
-        }
+        CL_Bench_SettleItem(it); // [benchfix] store where the quad really lands: a press at the edge never banks movement
     } else if (!Q_stricmp(a, "rot")) {
         it->rot = hze_clamp(it->rot + (float)atof(Cmd_Argv(2)), -30.0f, 30.0f);
     } else if (!Q_stricmp(a, "scale")) {
@@ -1087,14 +1136,22 @@ static void CL_Bench_f(void)
         }
         UI_HzmTypeIntoWidget("words", Cmd_Argv(2));
         return;
+    } else if (!Q_stricmp(a, "tilt")) {
+        // [benchfix] the preview's pitch (the drag's vertical axis), +-60 so the gun never turns upside down
+        Cvar_Set("cl_custTilt", va("%g", hze_clamp((float)atof(Cvar_VariableString("cl_custTilt")) + (float)atof(Cmd_Argv(2)), -60.0f, 60.0f)));
+        changed = 0;
+    } else if (!Q_stricmp(a, "spin")) {
+        Cvar_Set("cl_custSpin", va("%g", (float)atof(Cvar_VariableString("cl_custSpin")) + (float)atof(Cmd_Argv(2))));
+        changed = 0;
     } else if (!Q_stricmp(a, "zoom")) {
-        Cvar_Set("cl_custZoom", Cvar_VariableIntegerValue("cl_custZoom") ? "0" : "1");
+        // [benchfix] ZOOM cycles: the whole gun -> the face the piece sits on (where it is along it) -> the piece close up
+        Cvar_Set("cl_custZoom", va("%d", (Cvar_VariableIntegerValue("cl_custZoom") + 1) % 3));
         changed = 0;
     } else if (!Q_stricmp(a, "center")) {
         it->du = it->dv = it->rot = 0;
         it->scale = 1.0f;
     } else {
-        Com_Printf("hzmcust open|close|save|reset|item <0-2>|spot <+1|-1>|emblem <+1|-1>|move <du> <dv>|rot <deg>|scale <d>|mirror|finish|text|turn|center\n");
+        Com_Printf("hzmcust open|close|save|reset|item <0-2>|spot <+1|-1>|emblem <+1|-1>|move <du> <dv>|rot <deg>|scale <d>|mirror|finish|text|turn|zoom|tilt <deg>|spin <deg>|center\n");
         return;
     }
     if (changed) {
