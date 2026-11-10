@@ -2674,7 +2674,11 @@ void RE_BeginRegistration(glconfig_t* glconfigOut) {
             FBO_Shutdown();
         }
         R_GoreShutdown();
-        R_DeleteTextures();
+        {
+            // HZM [menuload 2026-11-10] the menu's textures stay (tr_image.c R_HZM_DeleteTexturesKeepMenu)
+            extern void R_HZM_DeleteTexturesKeepMenu( void );
+            R_HZM_DeleteTexturesKeepMenu();
+        }
         R_ShutdownVaos();
         GLSL_ShutdownGPUShaders();
     }
