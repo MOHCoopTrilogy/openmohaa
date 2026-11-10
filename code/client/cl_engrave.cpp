@@ -1064,7 +1064,7 @@ static void CL_Bench_f(void)
     if (!s_bt) {
         CL_Bench_Load();
     }
-    if (!Q_stricmp(a, "open") || !s_editKey[0] && Q_stricmp(a, "close")) {
+    if (!Q_stricmp(a, "open") || (!s_editKey[0] && Q_stricmp(a, "close") && Q_stricmp(a, "done"))) {
         CL_Bench_Load_Gun();
         if (!Q_stricmp(a, "open")) {
             Cvar_Set("cl_custSpin", "0");
@@ -1093,6 +1093,30 @@ static void CL_Bench_f(void)
         s_editDirty = 0;
         changed     = 0;
         Com_DPrintf("^~^~^ CUSTOM saved cl_cust_%s \"%s\"\n", s_editKey, buf);
+    } else if (!Q_stricmp(a, "esc")) {
+        // QA: the ESC key's own menu path (UI_MenuEscape), for a cfg-only harness that never presses a real key
+        void UI_MenuEscape(const char *name);
+        UI_MenuEscape("main");
+        return;
+    } else if (!Q_stricmp(a, "done")) {
+        // [benchfix2] SAVE, BACK and ESC all end here: keep the work (save), drop the edit state, and leave with
+        // "popmenu 0" - never "popmenu 1", which restores every cvar the bench's widgets link to (the words field) to its
+        // value from when the bench opened: that silently undid the typed words on every exit (bug, v1.10.68-72)
+        if (s_editKey[0]) {
+            char buf[256];
+            HZE_WriteCust(s_bt, &s_edit, buf, sizeof(buf));
+            Cvar_Get(va("cl_cust_%s", s_editKey), "", CVAR_ARCHIVE);
+            Cvar_Set(va("cl_cust_%s", s_editKey), buf);
+            Com_DPrintf("^~^~^ CUSTOM done: saved cl_cust_%s \"%s\"\n", s_editKey, buf);
+        }
+        Cvar_Get("cl_engraveText", "", CVAR_ARCHIVE); // the words are archived whatever created the cvar first
+        s_editKey[0] = 0;
+        s_editDirty  = 0;
+        Cvar_Set("cl_custEditKey", "");
+        Cvar_Set("cl_custEdit", "");
+        Cvar_Set("cl_custZoom", "0");
+        { void UI_PopMenu(qboolean restore_cvars); UI_PopMenu(qfalse); } // now, not queued: leave WITHOUT restoring linked cvars
+        return;
     } else if (!Q_stricmp(a, "reset")) {
         HZE_ParseCust(s_bt, "", &s_edit);
         HZE_ItemDefaults(&s_edit.emb[0], -1);
@@ -1151,7 +1175,7 @@ static void CL_Bench_f(void)
         it->du = it->dv = it->rot = 0;
         it->scale = 1.0f;
     } else {
-        Com_Printf("hzmcust open|close|save|reset|item <0-2>|spot <+1|-1>|emblem <+1|-1>|move <du> <dv>|rot <deg>|scale <d>|mirror|finish|text|turn|zoom|tilt <deg>|spin <deg>|center\n");
+        Com_Printf("hzmcust open|close|save|reset|item <0-2>|spot <+1|-1>|emblem <+1|-1>|move <du> <dv>|rot <deg>|scale <d>|mirror|finish|text|done|turn|zoom|tilt <deg>|spin <deg>|center\n");
         return;
     }
     if (changed) {
