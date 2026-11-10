@@ -622,6 +622,11 @@ void CL_ParseGamestate( msg_t *msg ) {
             cl.gameState.stringOffsets[csNum] = cl.gameState.dataCount;
             Com_Memcpy(cl.gameState.stringData + cl.gameState.dataCount, s, len + 1);
             cl.gameState.dataCount += len + 1;
+            // HZM [flpolish] wide entity coordinates (converted maps): decided by the server's serverinfo, which
+            // the gamestate carries before any baseline (qcommon/msg.cpp MSG_SetWideCoords)
+            if (csNum == CS_SERVERINFO) {
+                MSG_SetWideCoords(atoi(Info_ValueForKey(s, "sv_wideCoords")));
+            }
 		} else if ( cmd == svc_baseline ) {
 			newnum = MSG_ReadEntityNum(msg);
 			if ( newnum < 0 || newnum >= MAX_GENTITIES ) {
