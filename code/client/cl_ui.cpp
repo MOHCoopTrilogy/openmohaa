@@ -3846,7 +3846,7 @@ void UI_ApplyPlayerModel_f(void)
 UI_ApplyName_f
 ====================
 HZM coop [v1.10.64] user 2026-11-08: "ensure players name changes save between game restarts". The 3D multiplayer
-room's ARMORY screen (coop_mp_options.urc, make_mpui.py) edits ui_name, but its BACK never copied it to the archived
+room's ARMORY screen (the MP options menu, make_mpui.py) edits ui_name, but its BACK never copied it to the archived
 'name' cvar (the stock BACK ran ui_applyplayermodel, which also re-applies the player models from the ui_* copies and
 could undo an Armory model pick). This copies ONLY the name, trimmed; an empty field keeps the current name.
 ====================
