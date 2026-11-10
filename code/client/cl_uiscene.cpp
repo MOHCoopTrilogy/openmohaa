@@ -817,6 +817,246 @@ void       UI_SceneRendererRestart(void)
     s_sceneRendererEpoch++;
 }
 
+/*
+[rain73] DYNAMIC RAIN in the menu scene (stages 2 + 3 of docs/proposals/rain73_2026-11-10/PLAN.md). Gated to scenes that carry the
+weather layers (m_hasWx) and to the menu (never in a game: the cgame owns the scene there). Everything is drawn as polys into the
+scene being rendered (RE_AddPolyToScene, GL2 r_maxpolys 131072), no allocation per frame:
+  * FALLING RAIN (stage 3): persistent streaks in two boxes OUTDOORS only - beyond the gable wall (x > 362) and clear of the
+    attic's wing (y > -18), and above the roof plane over the skylight. Count follows the intensity I, the slant follows the wind,
+    a lightning strike lights them. Billboards along their fall, nearer = longer and fainter.
+  * DROPS ON THE GLASS (stage 2): a small simulation per pane (the gable pane, the skylight), in the pane's own plane: drops land at
+    a rate set by I, grow, merge when they touch, and RUN DOWN the pane's fall line once heavy enough (the skylight's runs follow its
+    slope), leaving a wet trail that fades; when the rain stops nothing new lands and the glass slowly dries.
+Shaders (content, hzm_wxrain73.shader): hzm_wx_streak, hzm_wx_glassdrop, hzm_wx_glasstrail - rgbGen / alphaGen vertex.
+QA: ui_wxRainParts 0 switches both off (the content's static sheets / drops are retired in the rain73 urcs).
+*/
+struct wxPane_t {
+    vec3_t org, u, v, n;   // origin (top-left, outside face), u across, v DOWN the fall line, n outward; u/v in game units
+    float  w, h;           // extent along u / v
+    float  slope;          // 1 = vertical glass, ~0.4 = the skylight (gravity along the pane is weaker)
+};
+struct wxDrop_t {
+    float x, y, r, vy, life;
+    int   trail;            // 1 = a wet-trail bead (fades), 0 = a drop
+};
+#define WX_MAXDROPS 360
+#define WX_MAXSTREAK 1600
+static wxPane_t s_wxPanes[2];
+static wxDrop_t s_wxDrops[2][WX_MAXDROPS];
+static int      s_wxNDrops[2];
+static float    s_wxStreak[WX_MAXSTREAK][4];          // x y z, phase
+static bool     s_wxRainInit = false;
+static qhandle_t s_wxShStreak, s_wxShDrop, s_wxShTrail;
+static int      s_wxRainEpoch = -1;
+
+static float WxFrand(void) { return (rand() & 32767) / 32767.0f; }
+
+static void WxRainInit(void)
+{
+    // the gable pane (gen_window_view: window67.json, the drops quad just outside the mullions at x 360.6)
+    wxPane_t& g = s_wxPanes[0];
+    VectorSet(g.org, 360.9f, 251.4f, 109.6f);
+    VectorSet(g.u, 0, -1, 0);
+    VectorSet(g.v, 0, 0, -1);
+    VectorSet(g.n, 1, 0, 0);
+    g.w = 82.8f, g.h = 51.2f, g.slope = 1.0f;
+    // the skylight (SKY_CORNERS, game units): high edge y 128.6 z 168.2 -> low edge y 175.9 z 146.2; outward normal (0, .42, .91)
+    wxPane_t& s = s_wxPanes[1];
+    VectorSet(s.n, 0.0f, 0.4205f, 0.9073f);
+    VectorSet(s.org, 232.05f + 0.0f, 128.6f + 0.4205f * 1.2f, 168.2f + 0.9073f * 1.2f);
+    VectorSet(s.u, -1, 0, 0);
+    {
+        vec3_t d = {0.0f, 175.9f - 128.6f, 146.2f - 168.2f};
+        VectorNormalize(d);
+        VectorCopy(d, s.v);
+    }
+    s.w = 58.8f, s.h = 52.2f, s.slope = 0.42f;
+    s_wxNDrops[0] = s_wxNDrops[1] = 0;
+    for (int i = 0; i < WX_MAXSTREAK; i++) {
+        s_wxStreak[i][0] = WxFrand();
+        s_wxStreak[i][1] = WxFrand();
+        s_wxStreak[i][2] = WxFrand();
+        s_wxStreak[i][3] = WxFrand();
+    }
+    s_wxRainInit = true;
+}
+
+static void WxPanePoint(const wxPane_t& p, float x, float y, float lift, vec3_t out)
+{
+    for (int k = 0; k < 3; k++) {
+        out[k] = p.org[k] + p.u[k] * x + p.v[k] * y + p.n[k] * lift;
+    }
+}
+
+static void WxQuad(qhandle_t sh, const vec3_t c, const vec3_t a, const vec3_t b, const byte *rgba)
+{
+    polyVert_t v[4];
+    for (int k = 0; k < 3; k++) {
+        v[0].xyz[k] = c[k] - a[k] - b[k];
+        v[1].xyz[k] = c[k] + a[k] - b[k];
+        v[2].xyz[k] = c[k] + a[k] + b[k];
+        v[3].xyz[k] = c[k] - a[k] + b[k];
+    }
+    v[0].st[0] = 0, v[0].st[1] = 1;
+    v[1].st[0] = 1, v[1].st[1] = 1;
+    v[2].st[0] = 1, v[2].st[1] = 0;
+    v[3].st[0] = 0, v[3].st[1] = 0;
+    for (int i = 0; i < 4; i++) {
+        memcpy(v[i].modulate, rgba, 4);
+    }
+    re.AddPolyToScene(sh, 4, v, 1);
+}
+
+static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
+{
+    if (Cvar_VariableString("ui_wxRainParts")[0] && !Cvar_VariableIntegerValue("ui_wxRainParts")) {
+        return;
+    }
+    if (!s_wxRainInit) {
+        WxRainInit();
+    }
+    if (s_wxRainEpoch != s_sceneRendererEpoch) {          // (a vid_restart frees the shader handles)
+        s_wxRainEpoch = s_sceneRendererEpoch;
+        s_wxShStreak  = re.RegisterShader("hzm_wx_streak");
+        s_wxShDrop    = re.RegisterShader("hzm_wx_glassdrop");
+        s_wxShTrail   = re.RegisterShader("hzm_wx_glasstrail");
+    }
+    dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
+    const float I    = w.intensity;
+    const float wind = 0.12f + 0.55f * I + 0.25f * w.storm;            // slant (fraction of the fall speed, along +y)
+    const float lit  = 0.40f + 0.55f * w.daylight + 0.9f * w.flash;
+    // ---------------------------------------------------------------- falling rain (stage 3)
+    if (I > 0.02f && s_wxShStreak) {
+        const int   nG  = (int)(1200.0f * powf(I, 0.8f));
+        const int   nS  = (int)(380.0f * powf(I, 0.8f));
+        const float fall = 470.0f;                                       // ~9 m/s at 52.5 u/m
+        for (int i = 0; i < nG + nS && i < WX_MAXSTREAK; i++) {
+            float *s = s_wxStreak[i];
+            s[2] -= dt * fall / (i < nG ? 700.0f : 420.0f);
+            s[1] += dt * fall * wind / (i < nG ? 640.0f : 280.0f);
+            if (s[2] < 0.0f) {
+                s[2] += 1.0f, s[0] = WxFrand();
+            }
+            if (s[1] > 1.0f) {
+                s[1] -= 1.0f;
+            }
+            vec3_t p;
+            if (i < nG) {      // the gable box: x 362..1300 (nearer is denser), y -18..470, z -300..400
+                const float d = s[0] * s[0];
+                VectorSet(p, 362.0f + 938.0f * d, -18.0f + 488.0f * s[1], -300.0f + 700.0f * s[2]);
+            } else {           // over the skylight: x 140..265, y 95..210, z from the roof plane + 3 up to +420
+                const float y  = 95.0f + 115.0f * s[1];
+                const float rz = 146.2f + (175.9f - y) * (22.0f / 47.3f) + 3.0f;
+                VectorSet(p, 140.0f + 125.0f * s[0], y, rz + 420.0f * s[2]);
+            }
+            vec3_t vel = {0.0f, wind, -1.0f};
+            VectorNormalize(vel);
+            vec3_t toEye;
+            VectorSubtract(vieworg, p, toEye);
+            const float dist = VectorNormalize(toEye);
+            vec3_t side;
+            CrossProduct(vel, toEye, side);
+            VectorNormalize(side);
+            const float len = 6.0f + 0.010f * dist;                      // a streak's length (motion blur), longer far off
+            const float wid = 0.18f + 0.0016f * dist;
+            vec3_t a, b;
+            VectorScale(side, wid, a);
+            VectorScale(vel, len, b);
+            const float al = (0.10f + 0.30f * I) * (dist < 60.0f ? dist / 60.0f : 1.0f);
+            byte c[4] = {(byte)(255.0f * (lit > 1 ? 1 : lit) * 0.86f), (byte)(255.0f * (lit > 1 ? 1 : lit) * 0.90f),
+                         (byte)(255.0f * (lit > 1 ? 1 : lit)), (byte)(255.0f * (al > 1 ? 1 : al))};
+            WxQuad(s_wxShStreak, p, a, b, c);
+        }
+    }
+    // ---------------------------------------------------------------- drops on the glass (stage 2)
+    if (!s_wxShDrop) {
+        return;
+    }
+    for (int pi = 0; pi < 2; pi++) {
+        const wxPane_t& pn = s_wxPanes[pi];
+        wxDrop_t       *D  = s_wxDrops[pi];
+        int&            n  = s_wxNDrops[pi];
+        // land: up to ~45 a second on the pane at a storm's peak
+        float land = dt * 45.0f * I * I * (pi ? 1.3f : 1.0f);
+        while (land > 0.0f && n < WX_MAXDROPS - 40) {
+            if (land < 1.0f && WxFrand() > land) {
+                break;
+            }
+            land -= 1.0f;
+            wxDrop_t& d = D[n++];
+            d.x = WxFrand() * pn.w, d.y = WxFrand() * pn.h;
+            d.r = 0.12f + 0.22f * WxFrand() * WxFrand(), d.vy = 0.0f, d.life = 1.0f, d.trail = 0;
+        }
+        // grow (fine spray), run, trail, dry
+        const float runAt = pi ? 0.62f : 0.48f;                          // a drop runs once heavier than this (the skylight's grip is longer)
+        for (int i = 0; i < n; i++) {
+            wxDrop_t& d = D[i];
+            if (d.trail) {
+                d.life -= dt / (6.0f + 4.0f * I);
+                continue;
+            }
+            d.r += dt * 0.02f * I * WxFrand();
+            if (I < 0.02f) {
+                d.r -= dt * 0.008f;                                      // drying
+            }
+            if (d.r > runAt) {
+                d.vy += dt * (14.0f * pn.slope) * (d.r / runAt);
+                d.vy  = d.vy > 18.0f * pn.slope ? 18.0f * pn.slope : d.vy;
+                const float y0 = d.y;
+                d.y += d.vy * dt;
+                d.x += (WxFrand() - 0.5f) * dt * 2.0f;                     // a little wander
+                d.r -= dt * 0.035f;                                      // it leaves water behind
+                if (n < WX_MAXDROPS && (int)(y0 / 0.9f) != (int)(d.y / 0.9f)) {
+                    wxDrop_t& tr = D[n++];
+                    tr.x = d.x, tr.y = y0, tr.r = d.r * 0.42f, tr.vy = 0.0f, tr.life = 1.0f, tr.trail = 1;
+                }
+            }
+        }
+        // merge (a running drop swallows what it touches) and cull the dead / fallen off
+        for (int i = 0; i < n; i++) {
+            wxDrop_t& a = D[i];
+            if (a.trail || a.r <= 0.0f) {
+                continue;
+            }
+            for (int j = i + 1; j < n; j++) {
+                wxDrop_t& b = D[j];
+                if (b.trail || b.r <= 0.0f) {
+                    continue;
+                }
+                const float dx = a.x - b.x, dy = a.y - b.y, rr = a.r + b.r;
+                if (dx * dx + dy * dy < rr * rr * 0.6f) {
+                    wxDrop_t& big = a.r >= b.r ? a : b;
+                    wxDrop_t& sm  = a.r >= b.r ? b : a;
+                    big.r = sqrtf(big.r * big.r + sm.r * sm.r);
+                    big.vy = big.vy > sm.vy ? big.vy : sm.vy;
+                    sm.r = 0.0f;
+                }
+            }
+        }
+        int k = 0;
+        for (int i = 0; i < n; i++) {
+            const wxDrop_t& d = D[i];
+            if ((d.trail && d.life > 0.0f) || (!d.trail && d.r > 0.03f && d.y < pn.h + 1.0f)) {
+                D[k++] = d;
+            }
+        }
+        n = k;
+        // draw: a lens sprite per drop (dark up the pane, light down it), trails as faint beads
+        for (int i = 0; i < n; i++) {
+            const wxDrop_t& d = D[i];
+            vec3_t c, a, b;
+            WxPanePoint(pn, d.x, d.y, 0.25f, c);
+            const float rr = d.trail ? d.r : d.r * (1.0f + 0.25f * (d.vy > 0.0f));
+            VectorScale(pn.u, d.r, a);
+            VectorScale(pn.v, -rr, b);                                  // texture v up = up the pane
+            const float al = d.trail ? 0.45f * d.life : 0.85f;
+            const float l  = 0.55f + 0.45f * w.daylight + 0.6f * w.flash;
+            byte col[4] = {(byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * al)};
+            WxQuad(d.trail ? s_wxShTrail : s_wxShDrop, c, a, b, col);
+        }
+    }
+}
+
 class UIScene3D : public UIWidget
 {
     struct animPlay_t {
@@ -2624,6 +2864,12 @@ void UIScene3D::Draw(void)
         lastMs = nowMs;
     }
     const int tr0 = Sys_Milliseconds();
+    if (m_hasWx && clc.state != CA_ACTIVE) {                                // [rain73] dynamic rain: streaks outdoors + drops on the glass
+        static int lastRain = 0;
+        const float rdt     = lastRain ? (uid.time - lastRain) * 0.001f : 0.0f;
+        lastRain            = uid.time;
+        WxRainDraw(WxUpdate(), rd.vieworg, rdt);
+    }
     re.RenderScene(&rd);
     if (dbg) {
         static int   n = 0, acc = 0;
