@@ -699,6 +699,120 @@ void CL_Engrave_AddToEntity(const refEntity_t *ent)
     }
 }
 
+// [bench framing + ZOOM] while the bench edits this gun, its preview is framed here, not by the Armory hero transform (that
+// one is tuned for the hero box and one side of the gun only: turned over or on another screen shape it ran out of the box).
+// The transform keeps only the ORIENTATION; the model is moved so that what should be seen - the whole gun, or with
+// cl_custZoom 1 the words / the selected emblem - is centred in the box and fills it, at any box shape.
+void CL_Engrave_ZoomEntity(refEntity_t *ent, const refdef_t *rd)
+{
+    hzeQuad_t   quads[HZE_MAX_QUADS], *q = NULL;
+    const char *name, *key;
+    int         nq, k, i;
+    vec3_t      pts[8], mins, maxs, fwd, rgt, up, shift, c;
+    float       tx, ty, need, depth, x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+    int         npts = 0;
+
+    if (!ent || !ent->tiki || !s_bt || !s_editKey[0] || !Cvar_VariableString("cl_custEditKey")[0]) {
+        return;
+    }
+    name = TIKI_Name((dtiki_t *)ent->tiki);
+    key  = HZE_KeyForTiki(s_bt, name);
+    if (Q_stricmp(key, s_editKey) || Q_stricmp(name, s_editTiki)) {
+        return;
+    }
+    VectorCopy(rd->viewaxis[0], fwd);
+    VectorNegate(rd->viewaxis[1], rgt);
+    VectorCopy(rd->viewaxis[2], up);
+    if (Cvar_VariableIntegerValue("cl_custZoom")) {
+        nq = HZE_Build(s_bt, name, Cvar_VariableString("cl_custEdit"), 1, quads, HZE_MAX_QUADS);
+        for (k = 0; k < nq && !q; k++) {
+            if (s_editItem == 0 ? quads[k].kind < 2 : (quads[k].kind == 2 && quads[k].decal == s_edit.emb[s_editItem - 1].decal)) {
+                q = &quads[k];
+            }
+        }
+        if (!q && nq > 0) {
+            q = &quads[0];
+        }
+    }
+    if (q) {
+        // zoomed in: turn the gun so the piece faces the camera squarely, its text level (the turn maps the surface's
+        // along / up / out directions onto the view's right / up / back); the framing below re-centres it
+        vec3_t su = {0, 0, 0}, sv = {0, 0, 0}, sn = {0, 0, 0}, ax[3];
+        for (i = 0; i < 3; i++) {
+            VectorMA(sn, q->n[i], ent->axis[i], sn);
+            VectorMA(sv, q->v[i], ent->axis[i], sv);
+        }
+        VectorNormalize(sn);
+        CrossProduct(sv, sn, su); // the unmirrored along direction (u x v = n), so the turn is a rotation, never a reflection
+        VectorNormalize(su);
+        CrossProduct(sn, su, sv);
+        for (i = 0; i < 3; i++) {
+            float a = DotProduct(ent->axis[i], su), b = DotProduct(ent->axis[i], sv), c2 = DotProduct(ent->axis[i], sn);
+            VectorScale(rgt, a, ax[i]);
+            VectorMA(ax[i], b, up, ax[i]);
+            VectorMA(ax[i], -c2, fwd, ax[i]);
+        }
+        for (i = 0; i < 3; i++) {
+            VectorCopy(ax[i], ent->axis[i]);
+        }
+        // the piece and ~60 % of its width of gun around it (at least 5 units across)
+        float hw = q->width * 0.8f, hh = q->width / q->aspect * 0.8f;
+        if (hw < 2.5f) hw = 2.5f;
+        if (hh < 1.0f) hh = 1.0f;
+        for (k = 0; k < 4; k++) {
+            VectorCopy(ent->origin, pts[npts]);
+            for (i = 0; i < 3; i++) {
+                float off = q->o[i] + q->u[i] * ((k & 1) ? hw : -hw) + q->v[i] * ((k & 2) ? hh : -hh);
+                VectorMA(pts[npts], off * ent->scale, ent->axis[i], pts[npts]);
+            }
+            npts++;
+        }
+    } else {
+        if (!HZE_Bounds(s_bt, key, mins, maxs)) {
+            re.ModelBounds(ent->hModel, mins, maxs); // no measured mesh bounds: the model's own (looser)
+        }
+        for (k = 0; k < 8; k++) {
+            vec3_t m;
+            m[0] = (k & 1) ? maxs[0] : mins[0];
+            m[1] = (k & 2) ? maxs[1] : mins[1];
+            m[2] = (k & 4) ? maxs[2] : mins[2];
+            VectorCopy(ent->origin, pts[npts]);
+            for (i = 0; i < 3; i++) {
+                VectorMA(pts[npts], m[i] * ent->scale, ent->axis[i], pts[npts]);
+            }
+            npts++;
+        }
+    }
+    for (k = 0; k < npts; k++) {
+        vec3_t d;
+        float  x, y, z;
+        VectorSubtract(pts[k], rd->vieworg, d);
+        x = DotProduct(d, rgt), y = DotProduct(d, up), z = DotProduct(d, fwd);
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+        if (z < z0) z0 = z;
+        if (z > z1) z1 = z;
+    }
+    tx   = (float)tan(DEG2RAD(rd->fov_x * 0.5f));
+    ty   = (float)tan(DEG2RAD(rd->fov_y * 0.5f));
+    need = (x1 - x0) * 0.5f / tx;
+    if ((y1 - y0) * 0.5f / ty > need) {
+        need = (y1 - y0) * 0.5f / ty;
+    }
+    depth = need * (q ? 1.0f : 1.2f) + (z1 - z0) * 0.5f; // the near face of the box sits where the fit was measured
+    // move the box centre onto the view axis at that depth
+    VectorMA(rd->vieworg, 0.5f * (x0 + x1), rgt, c);
+    VectorMA(c, 0.5f * (y0 + y1), up, c);
+    VectorMA(c, 0.5f * (z0 + z1), fwd, c);
+    VectorMA(rd->vieworg, depth, fwd, shift);
+    VectorMA(shift, q ? 0.0f : 0.07f * depth * ty, up, shift); // a little high: the ZOOM / TURN OVER strip covers the box's foot
+    VectorSubtract(shift, c, shift);
+    VectorAdd(ent->origin, shift, ent->origin);
+    VectorAdd(ent->oldorigin, shift, ent->oldorigin);
+}
+
 // ------------------------------------------------------------------------------------------------- the bench's state -> cvars
 static const char *CL_Bench_SpotLabel(const char *s)
 {
@@ -823,10 +937,31 @@ static void CL_Bench_CycleDecal(hzeItem_t *it, int dir)
     }
     it->decal = k;
     if (k >= 0 && !it->spot[0]) {
-        Q_strncpyz(it->spot, s_editItem == 1 ? "stock_l" : "receiver_l", sizeof(it->spot));
-        if (!hze_spot(s_bt, s_editKey, it->spot)) {
-            CL_Bench_CycleSpot(it, 1);
+        // a new emblem goes on the first free emblem-sized spot (never on top of the words or the other emblem)
+        hzeQuad_t        placed[HZE_MAX_QUADS];
+        hzeCust_t        other = s_edit;
+        char             buf[256];
+        const hzeSpot_t *sp;
+        int              np;
+        other.emb[s_editItem - 1].decal = -1;
+        HZE_WriteCust(s_bt, &other, buf, sizeof(buf));
+        np = HZE_Build(s_bt, s_editTiki, buf, 1, placed, HZE_MAX_QUADS);
+        sp = HZE_PickSpot(s_bt, s_editKey, NULL, 1, placed, np);
+        if (!sp) {
+            // every spot is covered: the biggest one that is not under the words (the player can still move it)
+            int j, best = -1;
+            for (j = 0; j < s_bt->numSpots; j++) {
+                const hzeSpot_t *c3 = &s_bt->spots[j];
+                if (Q_stricmp(c3->key, s_editKey) || !Q_stricmp(c3->name, "engrave") || (np > 0 && placed[0].kind < 2 && HZE_Taken(c3, placed, 1))) {
+                    continue;
+                }
+                if (best < 0 || c3->sq > s_bt->spots[best].sq) {
+                    best = j;
+                }
+            }
+            sp = best >= 0 ? &s_bt->spots[best] : NULL;
         }
+        Q_strncpyz(it->spot, sp ? sp->name : "engrave", sizeof(it->spot));
     }
 }
 
@@ -837,9 +972,7 @@ static void CL_Bench_Turn(int turned)
     float xf[7];
     if (sscanf(Cvar_VariableString("coop_loXfmHero"), "%f %f %f %f %f %f %f", &xf[0], &xf[1], &xf[2], &xf[3], &xf[4], &xf[5], &xf[6]) == 7) {
         if (turned) {
-            xf[0] = -xf[0];
-            xf[1] = -xf[1];
-            xf[5] += 180.0f;
+            xf[5] += 180.0f; // the framing is the bench's own (CL_Engrave_ZoomEntity), so only the orientation matters
         }
         Cvar_Set("cl_custXfm", va("%g %g %g %g %g %g %g", xf[0], xf[1], xf[2], xf[3], xf[4], xf[5], xf[6]));
     } else {
@@ -861,6 +994,7 @@ static void CL_Bench_f(void)
         CL_Bench_Load_Gun();
         if (!Q_stricmp(a, "open")) {
             Cvar_Set("cl_custSpin", "0");
+            Cvar_Set("cl_custZoom", "0");
             CL_Bench_Turn(1); // open on the side the first-person engraving spots are on (the hip view sees the gun's left)
             CL_Bench_Publish();
             return;
@@ -926,6 +1060,17 @@ static void CL_Bench_f(void)
         CL_Bench_Turn(!Cvar_VariableIntegerValue("cl_custTurned"));
         Cvar_Set("cl_custSpin", "0");
         changed = 0;
+    } else if (!Q_stricmp(a, "typetest")) {
+        // QA: type into the words field as a keyboard would (cl_ui.cpp); argument 2 = the text, 3 = 1 to clear it first
+        void UI_HzmTypeIntoWidget(const char *widget, const char *text);
+        if (atoi(Cmd_Argv(3))) {
+            Cvar_Set("cl_engraveText", ""); // an empty field (the field shows its linked cvar)
+        }
+        UI_HzmTypeIntoWidget("words", Cmd_Argv(2));
+        return;
+    } else if (!Q_stricmp(a, "zoom")) {
+        Cvar_Set("cl_custZoom", Cvar_VariableIntegerValue("cl_custZoom") ? "0" : "1");
+        changed = 0;
     } else if (!Q_stricmp(a, "center")) {
         it->du = it->dv = it->rot = 0;
         it->scale = 1.0f;
@@ -964,6 +1109,13 @@ void CL_Engrave_Frame(void)
 
     if (s_engraveRenderer < 0 || !cls.rendererRegistered) {
         return;
+    }
+    if (cl_engraveText && strlen(cl_engraveText->string) > ENGRAVE_MAXLEN) {
+        // the words field has no length limit of its own (uilib ignores SetMaxChars): keep the cvar - and with it the
+        // field, which shows its linked cvar - at what will actually be cut
+        char cut[ENGRAVE_MAXLEN + 1];
+        Q_strncpyz(cut, cl_engraveText->string, sizeof(cut));
+        Cvar_Set("cl_engraveText", cut);
     }
     t = CL_Engrave_Text();
     if (strcmp(t, s_engraveDone)) {

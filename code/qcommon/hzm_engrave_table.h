@@ -53,6 +53,11 @@ typedef struct {
 } hzeUse_t;
 
 typedef struct {
+    char  key[48];
+    float mins[3], maxs[3];       // the posed first-person mesh (bench framing)
+} hzeBounds_t;
+
+typedef struct {
     char  name[32];
     char  category[16];
     float aspect;                 // quad width / height (one of HZE_ASPECTS)
@@ -77,7 +82,8 @@ typedef struct {
     hzeUse_t    uses[HZE_MAX_USES];
     hzeDecal_t  decals[HZE_MAX_DECALS];
     hzeFDecal_t fdecals[HZE_MAX_FDECALS];
-    int         numSpots, numUses, numDecals, numFDecals;
+    hzeBounds_t bounds[HZE_MAX_SPOTS / 4];
+    int         numSpots, numUses, numDecals, numFDecals, numBounds;
 } hzeTables_t;
 
 typedef struct {
@@ -198,12 +204,31 @@ static void HZE_ParseAnchors(hzeTables_t *t, const char *buf)
             s->du1   = f[12];
             s->dv0   = f[13];
             s->dv1   = f[14];
+        } else if (!hze_stricmp(kw, "bounds") && t->numBounds < HZE_MAX_SPOTS / 4
+                   && sscanf(line, "%*s %47s %f %f %f %f %f %f", a, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5]) == 7) {
+            hzeBounds_t *bd = &t->bounds[t->numBounds++];
+            hze_cpy(bd->key, a, sizeof(bd->key));
+            memcpy(bd->mins, f, 3 * sizeof(float));
+            memcpy(bd->maxs, f + 3, 3 * sizeof(float));
         } else if (!hze_stricmp(kw, "use") && t->numUses < HZE_MAX_USES && sscanf(line, "%*s %63s %47s", a, b) == 2) {
             hze_cpy(t->uses[t->numUses].tiki, a, sizeof(t->uses[0].tiki));
             hze_cpy(t->uses[t->numUses].key, b, sizeof(t->uses[0].key));
             t->numUses++;
         }
     }
+}
+
+static int HZE_Bounds(const hzeTables_t *t, const char *key, float *mins, float *maxs)
+{
+    int i;
+    for (i = 0; i < t->numBounds; i++) {
+        if (!hze_stricmp(t->bounds[i].key, key)) {
+            memcpy(mins, t->bounds[i].mins, 3 * sizeof(float));
+            memcpy(maxs, t->bounds[i].maxs, 3 * sizeof(float));
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int HZE_FindDecal(const hzeTables_t *t, const char *name)
@@ -347,15 +372,26 @@ static float hze_clamp(float x, float a, float b)
     return x < a ? a : (x > b ? b : x);
 }
 
-// is this spot already covered by a placed quad (the same name, or the same place under another name)?
+// is this spot already covered by a placed quad: the same name, or a rectangle overlapping the quad on the same face
+// (a top and a side never overlap; a long engraving covers the whole patch it sits on)
 static int HZE_Taken(const hzeSpot_t *s, const hzeQuad_t *placed, int numPlaced)
 {
     int j;
     for (j = 0; j < numPlaced; j++) {
-        float d[3], dist;
-        d[0] = s->o[0] - placed[j].o[0], d[1] = s->o[1] - placed[j].o[1], d[2] = s->o[2] - placed[j].o[2];
-        dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        if (!hze_stricmp(placed[j].spot, s->name) || dist < 0.35f * (s->width + placed[j].width)) return 1;
+        const hzeQuad_t *q = &placed[j];
+        float d[3], sn[3], du, dv, hs, hq, facing;
+        if (!hze_stricmp(q->spot, s->name)) return 1;
+        sn[0] = s->u[1] * s->v[2] - s->u[2] * s->v[1];
+        sn[1] = s->u[2] * s->v[0] - s->u[0] * s->v[2];
+        sn[2] = s->u[0] * s->v[1] - s->u[1] * s->v[0];
+        facing = sn[0] * q->n[0] + sn[1] * q->n[1] + sn[2] * q->n[2];
+        if (facing < 0.7f) continue;
+        d[0] = s->o[0] - q->o[0], d[1] = s->o[1] - q->o[1], d[2] = s->o[2] - q->o[2];
+        du = fabsf(d[0] * q->u[0] + d[1] * q->u[1] + d[2] * q->u[2]);
+        dv = fabsf(d[0] * q->v[0] + d[1] * q->v[1] + d[2] * q->v[2]);
+        hs = s->sq > 0 ? s->sq : s->width / (s->lines == 2 ? 4.0f : 8.0f);
+        hq = q->width / q->aspect;
+        if (du < 0.5f * (q->width + (s->sq > 0 ? s->sq : s->width)) * 0.9f && dv < 0.5f * (hq + hs) * 0.9f) return 1;
     }
     return 0;
 }

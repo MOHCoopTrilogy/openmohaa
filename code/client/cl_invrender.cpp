@@ -382,6 +382,11 @@ void CL_Draw3DModel(
         }
     }
 
+    {
+        // HZM coop [Customize bench] ZOOM: frame the engraving / emblem being edited (cl_engrave.cpp)
+        void CL_Engrave_ZoomEntity(refEntity_t * ent, const refdef_t *rd);
+        CL_Engrave_ZoomEntity(&ent, &inv_refdef);
+    }
     CL_InvHideLooseClips(ent);
     re.AddRefEntityToScene(&ent, ENTITYNUM_NONE);
     {
