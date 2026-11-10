@@ -1987,6 +1987,27 @@ reproduces the shipped picture and reports its error). cg_adsSightDebug 1 prints
 */
 #include "cg_adssights.h"
 #include "cg_adssights_scope.h" // [scopes1025]
+#include "cg_adssights_alias.h" // [bug-10724]
+
+// HZM coop [bug-10724] a finish SKIN with no row of its own aims as its base gun (cg_adssights_alias.h, docs/tools/gen_sight_alias.py:
+// an alias exists only when the variant tik is proven to be the base gun with other shaders). One hop, exact strings - never a
+// suffix strip, which would hand a model variant (another mesh) the wrong sights. An exact iron row always wins.
+static const char *CG_AdsSightAliasTiki(const char *tikiName)
+{
+    int i;
+
+    for (i = 0; i < (int)(sizeof(s_adsSights) / sizeof(s_adsSights[0])); i++) {
+        if (!Q_stricmp(tikiName, s_adsSights[i].tiki)) {
+            return tikiName;
+        }
+    }
+    for (i = 0; i < (int)(sizeof(s_adsSightAlias) / sizeof(s_adsSightAlias[0])); i++) {
+        if (!Q_stricmp(tikiName, s_adsSightAlias[i].tiki)) {
+            return s_adsSightAlias[i].baseTiki;
+        }
+    }
+    return tikiName;
+}
 
 
 // HZM coop [sight retune 2026-10-26] TEST: coop_adsSightDz shifts both sight points of the gun held (weapon model space z, + = down); coop_adsSightRelief > 0 overrides
@@ -2016,6 +2037,7 @@ static const adsSight_t *CG_FindAdsSight(const char *tikiName)
     if (!tikiName || !*tikiName) {
         return NULL;
     }
+    tikiName = CG_AdsSightAliasTiki(tikiName); // [bug-10724]
     if (CG_HzmScopeHeld()) {   // [scopes1025] a held scoped rifle (SVT 40, Silenced M1 Garand also have iron rows): the SCOPE row is the sight in use
         for (i = 0; i < (int)(sizeof(s_adsSightsScope) / sizeof(s_adsSightsScope[0])); i++) {
             if (!Q_stricmp(tikiName, s_adsSightsScope[i].tiki)) {
