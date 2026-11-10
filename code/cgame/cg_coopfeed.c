@@ -1928,11 +1928,12 @@ draws it). "If you can do pickup / search icons instead that would be great ... 
 icons" - so the prompt is an icon group, not a sentence: centred, a little under the crosshair (63.5 % of the way
 down, where most shooters put it), and nothing at all when the server names no target.
 
-    [gun silhouette]        [3 rounds]              [3 rounds]              [magnifier]
-     [F] Kar98k             [F] ====                [F] ====                [F] ====
-     tap = take the gun     hold = take its ammo    a gun you own           an enemy body: hold to search
+    [gun silhouette]          [3 rounds]              [3 rounds]              [magnifier]
+     [F] Hold Kar98k          [F]                     [F]                     [F] Hold
+     hold = take the gun      tap = take its ammo     a gun you own           an enemy body: hold to search
 
-A keycap alone is a tap; a keycap with a track beside it is a hold, and the track fills while the key is down. The
+A keycap alone is a tap; a keycap with the word "Hold" beside it is a hold, and the HD ring round the crosshair fills
+while the key is down. [v1.10.74 usefix] the gun is the HOLD and its ammo the TAP (until then the reverse). The
 gun is its own world model's silhouette (textures/hud/loot/w_*.tga, generated from the meshes by
 docs/proposals/use_pickup_2026-10-05/tools/build_icons.py together with the table in cg_coopfeed_loot.h); a gun the
 table does not list gets the generic rifle / pistol / SMG picture for its class. The key is the real +use binding.
@@ -2254,7 +2255,7 @@ void CG_DrawCoopLoot(void)
         g[n].dw   = 168.0f * s;
         g[n].dh   = 84.0f * s;
         g[n].vw   = art->vw * g[n].dw;
-        g[n].r2   = capW + 6.0f * s + CG_FeedTextW(shortName, -1) * cgs.uiHiResScale[0];
+        g[n].r2   = capW + 6.0f * s + trackW + 5.0f * s + CG_FeedTextW(shortName, -1) * cgs.uiHiResScale[0];
         n++;
     }
     if (kind >= 1 && kind <= 3) {
@@ -2262,7 +2263,7 @@ void CG_DrawCoopLoot(void)
         g[n].sh   = s_lootAmmoShader;
         g[n].dw = g[n].dh = 46.0f * s;
         g[n].vw           = 0.66f * g[n].dw;
-        g[n].r2           = (kind == 3) ? CG_FeedTextW("Full", -1) * cgs.uiHiResScale[0] : capW + 6.0f * s + trackW;
+        g[n].r2           = (kind == 3) ? CG_FeedTextW("Full", -1) * cgs.uiHiResScale[0] : capW; // a tap: the key alone
         n++;
     }
     if (kind == 5) {
@@ -2317,17 +2318,24 @@ void CG_DrawCoopLoot(void)
         );
 
         if (g[i].what == 0) {
-            float w = CG_LootKeycap(font, keyLabel, rx, rowY, capH, alpha);
+            // [v1.10.74 usefix] taking the gun is the HOLD: key cap, "Hold", the gun's name; the ring fills on it
+            float w  = CG_LootKeycap(font, keyLabel, rx, rowY, capH, alpha);
+            float tx = (float)((int)(rx + w + 6.0f * s));
+            float ty = rowY + (capH - textH) * 0.5f - 1.0f * cgs.uiHiResScale[1];
 
-            CG_LootText(
-                font, shortName, rx + w + 6.0f * s, rowY + (capH - textH) * 0.5f - 1.0f * cgs.uiHiResScale[1], 0.94f,
-                0.91f, 0.84f, alpha
-            );
+            CG_LootText(font, "Hold", tx, ty, 0.94f, 0.91f, 0.84f, alpha * 0.85f);
+            CG_LootText(font, shortName, (float)((int)(tx + trackW + 5.0f * s)), ty, 0.94f, 0.91f, 0.84f, alpha);
+            if (fillA > 0.0f) {
+                CG_HdHoldRing(frac, HD_FAM_USE, alpha * fillA, 1, 1);
+            }
         } else if (kind == 3) {
             CG_LootText(
                 font, "Full", rx, rowY + (capH - textH) * 0.5f - 1.0f * cgs.uiHiResScale[1], 0.94f, 0.91f, 0.84f,
                 alpha * 0.55f
             );
+        } else if (g[i].what == 1) {
+            // its ammo is the TAP: the key cap alone
+            CG_LootKeycap(font, keyLabel, rx, rowY, capH, alpha);
         } else {
             float w  = CG_LootKeycap(font, keyLabel, rx, rowY, capH, alpha);
             float tx = (float)((int)(rx + w + 6.0f * s));
