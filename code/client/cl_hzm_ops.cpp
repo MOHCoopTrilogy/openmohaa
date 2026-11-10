@@ -144,11 +144,8 @@ static int OPS_Contract(int g, long long k, hzmOpsContract_t *c)
     if (!strcmp(hzmOpsSkills[c->skill].name, "ELITE") && !strcmp(hzmOpsMods[c->mod].name, "HARDCORE")) {
         c->mod = 0;
     }
-    if (e->side[0]) {
-        Q_strncpyz(c->side, e->side, sizeof(c->side));
-    } else {
-        Q_strncpyz(c->side, (OPS_Rnd(key, 6) % 100) < 65 ? "allies" : "axis", sizeof(c->side));
-    }
+    // [opsfix2, user 2026-11-10] the humans are always Allied: every contract is (OBJ maps are Allied-planting only)
+    Q_strncpyz(c->side, "allies", sizeof(c->side));
     Com_sprintf(c->name, sizeof(c->name), "%s %s", hzmOpsAdj[OPS_Rnd(key, 7) % ARRAY_LEN(hzmOpsAdj)],
                 hzmOpsNoun[OPS_Rnd(key, 8) % ARRAY_LEN(hzmOpsNoun)]);
     c->serial = 100 + (int)(((u64)key) % 9900);
