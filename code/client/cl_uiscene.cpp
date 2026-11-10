@@ -2443,6 +2443,8 @@ void UIScene3D::Draw(void)
         if (!m->handle) {
             const int t0 = Sys_Milliseconds();
             m->handle = re.RegisterModel(m->name.c_str());
+            // [menuload] should never happen any more (RegisterPending covers every model): a room drew something it had not loaded
+            Com_Printf("^~^~^ MENULOAD late model %s %d ms\n", m->name.c_str(), Sys_Milliseconds() - t0);
             if (dbg) {
                 Com_Printf("^~^~^ SCENE3D load %s %d ms\n", m->name.c_str(), Sys_Milliseconds() - t0);
             }
@@ -2633,6 +2635,7 @@ void UIScene3D::Draw(void)
                 }
                 if (!pr->handle) {
                     pr->handle = re.RegisterModel(pr->model.c_str());
+                    Com_Printf("^~^~^ MENULOAD late prop %s\n", pr->model.c_str());
                     if (!pr->handle) {
                         pr->handle = -1;
                     }
