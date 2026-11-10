@@ -27,7 +27,7 @@ extern float cg_fAdsWeaponFov; // cg_view.c: the fov the first-person gun is dra
 
 static hzeTables_t s_t;
 static int         s_loaded;
-static qhandle_t   s_quad, s_shWood, s_shMetal, s_quad2, s_shWood2, s_shMetal2, s_shCheck;
+static qhandle_t   s_quad, s_shWood, s_shMetal, s_quad2, s_shWood2, s_shMetal2, s_shCheck, s_quad3, s_shWood3, s_shMetal3;
 static qhandle_t   s_qa[HZE_NUM_ASPECTS], s_shDecal[HZE_MAX_DECALS];
 
 static cvar_t *cl_engrave, *cl_engraveText, *cg_engraveDev, *cg_engraveDebug, *cg_engraveLift, *cg_engraveCheck, *cl_custEditKey, *cl_custEdit;
@@ -70,6 +70,9 @@ void CG_Engrave_Init(void)
     s_quad2    = cgi.R_RegisterModel("models/hzm/engrave_quad2.tik");
     s_shWood2  = cgi.R_RegisterShader("textures/hzm/engrave_wood2");
     s_shMetal2 = cgi.R_RegisterShader("textures/hzm/engrave_metal2");
+    s_quad3    = cgi.R_RegisterModel("models/hzm/engrave_quad3.tik");
+    s_shWood3  = cgi.R_RegisterShader("textures/hzm/engrave_wood3");
+    s_shMetal3 = cgi.R_RegisterShader("textures/hzm/engrave_metal3");
     for (i = 0; i < HZE_NUM_ASPECTS; i++) {
         s_qa[i] = cgi.R_RegisterModel(va("models/hzm/engrave_qa%03d.tik", (int)(HZE_ASPECTS[i] * 100.0f + 0.5f)));
     }
@@ -183,6 +186,9 @@ static qhandle_t CG_Engrave_QuadModel(const hzeQuad_t *hq)
     if (hq->kind == 1) {
         return s_quad2 ? s_quad2 : s_quad;
     }
+    if (hq->kind == 3) {
+        return s_quad3 ? s_quad3 : s_quad;
+    }
     for (i = 1; i < HZE_NUM_ASPECTS; i++) {
         if (fabs(HZE_ASPECTS[i] - hq->aspect) < fabs(HZE_ASPECTS[best] - hq->aspect)) {
             best = i;
@@ -191,15 +197,17 @@ static qhandle_t CG_Engrave_QuadModel(const hzeQuad_t *hq)
     return s_qa[best];
 }
 
+// the letters of the words (spaces not counted, at most the 20 the client cuts)
 static int CG_Engrave_HaveText(void)
 {
     const char *p;
-    for (p = cl_engraveText->string; *p; p++) {
+    int         n = 0;
+    for (p = cl_engraveText->string; *p && n < 20; p++) {
         if (*p > ' ') {
-            return 1;
+            n++;
         }
     }
-    return 0;
+    return n;
 }
 
 // called after the first-person gun was added to the scene (cg_modelanim.c)
@@ -232,7 +240,7 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
         cust = cgi.Cvar_Get(va("cl_cust_%s", key), "", 0)->string;
     }
     nq = HZE_Build(&s_t, name, cust, CG_Engrave_HaveText(), quads, HZE_MAX_QUADS);
-    if (cg_engraveDev->string[0] && nq > 0 && quads[0].kind < 2) {
+    if (cg_engraveDev->string[0] && nq > 0 && quads[0].kind != 2) {
         float f[10];
         if (sscanf(cg_engraveDev->string, "%f %f %f %f %f %f %f %f %f %f", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8],
                    &f[9])
@@ -296,6 +304,8 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
                 s_shDecal[hq->decal] = cgi.R_RegisterShader(va("textures/hzm/decal/%s", s_t.decals[hq->decal].name));
             }
             q.customShader = s_shDecal[hq->decal];
+        } else if (hq->kind == 3 && s_quad3) {
+            q.customShader = hq->metal ? s_shMetal3 : s_shWood3;
         } else if (hq->kind == 1 && s_quad2) {
             q.customShader = hq->metal ? s_shMetal2 : s_shWood2;
         } else {

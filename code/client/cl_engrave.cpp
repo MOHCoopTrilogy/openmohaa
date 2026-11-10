@@ -27,6 +27,7 @@ the same words always carve the same way and no two letters are identical.
 
 #define ENGRAVE_IMAGE   "textures/hzm/engrave_dyn.tga"   // one line, 1024 x 128
 #define ENGRAVE_IMAGE2  "textures/hzm/engrave_dyn2.tga"  // two lines, 512 x 128
+#define ENGRAVE_IMAGE3  "textures/hzm/engrave_dyn3.tga"  // two lines, 512 x 256 (short words on a 2:1 quad)
 #define ENGRAVE_W       1024
 #define ENGRAVE_H       128
 #define ENGRAVE_SS      2            // supersampling of the cut
@@ -522,6 +523,8 @@ static void CL_Engrave_Upload(const char *text)
     re.SetDynamicImage(ENGRAVE_IMAGE, ENGRAVE_W, ENGRAVE_H, rgba);
     Engrave_Carve(text, rgba, ENGRAVE_W / 2, ENGRAVE_H, 2);
     re.SetDynamicImage(ENGRAVE_IMAGE2, ENGRAVE_W / 2, ENGRAVE_H, rgba);
+    Engrave_Carve(text, rgba, ENGRAVE_W / 2, ENGRAVE_H * 2, 2); // same pixel count as the 1024 x 128 buffer
+    re.SetDynamicImage(ENGRAVE_IMAGE3, ENGRAVE_W / 2, ENGRAVE_H * 2, rgba);
     Z_Free(rgba);
     Q_strncpyz(s_engraveDone, text, sizeof(s_engraveDone));
     Com_DPrintf("^~^~^ ENGRAVE carved \"%s\" in %d ms\n", text, Sys_Milliseconds() - t0);
@@ -545,6 +548,19 @@ static const char *CL_Engrave_Text(void)
     return clean;
 }
 
+// the letters of the words as they will be cut (spaces not counted): picks the short-words spot
+static int CL_Engrave_Letters(void)
+{
+    const char *p = CL_Engrave_Text();
+    int         n = 0;
+    for (; *p; p++) {
+        if (*p != ' ') {
+            n++;
+        }
+    }
+    return n;
+}
+
 // ================================================================================================= Customize bench
 // [Customize bench 2026-11-09] The same placement table the cgame uses (qcommon/hzm_engrave_table.h), here for the UI:
 //   - every model widget that shows a gun with an anchor draws the engraving / emblems on it (Armory cards and hero,
@@ -555,7 +571,7 @@ static const char *CL_Engrave_Text(void)
 #include "../qcommon/hzm_engrave_table.h"
 
 static hzeTables_t *s_bt;            // loaded on first use and after every renderer start
-static qhandle_t    s_bQuad[2], s_bShText[4], s_bQa[HZE_NUM_ASPECTS], s_bShDecal[HZE_MAX_DECALS];
+static qhandle_t    s_bQuad[4], s_bShText[8], s_bQa[HZE_NUM_ASPECTS], s_bShDecal[HZE_MAX_DECALS];
 static int          s_bReg;          // models / shaders registered for this renderer
 static hzeCust_t    s_edit;
 static char         s_editKey[48], s_editTiki[MAX_QPATH];
@@ -600,6 +616,9 @@ static void CL_Bench_Register(void)
     s_bShText[1] = re.RegisterShader("textures/hzm/engrave_metal");
     s_bShText[2] = re.RegisterShader("textures/hzm/engrave_wood2");
     s_bShText[3] = re.RegisterShader("textures/hzm/engrave_metal2");
+    s_bQuad[3]   = re.RegisterModel("models/hzm/engrave_quad3.tik");
+    s_bShText[6] = re.RegisterShader("textures/hzm/engrave_wood3");
+    s_bShText[7] = re.RegisterShader("textures/hzm/engrave_metal3");
     for (i = 0; i < HZE_NUM_ASPECTS; i++) {
         s_bQa[i] = re.RegisterModel(va("models/hzm/engrave_qa%03d.tik", (int)(HZE_ASPECTS[i] * 100.0f + 0.5f)));
     }
@@ -635,7 +654,7 @@ void CL_Engrave_AddToEntity(const refEntity_t *ent)
     if (!key[0]) {
         return;
     }
-    nq = HZE_Build(s_bt, name, CL_Bench_CustFor(key), CL_Engrave_Text()[0] != 0, quads, HZE_MAX_QUADS);
+    nq = HZE_Build(s_bt, name, CL_Bench_CustFor(key), CL_Engrave_Letters(), quads, HZE_MAX_QUADS);
     for (k = 0; k < nq; k++) {
         const hzeQuad_t *hq = &quads[k];
         refEntity_t      q;
@@ -663,7 +682,7 @@ void CL_Engrave_AddToEntity(const refEntity_t *ent)
 
         memset(&q, 0, sizeof(q));
         q.reType = RT_MODEL;
-        if (hq->kind < 2) {
+        if (hq->kind != 2) {
             q.hModel       = s_bQuad[hq->kind];
             q.customShader = s_bShText[hq->kind * 2 + (hq->metal ? 1 : 0)];
         } else {
@@ -724,9 +743,9 @@ void CL_Engrave_ZoomEntity(refEntity_t *ent, const refdef_t *rd)
     VectorNegate(rd->viewaxis[1], rgt);
     VectorCopy(rd->viewaxis[2], up);
     if (Cvar_VariableIntegerValue("cl_custZoom")) {
-        nq = HZE_Build(s_bt, name, Cvar_VariableString("cl_custEdit"), 1, quads, HZE_MAX_QUADS);
+        nq = HZE_Build(s_bt, name, Cvar_VariableString("cl_custEdit"), CL_Engrave_Letters() ? CL_Engrave_Letters() : 1, quads, HZE_MAX_QUADS);
         for (k = 0; k < nq && !q; k++) {
-            if (s_editItem == 0 ? quads[k].kind < 2 : (quads[k].kind == 2 && quads[k].decal == s_edit.emb[s_editItem - 1].decal)) {
+            if (s_editItem == 0 ? quads[k].kind != 2 : (quads[k].kind == 2 && quads[k].decal == s_edit.emb[s_editItem - 1].decal)) {
                 q = &quads[k];
             }
         }
@@ -904,7 +923,7 @@ static void CL_Bench_CycleSpot(hzeItem_t *it, int dir)
     // "engrave" (best in view) first, then the named spots this gun has
     list[n++] = "engrave";
     for (i = 0; i < s_bt->numSpots && n < 16; i++) {
-        if (!Q_stricmp(s_bt->spots[i].key, s_editKey) && Q_stricmp(s_bt->spots[i].name, "engrave")) {
+        if (!Q_stricmp(s_bt->spots[i].key, s_editKey) && Q_strncmp(s_bt->spots[i].name, "engrave", 7)) {
             list[n++] = s_bt->spots[i].name;
         }
     }
@@ -945,14 +964,14 @@ static void CL_Bench_CycleDecal(hzeItem_t *it, int dir)
         int              np;
         other.emb[s_editItem - 1].decal = -1;
         HZE_WriteCust(s_bt, &other, buf, sizeof(buf));
-        np = HZE_Build(s_bt, s_editTiki, buf, 1, placed, HZE_MAX_QUADS);
+        np = HZE_Build(s_bt, s_editTiki, buf, CL_Engrave_Letters() ? CL_Engrave_Letters() : 1, placed, HZE_MAX_QUADS);
         sp = HZE_PickSpot(s_bt, s_editKey, NULL, 1, placed, np);
         if (!sp) {
             // every spot is covered: the biggest one that is not under the words (the player can still move it)
             int j, best = -1;
             for (j = 0; j < s_bt->numSpots; j++) {
                 const hzeSpot_t *c3 = &s_bt->spots[j];
-                if (Q_stricmp(c3->key, s_editKey) || !Q_stricmp(c3->name, "engrave") || (np > 0 && placed[0].kind < 2 && HZE_Taken(c3, placed, 1))) {
+                if (Q_stricmp(c3->key, s_editKey) || !Q_strncmp(c3->name, "engrave", 7) || (np > 0 && placed[0].kind != 2 && HZE_Taken(c3, placed, 1))) {
                     continue;
                 }
                 if (best < 0 || c3->sq > s_bt->spots[best].sq) {

@@ -90,7 +90,7 @@ typedef struct {
     float o[3], u[3], v[3];       // in the gun's entity space; u = along (image +s), v = up (image -t)
     float n[3];                   // the surface's outward normal (u x v unless mirrored)
     float width, aspect;
-    int   kind;                   // 0 = engraving (one line), 1 = engraving (two lines), 2 = decal
+    int   kind;                   // 0 = engraving (one line), 1 = engraving (two lines, 4:1), 2 = decal, 3 = engraving (2:1)
     int   metal;
     int   decal;                  // hzeTables_t.decals index (kind 2)
     char  spot[16];
@@ -146,6 +146,12 @@ static const char *hze_line(const char *p, char *line, int size)
     return e ? e + 1 : p + strlen(p);
 }
 
+// the text layouts: 1 = one line on an 8:1 quad, 2 = two lines on 4:1, 3 = two lines on 2:1 (short words, engrave_short)
+static float HZE_TextAspect(int lines)
+{
+    return lines == 3 ? 2.0f : (lines == 2 ? 4.0f : 8.0f);
+}
+
 static hzeSpot_t *hze_spot(hzeTables_t *t, const char *key, const char *name)
 {
     int i;
@@ -179,8 +185,8 @@ static void HZE_ParseAnchors(hzeTables_t *t, const char *buf)
             memcpy(s->v, f + 6, 3 * sizeof(float));
             s->width = f[9];
             s->metal = !hze_stricmp(mat, "metal");
-            s->lines = ln == 2 ? 2 : 1;
-            if (s->sq <= 0) s->sq = s->width / (s->lines == 2 ? 4.0f : 8.0f);
+            s->lines = (ln == 2 || ln == 3) ? ln : 1;
+            if (s->sq <= 0) s->sq = s->width / HZE_TextAspect(s->lines);
         } else if (!hze_stricmp(kw, "spot")
                    && sscanf(line, "%*s %63s %63s %f %f %f %f %f %f %f %f %f %f %15s %d %f %f %f %f %f", a, b, &f[0], &f[1], &f[2], &f[3],
                              &f[4], &f[5], &f[6], &f[7], &f[8], &f[9], mat, &ln, &f[10], &f[11], &f[12], &f[13], &f[14])
@@ -198,7 +204,7 @@ static void HZE_ParseAnchors(hzeTables_t *t, const char *buf)
             memcpy(s->v, f + 6, 3 * sizeof(float));
             s->width = f[9];
             s->metal = !hze_stricmp(mat, "metal");
-            s->lines = ln == 2 ? 2 : 1;
+            s->lines = (ln == 2 || ln == 3) ? ln : 1;
             s->sq    = f[10];
             s->du0   = f[11];
             s->du1   = f[12];
@@ -389,7 +395,7 @@ static int HZE_Taken(const hzeSpot_t *s, const hzeQuad_t *placed, int numPlaced)
         d[0] = s->o[0] - q->o[0], d[1] = s->o[1] - q->o[1], d[2] = s->o[2] - q->o[2];
         du = fabsf(d[0] * q->u[0] + d[1] * q->u[1] + d[2] * q->u[2]);
         dv = fabsf(d[0] * q->v[0] + d[1] * q->v[1] + d[2] * q->v[2]);
-        hs = s->sq > 0 ? s->sq : s->width / (s->lines == 2 ? 4.0f : 8.0f);
+        hs = s->sq > 0 ? s->sq : s->width / HZE_TextAspect(s->lines);
         hq = q->width / q->aspect;
         if (du < 0.5f * (q->width + (s->sq > 0 ? s->sq : s->width)) * 0.9f && dv < 0.5f * (hq + hs) * 0.9f) return 1;
     }
@@ -479,7 +485,10 @@ static const char *HZE_FinishOf(const char *tiki, const char *key)
 }
 
 // every quad for this gun: the engraving, the finish's decals, the player's emblems
-static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr, int haveText, hzeQuad_t *out, int maxq)
+// textLen: the letters of the words (0 = none); words of up to HZE_SHORT_LEN letters use the gun's engrave_short spot (two
+// lines on a 2:1 quad: bigger letters) when it has one and the player kept the default place
+#define HZE_SHORT_LEN 10
+static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr, int textLen, hzeQuad_t *out, int maxq)
 {
     const char *key = HZE_KeyForTiki(t, tiki), *fin;
     hzeCust_t   c;
@@ -492,11 +501,17 @@ static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr
     hze_cpy(finish, fin, sizeof(finish));
     if (strlen(finish) > 4) finish[strlen(finish) - 4] = 0; // drop ".tik"
 
-    if (haveText && !c.notext && nq < maxq) {
-        const hzeSpot_t *s = HZE_PickSpot(t, key, c.text.spot[0] ? c.text.spot : "engrave", 1, out, 0);
+    if (textLen > 0 && !c.notext && nq < maxq) {
+        const hzeSpot_t *s = NULL;
+        if (textLen <= HZE_SHORT_LEN && (!c.text.spot[0] || !hze_stricmp(c.text.spot, "engrave"))) {
+            s = hze_spot((hzeTables_t *)t, key, "engrave_short");
+        }
+        if (!s) {
+            s = HZE_PickSpot(t, key, c.text.spot[0] ? c.text.spot : "engrave", 1, out, 0);
+        }
         if (s) {
-            HZE_Place(s, s->width, s->lines == 2 ? 4.0f : 8.0f, &c.text, &out[nq]);
-            out[nq].kind  = s->lines == 2 ? 1 : 0;
+            HZE_Place(s, s->width, HZE_TextAspect(s->lines), &c.text, &out[nq]);
+            out[nq].kind  = s->lines == 3 ? 3 : (s->lines == 2 ? 1 : 0);
             out[nq].decal = -1;
             nq++;
         }
