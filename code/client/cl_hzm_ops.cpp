@@ -333,6 +333,7 @@ static void OPS_OpenCardSlot(int slot1)
     if (s_cardOpen && s_card.valid && s_card.slot == slot1 - 1) {
         return;                                   // already open: keep it frozen
     }
+    s_nlive = OPS_Roll(OPS_Utc(), s_live);        // the roll as of now, not as of the last board tick (up to 1 s old)
     for (i = 0; i < s_nlive; i++) {
         if (s_live[i].slot == slot1 - 1) {
             s_card     = s_live[i];

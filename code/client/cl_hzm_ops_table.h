@@ -23,7 +23,7 @@ static const hzmOpsSlot_t hzmOpsSlots[HZM_OPS_NSLOTS] = {
     {"bizerte", "BIZERTE, TUNISIA", "Bizerte, Tunisia", "the old fortress", 1, 9.868f},
     {"bologna", "BOLOGNA, ITALY", "Bologna, Italy", "", 2, 11.343f},
     {"brest", "BREST, FRANCE", "Brest, Brittany", "France", 5, -4.486f},
-    {"france", "SOMEWHERE IN FRANCE", "Somewhere in France", "", 3, 2.600f},
+    {"france", "SOMEWHERE IN FRANCE", "Somewhere in France", "", 3, 2.500f},
     {"malta", "VALLETTA, MALTA", "Valletta, Malta", "", 4, 14.515f},
     {"montecassino", "MONTE CASSINO, ITALY", "Monte Cassino, Italy", "the abbey", 2, 13.814f},
     {"omahabeach", "OMAHA BEACH, NORMANDY", "Omaha Beach, Normandy", "Colleville sector", 5, -0.871f},
