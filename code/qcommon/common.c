@@ -1040,6 +1040,45 @@ static int com_pushedEventsTail = 0;
 static sysEvent_t	com_pushedEvents[MAX_PUSHED_EVENTS];
 
 /*
+==================
+HZM coop [v1.10.69] own-disc map tokens: a bsp's base name without ".bsp" and without a leading "coop_" - "fl_1_1",
+"ea_1_11", "briefingfl1", "briefingea111" - for every maps/coop_fl_*, maps/coop_ea_*, maps/briefing/briefingfl* and
+maps/briefing/briefingea* this PC can load. Client userinfo "byo" and the server's coop_byoAll use the same tokens.
+==================
+*/
+void Com_ByoTokens( char *out, int size ) {
+	static const char *dirs[] = { "maps", "maps/briefing" };
+	out[0] = 0;
+	for ( int d = 0; d < 2; d++ ) {
+		int    n    = 0;
+		char **list = FS_ListFiles( dirs[d], ".bsp", qfalse, &n );
+		for ( int i = 0; list && i < n; i++ ) {
+			const char *m = list[i];
+			char        tok[64];
+			if ( d == 0 && ( !Q_stricmpn( m, "coop_fl_", 8 ) || !Q_stricmpn( m, "coop_ea_", 8 ) ) ) {
+				Q_strncpyz( tok, m + 5, sizeof( tok ) );
+			} else if ( d == 1 && ( !Q_stricmpn( m, "briefingfl", 10 ) || !Q_stricmpn( m, "briefingea", 10 ) ) ) {
+				Q_strncpyz( tok, m, sizeof( tok ) );
+			} else {
+				continue;
+			}
+			char *dot = strrchr( tok, '.' );
+			if ( dot ) {
+				*dot = 0;
+			}
+			Q_strlwr( tok );
+			if ( (int)( strlen( out ) + strlen( tok ) + 2 ) < size ) {
+				Q_strcat( out, size, out[0] ? " " : "" );
+				Q_strcat( out, size, tok );
+			}
+		}
+		if ( list ) {
+			FS_FreeFileList( list );
+		}
+	}
+}
+
+/*
 =================
 Com_InitJournaling
 =================

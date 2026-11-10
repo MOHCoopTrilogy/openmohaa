@@ -159,6 +159,10 @@ SV_Map_f
 Restart the server on a different map
 ==================
 */
+qboolean    SV_ByoIsMap( const char *map );
+qboolean    SV_ByoUserHas( const char *userinfo, const char *map );
+const char *SV_ByoMissionText( const char *map );
+
 static void SV_Map_f( void ) {
 	const char	*cmd;
 	char		expanded[ MAX_QPATH ];
@@ -203,6 +207,25 @@ static void SV_Map_f( void ) {
 	if( FS_ReadFile( expanded, NULL ) == -1 ) {
 		Com_Printf( "Can't find map %s\n", expanded );
 		return;
+	}
+
+	// HZM coop [v1.10.69] bring-your-own-disc: only enter a coop_fl_* / coop_ea_* map when EVERY connected human client
+	// has it (userinfo "byo"); otherwise stay, and say who is missing it. The host / bots never block.
+	if ( com_sv_running->integer && SV_ByoIsMap( map ) ) {
+		client_t *bc;
+		int       bi;
+		for ( bi = 0, bc = svs.clients; bi < sv_maxclients->integer; bi++, bc++ ) {
+			if ( bc->state < CS_CONNECTED || bc->netchan.remoteAddress.type == NA_BOT
+				 || bc->netchan.remoteAddress.type == NA_LOOPBACK ) {
+				continue;
+			}
+			if ( !SV_ByoUserHas( bc->userinfo, map ) ) {
+				Com_Printf( "map %s refused: %s has not added it from their own disc\n", map, bc->name );
+				SV_SendServerCommand( NULL, "print \"" HUD_MESSAGE_WHITE "Not starting %s: %s has not added it (Settings -> OWN DISCS).\n\"",
+					SV_ByoMissionText( map ), bc->name );
+				return;
+			}
+		}
 	}
 
 	cmd = Cmd_Argv( 0 );

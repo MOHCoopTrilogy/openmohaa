@@ -344,6 +344,125 @@ A "connect" OOB command has been received
 ==================
 */
 
+
+/*
+==================
+HZM coop [v1.10.69] bring-your-own-disc maps (coop_fl_* Frontline, coop_ea_* European Assault). They exist only on a
+PC that converted its own disc, and their paks are never served (SV_WriteDownloadToClient). Each client advertises the
+BYO maps it has in userinfo "byo" (space separated, without the "coop_" prefix: "fl_1_1 ea_1_11"; CL_ByoInit). The
+server only enters such a map when every connected human client has it (SV_Map_f), and a joiner without it is turned
+away with a message that says where to get it (SV_DirectConnect).
+==================
+*/
+static const char *SV_ByoBase( const char *map ) {
+	const char *b = strrchr( map, '/' );
+	b = b ? b + 1 : map;
+	return b;
+}
+
+qboolean SV_ByoIsMap( const char *map ) {
+	const char *b = SV_ByoBase( map );
+	return !Q_stricmpn( b, "coop_fl_", 8 ) || !Q_stricmpn( b, "coop_ea_", 8 ) || !Q_stricmpn( b, "briefingfl", 10 )
+		|| !Q_stricmpn( b, "briefingea", 10 );
+}
+
+qboolean SV_ByoUserHas( const char *userinfo, const char *map ) {
+	char        want[MAX_QPATH];
+	const char *have = Info_ValueForKey( userinfo, "byo" );
+	const char *b    = SV_ByoBase( map );
+	if ( !Q_stricmpn( b, "coop_", 5 ) ) {
+		b += 5; // past "coop_"
+	}
+	size_t      n;
+	Q_strncpyz( want, b, sizeof( want ) );
+	n = strlen( want );
+	if ( n > 4 && !Q_stricmp( want + n - 4, ".bsp" ) ) {
+		want[n - 4] = 0;
+		n -= 4;
+	}
+	while ( have && *have ) {
+		while ( *have == ' ' ) {
+			have++;
+		}
+		if ( !Q_stricmpn( have, want, (int)n ) && ( have[n] == ' ' || have[n] == 0 ) ) {
+			return qtrue;
+		}
+		while ( *have && *have != ' ' ) {
+			have++;
+		}
+	}
+	return qfalse;
+}
+
+const char *SV_ByoMissionText( const char *map ) {
+	const char *b = SV_ByoBase( map );
+	if ( !Q_stricmpn( b, "coop_fl_1_1", 11 ) ) {
+		return "SEALED ORDERS, a mission from your own Medal of Honor: Frontline disc";
+	}
+	if ( !Q_stricmpn( b, "coop_ea_1_11", 12 ) ) {
+		return "THEIR DYING BREATH, a mission from your own Medal of Honor: European Assault disc";
+	}
+	if ( !Q_stricmpn( b, "coop_ea_", 8 ) ) {
+		return "a mission from your own Medal of Honor: European Assault disc";
+	}
+	return "a mission from your own Medal of Honor: Frontline disc";
+}
+
+
+/*
+==================
+HZM coop [v1.10.69] coop_byoAll: the own-disc tokens (Com_ByoTokens) that THIS server can load AND every connected human
+client has (userinfo "byo"), padded with a space at each end (" fl_1_1 briefingfl1 ") so a script can test
+containsText(" fl_1_1 "). The campaigns (coop_mod/byo_campaign.scr) only route into a mission listed here, so a squad
+with one player who has not converted it is never sent to a map that would turn him away. Refreshed on every connect,
+userinfo change, drop and map start.
+==================
+*/
+
+void SV_ByoUpdateAll( void ) {
+	char mine[256], all[260] = " ", tok[64];
+	const char *p;
+	Com_ByoTokens( mine, sizeof( mine ) );
+	for ( p = mine; *p; ) {
+		int n = 0;
+		while ( *p == ' ' ) {
+			p++;
+		}
+		while ( p[n] && p[n] != ' ' && n < (int)sizeof( tok ) - 1 ) {
+			tok[n] = p[n];
+			n++;
+		}
+		tok[n] = 0;
+		p += n;
+		if ( !n ) {
+			continue;
+		}
+		qboolean everyone = qtrue;
+		client_t *cl;
+		int       i;
+		for ( i = 0, cl = svs.clients; svs.clients && i < sv_maxclients->integer; i++, cl++ ) {
+			if ( cl->state < CS_CONNECTED || cl->netchan.remoteAddress.type == NA_BOT ) {
+				continue;
+			}
+			char want[80];
+			Com_sprintf( want, sizeof( want ), "coop_%s", tok );     // SV_ByoUserHas strips "coop_" from a map name
+			if ( !SV_ByoUserHas( cl->userinfo, Q_stricmpn( tok, "briefing", 8 ) ? want : tok ) ) {
+				everyone = qfalse;
+				break;
+			}
+		}
+		if ( everyone ) {
+			Q_strcat( all, sizeof( all ), tok );
+			Q_strcat( all, sizeof( all ), " " );
+		}
+	}
+	Cvar_Get( "coop_byoAll", " ", 0 );
+	if ( strcmp( Cvar_VariableString( "coop_byoAll" ), all ) ) {
+		Cvar_Set( "coop_byoAll", all );
+		Com_Printf( "coop byo: every player has [%s]\n", all );
+	}
+}
+
 void SV_DirectConnect( netadr_t from ) {
 	char		userinfo[MAX_INFO_STRING];
 	int			i;
@@ -420,6 +539,16 @@ void SV_DirectConnect( netadr_t from ) {
 			Com_DPrintf("    rejected connect from version %i\n", version);
 			return;
 		}
+	}
+
+	// HZM coop [v1.10.69] a bring-your-own-disc map is running and this player has not converted it: say where to get it
+	if ( com_sv_running->integer && SV_ByoIsMap( sv_mapname->string ) && !NET_IsLocalAddress( from )
+		 && !SV_ByoUserHas( userinfo, sv_mapname->string ) ) {
+		SV_NET_OutOfBandPrint( &svs.netprofile, from, "droperror\nThis server is playing %s.\n\n"
+			"Own it? Add it in Settings -> OWN DISCS (it is converted on your PC), restart the game, then join again.\n",
+			SV_ByoMissionText( sv_mapname->string ) );
+		Com_Printf( "    rejected connect: no %s (bring-your-own-disc)\n", sv_mapname->string );
+		return;
 	}
 
 	challenge = atoi( Info_ValueForKey( userinfo, "challenge" ) );
@@ -775,6 +904,7 @@ void SV_DropClient( client_t *drop, const char *reason ) {
 
 	// nuke user info
 	SV_SetUserinfo( drop - svs.clients, "" );
+	SV_ByoUpdateAll(); // HZM coop [v1.10.69]
 
 	// if this was the last client on the server, send a heartbeat
 	// to the master so it is known the server is empty
@@ -1122,6 +1252,27 @@ int SV_WriteDownloadToClient(client_t *cl, msg_t *msg)
 		}
 
 		cl->download = 0;
+
+		// HZM coop [v1.10.68, bring-your-own-disc] a pak converted from a player's own Frontline / European Assault disc
+		// (zzzz_coop_fl_*, zzzz_coop_ea_*, zzzz_fl_*, zzzz_ea_*) is never served, whatever sv_allowDownload says: each
+		// player converts their own disc in Settings -> YOUR OWN DISCS
+		{
+			const char *bn = strrchr( cl->downloadName, '/' );
+			bn = bn ? bn + 1 : cl->downloadName;
+			if ( !Q_stricmpn( bn, "zzzz_coop_fl_", 13 ) || !Q_stricmpn( bn, "zzzz_coop_ea_", 13 ) ||
+				 !Q_stricmpn( bn, "zzzz_fl_", 8 ) || !Q_stricmpn( bn, "zzzz_ea_", 8 ) ) {
+				Com_Printf( "clientDownload: %d : \"%s\" is a bring-your-own-disc pak and is never served\n", (int) (cl - svs.clients), cl->downloadName );
+				Com_sprintf( errorMessage, sizeof( errorMessage ),
+					"This mission needs your own copy of the game's disc.\n\n"
+					"Add it in Settings -> YOUR OWN DISCS (it is converted on your PC), then join again." );
+				MSG_WriteByte( msg, svc_download );
+				MSG_WriteShort( msg, 0 ); // client is expecting block zero
+				MSG_WriteLong( msg, -1 ); // illegal file size
+				MSG_WriteString( msg, errorMessage );
+				*cl->downloadName = 0;
+				return 1;
+			}
+		}
 
 		// HZM coop [film room] a demo of this server's own (demos/*.dm_N / .dmi / .jpg) is allowed on its own switch,
 		// sv_allowDemoDownload - the pk3 rules and sv_allowDownload stay as they were for everything else
@@ -1678,6 +1829,7 @@ void SV_UserinfoChanged( client_t *cl ) {
 		SV_DropClient( cl, "userinfo string length exceeded" );
 	else
 		Info_SetValueForKey( cl->userinfo, "ip", ip );
+	SV_ByoUpdateAll(); // HZM coop [v1.10.69] coop_byoAll follows every player's userinfo "byo"
 
 }
 

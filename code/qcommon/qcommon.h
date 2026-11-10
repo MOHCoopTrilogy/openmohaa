@@ -809,6 +809,7 @@ char	**FS_ListFiles( const char *directory, const char *extension, qboolean want
 // the returned files will not include any directories or /
 
 void	FS_FreeFileList( char **list );
+void	Com_ByoTokens( char *out, int size ); // HZM coop [v1.10.69] own-disc map tokens (common.c)
 
 qboolean FS_FileExists( const char *file );
 

@@ -3529,7 +3529,10 @@ static void CL_BugReportShowFiles_f( void ) {
 CL_BugReportFrame - every client frame: the in-map fps average, the screenshot steps, and the uploader's status
 ====================
 */
+void CL_ByoFrame( void );
+void CL_ByoInit( void );
 void CL_BugReportFrame( int msec ) {
+	CL_ByoFrame(); // HZM coop [v1.10.68] the disc converter window closed -> coop_byoStatus
 	BR_DiagFrame(); // HZM coop [bug-3486] timeline + the once-a-second count sample
 	if ( clc.state == CA_ACTIVE && msec > 0 ) {
 		BR_WinNote( &s_clCur, &s_clLast, &s_clWinStart, msec );
@@ -3652,6 +3655,159 @@ void CL_BugReportInit( void ) {
 	Cmd_AddCommand( "coop_reportshowfiles", CL_BugReportShowFiles_f );
 	Cmd_AddCommand( "coop_reportcategory", CL_BugReportCategory_f );
 	// coop_sendreport keeps its existing registration in cl_main.cpp (-> CL_SendReport_f, now defined here)
+	CL_ByoInit(); // HZM coop [v1.10.68] bring-your-own-disc converter launcher
+}
+
+
+/*
+==================
+CL_ByoConvert_f
+
+HZM coop [v1.10.68, bring-your-own-disc] coop_byoconvert frontline|ea - Settings -> YOUR OWN DISCS. Starts the
+converter window (byo_convert.ps1 beside the exe, which runs hzmconv\hzmconv.exe) against the player's OWN disc image.
+Nothing is downloaded and nothing of the disc ships with the mod: the converted paks are written to this PC only.
+The game name is matched against two fixed words and every path is the engine's own (exe folder, fs_homepath, fs_basepath),
+so a server's stufftext can at most open the window - and only at the menu: it refuses while connected to a game.
+CL_ByoFrame polls the child; when it exits, <home>\<game dir>\byo_status.txt (one line) becomes coop_byoStatus.
+==================
+*/
+static cvar_t *cl_byoBusy;
+static cvar_t *cl_byoStatus;
+#ifdef _WIN32
+static HANDLE s_byoProc;
+static char   s_byoStatusFile[MAX_OSPATH];
+#endif
+
+static void CL_ByoConvert_f( void )
+{
+#ifdef _WIN32
+    static int  s_lastMs = -100000;
+    const int   now      = Sys_Milliseconds();
+    const char *game     = Cmd_Argv( 1 );
+    char        exeDir[MAX_OSPATH], ps1[MAX_OSPATH], home[MAX_OSPATH], base[MAX_OSPATH], sysdir[MAX_PATH];
+    char        cmd[4 * MAX_OSPATH];
+    char       *slash;
+
+    if ( Q_stricmp( game, "frontline" ) && Q_stricmp( game, "ea" ) ) {
+        Com_Printf( "usage: coop_byoconvert frontline|ea\n" );
+        return;
+    }
+    if ( s_byoProc ) {
+        Cvar_Set( "coop_byoStatus", "The converter is already open." );
+        return;
+    }
+    if ( clc.state >= CA_CONNECTING ) {
+        Cvar_Set( "coop_byoStatus", "Leave the current game first, then add your disc from the main menu." );
+        return;
+    }
+    if ( now - s_lastMs < 3000 ) {
+        return;
+    }
+    s_lastMs = now;
+
+    GetModuleFileNameA( NULL, exeDir, sizeof( exeDir ) );
+    exeDir[sizeof( exeDir ) - 1] = 0;
+    slash                        = strrchr( exeDir, '\\' );
+    if ( slash ) {
+        *slash = 0;
+    }
+    Com_sprintf( ps1, sizeof( ps1 ), "%s\\byo_convert.ps1", exeDir );
+    if ( GetFileAttributesA( ps1 ) == INVALID_FILE_ATTRIBUTES ) {
+        Cvar_Set( "coop_byoStatus", "The disc converter is not installed - run the updater (launch_coop) once." );
+        return;
+    }
+    Q_strncpyz( home, FS_BuildOSPath( Cvar_VariableString( "fs_homepath" ), FS_GetCurrentGameDir(), "" ), sizeof( home ) );
+    Q_strncpyz( base, Cvar_VariableString( "fs_basepath" ), sizeof( base ) );
+    for ( char *c = home; *c; c++ ) {
+        if ( *c == '/' ) {
+            *c = '\\';
+        }
+    }
+    while ( strlen( home ) > 3 && ( home[strlen( home ) - 1] == '\\' ) ) {
+        home[strlen( home ) - 1] = 0;
+    }
+    if ( strchr( home, '"' ) || strchr( base, '"' ) || strchr( exeDir, '"' ) ) {
+        return;
+    }
+    Com_sprintf( s_byoStatusFile, sizeof( s_byoStatusFile ), "%s\\byo_status.txt", home );
+    DeleteFileA( s_byoStatusFile );
+
+    GetSystemDirectoryA( sysdir, sizeof( sysdir ) );
+    Com_sprintf( cmd, sizeof( cmd ),
+                 "\"%s\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -STA "
+                 "-WindowStyle Hidden -File \"%s\" -Game %s -GameHome \"%s\" -MohaaBase \"%s\"",
+                 sysdir, ps1, Q_stricmp( game, "ea" ) ? "frontline" : "ea", home, base );
+
+    STARTUPINFOA        si;
+    PROCESS_INFORMATION pi;
+    memset( &si, 0, sizeof( si ) );
+    si.cb = sizeof( si );
+    memset( &pi, 0, sizeof( pi ) );
+    if ( !CreateProcessA( NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, exeDir, &si, &pi ) ) {
+        Com_Printf( "coop_byoconvert: could not start the converter (err %lu)\n", (unsigned long)GetLastError() );
+        Cvar_Set( "coop_byoStatus", "Could not start the disc converter." );
+        return;
+    }
+    CloseHandle( pi.hThread );
+    s_byoProc = pi.hProcess;
+    Cvar_Set( "coop_byoBusy", "1" );
+    Cvar_Set( "coop_byoStatus", "The converter window is open (it may be behind the game - Alt+Tab)." );
+    Com_Printf( "coop_byoconvert: converter started for %s\n", game );
+#else
+    Com_Printf( "coop_byoconvert: Windows only for now\n" );
+#endif
+}
+
+void CL_ByoFrame( void )
+{
+#ifdef _WIN32
+    if ( !s_byoProc || WaitForSingleObject( s_byoProc, 0 ) != WAIT_OBJECT_0 ) {
+        return;
+    }
+    CloseHandle( s_byoProc );
+    s_byoProc = NULL;
+    Cvar_Set( "coop_byoBusy", "0" );
+
+    char  line[256] = "The converter closed without a result.";
+    FILE *f         = fopen( s_byoStatusFile, "rb" );
+    if ( f ) {
+        char   rd[256];
+        size_t n = fread( rd, 1, sizeof( rd ) - 1, f );
+        fclose( f );
+        rd[n] = 0;
+        if ( n ) {
+            Q_strncpyz( line, rd, sizeof( line ) );
+        }
+        for ( char *c = line; *c; c++ ) {
+            if ( *c == '\r' || *c == '\n' ) {
+                *c = 0;
+                break;
+            }
+            if ( *c == '"' || *c == ';' || (unsigned char)*c < 32 ) {
+                *c = ' ';
+            }
+        }
+    }
+    Cvar_Set( "coop_byoStatus", line );
+    Com_Printf( "coop_byoconvert: %s\n", line );
+#endif
+}
+
+void CL_ByoInit( void )
+{
+    // [v1.10.69] advertise the bring-your-own-disc maps this PC has (userinfo "byo": "fl_1_1 ea_1_11 briefingfl1 ...",
+    // Com_ByoTokens), read by the server's all-clients rule (SV_Map_f, coop_byoAll) and its join check (SV_DirectConnect).
+    // Paks only change across a restart, so once at init. ROM: neither a server nor a cfg can fake it.
+    {
+        char have[256];
+        Com_ByoTokens( have, sizeof( have ) );
+        Cvar_Get( "byo", "", CVAR_USERINFO | CVAR_ROM );
+        Cvar_Set2( "byo", have, qtrue );
+        Com_Printf( "coop byo: own-disc maps here: %s\n", have[0] ? have : "(none)" );
+    }
+    cl_byoBusy   = Cvar_Get( "coop_byoBusy", "0", 0 );
+    cl_byoStatus = Cvar_Get( "coop_byoStatus", "", 0 );
+    Cmd_AddCommand( "coop_byoconvert", CL_ByoConvert_f );
 }
 
 #endif /* !BUGREPORT_SELFTEST */
