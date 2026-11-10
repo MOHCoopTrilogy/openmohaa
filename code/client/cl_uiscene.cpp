@@ -102,6 +102,13 @@ static int WxKeyIndex(const char *k)
     return 2;
 }
 
+// [v1.10.73] the window's SOUND tab (ui_wxAmbLevel, archived): 0 off, 1 LOW (-6 dB), 2 MED (the default), 3 HIGH (+5 dB)
+static float WxAmbLevelGain(void)
+{
+    const int l = Cvar_VariableIntegerValue("ui_wxAmbLevel");
+    return l <= 0 ? 0.0f : (l == 1 ? 0.5f : (l == 2 ? 1.0f : 1.8f));
+}
+
 static const wxState_t& WxUpdate(void)
 {
     static wxState_t st;
@@ -222,8 +229,11 @@ static const wxState_t& WxUpdate(void)
         thunderN  = (thunderN % 3) + 1;
         const char *onCv = Cvar_VariableString("ui_wxAmbience");
         if ((!onCv[0] || atoi(onCv) != 0) && Cvar_VariableIntegerValue("ui_wxAmbLevel") > 0) {
-            const float close = Cvar_VariableIntegerValue("ui_atcStop") == 3 ? 1.0f : 0.0f;
-            S_StartLocalSoundVolume(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), 0.5f * (0.16f + 0.16f * close) * Cvar_VariableValue("ui_wxAmbVol") * (Cvar_VariableIntegerValue("ui_wxAmbLevel") >= 2 ? 2.0f : 1.0f));
+            // [v1.10.73 user: "I honestly don't hear it raining"] was 0.08 at home (MED 0.16): ~-28 dB under the menu music, lost.
+            // Now ~-13 dB (RMS over the clap; its peaks are right up with the music) at home and ~-8 dB at the window or the skylight
+            const float close = Cvar_VariableIntegerValue("ui_atcStop") >= 3 ? 1.0f : 0.0f;
+            float       tv    = WxAmbLevelGain() * (0.55f + 0.30f * close) * Cvar_VariableValue("ui_wxAmbVol");
+            S_StartLocalSoundVolume(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), tv > 1.0f ? 1.0f : tv);
         }
     }
     // ---- the outside light (silhouettes, the tree): by time, dimmed by cloud, lifted by a flash
@@ -475,14 +485,15 @@ static void WxAmbience(const wxState_t& w, int now)
         reg = true;
         Cvar_Get("ui_wxAmbience", "1", CVAR_ARCHIVE);     // the off switch (the AUDIO options' Window Ambience)
         Cvar_Get("ui_wxAmbVol", "1", CVAR_ARCHIVE);
-        Cvar_Get("ui_wxAmbLevel", "1", CVAR_ARCHIVE);     // the window's SOUND tab: 0 off, 1 low (default), 2 med (+6 dB)
+        Cvar_Get("ui_wxAmbLevel", "2", CVAR_ARCHIVE);     // the window's SOUND tab: 0 off, 1 low (-6 dB), 2 med (default), 3 high (+5 dB)
     }
     const bool    dbg = Cvar_VariableIntegerValue("ui_wxDebug") != 0;
     const char   *onCv = Cvar_VariableString("ui_wxAmbience");
     const bool    on   = !onCv[0] || atoi(onCv) != 0;
     const char   *vCv  = Cvar_VariableString("ui_wxAmbVol");
     const int     lvl  = Cvar_VariableIntegerValue("ui_wxAmbLevel");
-    const float   user = (vCv[0] ? (float)atof(vCv) : 1.0f) * (lvl <= 0 ? 0.0f : (lvl >= 2 ? 2.0f : 1.0f));
+    const float   user = (vCv[0] ? (float)atof(vCv) : 1.0f) * (lvl <= 0 ? 0.0f : 1.0f);
+    const float   lg   = WxAmbLevelGain();
     const float   dt   = last ? (now - last) * 0.001f : 0.0f;
     last               = now;
     s_wxAmbDrawn       = Sys_Milliseconds();
@@ -498,21 +509,30 @@ static void WxAmbience(const wxState_t& w, int now)
     // the LOOK OUTSIDE view: louder and clearer (eased ~1.5 s)
     const float closeT = Cvar_VariableIntegerValue("ui_atcStop") >= 3 ? 1.0f : 0.0f;      // the window or the skylight
     close += (closeT - close) * (dt > 0.0f ? 1.0f - expf(-dt / 0.6f) : 1.0f);
-    // [v1.10.67 user: "the generated ambient sounds are overbearing everything else"] -12 dB at home (0.32 -> 0.08), the window
-    // view only +6 dB over that; the beds are barely there unless you are at the window
-    const float master = user * (0.08f + 0.08f * close);
-    const float bed    = 0.35f + 0.65f * close;
+    // [v1.10.67 user: "the generated ambient sounds are overbearing everything else"] the one-shots (birds, bell, tank, chatter,
+    // loudspeaker, dogs, owl, gusts) keep that subtle level: master is the v1.10.72 MED / LOW scale, unchanged.
+    // [v1.10.73 user: "I honestly don't hear it raining outside in the main menu" / "You'd think you'd hear pattering on the windows
+    // and roofs, and rain in general"] the v1.10.67 cut also took the RAIN beds to ~-40 dB under the music at home (MED; -46 at
+    // LOW) - silent. The beds now have their own gains (docs/proposals/leaderboard_2026-11-10/AUDIO73.md has the dB table): three
+    // rain layers clearly under the music at home, muffled (the _h copies) - the roof and skylight drumming ~-14 dB, the patter on
+    // the window ~-16 dB, the wide wash outside ~-18 dB (a storm adds ~+6 dB of heavy rain) - and open and louder at the window or
+    // the skylight (~-6 to -8 dB). Wind, drips and night sounds stay low (~-26 dB). LOW -6 dB, HIGH +5 dB.
+    const float master = user * (lvl >= 2 ? 2.0f : 1.0f) * 0.08f * (1.0f + close);      // = v1.10.72 (HIGH = MED here)
+    const float beds   = user * lg;
     // wetness: what drips after the rain stops (~2 min)
     wet = w.rain > wet ? w.rain : wet * (dt > 0.0f ? expf(-dt / 120.0f) : 1.0f);
     const float night = w.key[0] + 0.5f * w.key[4];
     const float dayk  = w.key[1] + w.key[2] + 0.6f * w.key[3];
+    // home (muffled, _h) and window (open) gains per bed at full rain / storm / wind; crossfaded with the view
+    static const float gHome[6] = {0.75f, 0.55f, 0.50f, 0.13f, 0.10f, 0.10f};
+    static const float gWin[6]  = {1.00f, 1.00f, 0.90f, 0.30f, 0.30f, 0.25f};
     const float lv[6] = {
-        0.55f * w.rain * (0.7f + 0.3f * w.storm),                  // rain on the roof
-        0.45f * w.rain * (0.25f + 0.75f * close),                  // rain on the glass: mostly at the window
-        0.40f * w.rain * w.storm,                                  // the storm's heavy rain
-        0.30f * wet * (1.0f - w.rain),                             // dripping after it
-        0.12f + 0.12f * w.overcast + 0.26f * w.storm,              // wind
-        0.35f * (night > 1.0f ? 1.0f : night) * (1.0f - w.rain),   // crickets
+        w.rain * (0.55f + 0.45f * w.storm),                        // rain on the roof and the skylight: soft drumming, heavier in a storm
+        w.rain * (0.65f + 0.35f * w.storm),                        // patter on the window glass
+        w.rain * (0.45f + 0.55f * w.storm),                        // the wide wash of rain outside; a storm doubles it
+        wet * (1.0f - w.rain),                                     // dripping after it
+        0.40f + 0.25f * w.overcast + 0.35f * w.storm,              // wind
+        (night > 1.0f ? 1.0f : night) * (1.0f - w.rain),           // crickets
     };
     for (int i = 0; i < 6; i++) {
         if (!L[i].h) {
@@ -520,9 +540,10 @@ static void WxAmbience(const wxState_t& w, int now)
             L[i].hh = S_RegisterSound(va("sound/menu/amb/%s_h.wav", L[i].name), qfalse, qfalse);
         }
         // the room hears the muffled version, the window the open one: crossfaded with the view; window rain x2 (QA mix: -17 dB)
-        const float v   = lv[i] * master * bed * (i <= 2 ? 1.0f + close : 1.0f);
         static const vec3_t zero = {0, 0, 0};
-        const float vw = v * close, vh = v * (1.0f - close);
+        float       vw = lv[i] * beds * gWin[i] * close, vh = lv[i] * beds * gHome[i] * (1.0f - close);
+        vw = vw > 1.0f ? 1.0f : vw;
+        vh = vh > 1.0f ? 1.0f : vh;
         if (L[i].h && vw > 0.002f) {
             S_AddLoopingSound(zero, zero, L[i].h, vw, -1.0f, -1.0f, 1.0f, 1 /* LOOPSOUND_FLAG_NO_PAN: centred, not spatialized */);
             s_wxAmbLoops = true;
@@ -535,7 +556,8 @@ static void WxAmbience(const wxState_t& w, int now)
     if (dbg && now - lastDbg > 2000) {
         lastDbg = now;
         Com_Printf("^~^~^ WXAMB loops roof %.3f glass %.3f heavy %.3f drips %.3f wind %.3f night %.3f | close %.2f master %.2f\n",
-                   lv[0] * master, lv[1] * master, lv[2] * master, lv[3] * master, lv[4] * master, lv[5] * master, close, master);
+                   lv[0] * beds * gHome[0], lv[1] * beds * gHome[1], lv[2] * beds * gHome[2], lv[3] * beds * gHome[3], lv[4] * beds * gHome[4],
+                   lv[5] * beds * gHome[5], close, master);
     }
     const char *test = Cvar_VariableString("ui_wxAmbTest");           // QA: play a named one-shot now (logged with ui_wxDebug)
     if (test[0]) {
