@@ -1578,29 +1578,19 @@ void CL_Disconnect_f( void ) {
 
 	if (com_cl_running && com_cl_running->integer)
 	{
-		// HZM [menuload 2026-11-10] leaving a game keeps the renderer's registration. CL_FlushMemory cleared
-		// cls.rendererRegistered, so CL_StartHunkUsers ran re.BeginRegistration - on gl2 a full R_Init (~1-2 s) that
-		// deleted every texture, and the 3D main menu then registered all of its ~145 models again in ONE frozen
-		// frame (14 s measured on the user's settings, 17.3 s from the click to the menu). ioq3 never re-registers
-		// on a disconnect either: the old map simply stays loaded until the next map load's BeginRegistration
-		// replaces it, and the menu draws RDF_NOWORLDMODEL. Error drops (Com_Error) keep the full re-registration.
-		// cl_menuKeepRenderer 0 = the old path.
-		static cvar_t *keepRef = Cvar_Get("cl_menuKeepRenderer", "1", CVAR_ARCHIVE);
-		const bool     keep    = keepRef->integer && cls.rendererRegistered && cls.rendererReady;
-		const int      t0      = Sys_Milliseconds();
+		// HZM [menuload 2026-11-10] the disconnect re-registers the renderer as before. Keeping the registration (the
+		// old map left loaded, as ioq3 does) was tried and REVERTED: on gl2 the 3D main menu then drew NOTHING after a
+		// game (a flat dark screen under the 2D widgets; the in-game Main Menu with the cgame alive was fine), and the
+		// gain is small now that the menu's textures survive the re-registration (r_hzmKeepMenuImages): R_Init + the
+		// attic's models measured ~2-3 s instead of 17.3 s. See docs/proposals/menuload_2026-11-10.
+		const int t0 = Sys_Milliseconds();
 
 		CL_AbnormalDisconnect();
-		if (keep) {
-			CL_ShutdownCGame();
-			S_StopAllSounds2(qtrue);
-			UI_ClearState();
-		} else {
-			CL_FlushMemory();
-		}
+		CL_FlushMemory();
 		CL_StartHunkUsers(qfalse);
 		S_StopAllSounds2(1);
 		S_TriggeredMusic_PlayIntroMusic();
-		Com_Printf("^~^~^ MENULOAD disconnect %d ms (renderer %s)\n", Sys_Milliseconds() - t0, keep ? "kept" : "re-registered");
+		Com_Printf("^~^~^ MENULOAD disconnect %d ms (renderer re-registered)\n", Sys_Milliseconds() - t0);
 		{
 			extern void UI_SceneLoadMark(const char *why);
 			UI_SceneLoadMark("disconnect"); // the menu's next frame prints MENULOAD ready why=disconnect
