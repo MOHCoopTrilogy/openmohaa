@@ -362,13 +362,17 @@ static const char *SV_ByoBase( const char *map ) {
 
 qboolean SV_ByoIsMap( const char *map ) {
 	const char *b = SV_ByoBase( map );
-	return !Q_stricmpn( b, "coop_fl_", 8 ) || !Q_stricmpn( b, "coop_ea_", 8 );
+	return !Q_stricmpn( b, "coop_fl_", 8 ) || !Q_stricmpn( b, "coop_ea_", 8 ) || !Q_stricmpn( b, "briefingfl", 10 )
+		|| !Q_stricmpn( b, "briefingea", 10 );
 }
 
 qboolean SV_ByoUserHas( const char *userinfo, const char *map ) {
 	char        want[MAX_QPATH];
 	const char *have = Info_ValueForKey( userinfo, "byo" );
-	const char *b    = SV_ByoBase( map ) + 5; // past "coop_"
+	const char *b    = SV_ByoBase( map );
+	if ( !Q_stricmpn( b, "coop_", 5 ) ) {
+		b += 5; // past "coop_"
+	}
 	size_t      n;
 	Q_strncpyz( want, b, sizeof( want ) );
 	n = strlen( want );
@@ -402,6 +406,61 @@ const char *SV_ByoMissionText( const char *map ) {
 		return "a mission from your own Medal of Honor: European Assault disc";
 	}
 	return "a mission from your own Medal of Honor: Frontline disc";
+}
+
+
+/*
+==================
+HZM coop [v1.10.69] coop_byoAll: the own-disc tokens (Com_ByoTokens) that THIS server can load AND every connected human
+client has (userinfo "byo"), padded with a space at each end (" fl_1_1 briefingfl1 ") so a script can test
+containsText(" fl_1_1 "). The campaigns (coop_mod/byo_campaign.scr) only route into a mission listed here, so a squad
+with one player who has not converted it is never sent to a map that would turn him away. Refreshed on every connect,
+userinfo change, drop and map start.
+==================
+*/
+
+void SV_ByoUpdateAll( void ) {
+	char mine[256], all[260] = " ", tok[64];
+	const char *p;
+	Com_ByoTokens( mine, sizeof( mine ) );
+	for ( p = mine; *p; ) {
+		int n = 0;
+		while ( *p == ' ' ) {
+			p++;
+		}
+		while ( p[n] && p[n] != ' ' && n < (int)sizeof( tok ) - 1 ) {
+			tok[n] = p[n];
+			n++;
+		}
+		tok[n] = 0;
+		p += n;
+		if ( !n ) {
+			continue;
+		}
+		qboolean everyone = qtrue;
+		client_t *cl;
+		int       i;
+		for ( i = 0, cl = svs.clients; svs.clients && i < sv_maxclients->integer; i++, cl++ ) {
+			if ( cl->state < CS_CONNECTED || cl->netchan.remoteAddress.type == NA_BOT ) {
+				continue;
+			}
+			char want[80];
+			Com_sprintf( want, sizeof( want ), "coop_%s", tok );     // SV_ByoUserHas strips "coop_" from a map name
+			if ( !SV_ByoUserHas( cl->userinfo, Q_stricmpn( tok, "briefing", 8 ) ? want : tok ) ) {
+				everyone = qfalse;
+				break;
+			}
+		}
+		if ( everyone ) {
+			Q_strcat( all, sizeof( all ), tok );
+			Q_strcat( all, sizeof( all ), " " );
+		}
+	}
+	Cvar_Get( "coop_byoAll", " ", 0 );
+	if ( strcmp( Cvar_VariableString( "coop_byoAll" ), all ) ) {
+		Cvar_Set( "coop_byoAll", all );
+		Com_Printf( "coop byo: every player has [%s]\n", all );
+	}
 }
 
 void SV_DirectConnect( netadr_t from ) {
@@ -845,6 +904,7 @@ void SV_DropClient( client_t *drop, const char *reason ) {
 
 	// nuke user info
 	SV_SetUserinfo( drop - svs.clients, "" );
+	SV_ByoUpdateAll(); // HZM coop [v1.10.69]
 
 	// if this was the last client on the server, send a heartbeat
 	// to the master so it is known the server is empty
@@ -1769,6 +1829,7 @@ void SV_UserinfoChanged( client_t *cl ) {
 		SV_DropClient( cl, "userinfo string length exceeded" );
 	else
 		Info_SetValueForKey( cl->userinfo, "ip", ip );
+	SV_ByoUpdateAll(); // HZM coop [v1.10.69] coop_byoAll follows every player's userinfo "byo"
 
 }
 

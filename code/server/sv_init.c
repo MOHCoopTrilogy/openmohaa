@@ -1076,6 +1076,10 @@ void SV_ServerLoaded( void ) {
 	}
 
 	sv.state = SS_GAME;
+	{
+		void SV_ByoUpdateAll( void );
+		SV_ByoUpdateAll(); // HZM coop [v1.10.69] coop_byoAll for this map's scripts
+	}
 	sv.timeResidual = 0;
 	svs.startTime = svs.time - svs.mapTime;
 	if( svs.startTime < 0 )
