@@ -3420,6 +3420,13 @@ void UI_MenuEscape(const char *name)
         return;
     }
 
+    // [HZM escmenu] the ESC board's SCOREBOARD row latches the scoreboard on (cgame togglescores); the first ESC
+    // closes it instead of opening the board. cgame mirrors the latch into cg_hzmScoresOpen.
+    if (!menuManager.CurrentMenu() && clc.state == CA_ACTIVE && Cvar_VariableIntegerValue("cg_hzmScoresOpen")) {
+        Cbuf_InsertTextOrigin("hidescores\n", CMD_ORIGIN_LOCAL);
+        return;
+    }
+
     if (menuManager.CurrentMenu() == mainmenu && clc.state == CA_DISCONNECTED) {
         // [HZM attic-main] the attic IS this menu: ESC at the radio shelf flies back to the overview
         if (UI_SceneEscape()) {

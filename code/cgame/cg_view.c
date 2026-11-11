@@ -11463,6 +11463,7 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
             CG_ScoresDown_f();
         }
     }
+    CG_HzmScoresLatchFrame(); // [HZM escmenu] the SCOREBOARD toggle: USE / -scores close it
 
     // Added in OPM
     CG_ProcessPlayerModel();

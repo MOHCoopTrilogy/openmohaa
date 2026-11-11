@@ -129,6 +129,75 @@ void CG_ScoresUp_f(void)
     cgi.UI_HideScoreBoard();
 }
 
+/*
+[HZM escmenu] SCOREBOARD as a TOGGLE (Tab is the weapon wheel now). `togglescores` latches the +scores board on; the
+OPM per-frame refresh in CG_DrawActiveFrame (cg.showScores -> CG_ScoresDown_f every frame) keeps it current. It closes
+on `togglescores` again, `hidescores` (the client sends it for the first ESC while the latch is on - cg_hzmScoresOpen
+mirrors the latch for it), a USE press (edge, armed once USE is released, so the press that opened it never closes it),
+or anything that runs -scores. Not attack: that press would also fire a round. Multiplayer / coop only - in single
+player +scores only fades the objectives in, and nothing here runs.
+*/
+static qboolean s_hzmScoresLatch;
+static qboolean s_hzmScoresArmed;
+
+static void CG_HzmScoresSet(qboolean on)
+{
+    s_hzmScoresLatch = on;
+    s_hzmScoresArmed = qfalse;
+    cgi.Cvar_Set("cg_hzmScoresOpen", on ? "1" : "0");
+    if (on) {
+        CG_ScoresDown_f();
+    } else {
+        CG_ScoresUp_f();
+    }
+}
+
+void CG_ToggleScores_f(void)
+{
+    if (cgs.gametype == GT_SINGLE_PLAYER) {
+        return;
+    }
+    CG_HzmScoresSet(!s_hzmScoresLatch);
+}
+
+void CG_HideScores_f(void)
+{
+    if (s_hzmScoresLatch) {
+        CG_HzmScoresSet(qfalse);
+    }
+}
+
+void CG_HzmScoresLatchFrame(void)
+{
+    static cvar_t *pOpen = NULL;
+    usercmd_t      cmd;
+    qboolean       down = qfalse;
+
+    if (!pOpen) {
+        pOpen = cgi.Cvar_Get("cg_hzmScoresOpen", "0", 0);
+    }
+    if (!s_hzmScoresLatch) {
+        if (pOpen->integer) {
+            cgi.Cvar_Set("cg_hzmScoresOpen", "0"); // a stale mirror (a map change dropped the latch)
+        }
+        return;
+    }
+    if (!cg.showScores) {
+        // -scores (the Scoreboard key released, intermission end) closed it underneath us
+        s_hzmScoresLatch = qfalse;
+        cgi.Cvar_Set("cg_hzmScoresOpen", "0");
+        return;
+    }
+    if (cgi.GetUserCmd(cgi.GetCurrentCmdNumber(), &cmd)) {
+        down = (cmd.buttons & BUTTON_USE) ? qtrue : qfalse;
+    }
+    if (!down) {
+        s_hzmScoresArmed = qtrue;
+    } else if (s_hzmScoresArmed) {
+        CG_HzmScoresSet(qfalse);
+    }
+}
+
 baseshader_t *CG_GetShaderUnderCrosshair(qboolean bVerbose, trace_t *pRetTrace)
 {
     vec3_t        vPos, vEnd;
@@ -817,6 +886,8 @@ static consoleCommand_t commands[] = {
     {"toggleitem",             &CG_ToggleItem_f            },
     {"+scores",                &CG_ScoresDown_f            },
     {"-scores",                &CG_ScoresUp_f              },
+    {"togglescores",           &CG_ToggleScores_f          }, // [HZM escmenu]
+    {"hidescores",             &CG_HideScores_f            }, // [HZM escmenu]
     {"viewpos",                &CG_Viewpos_f               },
     {"sizeup",                 &CG_SizeUp_f                },
     {"sizedown",               &CG_SizeDown_f              },
