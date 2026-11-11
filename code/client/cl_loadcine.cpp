@@ -310,21 +310,34 @@ static void LC_WorkerPump(int frame)
             s_lcw.failed = -1;
         }
         if (s_lcw.busy < 0 && s_lcw.ready >= 0) {
-            if (s_lcw.ready == frame) {
+            // ahead = how far the decoded frame is past "now" in play order (0 = exactly now). A frame that is due or LATE is
+            // shown anyway: dropping a late frame and asking for "now" again livelocked whenever decode + the gap to the next
+            // draw took longer than a frame (bug-10914: 2 of 110 frames shown on a busy PC) - a late frame is still the newest.
+            int ahead = s_lcw.ready - frame;
+
+            if (!(s_lc.flags & LC_FLAG_ONCE) && ahead < -(int)s_lc.frames / 2) {
+                ahead += (int)s_lc.frames; // a looping clip that wrapped
+            }
+            if (ahead <= 0 && s_lcw.ready != s_lc.cur) {
                 byte *t     = s_lc.rgba;
                 s_lc.rgba   = s_lcw.back;
                 s_lcw.back  = t;
                 swapped     = s_lcw.ready;
                 ms          = s_lcw.readyMs;
                 s_lcw.ready = -1;
-            } else if (s_lcw.ready != LC_NextFrame(frame)) {
-                s_lcw.ready = -1; // overtaken by the clock (a stall): drop it
+            } else if (ahead <= 0 || ahead > 2) {
+                s_lcw.ready = -1; // already on screen, or far ahead of the clock (a restart): drop it
             }
         }
         if (s_lcw.busy < 0 && s_lcw.ready < 0 && s_lcw.req < 0) {
-            int want = (swapped == frame || s_lc.cur == frame) ? LC_NextFrame(frame) : frame;
+            int shown = swapped >= 0 ? swapped : s_lc.cur;
+            // always one past "now": in step it is the prefetch, behind it lands due instead of late
+            int want  = LC_NextFrame(frame);
 
-            if (want >= 0 && want != s_lc.cur && want != swapped) {
+            if (want < 0 && shown != frame) {
+                want = frame; // the last frame of a play-once clip
+            }
+            if (want >= 0 && want != shown) {
                 s_lcw.req = ask = want;
             }
         }
