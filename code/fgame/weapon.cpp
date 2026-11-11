@@ -2745,7 +2745,22 @@ void Weapon::Shoot(Event *ev)
             }
         }
 
-        m_fLastFireTime = level.time;
+        // HZM coop [real rof, measured 2026-11-10] KEEP THE CADENCE. Rounds can only leave on a server frame (25 ms at
+        // sv_fps 40) and ReadyToFire wants level.time STRICTLY past last + delay, so stamping the fire time with the frame
+        // rounded every interval UP to whole frames: a 1,200 rpm MG 42 (50 ms) fired every 75 ms = 800 rpm, the PPSh 800
+        // instead of 1,050, the MP40 480 instead of 500 (server round trace). While the trigger is held, the next round is
+        // now due one real interval after the last one was DUE, not after the frame it happened to leave on - the average
+        // is the real rate. Never banks: a pause, a mode change or a late frame restarts from now. Real-rate guns only.
+        {
+            float fDelay = FireDelay(mode);
+            if (mode == FIRE_PRIMARY && CoopRof() && m_eLastFireMode == mode && fDelay > 0.0f
+                && level.time - m_fLastFireTime <= fDelay + level.frametime + 0.001f) {
+                m_fLastFireTime += fDelay;
+                if (m_fLastFireTime > level.time) { m_fLastFireTime = level.time; }
+            } else {
+                m_fLastFireTime = level.time;
+            }
+        }
         m_eLastFireMode = mode;
     } else {
         // Landmine weapon
@@ -3630,7 +3645,8 @@ qboolean Weapon::ReadyToFire(firemode_t mode, qboolean playsound)
     }
 
     // Make sure the weapon is in the ready state and the weapon has ammo
-    if (m_eLastFireMode != mode || level.time > (m_fLastFireTime + FireDelay(mode))) {
+    // [real rof] an exactly-due round of a real-rate gun is due (float: the strict '>' dropped it to the next frame)
+    if (m_eLastFireMode != mode || level.time > (m_fLastFireTime + FireDelay(mode)) - ((mode == FIRE_PRIMARY && CoopRof()) ? 0.001f : 0.0f)) {
         if (HasAmmoInClip(mode)) {
             if (m_fMaxFireMovement >= 1.f) {
                 return qtrue;
