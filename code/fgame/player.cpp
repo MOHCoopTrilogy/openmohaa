@@ -12078,6 +12078,9 @@ void Player::Join_DM_Team(Event *ev)
             if (!g_hzmCarriedClient[edict - g_entities]) {
                 HZM_CoopJoinAnnounce((int)(edict - g_entities), va("%s %s", client->pers.netname, join_message));
             }
+        } else if (G_IsBot(edict) && gi.Cvar_Get("ui_opsLive", "0", 0)->integer == 1
+                   && !Q_stricmp(gi.Cvar_Get("ui_opsGoMode", "", 0)->string, "LIB")) {
+            // HZM [LIBERATION] a solo hunt: the Germans being placed is not news (and no bot ever "joins the Allies")
         } else {
             G_PrintToAllClients(va("%s %s\n", client->pers.netname, join_message), 2);
         }
