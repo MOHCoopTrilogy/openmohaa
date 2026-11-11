@@ -1045,6 +1045,9 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     int      CG_WeaponCommandButtonBits(void);
     void     CG_ScoresDown_f(void);
     void     CG_ScoresUp_f(void);
+    void     CG_ToggleScores_f(void);       // [HZM escmenu]
+    void     CG_HideScores_f(void);         // [HZM escmenu]
+    void     CG_HzmScoresLatchFrame(void);  // [HZM escmenu]
 
     //
     // cg_servercmds.c

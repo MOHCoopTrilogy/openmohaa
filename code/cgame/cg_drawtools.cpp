@@ -343,7 +343,11 @@ static void CG_DrawPauseIcon()
     qhandle_t handle;
     float     x, y, w, h;
 
-    if (paused->integer) {
+    if (paused->integer == 2) {
+        // [HZM escmenu] 2 = the menu pause (Com_FakePause). The stock menus that set it were fullscreen and hid the
+        // game view; the single-player ESC board keeps the frozen game on screen, and the icon peeked out under it.
+        return;
+    } else if (paused->integer) {
         handle = cgs.media.pausedShader;
     } else {
         if (cg.predicted_player_state.pm_flags & PMF_LEVELEXIT) {
