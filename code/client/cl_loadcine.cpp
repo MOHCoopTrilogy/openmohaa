@@ -36,6 +36,11 @@ No match, no file, cl_loadCinematic 0, a damaged clip or a renderer without Draw
 #include <stdlib.h>
 #include <string.h>
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
 extern "C" {
 #include <jpeglib.h>
 }
@@ -56,6 +61,7 @@ static cvar_t *cl_loadCineVsync;  // 1 = swap interval 0 while a clip plays (the
 static cvar_t *cl_loadCineFps;    // draw cadence ceiling during a load (the clip's own rate is in the file)
 static cvar_t *cl_loadCineFadeMs; // fade in and out length
 static cvar_t *cl_loadCineSpeed;  // test aid: clip time runs this many times faster (a 4x clip ends in a quarter of the time), 1 = real
+static cvar_t *cl_loadCineThread; // 1 = frames are decoded on a worker thread (the load tick only uploads), 0 = on the load thread
 
 static struct {
     qboolean  active;
@@ -77,6 +83,7 @@ static struct {
 
     // measurements (printed by CL_LoadCine_End; always counted, free)
     int draws, decodes, decodeMsTotal, decodeMsMax, drawMsTotal, drawMsMax, lastDrawMs;
+    int wdecodes, wdecodeMsTotal, wdecodeMsMax, lagDraws; // [mapclipshd] worker decodes; draws showing an older frame than "now"
     int gapMax, gaps50, gaps100, gaps200;
     int shown[LC_MAXFRAMES / 32];
     int distinct;
@@ -114,8 +121,11 @@ static unsigned LC_U32(const byte *p)
     return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
 }
 
+static void LC_StopWorker(void);
+
 static void LC_Free(void)
 {
+    LC_StopWorker(); // [mapclipshd] before the file and the buffers it reads / writes go
     if (s_lc.file) {
         free(s_lc.file);
     }
@@ -128,8 +138,9 @@ static void LC_Free(void)
     memset(&s_lc, 0, sizeof(s_lc));
 }
 
-// Decodes frame n into s_lc.rgba. qfalse on any damage (the caller drops the clip).
-static qboolean LC_Decode(int n)
+// Decodes frame n into dst (w * h * 4). qfalse on any damage. Reads only s_lc.file / off / w / h / fileLen, which do not
+// change while a clip is open, so the worker thread may call it (each call has its own libjpeg state).
+static qboolean LC_DecodeInto(int n, byte *outRgba)
 {
     struct jpeg_decompress_struct cinfo;
     lcErr_t                       jerr;
@@ -161,7 +172,7 @@ static qboolean LC_Decode(int n)
     for (y = 0; y < s_lc.h; y++) {
         // the 3 byte/pixel scanline is parked in the tail of its own 4 byte/pixel row (w*3 fits in w*4 after w bytes)
         // and spread forward in place: the writer (4x+3) never passes the unread input (w+3x+3) while x < w
-        byte    *dst = s_lc.rgba + (size_t)y * s_lc.w * 4;
+        byte    *dst = outRgba + (size_t)y * s_lc.w * 4;
         byte    *src = dst + s_lc.w;
         JSAMPROW rp  = (JSAMPROW)src;
         unsigned x;
@@ -179,6 +190,180 @@ static qboolean LC_Decode(int n)
     jpeg_finish_decompress(&cinfo);
     jpeg_destroy_decompress(&cinfo);
     return qtrue;
+}
+
+static qboolean LC_Decode(int n)
+{
+    return LC_DecodeInto(n, s_lc.rgba);
+}
+
+/*
+[mapclipshd] THE DECODE WORKER. A 2048x1024 4:4:4 frame costs 10-15 ms in the bundled IJG jpeg-9f (1024x512 4:2:0 was 2 ms),
+and the load tick is the load thread: decoding there added ~1 s of work to a load. The worker follows the clip's clock by itself:
+each draw publishes (the frame it wants, Sys_Milliseconds), the worker extrapolates that clock and decodes the frame due ONE STEP
+AHEAD of it into its work buffer, then swaps it into the ready buffer (three buffers: the draw's front, ready, work). A draw takes
+the ready frame when it is due, late or one step early, and shows it - a pointer swap, never a wait. So every draw shows the frame for "now",
+as the old load-thread decode did, however irregular the load ticks are (v1 asked for one frame per draw and fell behind after
+every stall: 57 of 110 frames on a disc-mission load, bug-10914). The first draw still decodes on the load thread (a held
+transit picture never flashes frame 0). All shared state is under s_lcw.mx; only the worker touches `work`, only the draw `front`.
+*/
+static struct {
+    std::thread            *th;
+    std::mutex              mx;
+    std::condition_variable cv;
+    byte                   *ready, *work;
+    int                     readyFrame, readyMs, failed, lastDone;
+    int                     clockFrame, clockMs; // the last draw's wanted frame and when (-1 = no draw yet)
+    float                   rate;                // clip frames per real millisecond (fps * cl_loadCineSpeed / 1000)
+    bool                    quit;
+} s_lcw = {NULL, {}, {}, NULL, NULL, -1, 0, -1, -1, -1, 0, 0.024f, false};
+
+static int LC_NextFrame(int f)
+{
+    if (f + 1 < (int)s_lc.frames) {
+        return f + 1;
+    }
+    return (s_lc.flags & LC_FLAG_ONCE) ? (int)s_lc.frames - 1 : 0;
+}
+
+static void LC_WorkerMain(void)
+{
+    std::unique_lock<std::mutex> lk(s_lcw.mx);
+
+    while (!s_lcw.quit) {
+        int  target, ms;
+        bool ok;
+
+        if (s_lcw.clockMs < 0) {
+            s_lcw.cv.wait_for(lk, std::chrono::milliseconds(5));
+            continue;
+        }
+        target = s_lcw.clockFrame + (int)((float)(Sys_Milliseconds() - s_lcw.clockMs) * s_lcw.rate);
+        if (s_lc.flags & LC_FLAG_ONCE) {
+            if (target > (int)s_lc.frames - 1) {
+                target = (int)s_lc.frames - 1;
+            }
+        } else {
+            target %= (int)s_lc.frames;
+        }
+        target = LC_NextFrame(target); // one step ahead: decoded before it is due
+        if (target == s_lcw.lastDone) {
+            s_lcw.cv.wait_for(lk, std::chrono::milliseconds(4));
+            continue;
+        }
+        lk.unlock();
+        auto t0 = std::chrono::steady_clock::now();
+        ok      = LC_DecodeInto(target, s_lcw.work) ? true : false;
+        ms      = (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        lk.lock();
+        s_lcw.lastDone = target;
+        if (ok) {
+            byte *t          = s_lcw.ready;
+            s_lcw.ready      = s_lcw.work;
+            s_lcw.work       = t;
+            s_lcw.readyFrame = target;
+            s_lcw.readyMs    = ms;
+        } else {
+            s_lcw.failed = target;
+        }
+    }
+}
+
+static void LC_StopWorker(void)
+{
+    if (s_lcw.th) {
+        {
+            std::lock_guard<std::mutex> lk(s_lcw.mx);
+            s_lcw.quit = true;
+        }
+        s_lcw.cv.notify_all();
+        s_lcw.th->join();
+        delete s_lcw.th;
+        s_lcw.th = NULL;
+    }
+    if (s_lcw.ready) {
+        free(s_lcw.ready);
+        s_lcw.ready = NULL;
+    }
+    if (s_lcw.work) {
+        free(s_lcw.work);
+        s_lcw.work = NULL;
+    }
+    s_lcw.readyFrame = s_lcw.failed = s_lcw.lastDone = s_lcw.clockFrame = s_lcw.clockMs = -1;
+    s_lcw.quit = false;
+}
+
+static void LC_StartWorker(void)
+{
+    if (s_lcw.th || !cl_loadCineThread || !cl_loadCineThread->integer) {
+        return;
+    }
+    s_lcw.ready = (byte *)malloc((size_t)s_lc.w * s_lc.h * 4);
+    s_lcw.work  = (byte *)malloc((size_t)s_lc.w * s_lc.h * 4);
+    if (!s_lcw.ready || !s_lcw.work) {
+        free(s_lcw.ready);
+        free(s_lcw.work);
+        s_lcw.ready = s_lcw.work = NULL;
+        return; // the load-thread path then
+    }
+    s_lcw.readyFrame = s_lcw.failed = s_lcw.clockFrame = s_lcw.clockMs = -1;
+    s_lcw.lastDone   = s_lc.cur; // the first draw decoded it already
+    s_lcw.quit       = false;
+    try {
+        s_lcw.th = new std::thread(LC_WorkerMain);
+    } catch (...) {
+        s_lcw.th = NULL;
+        free(s_lcw.ready);
+        free(s_lcw.work);
+        s_lcw.ready = s_lcw.work = NULL;
+    }
+}
+
+// the worker's part of a draw: publishes the clock, and brings the newest decoded frame into s_lc.rgba once it is due (or late).
+// Never waits.
+static void LC_WorkerPump(int frame, int now, float rate)
+{
+    int swapped = -1, failed = -1, ms = 0;
+
+    {
+        std::lock_guard<std::mutex> lk(s_lcw.mx);
+
+        s_lcw.clockFrame = frame;
+        s_lcw.clockMs    = now;
+        s_lcw.rate       = rate;
+        if (s_lcw.failed >= 0) {
+            failed       = s_lcw.failed;
+            s_lcw.failed = -1;
+        }
+        if (s_lcw.readyFrame >= 0 && s_lcw.readyFrame != s_lc.cur) {
+            int ahead = s_lcw.readyFrame - frame;
+
+            if (!(s_lc.flags & LC_FLAG_ONCE) && ahead < -(int)s_lc.frames / 2) {
+                ahead += (int)s_lc.frames; // a looping clip that wrapped
+            }
+            if (ahead <= 1) { // due, late, or one step early (< 1/24 s): the worker always works one step ahead, and a
+                              // draw that only took frames already due could find the ready frame one ahead every time
+                byte *t          = s_lc.rgba;
+                s_lc.rgba        = s_lcw.ready;
+                s_lcw.ready      = t;
+                swapped          = s_lcw.readyFrame;
+                ms               = s_lcw.readyMs;
+                s_lcw.readyFrame = -1;
+            }
+        }
+    }
+    s_lcw.cv.notify_one();
+    if (swapped >= 0) {
+        s_lc.cur = swapped;
+        s_lc.wdecodes++;
+        s_lc.wdecodeMsTotal += ms;
+        if (ms > s_lc.wdecodeMsMax) {
+            s_lc.wdecodeMsMax = ms;
+        }
+    }
+    if (failed >= 0) {
+        Com_Printf("^~^~^ LOADCINE decode failed frame %d (worker) - skipped\n", failed);
+    }
 }
 
 static int LC_Tokens(const char *ls, const char *le, char tok[][LC_TOKLEN], int max)
@@ -222,6 +407,7 @@ void CL_LoadCine_Init(void)
     cl_loadCineFps    = Cvar_Get("cl_loadCineFps", "30", 0);
     cl_loadCineFadeMs = Cvar_Get("cl_loadCineFadeMs", "450", 0);
     cl_loadCineSpeed  = Cvar_Get("cl_loadCineSpeed", "1", 0);
+    cl_loadCineThread = Cvar_Get("cl_loadCineThread", "1", 0);
     Cvar_Get("ui_loadCineOn", "0", 0);
 }
 
@@ -283,7 +469,7 @@ void CL_LoadCine_End(const char *how)
         Com_Printf("^~^~^ LOADCINE once=%d lastframe=%d/%u zoom=%.4f\n", (s_lc.flags & LC_FLAG_ONCE) ? 1 : 0, s_lc.cur, s_lc.frames, s_lc.lastZoom);
         Com_Printf(
             "^~^~^ LOADCINE end=%s map=%s clip=%s ms=%d draws=%d distinct=%d/%u decode_avg=%.2f decode_max=%d "
-            "draw_avg=%.2f draw_max=%d gapmax=%d gaps_over50=%d over100=%d over200=%d\n",
+            "draw_avg=%.2f draw_max=%d gapmax=%d gaps_over50=%d over100=%d over200=%d wdecodes=%d wdecode_avg=%.2f wdecode_max=%d lag=%d\n",
             how,
             s_lc.map,
             s_lc.name,
@@ -298,7 +484,11 @@ void CL_LoadCine_End(const char *how)
             s_lc.gapMax,
             s_lc.gaps50,
             s_lc.gaps100,
-            s_lc.gaps200
+            s_lc.gaps200,
+            s_lc.wdecodes,
+            s_lc.wdecodes ? (float)s_lc.wdecodeMsTotal / (float)s_lc.wdecodes : 0.0f,
+            s_lc.wdecodeMsMax,
+            s_lc.lagDraws
         );
     }
     if (s_lc.active && strcmp(how, "end")) {
@@ -686,7 +876,14 @@ void CL_LoadCine_Draw(float sw, float sh)
         frame = (int)(((long long)t * (long long)s_lc.fps / 1000) % (long long)s_lc.frames);
     }
 
-    if (frame != s_lc.cur) {
+    if (s_lcw.th && s_lc.draws > 0) {
+        LC_WorkerPump(frame, now, (float)s_lc.fps * (cl_loadCineSpeed && cl_loadCineSpeed->value > 1.0f && cl_loadCineSpeed->value <= 16.0f
+                                                     ? cl_loadCineSpeed->value : 1.0f) / 1000.0f); // [mapclipshd] decoded off the load thread
+        if (s_lc.cur != frame) {
+            s_lc.lagDraws++;
+        }
+        frame = s_lc.cur;
+    } else if (frame != s_lc.cur) {
         int t0 = Sys_Milliseconds(), dt;
 
         if (!LC_Decode(frame)) {
@@ -705,7 +902,10 @@ void CL_LoadCine_Draw(float sw, float sh)
         }
     }
 drawn_decode:
-    if (!(s_lc.shown[frame >> 5] & (1 << (frame & 31)))) {
+    if (!s_lcw.th && s_lc.draws == 0) {
+        LC_StartWorker(); // after the first (load-thread) decode: from now on the worker decodes
+    }
+    if (frame >= 0 && !(s_lc.shown[frame >> 5] & (1 << (frame & 31)))) {
         s_lc.shown[frame >> 5] |= 1 << (frame & 31);
         s_lc.distinct++;
     }
