@@ -3191,7 +3191,8 @@ qboolean Weapon::CoopApplyPatternKick(Player *player, float fMult)
     // recovery waits while the burst runs - one and a half fire intervals and a beat after this round. Capped, so a bolt
     // action's 1.5 s cycle does not leave its kick hanging: a single shot starts coming back within a quarter second.
     // A semi-auto / bolt / pistol cadence (fire delay 0.125 s and over) recovers between deliberate rounds: only a beat.
-    if (interval < 0.125f) {
+    // [real rof] an automatic is one the real-rate table knows (a 450 rpm M3 fires at 0.133 s - over the old 0.125 line)
+    if (CoopRof() || interval < 0.125f) {
         fHoldGap = interval * 1.5f;
         if (fHoldGap > 0.2f) { fHoldGap = 0.2f; }
         fHoldGap += 0.05f;
