@@ -527,16 +527,24 @@ bool Sentient::CoopAiRofFire(int number)
 
     gap = level.time - m_fCoopAiFireLast;
     if (gap > 0.35f || gap < 0.0f) {
-        m_iCoopAiBurstN = 0;           // a new burst: the animation let go of the trigger in between
-        slot            = 0.133f;      // the stock shootauto spacing
+        m_iCoopAiBurstN    = 0;        // a new burst: the animation let go of the trigger in between
+        m_fCoopAiRofCredit = delay;    // its first round leaves at once
+        slot               = 0.133f;   // the stock shootauto spacing
     } else {
         slot = gap;
     }
     if (slot < 0.05f) { slot = 0.05f; } else if (slot > 0.25f) { slot = 0.25f; }
     m_fCoopAiFireLast = level.time;
 
-    n = (int)(slot / delay + 0.5f);
-    if (n < 1) { n = 1; }
+    // [measured 2026-11-10] rounding each slot to whole rounds held a 500 rpm MP40 at the animation's 450 (one round per
+    // 0.133 s slot): the slot's trigger time is now CREDIT, carried to the next command, so the average is the real rate
+    m_fCoopAiRofCredit += (m_iCoopAiBurstN == 0 && gap > 0.35f) ? 0.0f : slot;
+    n = (int)(m_fCoopAiRofCredit / delay + 0.0001f);
+    m_fCoopAiRofCredit -= n * delay;
+    if (m_fCoopAiRofCredit > delay) { m_fCoopAiRofCredit = delay; }
+    if (n < 1) {
+        return true;                    // this command's slice is not yet a whole round; the gun stays on the trigger
+    }
     for (k = 0; k < n; k++) {
         if (m_iCoopAiBurstN >= burst) {
             break;                      // the burst is over: the rest of the animation is the gunner letting off

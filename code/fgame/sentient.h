@@ -224,6 +224,7 @@ public:
     bool              m_bOvercookDied;
     float             m_fCoopAiFireLast;  // HZM coop [real rof] level.time of the last animation 'fire' command
     int               m_iCoopAiBurstN;    // rounds fired (or queued) in the current AI burst
+    float             m_fCoopAiRofCredit; // trigger time not yet spent on a round (carried between anim fires)
     int               m_ShowPapersTime;
     int               m_iLastHitTime;
     int               m_iThreatBias;

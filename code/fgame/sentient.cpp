@@ -897,6 +897,7 @@ Sentient::Sentient()
     m_bOvercookDied = false;
     m_fCoopAiFireLast = -100.0f;
     m_iCoopAiBurstN   = 0;
+    m_fCoopAiRofCredit = 0.0f;
 
     if (LoadingSavegame) {
         return;
