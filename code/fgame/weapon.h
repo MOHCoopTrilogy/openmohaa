@@ -104,6 +104,8 @@ protected:
     qboolean   attached;            // Is this weapon attached to something?
     float      nextweaponsoundtime; // The next time this weapon should sound off
     float      m_fLastFireTime;
+    const struct coopRof_s *m_pCoopRof;   // HZM coop [real rof] this gun's row in coop_mod/weapon_rof.txt
+    int        m_iCoopRofResolved;        // 0 = not looked up yet
     firemode_t m_eLastFireMode;
     // HZM coop [user 2026-09-04] QUICK-DRAW SIDEARM park pose. NOT the holster mechanism:
     // lastAngles/lastValid below are holster-only and bug-623 is specifically about a second
@@ -275,6 +277,10 @@ protected:
     qboolean CoopApplyAuthoredKick(Player *player); // HZM coop - per-gun recoil from the TIKI data
     const struct coopRecoilPat_s *CoopFindRecoilPattern(); // HZM coop [recoil] this gun's learnable recoil pattern row (coop_mod/recoil_pattern.txt)
     qboolean CoopApplyPatternKick(Player *player, float fMult); // HZM coop [recoil] one shot of that pattern
+    const struct coopRof_s *CoopRof();       // HZM coop [real rof] the real-rate row (NULL = the tik's own rate), coop_realRof
+    float    CoopShotDamage(firemode_t mode); // HZM coop [real rof] bullet damage with the row's retune
+    float    CoopShotCount(firemode_t mode);  // HZM coop [real rof] bullets per shot (the row may force one)
+    int      CoopAiBurst();                   // HZM coop [real rof] rounds an AI fires per burst (0 = no row)
     virtual void ApplyFireKickback(const Vector& org, float kickback);
     void         SetAimAnim(Event *ev);
     virtual void Shoot(Event *ev);

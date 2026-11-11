@@ -61,6 +61,16 @@ Event EV_Sentient_Attack
     "Fires the weapon in the specified hand.",
     EV_NORMAL
 );
+// HZM coop [real rof] one queued round of an AI burst at the gun's real rate (Sentient::CoopAiRofFire)
+Event EV_Sentient_CoopAiRofShot
+(
+    "coopairofshot",
+    EV_DEFAULT,
+    "i",
+    "hand",
+    "HZM coop - internal: one round of an AI burst at the weapon's real rate of fire.",
+    EV_NORMAL
+);
 Event EV_Sentient_StopFire
 (
     "stopfire",
@@ -773,6 +783,7 @@ Event EV_Sentient_CoopGoreDecapMark
 CLASS_DECLARATION(Animate, Sentient, NULL) {
     {&EV_Sentient_ReloadWeapon,           &Sentient::ReloadWeapon                 },
     {&EV_Sentient_Attack,                 &Sentient::FireWeapon                   },
+    {&EV_Sentient_CoopAiRofShot,          &Sentient::EventCoopAiRofShot           },
     {&EV_Sentient_StopFire,               &Sentient::StopFireWeapon               },
     {&EV_Sentient_Charge,                 &Sentient::ChargeWeapon                 },
     {&EV_Sentient_ReleaseAttack,          &Sentient::ReleaseFireWeapon            },
@@ -884,6 +895,8 @@ Sentient::Sentient()
     entflags |= ECF_SENTIENT;
 
     m_bOvercookDied = false;
+    m_fCoopAiFireLast = -100.0f;
+    m_iCoopAiBurstN   = 0;
 
     if (LoadingSavegame) {
         return;

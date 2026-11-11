@@ -1052,6 +1052,8 @@ CLASS_DECLARATION(Item, Weapon, NULL) {
 Weapon::Weapon()
 {
     entflags |= ECF_WEAPON;
+    m_pCoopRof         = NULL; // HZM coop [real rof] looked up lazily, once the model is set (not archived)
+    m_iCoopRofResolved = 0;
 
     mAIRange = RANGE_SHORT;
 
@@ -2407,13 +2409,13 @@ void Weapon::Shoot(Event *ev)
                         right,
                         up,
                         bulletrange[mode],
-                        bulletdamage[mode],
+                        CoopShotDamage(mode), // HZM coop [real rof] the TTK-holding retune of a re-rated gun
                         bulletlarge[mode],
                         bulletknockback[mode],
                         0,
                         GetMeansOfDeath(mode),
                         vSpread,
-                        bulletcount[mode],
+                        (int)CoopShotCount(mode), // HZM coop [real rof] MG42 / M1919: one real round = one bullet
                         ownerPtr,
                         tracerFrequency,
                         &tracercount[mode],
@@ -2864,6 +2866,121 @@ const coopRecoil_t *Weapon::CoopFindRecoil()
     }
     return NULL;
 }
+// HZM coop [real rof, user 2026-11-10] "set every gun's rate of fire to its real-world value, and do the same for enemy and
+// friendly AI using those guns." The tik fire delays were tuned for feel (MP40 750 rpm against a real 500, PPSh 667
+// against a measured 1050). Rather than hand-editing ~1,000 weapon tiks, the real rate is a GENERATED table -
+// docs/tools/gen_weapon_rof.py -> coop_mod/weapon_rof.txt (rates from the recoil research, measured beats spec) - read
+// here, with the per-shot damage retune that keeps time-to-kill in line and the AI burst length. Finish variants share
+// their base row by suffix stripping, the recoil-pattern way. coop_realRof 0 = every tik's own numbers exactly.
+typedef struct coopRof_s {
+    char  name[64];
+    float rpm, delay, dmgScale;
+    int   count;   // bullets per shot, 0 = the tik's
+    int   aiBurst; // rounds an AI fires before letting go of the trigger
+} coopRof_t;
+
+#define COOP_ROF_MAX 128
+static coopRof_t s_coopRof[COOP_ROF_MAX];
+static int       s_coopRofCount = -1;
+
+static void CoopLoadRof(void)
+{
+    char *buf = NULL;
+    int   len;
+
+    s_coopRofCount = 0;
+    len = gi.FS_ReadFile("coop_mod/weapon_rof.txt", (void **)&buf, qtrue);
+    if (len <= 0 || !buf) {
+        gi.Printf("coop: no coop_mod/weapon_rof.txt - the tiks' own fire rates are used\n");
+        return;
+    }
+    {
+        char *p = buf;
+        while (*p && s_coopRofCount < COOP_ROF_MAX) {
+            char line[256];
+            int  i = 0;
+            while (*p && *p != '\n' && i < 255) { line[i++] = *p++; }
+            while (*p && *p != '\n') { p++; }
+            if (*p == '\n') { p++; }
+            line[i] = 0;
+            if (line[0] && line[0] != '/' && line[0] != '\r' && line[0] != '#') {
+                coopRof_t *r = &s_coopRof[s_coopRofCount];
+                if (sscanf(line, "%63s %f %f %f %d %d", r->name, &r->rpm, &r->delay, &r->dmgScale, &r->count, &r->aiBurst) == 6
+                    && r->delay >= 0.02f && r->delay <= 2.0f) {
+                    if (r->dmgScale < 0.25f || r->dmgScale > 4.0f) { r->dmgScale = 1.0f; }
+                    if (r->count < 0 || r->count > 16) { r->count = 0; }
+                    if (r->aiBurst < 1) { r->aiBurst = 6; }
+                    s_coopRofCount++;
+                }
+            }
+        }
+    }
+    gi.FS_FreeFile(buf);
+    gi.Printf("coop: loaded %d real fire-rate rows\n", s_coopRofCount);
+}
+
+const coopRof_t *Weapon::CoopRof()
+{
+    static cvar_t *pOn = NULL;
+    if (!pOn) { pOn = gi.Cvar_Get("coop_realRof", "1", CVAR_ARCHIVE); }
+    if (!pOn->integer) {
+        return NULL;
+    }
+    if (!m_iCoopRofResolved && model.length()) {
+        char        key[128];
+        const char *m, *base;
+        int         i, len;
+
+        m_iCoopRofResolved = 1;
+        m_pCoopRof         = NULL;
+        if (s_coopRofCount < 0) {
+            CoopLoadRof();
+        }
+        m    = model.c_str();
+        base = m;
+        for (; *m; m++) {
+            if (*m == '/' || *m == 92) { base = m + 1; }
+        }
+        Q_strncpyz(key, base, sizeof(key));
+        len = (int)strlen(key);
+        if (len > 4 && !Q_stricmp(key + len - 4, ".tik")) {
+            key[len - 4] = 0;
+        }
+        for (;;) {
+            char *cut;
+            for (i = 0; i < s_coopRofCount; i++) {
+                if (!Q_stricmp(s_coopRof[i].name, key)) {
+                    m_pCoopRof = &s_coopRof[i];
+                    break;
+                }
+            }
+            if (m_pCoopRof) { break; }
+            cut = strrchr(key, '_');
+            if (!cut || cut == key) { break; }
+            *cut = 0;
+        }
+    }
+    return m_pCoopRof;
+}
+
+float Weapon::CoopShotDamage(firemode_t mode)
+{
+    const coopRof_t *r = (mode == FIRE_PRIMARY) ? CoopRof() : NULL;
+    return r ? bulletdamage[mode] * r->dmgScale : bulletdamage[mode];
+}
+
+float Weapon::CoopShotCount(firemode_t mode)
+{
+    const coopRof_t *r = (mode == FIRE_PRIMARY) ? CoopRof() : NULL;
+    return (r && r->count > 0) ? (float)r->count : bulletcount[mode];
+}
+
+int Weapon::CoopAiBurst()
+{
+    const coopRof_t *r = CoopRof();
+    return r ? r->aiBurst : 0;
+}
+
 // HZM coop [recoil, user 2026-11-10] "We can make recoil patterns realistic to their actual weapons."
 //
 // A LEARNABLE recoil PATTERN per real gun. The authored-kick model above rolls every shot uniformly inside the TIK's
@@ -5333,6 +5450,13 @@ void Weapon::SetDMFireDelay(Event *ev)
 //======================
 float Weapon::FireDelay(firemode_t mode)
 {
+    // HZM coop [real rof] the real cyclic rate of an automatic (coop_mod/weapon_rof.txt) - primary fire only, never the bash
+    if (mode == FIRE_PRIMARY) {
+        const coopRof_t *r = CoopRof();
+        if (r) {
+            return r->delay;
+        }
+    }
     return fire_delay[mode];
 }
 

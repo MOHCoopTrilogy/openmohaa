@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "vehicle.h"
 
 extern Event EV_Sentient_Attack;
+extern Event EV_Sentient_CoopAiRofShot; // HZM coop [real rof]
 extern Event EV_Sentient_Charge;
 extern Event EV_Sentient_ReleaseAttack;
 extern Event EV_Sentient_GiveWeapon;
@@ -221,6 +222,8 @@ public:
     bool              m_bIsDisguised;
     bool              m_bHasDisguise;
     bool              m_bOvercookDied;
+    float             m_fCoopAiFireLast;  // HZM coop [real rof] level.time of the last animation 'fire' command
+    int               m_iCoopAiBurstN;    // rounds fired (or queued) in the current AI burst
     int               m_ShowPapersTime;
     int               m_iLastHitTime;
     int               m_iThreatBias;
@@ -334,6 +337,8 @@ public:
     virtual Vector GunTarget(bool bNoCollision = false, const vec3_t position = NULL, const vec3_t forward = NULL);
     void           ReloadWeapon(Event *ev);
     void           FireWeapon(Event *ev);
+    bool           CoopAiRofFire(int number);       // HZM coop [real rof] an AI's anim 'fire' at the gun's real rate
+    void           EventCoopAiRofShot(Event *ev);   // HZM coop [real rof] one queued round of that burst
     void           StopFireWeapon(Event *ev);
     void           ChargeWeapon(Event *ev);
     virtual void   EventForceLandmineMeasure(Event *ev);
