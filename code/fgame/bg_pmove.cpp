@@ -2081,6 +2081,8 @@ static void PM_CoopCoverMove(coopCoverState_t *cs)
     BG_CoopCoverPack(pm->ps, cs);
 }
 
+float pm_hzmStepSize = STEPSIZE; // HZM [flpolish] bg_public.h
+
 void PmoveSingle(pmove_t *pmove)
 {
     vec3_t   tempVec;
@@ -2296,7 +2298,7 @@ void PmoveSingle(pmove_t *pmove)
 
         point[0] = pm->ps->origin[0];
         point[1] = pm->ps->origin[1];
-        point[2] = pm->ps->origin[2] - STEPSIZE;
+        point[2] = pm->ps->origin[2] - pm_hzmStepSize;
 
         pm->trace(&trace, pm->ps->origin, pm->mins, pm->maxs, point, pm->ps->clientNum, pm->tracemask, qtrue, qfalse);
         if ((trace.fraction < 1.0f) && (!trace.allsolid)) {

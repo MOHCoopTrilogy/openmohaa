@@ -178,6 +178,11 @@ void CG_ParseServerinfo(void)
     // first person / drop the ADS view. No new server->client shape: it rides the ordinary serverinfo.
     cgs.mpRealismOff = atoi(Info_ValueForKey(info, "g_mpRealismOff"));
     cgs.coopHardcore = atoi(Info_ValueForKey(info, "g_coopHardcore")); // HZM coop - Hardcore host rule
+    // HZM [flpolish] this map's step height for prediction - the server's Pmove uses the same (bg_public.h)
+    {
+        float step = (float)atof(Info_ValueForKey(info, "sv_stepSize"));
+        pm_hzmStepSize = step > 0 ? step : STEPSIZE;
+    }
 
     version = Info_ValueForKey(info, "version");
     if (strstr(version, "Spearhead")) {

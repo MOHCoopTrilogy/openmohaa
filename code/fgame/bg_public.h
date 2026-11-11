@@ -205,6 +205,11 @@ movement on the server game.
     static const float        MIN_WALK_NORMAL = 0.7f; // can't walk on very steep slopes
 
     static const float STEPSIZE = 18;
+    // HZM [flpolish] player/actor step height for THIS map: STEPSIZE everywhere except converted bring-your-own-disc
+    // maps whose worldspawn carries "hzm_stepsize" (Frontline's body steps ~34u lips MOHAA's 18 snags on). The engine
+    // publishes it as serverinfo sv_stepSize; the game (G_HzmStepSize, per Pmove) and cgame (CG_ParseServerinfo)
+    // both set it, so prediction and the server always agree. 0 / absent = stock.
+    extern float pm_hzmStepSize;
 
     static const float OVERCLIP = 1.001f;
 

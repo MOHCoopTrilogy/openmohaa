@@ -783,6 +783,22 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 		}
 		CM_LoadMap( filename, qfalse, &checksum );
 
+		// HZM [flpolish] converted maps opt into wide entity coordinates with the worldspawn key "hzm_widecoords"
+		// (qcommon/msg.cpp MSG_SetWideCoords). Published in serverinfo so every client decodes the same way.
+		{
+			const char *es = CM_EntityString();
+			const char *k = es ? strstr( es, "\"hzm_widecoords\"" ) : NULL;
+			const char *firstClose = es ? strchr( es, '}' ) : NULL;
+			int wide = ( k && firstClose && k < firstClose && atoi( k + 16 + strspn( k + 16, " \t\"" ) ) ) ? 1 : 0;
+			Cvar_Get( "sv_wideCoords", "0", CVAR_SERVERINFO | CVAR_ROM );
+			Cvar_Set( "sv_wideCoords", wide ? "1" : "0" );
+			MSG_SetWideCoords( wide );
+			// ...and their own player/actor step height, "hzm_stepsize" (fgame bg_public.h pm_hzmStepSize; 0 = stock)
+			k = es ? strstr( es, "\"hzm_stepsize\"" ) : NULL;
+			Cvar_Get( "sv_stepSize", "0", CVAR_SERVERINFO | CVAR_ROM );
+			Cvar_Set( "sv_stepSize", ( k && firstClose && k < firstClose ) ? va( "%i", atoi( k + 14 + strspn( k + 14, " \t\"" ) ) ) : "0" );
+		}
+
 		// set checksum
 		Cvar_Set( "sv_mapChecksum", va( "%i", checksum ) );
 

@@ -389,7 +389,7 @@ void MM_StepSlideMove(void)
     }
 
     VectorCopy(start_o, down);
-    down[2] -= STEPSIZE;
+    down[2] -= pm_hzmStepSize; // HZM [flpolish] actors step what the map's players step (bg_public.h)
     gi.trace(&trace, start_o, mm->mins, mm->maxs, down, mm->entityNum, mm->tracemask, qtrue, qfalse);
     VectorSet(up, 0, 0, 1);
 
@@ -433,7 +433,7 @@ void MM_StepSlideMove(void)
     MM_SlideMove(qtrue);
 
     VectorCopy(mm->origin, down);
-    down[2] -= STEPSIZE * 2;
+    down[2] -= pm_hzmStepSize * 2;
 
     // test the player position if they were a stepheight higher
     gi.trace(&trace, mm->origin, mm->mins, mm->maxs, down, mm->entityNum, mm->tracemask, qtrue, qfalse);

@@ -149,6 +149,25 @@ void MSG_Copy(msg_t *buf, byte *data, int length, msg_t *src)
 	Com_Memcpy(buf->data, src->data, src->cursize);
 }
 
+// HZM [flpolish] WIDE COORDINATES for converted bring-your-own-disc maps. The entity origin wire field is 16 bits at
+// 1/4u (and the playerstate origin 18 bits at 1/16u): both wrap at +-8192, so an entity that STARTS past x 8192
+// is decoded at the wrong place and, because later frames are deltas from that wrong base, is never drawn for
+// the rest of the map (bug-flp-jeepdraw: Frontline 1_1's jeep, keys 1-19 east of the gate). A map opts in with the
+// worldspawn key "hzm_widecoords" "1"; the server publishes it as serverinfo sv_wideCoords and each client applies
+// it when it parses the gamestate (before any baseline), so both ends always agree. Wide = same bit counts at half
+// the precision (1/2u entities, 1/8u playerstate): +-16384. Every other map keeps the stock encoding bit for bit.
+static int msg_wideCoords = 0;
+
+void MSG_SetWideCoords(int wide)
+{
+	msg_wideCoords = wide ? 1 : 0;
+}
+
+int MSG_GetWideCoords(void)
+{
+	return msg_wideCoords;
+}
+
 qboolean MSG_IsProtocolVersion15()
 {
 	return com_protocol->integer >= protocol_e::PROTOCOL_MOHTA_MIN;
@@ -2401,7 +2420,7 @@ int MSG_PackCoord(float coord)
 {
 	unsigned int packed;
 
-	packed = (unsigned int)round(coord * 4.0 + MAX_PACKED_COORD_HALF);
+	packed = (unsigned int)round(coord * (msg_wideCoords ? 2.0 : 4.0) + MAX_PACKED_COORD_HALF);
 
 	if (packed < MAX_PACKED_COORD) {
 		coordstats[packed]++;
@@ -2417,7 +2436,7 @@ int MSG_PackCoordExtra(float coord)
 {
 	unsigned int packed;
 
-	packed = (unsigned int)round(coord * 16.0 + MAX_PACKED_COORD_EXTRA_HALF);
+	packed = (unsigned int)round(coord * (msg_wideCoords ? 8.0 : 16.0) + MAX_PACKED_COORD_EXTRA_HALF);
 
 	// Fixed in OPM
 	//  This check wasn't added in >= 2.0
@@ -3178,12 +3197,12 @@ float MSG_UnpackAlpha(int packed, int bits)
 
 float MSG_UnpackCoord(int packed, int bits)
 {
-	return (float)(packed - MAX_PACKED_COORD_HALF) / 4.f;
+	return (float)(packed - MAX_PACKED_COORD_HALF) / (msg_wideCoords ? 2.f : 4.f);
 }
 
 float MSG_UnpackCoordExtra(int packed, int bits)
 {
-	return (float)(packed - MAX_PACKED_COORD_EXTRA_HALF) / 16.f;
+	return (float)(packed - MAX_PACKED_COORD_EXTRA_HALF) / (msg_wideCoords ? 8.f : 16.f);
 }
 
 /*
