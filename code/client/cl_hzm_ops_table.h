@@ -9,37 +9,81 @@
 #define HZM_OPS_WINDOW 11
 #define HZM_OPS_SHOW_MAX 6
 #define HZM_OPS_TIMELIMIT 10
-#define HZM_OPS_NSLOTS 9
-#define HZM_OPS_NENTRIES 9
+#define HZM_OPS_NSLOTS 18
+#define HZM_OPS_NENTRIES 37
+#define HZM_OPS_NGROUPS 6
+#define HZM_OPS_LIB_XP_MULT 2
+#define HZM_OPS_GT_LIB 3
 
 typedef struct { const char *key, *slip, *loc1, *loc2; int group; float lon; } hzmOpsSlot_t;
-typedef struct { int slot; const char *bsp, *name; int gt, botsMin, botsMax; const char *side; } hzmOpsEntry_t;
+// gt 3 = LIBERATION (solo hunt): botsMin/botsMax are the Germans, limLo/limHi the time limit (min) at those counts
+typedef struct { int slot; const char *bsp, *name; int gt, botsMin, botsMax; const char *side; int weight, limLo, limHi; } hzmOpsEntry_t;
 typedef struct { const char *name; int weight, xp; } hzmOpsSkill_t;
 typedef struct { const char *name, *card; int weight; } hzmOpsMod_t;
 
 static const hzmOpsSlot_t hzmOpsSlots[HZM_OPS_NSLOTS] = {
     {"algiers", "ALGIERS, ALGERIA", "Algiers, Algeria", "the Casbah", 0, 3.060f},
-    {"bizerte", "BIZERTE, TUNISIA", "Bizerte, Tunisia", "the old fortress", 1, 9.868f},
-    {"bologna", "BOLOGNA, ITALY", "Bologna, Italy", "", 2, 11.343f},
+    {"anzio", "ANZIO, ITALY", "Anzio, Italy", "the beachhead", 1, 12.629f},
+    {"ardennes", "THE ARDENNES, BELGIUM", "The Ardennes, Belgium", "", 2, 5.950f},
+    {"bazaar", "SOMEWHERE IN AFRICA", "Somewhere in North Africa", "a bazaar", 0, 7.000f},
+    {"berlin", "BERLIN, GERMANY", "Berlin, Germany", "", 2, 13.405f},
+    {"bizerte", "BIZERTE, TUNISIA", "Bizerte, Tunisia", "the old fortress", 0, 9.868f},
+    {"bologna", "BOLOGNA, ITALY", "Bologna, Italy", "", 1, 11.343f},
     {"brest", "BREST, FRANCE", "Brest, Brittany", "France", 3, -4.486f},
-    {"montecassino", "MONTE CASSINO, ITALY", "Monte Cassino, Italy", "the abbey", 2, 13.814f},
-    {"remagen", "REMAGEN, GERMANY", "Remagen, Germany", "Ludendorff Bridge", 4, 7.244f},
+    {"castello", "SOMEWHERE IN ITALY", "Somewhere in Italy", "a castle in the snow", 1, 11.900f},
+    {"france", "SOMEWHERE IN FRANCE", "Somewhere in France", "", 4, 2.500f},
+    {"montebattaglia", "MONTE BATTAGLIA", "Monte Battaglia, Italy", "the summit", 1, 11.580f},
+    {"montecassino", "MONTE CASSINO, ITALY", "Monte Cassino, Italy", "the abbey", 1, 13.814f},
+    {"palermo", "PALERMO, SICILY", "Palermo, Sicily", "", 0, 13.361f},
+    {"remagen", "REMAGEN, GERMANY", "Remagen, Germany", "Ludendorff Bridge", 2, 7.244f},
+    {"southernfrance", "SOUTHERN FRANCE", "Southern France", "the Provence coast", 1, 6.640f},
     {"stalingrad", "STALINGRAD, USSR", "Stalingrad, USSR", "now Volgograd", 5, 44.513f},
     {"thehunt", "SOMEWHERE IN NORMANDY", "Somewhere in Normandy", "", 3, -1.450f},
-    {"v2rocketfacility", "SOMEWHERE IN GERMANY", "Somewhere in Germany", "", 4, 11.200f},
+    {"v2rocketfacility", "SOMEWHERE IN GERMANY", "Somewhere in Germany", "", 2, 11.200f},
 };
 
 static const hzmOpsEntry_t hzmOpsEntries[HZM_OPS_NENTRIES] = {
-    {0, "dm/mohdm7", "Algiers", 2, 5, 9, ""},
-    {1, "obj/mp_bizertefort_obj", "Bizerte Festung", 4, 7, 11, "allies"},
-    {2, "obj/mp_bologna_obj", "Bologna", 2, 9, 13, ""},
-    {3, "dm/mp_brest_dm", "Brest", 2, 7, 11, ""},
-    {4, "obj/mp_montecassino_tow", "Monte Cassino", 2, 9, 13, ""},
-    {5, "dm/mohdm3", "Remagen", 2, 7, 11, ""},
-    {6, "dm/mohdm6", "Stalingrad", 2, 7, 11, ""},
-    {7, "obj/obj_team1", "The Hunt", 4, 7, 11, "allies"},
-    {8, "obj/obj_team2", "V2 Rocket Facility", 4, 7, 11, "allies"},
+    {0, "dm/mohdm7", "Algiers", 2, 5, 9, "", 15, 10, 10},
+    {0, "dm/mohdm7", "Algiers", 3, 13, 19, "allies", 2, 10, 12},
+    {1, "lib/mp_anzio_lib", "Anzio", 3, 14, 20, "allies", 2, 10, 12},
+    {2, "obj/mp_ardennes_tow", "Ardennes", 3, 13, 18, "allies", 2, 11, 12},
+    {3, "dm/mp_bazaar_dm", "Bazaar", 3, 12, 15, "allies", 2, 7, 8},
+    {4, "obj/mp_berlin_tow", "Berlin", 3, 17, 25, "allies", 2, 12, 12},
+    {5, "lib/mp_ship_lib", "Stuckguter", 3, 12, 16, "allies", 2, 6, 8},
+    {5, "obj/mp_bizertefort_obj", "Bizerte Festung", 4, 7, 11, "allies", 15, 10, 10},
+    {5, "obj/mp_bizertefort_obj", "Bizerte Festung", 3, 12, 17, "allies", 2, 8, 11},
+    {6, "obj/mp_bologna_obj", "Bologna", 2, 9, 13, "", 18, 10, 10},
+    {6, "obj/mp_bologna_obj", "Bologna", 3, 17, 25, "allies", 2, 12, 12},
+    {7, "dm/mp_brest_dm", "Brest", 2, 7, 11, "", 9, 10, 10},
+    {7, "dm/mp_brest_dm", "Brest", 3, 14, 20, "allies", 2, 9, 12},
+    {8, "obj/mp_castello_obj", "Castello", 3, 14, 20, "allies", 2, 10, 12},
+    {9, "dm/mohdm4", "The Crossroads", 3, 17, 25, "allies", 1, 12, 12},
+    {9, "obj/obj_team4", "The Bridge", 3, 12, 18, "allies", 1, 7, 9},
+    {10, "obj/mp_montebattaglia_tow", "Monte Battaglia", 3, 14, 20, "allies", 2, 8, 11},
+    {11, "obj/mp_montecassino_tow", "Monte Cassino", 2, 9, 13, "", 18, 10, 10},
+    {11, "obj/mp_montecassino_tow", "Monte Cassino", 3, 17, 25, "allies", 2, 11, 12},
+    {12, "obj/mp_palermo_obj", "Palermo", 3, 14, 20, "allies", 2, 8, 11},
+    {13, "dm/mohdm3", "Remagen", 2, 7, 11, "", 33, 10, 10},
+    {13, "dm/mohdm3", "Remagen", 3, 14, 20, "allies", 2, 11, 12},
+    {14, "dm/mohdm1", "Southern France", 3, 12, 16, "allies", 2, 8, 9},
+    {15, "dm/mohdm6", "Stalingrad", 2, 7, 11, "", 3, 10, 10},
+    {15, "dm/mohdm6", "Stalingrad", 3, 12, 16, "allies", 1, 6, 7},
+    {16, "dm/mohdm2", "Destroyed Village", 3, 14, 20, "allies", 2, 10, 12},
+    {16, "dm/mp_bahnhof_dm", "Bahnhof", 3, 14, 20, "allies", 2, 10, 12},
+    {16, "obj/obj_team1", "The Hunt", 4, 7, 11, "allies", 9, 10, 10},
+    {17, "dm/mohdm5", "Snowy Park", 3, 14, 20, "allies", 2, 11, 12},
+    {17, "dm/mp_gewitter_dm", "Gewitter", 3, 17, 25, "allies", 2, 12, 12},
+    {17, "dm/mp_stadt_dm", "Stadt", 3, 14, 20, "allies", 2, 9, 12},
+    {17, "dm/mp_unterseite_dm", "Unterseite", 3, 12, 16, "allies", 2, 7, 8},
+    {17, "dm/mp_verschneit_dm", "Verschneit", 3, 14, 20, "allies", 2, 8, 11},
+    {17, "obj/mp_druckkammern_tow", "Druckkammern", 3, 17, 25, "allies", 2, 12, 12},
+    {17, "obj/mp_flughafen_tow", "Flughafen", 3, 12, 18, "allies", 2, 10, 12},
+    {17, "obj/obj_team2", "V2 Rocket Facility", 4, 7, 11, "allies", 33, 10, 10},
+    {17, "obj/obj_team2", "V2 Rocket Facility", 3, 14, 20, "allies", 2, 9, 12},
 };
+
+// per exclusion group: the share of its windows that open a contract
+static const int hzmOpsGroupPct[HZM_OPS_NGROUPS] = {90, 90, 90, 90, 60, 90};
 
 static const hzmOpsSkill_t hzmOpsSkills[] = {
     {"RECRUIT", 25, 100},

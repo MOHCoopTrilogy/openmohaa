@@ -1071,6 +1071,9 @@ void G_ClientBegin(gentity_t *ent, usercmd_t *cmd)
                             2
                         );
                     }
+                } else if ((ent->r.svFlags & SVF_BOT) && gi.Cvar_Get("ui_opsLive", "0", 0)->integer == 1
+                           && !Q_stricmp(gi.Cvar_Get("ui_opsGoMode", "", 0)->string, "LIB")) {
+                    // HZM [LIBERATION] a solo hunt: the Germans being placed is not news
                 } else {
                     G_PrintToAllClients(va("%s has entered the battle\n", ent->client->pers.netname), 2);
                 }

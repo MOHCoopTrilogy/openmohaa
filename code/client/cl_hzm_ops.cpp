@@ -103,7 +103,8 @@ static int OPS_Contract(int g, long long k, hzmOpsContract_t *c)
     int             mine[HZM_OPS_NENTRIES], n = 0, i, r, acc;
 
     memset(c, 0, sizeof(*c));
-    if (OPS_Rnd(key, 0) % 100 >= HZM_OPS_ARRIVE_PCT) {
+    // [LIBERATION] a place with only Liberation contracts opens fewer windows (the table's per-group share)
+    if (OPS_Rnd(key, 0) % 100 >= (u64)(g < HZM_OPS_NGROUPS ? hzmOpsGroupPct[g] : HZM_OPS_ARRIVE_PCT)) {
         return 0;
     }
     for (i = 0; i < HZM_OPS_NENTRIES; i++) {
@@ -114,7 +115,22 @@ static int OPS_Contract(int g, long long k, hzmOpsContract_t *c)
     if (!n) {
         return 0;
     }
-    c->entry = mine[OPS_Rnd(key, 1) % n];
+    // [LIBERATION] weighted pick (gen_ops.py entry_weights: the Liberation contracts of a mixed place share a fixed part)
+    {
+        int tot = 0;
+        for (i = 0; i < n; i++) {
+            tot += hzmOpsEntries[mine[i]].weight;
+        }
+        r        = (int)(OPS_Rnd(key, 1) % (u64)(tot > 0 ? tot : 1));
+        c->entry = mine[n - 1];
+        for (i = 0; i < n; i++) {
+            if (r < hzmOpsEntries[mine[i]].weight) {
+                c->entry = mine[i];
+                break;
+            }
+            r -= hzmOpsEntries[mine[i]].weight;
+        }
+    }
     const hzmOpsEntry_t *e = &hzmOpsEntries[c->entry];
     c->slot  = e->slot;
     c->group = g;
@@ -143,6 +159,12 @@ static int OPS_Contract(int g, long long k, hzmOpsContract_t *c)
     }
     if (!strcmp(hzmOpsSkills[c->skill].name, "ELITE") && !strcmp(hzmOpsMods[c->mod].name, "HARDCORE")) {
         c->mod = 0;
+    }
+    if (e->gt == HZM_OPS_GT_LIB) {
+        // the Germans: the map's range, placed by skill (RECRUIT low .. ELITE high), +-1 (gen_ops.py lib_bots)
+        const int ns = (int)ARRAY_LEN(hzmOpsSkills);
+        const int b  = e->botsMin + (e->botsMax - e->botsMin) * c->skill / (ns - 1) + (int)(OPS_Rnd(key, 3) % 3) - 1;
+        c->bots      = b < e->botsMin ? e->botsMin : (b > e->botsMax ? e->botsMax : b);
     }
     // [opsfix2, user 2026-11-10] the humans are always Allied: every contract is (OBJ maps are Allied-planting only)
     Q_strncpyz(c->side, "allies", sizeof(c->side));
@@ -212,9 +234,21 @@ static void OPS_SetIfChanged(const char *name, const char *val)
     }
 }
 
+#define OPS_LIB_WORD "LIB\xC9RATION" // Latin-1 E-acute: courier-16 / verdana-12 map 0xC9 to their own glyph
+
 static const char *OPS_ModeWord(int gt)
 {
-    return gt == 4 ? "OBJECTIVE" : "TEAM MATCH";
+    return gt == HZM_OPS_GT_LIB ? OPS_LIB_WORD : (gt == 4 ? "OBJECTIVE" : "TEAM MATCH");
+}
+
+// [LIBERATION] the contract's time limit in minutes: the map's limits, linear in the German count (gen_ops.py lib_limit)
+static int OPS_LibLimit(const hzmOpsEntry_t *e, int bots)
+{
+    const int span = e->botsMax - e->botsMin;
+    if (span <= 0) {
+        return e->limLo;
+    }
+    return e->limLo + ((e->limHi - e->limLo) * (bots - e->botsMin) + span / 2) / span;
 }
 
 static int OPS_Left(const hzmOpsContract_t *c, long long utc)
@@ -230,7 +264,8 @@ static void OPS_WriteCard(long long utc)
     const hzmOpsSlot_t     *s = &hzmOpsSlots[c->slot];
     const int               left = OPS_Left(c, utc);
     const int               friends = (c->bots - 1) / 2, foes = c->bots - friends;
-    const int               xp = hzmOpsSkills[c->skill].xp;
+    const int               lib = e->gt == HZM_OPS_GT_LIB;
+    const int               xp  = hzmOpsSkills[c->skill].xp * (lib ? HZM_OPS_LIB_XP_MULT : 1);
     const char             *foeSide = !Q_stricmp(c->side, "axis") ? "Allies" : "Axis";
     const char             *ownSide = !Q_stricmp(c->side, "axis") ? "Axis" : "Allied";
 
@@ -240,13 +275,22 @@ static void OPS_WriteCard(long long utc)
     OPS_SetIfChanged("ui_opsCLoc1", s->loc1);
     OPS_SetIfChanged("ui_opsCLoc2", s->loc2);
     OPS_SetIfChanged("ui_opsCMap", e->name);
-    OPS_SetIfChanged("ui_opsCMode", e->gt == 4 ? "OBJECTIVE - OBJ" : "TEAM MATCH - TDM");
-    OPS_SetIfChanged("ui_opsCF1", e->gt == 4 ? va("You + %d %s sappers", friends, ownSide) : va("You + %d %s", friends, ownSide));
-    OPS_SetIfChanged("ui_opsCF2", va("vs %d %s, %d bots", foes, foeSide, c->bots));
+    if (lib) {
+        // [LIBERATION] solo, one life, the co-op kit, Germans that never respawn
+        OPS_SetIfChanged("ui_opsCMode", OPS_LIB_WORD " - SOLO HUNT");
+        OPS_SetIfChanged("ui_opsCF1", "You, alone, with your kit");
+        OPS_SetIfChanged("ui_opsCF2", va("vs %d Germans - one life", c->bots));
+        OPS_SetIfChanged("ui_opsCLimit", va("%d min, no respawns", OPS_LibLimit(e, c->bots)));
+        OPS_SetIfChanged("ui_opsCReward", va("+%d XP, a failure pays 0", xp));
+    } else {
+        OPS_SetIfChanged("ui_opsCMode", e->gt == 4 ? "OBJECTIVE - OBJ" : "TEAM MATCH - TDM");
+        OPS_SetIfChanged("ui_opsCF1", e->gt == 4 ? va("You + %d %s sappers", friends, ownSide) : va("You + %d %s", friends, ownSide));
+        OPS_SetIfChanged("ui_opsCF2", va("vs %d %s, %d bots", foes, foeSide, c->bots));
+        OPS_SetIfChanged("ui_opsCLimit", e->gt == 4 ? "One round, no respawns" : va("%d min or %d kills", HZM_OPS_TIMELIMIT, 20 + 2 * c->bots));
+        OPS_SetIfChanged("ui_opsCReward", va("+%d XP win, +%d loss", xp, xp / 2));
+    }
     OPS_SetIfChanged("ui_opsCSkill", hzmOpsSkills[c->skill].name);
     OPS_SetIfChanged("ui_opsCMod", hzmOpsMods[c->mod].card);
-    OPS_SetIfChanged("ui_opsCLimit", e->gt == 4 ? "One round, no respawns" : va("%d min or %d kills", HZM_OPS_TIMELIMIT, 20 + 2 * c->bots));
-    OPS_SetIfChanged("ui_opsCReward", va("+%d XP win, +%d loss", xp, xp / 2));
     if (s_cardRes == 1) {
         OPS_SetIfChanged("ui_opsCExp", "RETURNED");
     } else if (s_cardRes == 2) {
@@ -297,9 +341,11 @@ static void OPS_Board(void)
             eighths = 1;
         }
         OPS_SetIfChanged(va("ui_opsR%d", n), va("textures/menu/hzm_ops_ring%d", eighths));
-        OPS_SetIfChanged(va("ui_opsS%d", n), e->gt == 4 ? "textures/menu/hzm_ops_stamp_obj" : "textures/menu/hzm_ops_stamp_tdm");
+        OPS_SetIfChanged(va("ui_opsS%d", n), e->gt == HZM_OPS_GT_LIB ? "textures/menu/hzm_ops_stamp_lib"
+                                             : (e->gt == 4 ? "textures/menu/hzm_ops_stamp_obj" : "textures/menu/hzm_ops_stamp_tdm"));
         OPS_SetIfChanged(va("ui_opsA%d", n), hzmOpsSlots[i].slip);
-        OPS_SetIfChanged(va("ui_opsB%d", n), va("%s  %d BOTS", OPS_ModeWord(e->gt), c->bots));
+        OPS_SetIfChanged(va("ui_opsB%d", n), e->gt == HZM_OPS_GT_LIB ? va("%s  %d GERMANS", OPS_ModeWord(e->gt), c->bots)
+                                                                    : va("%s  %d BOTS", OPS_ModeWord(e->gt), c->bots));
         OPS_SetIfChanged(va("ui_opsM%d", n), hzmOpsMods[c->mod].name[0] ? va("%s  %s", hzmOpsSkills[c->skill].name, hzmOpsMods[c->mod].name)
                                                                       : hzmOpsSkills[c->skill].name);
         OPS_SetIfChanged(va("ui_opsE%d", n), va("EXPIRES %d:%02d", left / 60, left % 60));
@@ -310,8 +356,10 @@ static void OPS_Board(void)
             const hzmOpsContract_t *c = &s_live[k - 1];
             const int               left = OPS_Left(c, utc);
             s_dispSlot[k] = c->slot + 1;
+            const int gtk = hzmOpsEntries[c->entry].gt;
             OPS_SetIfChanged(va("ui_opsD%d", k), va("%s %s %d:%02d", hzmOpsEntries[c->entry].name,
-                                                    hzmOpsEntries[c->entry].gt == 4 ? "OBJ" : "TDM", left / 60, left % 60));
+                                                    gtk == HZM_OPS_GT_LIB ? OPS_LIB_WORD : (gtk == 4 ? "OBJ" : "TDM"), left / 60,
+                                                    left % 60));
             OPS_SetIfChanged(va("ui_opsD%dOn", k), "1");
         } else {
             s_dispSlot[k] = 0;
@@ -377,12 +425,15 @@ static void OPS_Deploy(void)
     // the contract, for the MP operations script (a listen server shares this cvar table)
     Cvar_Set("ui_opsGoMap", e->bsp);
     Cvar_Set("ui_opsGoGt", va("%d", e->gt));
+    const int lib = e->gt == HZM_OPS_GT_LIB;
     Cvar_Set("ui_opsGoFill", va("%d", c->bots + 1));
     Cvar_Set("ui_opsGoSkill", hzmOpsSkills[c->skill].name);
     Cvar_Set("ui_opsGoMod", hzmOpsMods[c->mod].name);
     Cvar_Set("ui_opsGoSide", c->side);
     Cvar_Set("ui_opsGoName", c->name);
-    Cvar_Set("ui_opsGoXp", va("%d", hzmOpsSkills[c->skill].xp));
+    Cvar_Set("ui_opsGoXp", va("%d", hzmOpsSkills[c->skill].xp * (lib ? HZM_OPS_LIB_XP_MULT : 1)));
+    Cvar_Set("ui_opsGoMode", lib ? "LIB" : (e->gt == 4 ? "OBJ" : "TDM")); // the MP script tells the solo hunt apart by this
+    Cvar_Set("ui_opsGoLimit", lib ? va("%d", OPS_LibLimit(e, c->bots)) : "0");
     Cvar_Set("ui_opsGoFrags", va("%d", 20 + 2 * c->bots));
     Cvar_Set("ui_opsResult", "");
     Cvar_Set("ui_opsPhase", "");                 // mp_ops.scr notes the round-start scores on the first load
@@ -393,11 +444,12 @@ static void OPS_Deploy(void)
     Cvar_Set("ui_dedicated", "0");
     Cvar_Set("ui_maxclients", "4");
     Cvar_Set("ui_gamespy", "0");
-    Cvar_Set("ui_timelimit", va("%d", HZM_OPS_TIMELIMIT));
-    Cvar_Set("ui_fraglimit", e->gt == 4 ? "0" : va("%d", 20 + 2 * c->bots));
+    // a Liberation match has no engine limit at all: the contract's own clock in mp_ops.scr is the only one (user rule)
+    Cvar_Set("ui_timelimit", lib ? "0" : va("%d", HZM_OPS_TIMELIMIT));
+    Cvar_Set("ui_fraglimit", (e->gt == 4 || lib) ? "0" : va("%d", 20 + 2 * c->bots));
     Cvar_Set("ui_hostname", va("HZM Op %s", c->name));
     Cvar_Set("sv_mpForceArena", "0");
-    Cvar_Set("sv_maxbots", "16");                 // CVAR_LATCH: must be up before the load or there is no bot navigation
+    Cvar_Set("sv_maxbots", lib ? "26" : "16");    // CVAR_LATCH: must be up before the load or there is no bot navigation
     Cvar_Set("sv_numbots", "0");
     s_state   = 1;
     s_stateAt = cls.realtime;
@@ -449,7 +501,7 @@ static void OPS_Cmd_f(void)
                 }
             }
             Com_Printf("OPS t=%d slot=%s map=%s mode=%s bots=%d skill=%s mod=%s side=%s life=%d left=%d name=%s serial=%d\n", l[i].born,
-                       hzmOpsSlots[l[i].slot].key, e->bsp, e->gt == 4 ? "OBJ" : "TDM", l[i].bots, hzmOpsSkills[l[i].skill].name,
+                       hzmOpsSlots[l[i].slot].key, e->bsp, e->gt == HZM_OPS_GT_LIB ? "LIB" : (e->gt == 4 ? "OBJ" : "TDM"), l[i].bots, hzmOpsSkills[l[i].skill].name,
                        hzmOpsMods[l[i].mod].name[0] ? hzmOpsMods[l[i].mod].name : "-", l[i].side, l[i].life, OPS_Left(&l[i], utc), nm,
                        l[i].serial);
         }
@@ -505,7 +557,10 @@ void CL_HzmOps_Frame(void)
             }
             const char *res = Cvar_VariableString("ui_opsResult");
             if (s_state == 2 && res[0] && !s_endAt) {
-                s_endAt = cls.realtime + 9000;    // the round card / the scoreboard stay up a moment
+                // the round card / the scoreboard stay up a moment; a Liberation result comes home before the engine's
+                // round restart (5 s after the round is called), a refused one (void) at once
+                const int libGo = !Q_stricmp(Cvar_VariableString("ui_opsGoMode"), "LIB");
+                s_endAt         = cls.realtime + (!Q_stricmp(res, "void") ? 500 : (libGo ? 4500 : 9000));
             }
             if (s_state == 2 && (cl.snap.ps.pm_flags & PMF_INTERMISSION)) {
                 if (!s_interAt) {
