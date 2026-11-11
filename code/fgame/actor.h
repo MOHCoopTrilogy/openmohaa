@@ -672,6 +672,11 @@ public:
        can miss entirely if the actor is not in Cover_Shoot that frame - which would hide
        exactly the mis-scoping this print exists to catch. */
     int m_iCoopBoundDenyLog;
+    /* [HZM coop 2026-11-10, bug-10935] level.inttime of this actor's last Think_Cover that got past
+       RequireThink. An actor nobody has been sent for 60 s stops thinking (RequireThink), and one that
+       went to sleep in ACTOR_STATE_COVER_SHOOT woke with m_iStateTime as old as the sleep, which
+       State_Cover_Shoot read as "anim/shoot.scr took over 10 seconds" and dropped the server. */
+    int m_iCoopCoverThinkLast;
     /* [HZM coop, user 2026-10-05] use-to-loot body search (Player::TickCoopLoot). A body is searched ONCE, by
        whoever finishes first; while someone is searching it nobody else is offered it. The lock is a lease the
        searcher renews every frame, so a searcher who disconnects mid-hold frees the body by not renewing.

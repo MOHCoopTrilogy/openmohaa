@@ -570,13 +570,21 @@ void Actor::State_Cover_Shoot(void)
     Anim_Shoot();
     AimAtTargetPos();
 
-    // FIXME: debug build only?
+    /* [HZM coop 2026-11-10, bug-10935] ONE STUCK ACTOR DOES NOT TAKE THE SERVER DOWN.
+       This was a developer trap ("FIXME: debug build only?") that shipped as ERR_DROP: every player
+       lost the mission because one actor's shoot script had not ended. The slept-actor case is
+       handled in Think_Cover; anything left is a shoot.scr that really is stuck (a waittill
+       upperanimdone the upper-anim code never answers, TRAPS T16), and the cure for that is the
+       one FinishedAnimation_Cover applies when the enemy is gone: back to FIND_COVER, whose
+       animations replace the stuck script. Logged, so it can still be found. */
     if (level.inttime > m_iStateTime + 10000) {
-        gi.cvar_set("g_monitornum", va("%i", entnum));
-        assert(!"anim/shoot.scr took over 10 seconds");
-        Com_Error(
-            ERR_DROP, "anim/shoot.scr took over 10 seconds, entnum = %i, targetname = %s", entnum, TargetName().c_str()
+        gi.Printf(
+            "^~^~^ COVERSHOOT stuck ent=%i tn=%s ms=%i - anim/shoot.scr did not end, back to find cover\n",
+            entnum,
+            TargetName().c_str(),
+            level.inttime - m_iStateTime
         );
+        TransitionState(ACTOR_STATE_COVER_FIND_COVER, 0);
     }
 }
 
@@ -714,6 +722,31 @@ void Actor::Think_Cover(void)
     if (!RequireThink()) {
         return;
     }
+
+    /* [HZM coop 2026-11-10, bug-10935] TIME ASLEEP IS NOT TIME SPENT SHOOTING.
+       RequireThink() stops an actor that no client has been sent for 60 s. His animation events stop
+       with him (they are posted from PostThink), so a man who falls asleep in ACTOR_STATE_COVER_SHOOT
+       keeps the m_iStateTime of the burst he was in, and the first think after he wakes - a player
+       respawning or teleporting back into his PVS - found it more than 10 s old and hit the
+       Com_Error in State_Cover_Shoot. Seen on coop_fl_1_1 (route teleport), m3l3 (respawn after the
+       map tester's death test: last round 112 s earlier) and m2l3 (finale warp). Retail SP hardly
+       ever gets there because the one enemy is the one viewer; coop has AI fighting AI out of every
+       player's sight, and players who die, spectate and warp.
+       The burst timer restarts where a think gap ends. Only COVER_SHOOT uses m_iStateTime as an
+       "animation overran" stamp; the other states use it as a deadline and are left alone. */
+    if (m_State == ACTOR_STATE_COVER_SHOOT && level.inttime > m_iCoopCoverThinkLast + 1000) {
+        if (level.inttime > m_iStateTime + 10000) {
+            gi.DPrintf(
+                "^~^~^ COVERSHOOT wake ent=%i tn=%s gap=%i stale=%i\n",
+                entnum,
+                TargetName().c_str(),
+                level.inttime - m_iCoopCoverThinkLast,
+                level.inttime - m_iStateTime
+            );
+        }
+        m_iStateTime = level.inttime;
+    }
+    m_iCoopCoverThinkLast = level.inttime;
 
     UpdateEyeOrigin();
     NoPoint();
