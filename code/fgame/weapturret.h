@@ -112,6 +112,7 @@ protected:
        Getters: .coopammo  .coopheat (0..100)  .coopoverheated (0/1) */
     bool              m_bCoopNoResupply;
     bool              m_bCoopAiBelt;
+    float             m_fCoopAiRofDebt;   // HZM coop [real rof] trigger time owed to an AI gunner's next round
     bool              m_bCoopDryLatch;  // the empty click / line was given for this trigger pull
     str               m_sCoopDrySound;
     float             m_fCoopHeatRate;

@@ -2872,12 +2872,7 @@ const coopRecoil_t *Weapon::CoopFindRecoil()
 // docs/tools/gen_weapon_rof.py -> coop_mod/weapon_rof.txt (rates from the recoil research, measured beats spec) - read
 // here, with the per-shot damage retune that keeps time-to-kill in line and the AI burst length. Finish variants share
 // their base row by suffix stripping, the recoil-pattern way. coop_realRof 0 = every tik's own numbers exactly.
-typedef struct coopRof_s {
-    char  name[64];
-    float rpm, delay, dmgScale;
-    int   count;   // bullets per shot, 0 = the tik's
-    int   aiBurst; // rounds an AI fires before letting go of the trigger
-} coopRof_t;
+// (coopRof_t is declared in weapon.h - TurretGun reads it too)
 
 #define COOP_ROF_MAX 128
 static coopRof_t s_coopRof[COOP_ROF_MAX];
@@ -2909,7 +2904,7 @@ static void CoopLoadRof(void)
                     && r->delay >= 0.02f && r->delay <= 2.0f) {
                     if (r->dmgScale < 0.25f || r->dmgScale > 4.0f) { r->dmgScale = 1.0f; }
                     if (r->count < 0 || r->count > 16) { r->count = 0; }
-                    if (r->aiBurst < 1) { r->aiBurst = 6; }
+                    if (r->aiBurst < 0) { r->aiBurst = 0; } // 0 = a turret row: no hand-held AI burst
                     s_coopRofCount++;
                 }
             }

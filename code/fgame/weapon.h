@@ -97,6 +97,14 @@ class Player;
 
 qboolean G_CoopCoverClear(const vec3_t s, const vec3_t e, void *ctx); // [coverlook] cover blind-fire / throw probe
 
+// HZM coop [real rof] one row of coop_mod/weapon_rof.txt (Weapon::CoopRof)
+typedef struct coopRof_s {
+    char  name[64];
+    float rpm, delay, dmgScale;
+    int   count;   // bullets per shot, 0 = the tik's
+    int   aiBurst; // rounds an AI fires before letting go of the trigger
+} coopRof_t;
+
 class Weapon : public Item
 {
 protected:
