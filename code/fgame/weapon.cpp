@@ -4447,7 +4447,7 @@ bool Weapon::CoopLootGrantPending(int iExceptEntnum)
     return m_iCoopLootGrantTo >= 0 && m_iCoopLootGrantTo != iExceptEntnum && level.time - m_fCoopLootGrantTime < 0.5f;
 }
 
-// TAP on a gun the player does not own. Runs the unchanged chain - Trigger::TriggerStuff -> EV_Trigger_Effect ->
+// HOLD (since v1.10.74 usefix; a TAP until then) on a gun the player does not own. Runs the unchanged chain - Trigger::TriggerStuff -> EV_Trigger_Effect ->
 // Item::ItemTouch -> Weapon::PickupWeapon, plus the script's `trigger` / `pickup` waittills - so
 // coop_mod/itemhandler.scr sees exactly what it sees for a touch pickup and registers the gun in the player's
 // coop inventory. trigger_time is cleared first: nothing has been allowed to touch this gun, but a stale
@@ -4468,7 +4468,7 @@ void Weapon::CoopLootPickup(Sentient *pTaker)
     ProcessEvent(e);
 }
 
-// HOLD. "Cycling ammo just lets you take the ammo type and will apply to whatever guns you already have of that
+// TAP (since v1.10.74 usefix; a HOLD until then). "Cycling ammo just lets you take the ammo type and will apply to whatever guns you already have of that
 // ammo type ... you should only get one clips worth." One magazine goes into the pool (pooled per type, so every
 // owned gun of that type can fire it) and the dropped gun is consumed (decision 1) - the retail rule for touching
 // a gun you already carry. Returns the rounds actually gained, or -1 when that pool is already full.
