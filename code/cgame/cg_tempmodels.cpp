@@ -1155,10 +1155,29 @@ void ClientGameCommandManager::AddTempModels(void)
     // HZM coop - view leaf for PVS-culling tempmodels (see cg_cullTempModels); computed once per frame
     int viewLeafNum = cgi.CM_PointLeafnum(cg.refdef.vieworg);
 
+    // HZM coop [convfx] cg_hzmConvFxStat 1: once a second, how many particles are alive, how many of them belong to
+    // converted systems, and how many of those the leaf test would hide (^~^~^ CONVFX)
+    static cvar_t *hzmConvStat = NULL, *hzmConvCull = NULL;
+    static int     hzmConvStatTime = 0;
+    int            hzmAlive = 0, hzmConv = 0, hzmConvHidden = 0;
+    if (!hzmConvStat) {
+        hzmConvStat = cgi.Cvar_Get("cg_hzmConvFxStat", "0", 0);
+        hzmConvCull = cgi.Cvar_Get("cg_hzmConvFxCull", "0", 0);
+    }
+
     p = m_active_tempmodels.prev;
     for (; p != &m_active_tempmodels; p = next) {
         // grab next now, so if the local entity is freed we still have it
         next = p->prev;
+        if (hzmConvStat->integer) {
+            hzmAlive++;
+            if (p->cgd.conv.on) {
+                hzmConv++;
+                if (!cgi.CM_LeafInPVS(viewLeafNum, cgi.CM_PointLeafnum(p->cgd.origin))) {
+                    hzmConvHidden++;
+                }
+            }
+        }
 
         if ((p->cgd.flags & T_DETAIL) && !cg_detail->integer) {
             FreeTempModel(p);
@@ -1299,7 +1318,11 @@ void ClientGameCommandManager::AddTempModels(void)
                 p->cgd.color[2],
                 p->cgd.lightType
             );
-        } else if (!cg_cullTempModels->integer || CG_HzmTempModelInView(p, viewLeafNum, newEnt.origin)) {
+        } else if (!cg_cullTempModels->integer || (p->cgd.conv.on && !hzmConvCull->integer)
+                   || CG_HzmTempModelInView(p, viewLeafNum, newEnt.origin)) {
+            // HZM coop [convfx] a converted system's particles are not leaf-culled: flames sit in the burning roof
+            // and smoke climbs above the map's last brush, both places whose leaf is "not visible", and the
+            // original drew them by distance alone (its own near / far clip, see CG_HzmConvFxShade)
             // HZM coop - only draw when the tempmodel's leaf is in the view PVS (no through-wall casings)
             qboolean bHzmDraw = qtrue;
 
@@ -1330,6 +1353,18 @@ void ClientGameCommandManager::AddTempModels(void)
 
         // Local tempmodel count stat
         count++;
+    }
+
+    if (hzmConvStat->integer && (cg.time - hzmConvStatTime >= 1000 || cg.time < hzmConvStatTime)) {
+        hzmConvStatTime = cg.time;
+        cgi.Printf(
+            "^~^~^ CONVFX alive %d converted %d leafhidden %d max %d detail %.2f\n",
+            hzmAlive,
+            hzmConv,
+            hzmConvHidden,
+            cg_max_tempmodels->integer,
+            cg_effectdetail->value
+        );
     }
 
     current_entity        = old_ent;
@@ -1384,7 +1419,8 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
         current_entity_scale *= current_scale;
     }
 
-    if (mcount > 1) {
+    // HZM coop [convfx] a converted system emits what its own data says; "effect detail" thins the stock effects only
+    if (mcount > 1 && !m_spawnthing->cgd.conv.on) {
         mcount *= cg_effectdetail->value;
     }
 

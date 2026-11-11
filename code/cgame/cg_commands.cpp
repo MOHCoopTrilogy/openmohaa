@@ -5349,7 +5349,10 @@ void ClientGameCommandManager::UpdateEmitter(
                 et->last_emit_time = cg.time;
             }
 
-            count = dtime * cg_effectdetail->value / m_spawnthing->spawnRate;
+            // HZM coop [convfx] a converted system emits at its own rate, whatever "effect detail" is
+            const float hzmDetail = m_spawnthing->cgd.conv.on ? 1.0f : cg_effectdetail->value;
+
+            count = dtime * hzmDetail / m_spawnthing->spawnRate;
             et->last_emit_time += count * m_spawnthing->spawnRate;
 
             // This is kind of a nasty bit of code.  If the count is 1, just
@@ -5373,10 +5376,10 @@ void ClientGameCommandManager::UpdateEmitter(
                 lerpfrac = 1.0f / (float)count;
 
                 lerp = 0;
-                while (dtime > (m_spawnthing->spawnRate * (1.0f / cg_effectdetail->value))) {
+                while (dtime > (m_spawnthing->spawnRate * (1.0f / hzmDetail))) {
                     et->last_emit_time = cg.time;
 
-                    dtime -= m_spawnthing->spawnRate * (1.0f / cg_effectdetail->value);
+                    dtime -= m_spawnthing->spawnRate * (1.0f / hzmDetail);
 
                     if (et->lerp_emitter) {
                         m_spawnthing->cgd.origin = et->oldorigin + (delta * lerp);
@@ -5405,7 +5408,7 @@ void ClientGameCommandManager::UpdateEmitter(
             // HZM coop [convfx] preroll: the system starts as if it had already run for one particle life
             if (m_spawnthing->cgd.conv.preroll && m_spawnthing->spawnRate > 0 && m_spawnthing->cgd.life > 0) {
                 extern int cg_hzmConvPrerollAge;
-                int        n = (int)(m_spawnthing->cgd.life * cg_effectdetail->value / m_spawnthing->spawnRate);
+                int        n = (int)(m_spawnthing->cgd.life / m_spawnthing->spawnRate);
                 int        k;
 
                 if (n > 160) {
