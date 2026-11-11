@@ -10,7 +10,7 @@
 #define HZM_OPS_SHOW_MAX 6
 #define HZM_OPS_TIMELIMIT 10
 #define HZM_OPS_NSLOTS 9
-#define HZM_OPS_NENTRIES 10
+#define HZM_OPS_NENTRIES 9
 
 typedef struct { const char *key, *slip, *loc1, *loc2; int group; float lon; } hzmOpsSlot_t;
 typedef struct { int slot; const char *bsp, *name; int gt, botsMin, botsMax; const char *side; } hzmOpsEntry_t;
@@ -33,7 +33,6 @@ static const hzmOpsEntry_t hzmOpsEntries[HZM_OPS_NENTRIES] = {
     {0, "dm/mohdm7", "Algiers", 2, 5, 9, ""},
     {1, "obj/mp_bizertefort_obj", "Bizerte Festung", 4, 7, 11, "allies"},
     {2, "obj/mp_bologna_obj", "Bologna", 2, 9, 13, ""},
-    {2, "obj/mp_bologna_obj", "Bologna", 4, 7, 11, "allies"},
     {3, "dm/mp_brest_dm", "Brest", 2, 7, 11, ""},
     {4, "obj/mp_montecassino_tow", "Monte Cassino", 2, 9, 13, ""},
     {5, "dm/mohdm3", "Remagen", 2, 7, 11, ""},
