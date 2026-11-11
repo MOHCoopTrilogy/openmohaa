@@ -3883,6 +3883,7 @@ void R_SetColorMappings( void ) {
 R_InitImages
 ===============
 */
+static void R_HZM_RestoreKeptImages( void ); // HZM [menuload] below R_DeleteTextures
 void	R_InitImages( void ) {
 	Com_Memset(hashTable, 0, sizeof(hashTable));
 
@@ -3897,6 +3898,9 @@ void	R_InitImages( void ) {
 
 	// create default texture and white texture
 	R_CreateBuiltinImages();
+
+	// HZM [menuload] the menu's textures handed over the re-registration (R_HZM_DeleteTexturesKeepMenu)
+	R_HZM_RestoreKeptImages();
 }
 
 /*
@@ -3915,6 +3919,122 @@ void R_DeleteTextures( void ) {
 	tr.numImages = 0;
 
 	GL_BindNullTextures();
+}
+
+/*
+===============
+HZM [menuload 2026-11-10] MENU IMAGES SURVIVE A RE-REGISTRATION
+
+gl2 runs a full R_Init from RE_BeginRegistration on every map load, which deletes every texture. The 3D main menu
+(the attic, the MP room, the war map ...) draws ~250 Mpix of art, and loading it again cost 10-14 s the first
+time the menu was opened after any map load - one frozen frame, measured on the user's settings (driver-side DXT /
+RGTC compression ~6 s, the generated normal maps ~2 s, decode + upload the rest). So RE_BeginRegistration now
+hands the textures whose path starts with one of r_hzmKeepImagePrefixes over the teardown: the GL texture is not
+deleted, the image_t is copied out before Hunk_Clear and put back into tr.images and the name hash right after
+R_InitImages, so the next R_FindImageFile of that name finds it and loads nothing. Generated '_nh' normal maps of
+a kept texture are kept with it (they carry the same prefix) and stay registered as generated.
+Only RE_BeginRegistration keeps; RE_Shutdown (vid_restart, quit) still deletes everything, and a vid_restart
+reloads this DLL, so a latched texture setting (picmip, compression) is never served stale.
+r_hzmKeepMenuImages 0 = the old behaviour (everything deleted).
+===============
+*/
+#define HZM_MAX_KEPT 1024
+static image_t  s_hzmKept[HZM_MAX_KEPT];
+static qboolean s_hzmKeptGen[HZM_MAX_KEPT];
+static int      s_hzmNumKept;
+
+static qboolean R_HZM_KeepImage( const image_t *img )
+{
+	static cvar_t *keepOn, *keepPre;
+	const char    *p;
+	char           tok[MAX_QPATH];
+	int            n;
+
+	if ( !keepOn ) {
+		keepOn  = ri.Cvar_Get( "r_hzmKeepMenuImages", "1", CVAR_ARCHIVE );
+		keepPre = ri.Cvar_Get( "r_hzmKeepImagePrefixes", "textures/menu/ textures/mohmenu/", CVAR_ARCHIVE );
+	}
+	if ( !keepOn->integer || !img || !img->imgName[0] || !img->texnum ) {
+		return qfalse;
+	}
+	{
+		// a small card keeps the old behaviour (the menu reloads behind its loading veil): the kept art sits in VRAM all game.
+		// r_gpuVramMB is the detected dedicated VRAM (tr_msaa.c), 0 = unknown -> keep
+		const int vramMB = ri.Cvar_VariableIntegerValue( "r_gpuVramMB" );
+
+		if ( vramMB > 0 && vramMB < 4096 ) {
+			return qfalse;
+		}
+	}
+	if ( img->dynamicallyUpdated || ( img->flags & ( IMGFLAG_CUBEMAP | IMGFLAG_MULTISAMPLE ) ) ) {
+		return qfalse;
+	}
+	for ( p = keepPre->string; *p; ) {
+		while ( *p == ' ' || *p == ',' || *p == ';' ) {
+			p++;
+		}
+		for ( n = 0; *p && *p != ' ' && *p != ',' && *p != ';'; p++ ) {
+			if ( n < MAX_QPATH - 1 ) {
+				tok[n++] = *p;
+			}
+		}
+		tok[n] = 0;
+		if ( n && !Q_stricmpn( img->imgName, tok, n ) ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+extern unsigned long long R_HzmVramImageBytes( const image_t *img, qboolean *allKnownOut ); // tr_hzm_vram.c
+
+void R_HZM_DeleteTexturesKeepMenu( void )
+{
+	int                i, kept = 0;
+	unsigned long long keptBytes = 0;
+
+	s_hzmNumKept = 0;
+	for ( i = 0; i < tr.numImages; i++ ) {
+		image_t *img = tr.images[i];
+
+		if ( s_hzmNumKept < HZM_MAX_KEPT && R_HZM_KeepImage( img ) ) {
+			s_hzmKeptGen[s_hzmNumKept] = R_HZM_IsGeneratedNormal( img );
+			s_hzmKept[s_hzmNumKept++]  = *img;
+			kept++;
+			keptBytes += R_HzmVramImageBytes( img, NULL );
+			continue;
+		}
+		qglDeleteTextures( 1, &img->texnum );
+	}
+	Com_Memset( tr.images, 0, sizeof( tr.images ) );
+	tr.numImages = 0;
+	GL_BindNullTextures();
+	if ( kept ) {
+		ri.Printf( PRINT_ALL, "^~^~^ KEEPIMG kept %d menu images (%.1f MB VRAM) over the re-registration\n", kept,
+		           (double)keptBytes / ( 1024.0 * 1024.0 ) );
+	}
+}
+
+static void R_HZM_RestoreKeptImages( void )
+{
+	int i;
+
+	for ( i = 0; i < s_hzmNumKept && tr.numImages < MAX_DRAWIMAGES; i++ ) {
+		image_t *img = tr.images[tr.numImages++] = ri.Hunk_Alloc( sizeof( image_t ), h_low );
+		long     hash;
+
+		*img          = s_hzmKept[i];
+		hash          = generateHashValue( img->imgName );
+		img->next     = hashTable[hash];
+		hashTable[hash] = img;
+		if ( s_hzmKeptGen[i] && hzm_numGenNormalImages < MAX_DRAWIMAGES ) {
+			hzm_genNormalImages[hzm_numGenNormalImages++] = img;
+		}
+	}
+	for ( ; i < s_hzmNumKept; i++ ) {
+		qglDeleteTextures( 1, &s_hzmKept[i].texnum );     // no slot left (cannot happen: they had slots before)
+	}
+	s_hzmNumKept = 0;
 }
 
 /*

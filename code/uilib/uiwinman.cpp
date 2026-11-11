@@ -288,6 +288,20 @@ void UIWindowManager::UpdateViews(void)
             uii.Rend_SetColor(vcol);
             uii.Rend_DrawBox(0, 0, (float)uid.vidWidth, (float)uid.vidHeight);
         }
+        // [HZM menuload] the 3D menu's rooms are registering behind the veil: a thin progress bar, so the screen is never a frozen frame
+        extern float UI_SceneLoadProgress(void);
+        const float prog = UI_SceneLoadProgress();
+        if (prog >= 0.0f) {
+            const float bw = uid.vidWidth * 0.3f, bh = uid.vidHeight / 270.0f + 1.0f;
+            const float bx = (uid.vidWidth - bw) * 0.5f, by = uid.vidHeight * 0.86f;
+            vec4_t      back = {0.25f, 0.22f, 0.18f, 1.0f}, fill = {0.86f, 0.66f, 0.32f, 1.0f};
+
+            set2D();
+            uii.Rend_SetColor(back);
+            uii.Rend_DrawBox(bx, by, bw, bh);
+            uii.Rend_SetColor(fill);
+            uii.Rend_DrawBox(bx, by, bw * (prog > 1.0f ? 1.0f : prog), bh);
+        }
     }
 
     if (m_cursor && m_showcursor && uid.uiHasMouse) {

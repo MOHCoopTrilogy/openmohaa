@@ -1578,11 +1578,23 @@ void CL_Disconnect_f( void ) {
 
 	if (com_cl_running && com_cl_running->integer)
 	{
+		// HZM [menuload 2026-11-10] the disconnect re-registers the renderer as before. Keeping the registration (the
+		// old map left loaded, as ioq3 does) was tried and REVERTED: on gl2 the 3D main menu then drew NOTHING after a
+		// game (a flat dark screen under the 2D widgets; the in-game Main Menu with the cgame alive was fine), and the
+		// gain is small now that the menu's textures survive the re-registration (r_hzmKeepMenuImages): R_Init + the
+		// attic's models measured ~2-3 s instead of 17.3 s. See docs/proposals/menuload_2026-11-10.
+		const int t0 = Sys_Milliseconds();
+
 		CL_AbnormalDisconnect();
 		CL_FlushMemory();
 		CL_StartHunkUsers(qfalse);
 		S_StopAllSounds2(1);
 		S_TriggeredMusic_PlayIntroMusic();
+		Com_Printf("^~^~^ MENULOAD disconnect %d ms (renderer re-registered)\n", Sys_Milliseconds() - t0);
+		{
+			extern void UI_SceneLoadMark(const char *why);
+			UI_SceneLoadMark("disconnect"); // the menu's next frame prints MENULOAD ready why=disconnect
+		}
 	}
 
 	UI_FocusMenuIfExists();

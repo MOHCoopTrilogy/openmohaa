@@ -693,9 +693,64 @@ static void WxEntityColor(const wxState_t& w, int role, int key, byte *rgba)
 
 // bumped after every renderer restart (vid_restart): the cached model handles of every Scene3D are stale then and must be registered again
 static int s_sceneRendererEpoch = 0;
+
+/*
+[HZM menuload 2026-11-10] EVERY ROOM PRESENT BEFORE IT IS SEEN
+Every Scene3D (the attic, the MP room, the war map, records, medals, the bench ...) used to register its models in
+its own first Draw: the whole attic in ONE frame (10.8 s frozen after a map load, 9 s at boot), the actors 45
+frames later ("load lazily"), a stage prop when its animation first asked for it, and another room's models only
+when that room was first entered - so characters and props popped in after the camera arrived.
+Now a scene that has anything unregistered draws the loading veil instead of itself and registers, ~50 ms of
+models a frame, its own models first and then those of EVERY other Scene3D (all urc menus are built at UI start),
+including all actors, choice-group members and stage props. It is revealed (veil fades out) only when nothing
+is left, so no frame ever shows a room with a missing actor or prop, and a room entered later has nothing to
+load. The screen stays live with a progress bar (uiwinman.cpp) instead of freezing. With the renderer keeping
+the menu's textures over a map load (r_hzmKeepMenuImages) and a disconnect keeping the registration
+(cl_menuKeepRenderer), the work left after a game is model / shader parsing only.
+r_hzmPreload is paused while menu models register: the shader-preload learner otherwise wrote the menu's ~150
+shaders into the map's hzm_preload list, adding ~12 s to that map's next load (measured 2233 -> 13973 ms).
+One line per load: ^~^~^ MENULOAD ready why=<boot|menu|disconnect> ms=<from the start> models=<registered> ...
+*/
+static class UIScene3D *s_allScenes[256];
+static int              s_numScenes;
+static int              s_loadMark = 1;          // 1 = from engine start (boot)
+static const char      *s_loadWhy  = "boot";
+static int              s_loadModels, s_loadRegMs, s_loadFrames;
+static float            s_loadProgress = -1.0f;  // < 0 = no loading bar
+
+float UI_SceneLoadProgress(void)
+{
+    return s_loadProgress;
+}
+
+void UI_SceneLoadMark(const char *why)
+{
+    s_loadMark   = Sys_Milliseconds();
+    s_loadWhy    = why;
+    s_loadModels = s_loadRegMs = s_loadFrames = 0;
+}
+
+static void SceneHzpPause(bool pause)
+{
+    static char saved[32];
+    static bool paused = false;
+
+    if (pause && !paused) {
+        Q_strncpyz(saved, Cvar_VariableString("r_hzmPreload"), sizeof(saved));
+        if (saved[0] && atoi(saved)) {
+            Cvar_Set("r_hzmPreload", "0");
+            paused = true;
+        }
+    } else if (!pause && paused) {
+        Cvar_Set("r_hzmPreload", saved);
+        paused = false;
+    }
+}
 void       UI_SceneRendererRestart(void)
 {
     s_sceneRendererEpoch++;
+    extern bool s_sceneBgPending;
+    s_sceneBgPending = true; // every room has to register again: the ones not on screen in the background
 }
 
 class UIScene3D : public UIWidget
@@ -845,11 +900,17 @@ class UIScene3D : public UIWidget
     int        m_dirLast;
     int        m_dirFrame;
     int        m_stageLast;
+    int        m_readyEpoch;   // [menuload] s_sceneRendererEpoch every model of this scene was registered under (-1 = not yet)
+    bool       m_loadVeil;     // [menuload] this scene drew the loading veil: fade it out when the last model is in
 
 public:
     CLASS_PROTOTYPE(UIScene3D);
 
     UIScene3D();
+    ~UIScene3D();
+    void CheckEpoch();
+    int  RegisterPending(int deadline, int *done);
+    friend void UI_SceneLoadMark(const char *why);
     void SceneModel(Event *ev);
     void SceneCam(Event *ev);
     void SceneFly(Event *ev);
@@ -1161,6 +1222,11 @@ UIScene3D::UIScene3D()
     m_stageLast = 0;
     m_glowLast  = 0;
     m_rendEpoch = s_sceneRendererEpoch;
+    m_readyEpoch = -1;
+    m_loadVeil   = false;
+    if (s_numScenes < (int)(sizeof(s_allScenes) / sizeof(s_allScenes[0]))) {
+        s_allScenes[s_numScenes++] = this;
+    }
     m_speed    = 60.0f;
     m_turnRate = 150.0f;
     m_breakMin = 1.5f;
@@ -1178,6 +1244,203 @@ UIScene3D::UIScene3D()
     m_pathN = m_pathI = 0;
     m_seqTok = 0;
     m_seqT0 = m_seqTotal = m_stClock0 = 0.0f;
+}
+
+UIScene3D::~UIScene3D()
+{
+    for (int i = 0; i < s_numScenes; i++) {
+        if (s_allScenes[i] == this) {
+            s_allScenes[i] = s_allScenes[--s_numScenes];
+            break;
+        }
+    }
+}
+
+// the renderer was restarted under us (vid_restart, a map load): every cached handle is stale - register all models again
+void UIScene3D::CheckEpoch()
+{
+    if (m_rendEpoch == s_sceneRendererEpoch) {
+        return;
+    }
+    m_rendEpoch = s_sceneRendererEpoch;
+    for (int i = 1; i <= m_models.NumObjects(); i++) {
+        sceneModel_t *mm = m_models.ObjectAt(i);
+        mm->handle = 0;
+        if (mm->stage) {
+            for (int k = 1; k <= mm->stage->props.NumObjects(); k++) {
+                mm->stage->props.ObjectAt(k)->handle = 0;
+            }
+        }
+    }
+}
+
+// registers what is not registered yet (every model, actors, choice-group members and stage props alike) until `deadline`
+// (at least one); returns how many are still left. *done counts the ones registered here.
+int UIScene3D::RegisterPending(int deadline, int *done)
+{
+    int left = 0;
+
+    CheckEpoch();
+    for (int i = 1; i <= m_models.NumObjects(); i++) {
+        sceneModel_t *m = m_models.ObjectAt(i);
+        if (!m->handle) {
+            if (*done && Sys_Milliseconds() >= deadline) {
+                left++;
+            } else {
+                const int t0 = Sys_Milliseconds();
+                m->handle    = re.RegisterModel(m->name.c_str());
+                if (!m->handle) {
+                    m->handle = -1;
+                }
+                s_loadRegMs += Sys_Milliseconds() - t0;
+                (*done)++;
+                if (Cvar_VariableIntegerValue("ui_scene_debug")) {
+                    Com_Printf("^~^~^ SCENE3D load %s %d ms\n", m->name.c_str(), Sys_Milliseconds() - t0);
+                }
+            }
+        }
+        if (m->stage) {
+            for (int k = 1; k <= m->stage->props.NumObjects(); k++) {
+                stageProp_t *pr = m->stage->props.ObjectAt(k);
+                if (pr->handle) {
+                    continue;
+                }
+                if (*done && Sys_Milliseconds() >= deadline) {
+                    left++;
+                    continue;
+                }
+                const int t0 = Sys_Milliseconds();
+                pr->handle   = re.RegisterModel(pr->model.c_str());
+                if (!pr->handle) {
+                    pr->handle = -1;
+                }
+                s_loadRegMs += Sys_Milliseconds() - t0;
+                (*done)++;
+            }
+        }
+    }
+    if (!left) {
+        m_readyEpoch = s_sceneRendererEpoch;
+    }
+    return left;
+}
+
+/*
+[HZM menuload] THE BENCH'S NEXT GUNS, IN THE BACKGROUND
+The weapon bench (hzm_wpnview) shows ui_wvModel - one of 1620 finish variants, each its own tik - and its Label
+registered the model the frame the player picked it: a hitch on every step. Preloading all 1620 would cost minutes
+and gigabytes, so the six guns one step away (ui_wvNextE / PrevE / NextV / PrevV / NextG / PrevG, each an
+"exec ui/wpnview/eNNN.cfg") are registered in the background while the bench is up, one per frame, after
+the menu is ready; the next pick finds its model registered.
+*/
+static bool BenchModelOf(const char *cfg, char *out, int outSize)
+{
+    static char cacheCfg[16][MAX_QPATH], cacheMdl[16][MAX_QPATH];
+    static int  cacheNext;
+    void       *buf = NULL;
+    bool        ok  = false;
+
+    for (int i = 0; i < 16; i++) {
+        if (!Q_stricmp(cacheCfg[i], cfg)) {
+            Q_strncpyz(out, cacheMdl[i], outSize);
+            return out[0] != 0;
+        }
+    }
+    out[0] = 0;
+    const long len = FS_ReadFile(cfg, &buf);
+    if (len > 0 && buf) {
+        const char *p = strstr((const char *)buf, "set ui_wvModel \"");
+        if (p) {
+            p += 16;
+            int n = 0;
+            while (p[n] && p[n] != '"' && p[n] != '\n' && n < outSize - 1) {
+                out[n] = p[n];
+                n++;
+            }
+            out[n] = 0;
+            ok     = n > 0;
+        }
+    }
+    if (buf) {
+        FS_FreeFile(buf);
+    }
+    Q_strncpyz(cacheCfg[cacheNext], cfg, MAX_QPATH);
+    Q_strncpyz(cacheMdl[cacheNext], out, MAX_QPATH);
+    cacheNext = (cacheNext + 1) % 16;
+    return ok;
+}
+
+static void SceneBenchPump(void)
+{
+    static const char *nb[] = {"ui_wvNextE", "ui_wvPrevE", "ui_wvNextV", "ui_wvPrevV", "ui_wvNextG", "ui_wvPrevG"};
+    static char        done[64][MAX_QPATH];
+    static int         nDone, doneNext, doneEpoch = -1, lastFrame;
+
+    if (uid.time == lastFrame || !Cvar_VariableString("ui_wvModel")[0]) {
+        return;
+    }
+    lastFrame = uid.time;
+    if (doneEpoch != s_sceneRendererEpoch) {
+        doneEpoch = s_sceneRendererEpoch;
+        nDone = doneNext = 0;
+    }
+    for (int i = 0; i < 6; i++) {
+        const char *v = Cvar_VariableString(nb[i]);
+        char        mdl[MAX_QPATH];
+        bool        seen = false;
+
+        if (Q_stricmpn(v, "exec ", 5) || !BenchModelOf(v + 5, mdl, sizeof(mdl))) {
+            continue;
+        }
+        for (int k = 0; k < nDone && !seen; k++) {
+            seen = !Q_stricmp(done[k], mdl);
+        }
+        if (seen) {
+            continue;
+        }
+        Q_strncpyz(done[doneNext], mdl, MAX_QPATH);
+        doneNext = (doneNext + 1) % 64;
+        if (nDone < 64) {
+            nDone++;
+        }
+        SceneHzpPause(true);
+        const int t0 = Sys_Milliseconds();
+        re.RegisterModel(mdl);
+        SceneHzpPause(false);
+        if (Cvar_VariableIntegerValue("ui_scene_debug")) {
+            Com_Printf("^~^~^ BENCHPRE %s %d ms\n", mdl, Sys_Milliseconds() - t0);
+        }
+        return; // one a frame
+    }
+}
+
+// [menuload] at boot every room loads behind the first veil (their textures are not loaded yet: one of them can take ~1 s);
+// after that (a map load or a disconnect: the textures were kept, a model is a few ms) the room on screen gates its own
+// reveal and the other rooms follow in the background, one model a frame, before anybody can walk into them
+static bool s_sceneBootAll = true;
+bool        s_sceneBgPending = true;
+static int  s_bgStart;
+
+// one loading step: this scene first, then every other one; returns what is left over all of them.
+// budgetMs 0 = exactly one model (the background pump)
+static int SceneLoadStep(UIScene3D *first, int budgetMs)
+{
+    const int deadline = Sys_Milliseconds() + budgetMs;
+    int       done = 0, left;
+
+    SceneHzpPause(true);
+    left = first->RegisterPending(deadline, &done);
+    for (int i = 0; i < s_numScenes; i++) {
+        if (s_allScenes[i] != first) {
+            left += s_allScenes[i]->RegisterPending(deadline, &done);
+        }
+    }
+    SceneHzpPause(false);
+    s_loadModels += done;
+    if (left && budgetMs) {
+        s_loadProgress = (float)s_loadModels / (float)(s_loadModels + left);
+    }
+    return left;
 }
 
 void UIScene3D::SceneModel(Event *ev)
@@ -2118,6 +2381,59 @@ void UIScene3D::Draw(void)
 {
     const float W = (float)uid.vidWidth, H = (float)uid.vidHeight;
 
+    CheckEpoch();
+    if (m_readyEpoch != s_sceneRendererEpoch || s_sceneBootAll) {
+        // [menuload] this room (at boot: any room) is not registered: the loading veil and a step of the load, never a part-built room
+        if (!s_loadMark) {
+            UI_SceneLoadMark("menu");
+        }
+        s_loadFrames++;
+        const int left   = SceneLoadStep(this, 50);
+        s_sceneBootAll   = s_sceneBootAll && left > 0;
+        s_sceneBgPending = left > 0;
+        if (m_readyEpoch != s_sceneRendererEpoch || s_sceneBootAll) {
+            UIWidget::VeilSnap(1.0f);
+            m_loadVeil = true;
+            return;
+        }
+        s_bgStart = Sys_Milliseconds();
+        s_loadProgress = -1.0f;
+        if (m_loadVeil) {
+            m_loadVeil = false;
+            UIWidget::VeilSnap(1.0f);
+            UIWidget::VeilTo(0.0f, 0.3f);
+        }
+    }
+    if (s_loadMark && Cvar_VariableIntegerValue("ui_scene_debug")) {
+        for (int i = 0; i < s_numScenes; i++) {
+            UIScene3D *s = s_allScenes[i];
+            int        n = 0;
+            for (int k = 1; k <= s->m_models.NumObjects(); k++) {
+                n += s->m_models.ObjectAt(k)->handle == 0;
+            }
+            Com_Printf("^~^~^ SCENELIST %d %p '%s' models=%d unreg=%d ready=%d epoch=%d/%d\n", i, (void *)s, s->getName(), s->m_models.NumObjects(), n,
+                       s->m_readyEpoch, s->m_rendEpoch, s_sceneRendererEpoch);
+        }
+    }
+    if (s_loadMark) {
+        Com_Printf("^~^~^ MENULOAD ready why=%s ms=%d models=%d reg_ms=%d frames=%d scenes=%d\n", s_loadWhy, Sys_Milliseconds() - s_loadMark,
+                   s_loadModels, s_loadRegMs, s_loadFrames, s_numScenes);
+        s_loadMark = 0;
+    } else if (s_sceneBgPending) {
+        // the other rooms, a few ms of models a frame, while this one is on screen
+        if (!s_bgStart) {
+            s_bgStart = Sys_Milliseconds();
+        }
+        s_sceneBgPending = SceneLoadStep(this, 4) > 0; // ~4 ms of models (at least one) a frame
+        s_loadProgress   = -1.0f;        // (no bar over a live room)
+        if (!s_sceneBgPending) {
+            Com_Printf("^~^~^ MENULOAD background done ms=%d models=%d\n", Sys_Milliseconds() - s_bgStart, s_loadModels);
+            s_bgStart = 0;
+        }
+    } else {
+        SceneBenchPump(); // the menu is up and nothing is loading: the bench's next guns
+    }
+
     // BACK from the opened menu: the widget is shown again away from home -> fly home by itself
     // [debug] ui_scene_pose "x y z pitch yaw roll fov": hold the camera on that pose (no fly, no auto-return)
     const char *forcePose = Cvar_VariableString("ui_scene_pose");
@@ -2229,19 +2545,6 @@ void UIScene3D::Draw(void)
         sceneLight_t *l = m_lights.ObjectAt(i);
         re.AddLightToScene(l->org, l->radius, l->color[0], l->color[1], l->color[2], 0);
     }
-    if (m_rendEpoch != s_sceneRendererEpoch) {
-        // the renderer was restarted under us (vid_restart): every cached handle is stale - register all models again
-        m_rendEpoch = s_sceneRendererEpoch;
-        for (int i = 1; i <= m_models.NumObjects(); i++) {
-            sceneModel_t *mm = m_models.ObjectAt(i);
-            mm->handle = 0;
-            if (mm->stage) {
-                for (int k = 1; k <= mm->stage->props.NumObjects(); k++) {
-                    mm->stage->props.ObjectAt(k)->handle = 0;
-                }
-            }
-        }
-    }
     const bool dbg = Cvar_VariableIntegerValue("ui_scene_debug") != 0;
     const char *lifeCv0 = Cvar_VariableString("ui_atticActorLife");      // unset = on; 0 = the actors stand in a static idle
     const bool  lifeOn  = !lifeCv0[0] || atoi(lifeCv0) != 0;
@@ -2264,12 +2567,11 @@ void UIScene3D::Draw(void)
         if (m->off) {
             continue;
         }
-        if (!m->handle && m->anim.length() && m_drawn < 45) {
-            continue;       // actors load lazily, a moment after the menu is up
-        }
         if (!m->handle) {
             const int t0 = Sys_Milliseconds();
             m->handle = re.RegisterModel(m->name.c_str());
+            // [menuload] should never happen any more (RegisterPending covers every model): a room drew something it had not loaded
+            Com_Printf("^~^~^ MENULOAD late model %s %d ms\n", m->name.c_str(), Sys_Milliseconds() - t0);
             if (dbg) {
                 Com_Printf("^~^~^ SCENE3D load %s %d ms\n", m->name.c_str(), Sys_Milliseconds() - t0);
             }
@@ -2460,6 +2762,7 @@ void UIScene3D::Draw(void)
                 }
                 if (!pr->handle) {
                     pr->handle = re.RegisterModel(pr->model.c_str());
+                    Com_Printf("^~^~^ MENULOAD late prop %s\n", pr->model.c_str());
                     if (!pr->handle) {
                         pr->handle = -1;
                     }

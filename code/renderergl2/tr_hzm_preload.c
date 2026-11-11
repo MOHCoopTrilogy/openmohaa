@@ -51,6 +51,44 @@ static qboolean HZP_On(void)
 
 static void HZP_Write(void);
 
+/*
+HZM [menuload 2026-11-10] MENU SHADERS ARE NEVER LEARNED
+The 3D main menu opened in a game (dm_main's Main Menu -> the attic) creates ~150 shaders after the map finished
+loading, and this learner recorded them as shaders the MAP needed mid-play: the next load of that map registered the
+whole attic during its loading screen (m2l1 measured 2233 -> 13973 ms for the preload). Every map a player ever opened
+the Main Menu on carries them. A shader whose name, or whose script body, names a file under a menu-only path is
+now neither recorded nor read back - and a list that had some is rewritten clean the first time it is read.
+*/
+#define HZP_MENU_PREFIXES "textures/menu/ textures/mohmenu/ models/menu/ models/human/hzm_menu/"
+// the shader NAMES the menus pak's scripts define (zzzzzzzzzzzzzz_hzm_menus3d.pk3 scripts/*.shader, 2026-11-10: 234
+// shaders, all under these; the window town's hzm_wx_t_* sample stock world textures, so only the name gives them away)
+#define HZP_MENU_NAMES "hzm_wx_ hzm_h69 hzm_hub hzm_atc hzm_rdov hzm_gram hzm_dial hzm_poster hzm_proj hzm_menu hzm_medal hzm_clock hzm_fan hzm_door hzm_hot"
+extern qboolean R_HzmShaderTextHasPath(const char *name, const char *prefixes);
+
+static qboolean HZP_HasPrefix(const char *name, const char *q)
+{
+    while (*q) {
+        int n = 0;
+
+        while (*q == ' ') {
+            q++;
+        }
+        while (q[n] && q[n] != ' ') {
+            n++;
+        }
+        if (n && !Q_stricmpn(name, q, n)) {
+            return qtrue;
+        }
+        q += n;
+    }
+    return qfalse;
+}
+
+static qboolean HZP_MenuOnly(const char *name)
+{
+    return HZP_HasPrefix(name, HZP_MENU_PREFIXES) || HZP_HasPrefix(name, HZP_MENU_NAMES) || R_HzmShaderTextHasPath(name, HZP_MENU_PREFIXES);
+}
+
 static int HZP_Find(const char *name, int lm)
 {
     int i;
@@ -82,6 +120,9 @@ void R_HzmPreloadNote(const char *name, int lightmapIndex, qboolean mipRawImage,
     }
     if (s_num >= HZP_MAX || HZP_Find(name, lightmapIndex) >= 0) {
         return;
+    }
+    if (HZP_MenuOnly(name)) {
+        return; // the 3D main menu's, not the map's
     }
     r = &s_rec[s_num++];
     Q_strncpyz(r->name, name, sizeof(r->name));
@@ -122,8 +163,8 @@ static void HZP_Write(void)
     char *buf;
     int   i, n = 0, cap;
 
-    if (!s_dirty || !s_map[0] || !s_num) {
-        return;
+    if (!s_dirty || !s_map[0]) {
+        return; // (an emptied list is written too: a cleaned file must replace the old one)
     }
     s_dirty = qfalse;
     cap     = s_num * (MAX_QPATH + 40) + 16;
@@ -144,6 +185,8 @@ static void HZP_Write(void)
 }
 
 // one shader per line: "<lightmapIndex> <mip> <realLightmapIndex> <name>"; '/' starts a comment line
+static int s_dropped; // menu-only lines dropped by the last HZP_ReadList
+
 static void HZP_ReadList(const char *qpath, qboolean common)
 {
     void *data = NULL;
@@ -171,7 +214,13 @@ static void HZP_ReadList(const char *qpath, qboolean common)
             line[k] = 0;
             if (line[0] != '/' && sscanf(line, "%d %d %d %n", &lm, &mip, &rlm, &used) >= 3 && used > 0 && line[used]
                 && lm < 0 && strlen(line + used) < MAX_QPATH && HZP_Find(line + used, lm) < 0) {
-                hzpRec_t *r = &s_rec[s_num++];
+                hzpRec_t *r;
+
+                if (HZP_MenuOnly(line + used)) {
+                    s_dropped++;
+                    continue;
+                }
+                r = &s_rec[s_num++];
 
                 Q_strncpyz(r->name, line + used, sizeof(r->name));
                 r->lm     = lm;
@@ -209,7 +258,16 @@ void R_HzmPreloadMapLoaded(void)
         s_num = s_fromFile = 0;
         s_dirty = qfalse;
 
+        s_dropped = 0;
         HZP_ReadList(va("hzm_preload/%s.txt", s_map), qfalse); // what THIS map needed mid-play before
+        if (s_dropped) {
+            // [menuload] the list carried the 3D menu's shaders: write it back without them now
+            const int dropped = s_dropped;
+
+            s_dirty = qtrue;
+            HZP_Write();
+            ri.Printf(PRINT_ALL, "^~^~^ PRELOAD %s: dropped %d menu-only shaders from the list\n", s_map, dropped);
+        }
         HZP_ReadList("hzm_preload/_common.txt", qtrue);         // shipped: what every map needs (HUD, decals, puffs)
         s_fromFile = s_num;
     }
