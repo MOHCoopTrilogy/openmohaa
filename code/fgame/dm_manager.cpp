@@ -1484,7 +1484,10 @@ void DM_Manager::EventDoRoundTransition(Event *ev)
         level.Unregister(STRING_DRAW);
     }
 
-    G_DisplayScoresToAllClients();
+    // HZM [LIBERATION] a solo hunt shows its own result banner; the team scoreboard would cover it
+    if (!(gi.Cvar_Get("ui_opsLive", "0", 0)->integer == 1 && !Q_stricmp(gi.Cvar_Get("ui_opsGoMode", "", 0)->string, "LIB"))) {
+        G_DisplayScoresToAllClients();
+    }
     PostEvent(EV_DM_Manager_FinishRoundTransition, 3.0f);
 }
 
