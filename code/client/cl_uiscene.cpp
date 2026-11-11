@@ -116,6 +116,7 @@ static const wxState_t& WxUpdate(void)
     static wxState_t st;
     static int       last = -1;
     static int       cur = -1, holdUntil = 0, nextFlash = 0, flashAt = -100000, thunderAt = 0, thunderN = 0;
+    static float     strikeKm = 2.0f;          // [rain73] how far the last strike was: the thunder's delay and loudness, the flash's strength
     static float     amt[3] = {0, 0, 0};
     static int       lastAmt = 0;
     if (uid.time == last) {
@@ -288,7 +289,10 @@ static const wxState_t& WxUpdate(void)
     }
     if (nextFlash && now >= nextFlash) {
         flashAt   = now;
-        thunderAt = now + 1200 + rand() % 2800;
+        // [rain73] each strike at its own distance (0.4-6 km, most of them far): the thunder follows at the speed of sound,
+        // ~2.9 s a km (a near one cracks almost at once, a far one rumbles in 15 s later), louder the nearer it is
+        strikeKm  = 0.4f + 5.6f * powf((rand() % 1000) / 1000.0f, 1.4f);
+        thunderAt = now + (int)(strikeKm * 2915.0f) + 80;
         nextFlash = st.storm > 0.5f ? now + (int)((7000 + rand() % 15000) / (0.5f + st.storm)) : 0;      // [rain73] denser at the peak
     }
     {
@@ -296,6 +300,7 @@ static const wxState_t& WxUpdate(void)
         float       f = 0.0f;
         if (t >= 0.0f && t < 1.2f) {
             f = expf(-t / 0.07f) + (t > 0.16f ? 0.75f * expf(-(t - 0.16f) / 0.12f) : 0.0f) + (t > 0.42f ? 0.25f * expf(-(t - 0.42f) / 0.12f) : 0.0f);
+            f *= strikeKm < 1.0f ? 1.0f : (strikeKm > 6.0f ? 0.45f : 1.0f - 0.11f * (strikeKm - 1.0f));      // [rain73] a far strike lights less
         }
         st.flash = f > 1.0f ? 1.0f : f;
         st.roomFlash = st.flash;
@@ -317,6 +322,11 @@ static const wxState_t& WxUpdate(void)
             // Now ~-13 dB (RMS over the clap; its peaks are right up with the music) at home and ~-8 dB at the window or the skylight
             const float close = Cvar_VariableIntegerValue("ui_atcStop") >= 3 ? 1.0f : 0.0f;
             float       tv    = WxAmbLevelGain() * (0.55f + 0.30f * close) * Cvar_VariableValue("ui_wxAmbVol");
+            tv *= strikeKm < 0.8f ? 1.35f : (1.5f / (0.3f + strikeKm) > 0.35f ? 1.5f / (0.3f + strikeKm) : 0.35f);   // [rain73] near = loud, far = a low rumble
+            thunderN = strikeKm < 1.5f ? 1 : (strikeKm < 3.5f ? 2 : 3);                                              // (the sharper clap for the near ones)
+            if (Cvar_VariableIntegerValue("ui_wxDebug")) {
+                Com_Printf("^~^~^ WXTHUNDER %.1f km, %.1f s after the flash, vol %.2f, thunder%d\n", strikeKm, (now - flashAt) * 0.001f, tv, thunderN);
+            }
             S_StartLocalSoundVolume(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), tv > 1.0f ? 1.0f : tv);
         }
     }
@@ -614,8 +624,8 @@ static void WxAmbience(const wxState_t& w, int now)
     // [rain73] the three rain layers follow the continuous intensity: a drizzle is a gentle patter, a storm heavy drumming
     const float I_ = w.intensity;
     const float lv[6] = {
-        w.rain * (0.30f + 0.70f * I_),                             // rain on the roof and the skylight: soft drumming -> heavy
-        w.rain * (0.45f + 0.55f * I_),                             // patter on the window glass
+        sqrtf(w.rain) * (0.45f + 0.55f * I_),                      // rain on the roof and the skylight: soft drumming -> heavy (sqrt: a drizzle is heard)
+        sqrtf(w.rain) * (0.55f + 0.45f * I_),                      // patter on the window glass
         w.rain * (0.20f + 0.80f * I_ * I_),                        // the wide wash of rain outside: grows fastest at the heavy end
         wet * (1.0f - w.rain),                                     // dripping after it
         0.40f + 0.25f * w.overcast + 0.35f * w.storm,              // wind
@@ -2884,7 +2894,21 @@ void UIScene3D::Draw(void)
         static int lastRain = 0;
         const float rdt     = lastRain ? (uid.time - lastRain) * 0.001f : 0.0f;
         lastRain            = uid.time;
+        const auto r0 = std::chrono::steady_clock::now();
         WxRainDraw(WxUpdate(), rd.vieworg, rdt);
+        if (Cvar_VariableIntegerValue("ui_wxDebug")) {                       // [rain73] QA: the dynamic rain's CPU per frame
+            static double us = 0.0, mx = 0.0;
+            static int    nf = 0;
+            const double  d  = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - r0).count();
+            us += d;
+            mx = d > mx ? d : mx;
+            if (++nf == 240) {
+                Com_Printf("^~^~^ WXRAIN cpu %.3f ms/frame avg, %.3f max (240 frames), I %.2f F %.2f drops %d/%d\n", us / 240000.0, mx / 1000.0,
+                           WxUpdate().intensity, WxUpdate().fog, s_wxNDrops[0], s_wxNDrops[1]);
+                us = mx = 0.0;
+                nf = 0;
+            }
+        }
     }
     re.RenderScene(&rd);
     if (dbg) {
