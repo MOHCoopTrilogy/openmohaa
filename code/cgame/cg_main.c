@@ -1434,6 +1434,32 @@ void CG_ParseFogInfo_ver_6(const char *str)
 
 void CG_ParseFogInfo(const char *str)
 {
+    // HZM converted maps: optional 14th field = fog density ceiling (worldspawn farplane_maxfog). Absent -> 1.
+    {
+        float       fCap = 1.0f;
+        int         nTok = 0;
+        const char *p    = str;
+        while (p && *p) {
+            while (*p == ' ') {
+                p++;
+            }
+            if (!*p) {
+                break;
+            }
+            nTok++;
+            if (nTok == 14) {
+                fCap = (float)atof(p);
+                break;
+            }
+            while (*p && *p != ' ') {
+                p++;
+            }
+        }
+        if (fCap <= 0.0f || fCap > 1.0f) {
+            fCap = 1.0f;
+        }
+        cgi.Cvar_Set("r_hzmFogCap", va("%.3f", fCap));
+    }
     if (cg_protocol >= PROTOCOL_MOHTA_MIN) {
         CG_ParseFogInfo_ver_15(str);
     } else {

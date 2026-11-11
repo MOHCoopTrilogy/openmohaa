@@ -127,6 +127,27 @@ typedef enum {
     CRANDOM
 } randtype_t;
 
+// HZM coop [convfx] life curves for the particle systems of converted maps (maps/coop_ea_*, coop_fl_*): what the
+// stock emitter cannot say - a start and an end colour each picked from a range, an alpha that runs from a
+// start to an end value under a fade-in and a fade-out, velocity and acceleration that scale over the life,
+// fades by view distance and by height over the emitter, and a system that is already running when it starts.
+// Set by the emitter command "convfx <what> <numbers>"; ignored on every other map.
+typedef struct hzmConvFx_s {
+    int   on;          // bit 0 colour, 1 alpha, 2 velocity/acceleration end ratios, 3 distance fade, 4 height fade
+    int   preroll;
+    int   burst;       // particles per emission (0 = one)
+    float c0[6];       // start colour: low r g b, high r g b
+    float c1[6];       // end colour:   low r g b, high r g b
+    float a0, a1, aend, fin, fout;
+    float velend[3], accend[3];
+    float dist[4];     // near clip, near fade, far fade, far clip
+    float height[4];   // low clip, low fade, high fade, high clip (over the emitter)
+    // per particle
+    float pc0[3], pc1[3], pa0;
+    float v0[3];
+    float baseZ;
+} hzmConvFx_t;
+
 class cg_common_data : public Class
 {
 public:
@@ -186,6 +207,8 @@ public:
     float decal_radius;
     float spin_rotation;
 
+    hzmConvFx_t conv; // HZM coop [convfx]
+
 public:
     void ArchiveToMemory(MemArchiver& archiver);
 };
@@ -223,6 +246,7 @@ inline cg_common_data::cg_common_data()
     max_twinkletimeoff = 0;
     lightstyle         = -1;
     physicsRate        = 10;
+    memset(&conv, 0, sizeof(conv)); // HZM coop [convfx]
 
     for (i = 0; i < 4; i++) {
         color[i] = 0;
@@ -820,6 +844,7 @@ private:
     void          SetScaleMin(Event *ev);
     void          SetScaleMax(Event *ev);
     void          SetScaleRate(Event *ev);
+    void          SetConvFx(Event *ev); // HZM coop [convfx]
     void          SetRandomVelocity(Event *ev);
     void          SetRandomVelocityAlongAxis(Event *ev);
     void          SetNoTagAxis(Event *ev); // Added in 2.0

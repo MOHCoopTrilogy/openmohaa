@@ -108,6 +108,7 @@ public:
     // farplane variables
     float    farplane_distance;
     float    farplane_bias;
+    float    farplane_maxfog; // HZM converted maps: 1 = stock (fog reaches full density)
     Vector   farplane_color;
     qboolean farplane_cull;
     float    skybox_farplane;
@@ -173,6 +174,7 @@ public:
     void HzmEngineKey(Event *ev) {} // HZM [flpolish] worldspawn keys the engine reads (worldspawn.cpp)
     void GetFarPlaneBias(Event *ev);
     void SetFarPlaneBias(Event *ev);
+    void SetFarPlaneMaxFog(Event *ev); // HZM converted maps: fog density ceiling
     void SetFarPlane_Cull(Event *ev);
     void GetSkyboxFarplane(Event *ev);
     void SetSkyboxFarplane(Event *ev);

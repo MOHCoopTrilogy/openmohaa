@@ -253,6 +253,16 @@ Event EV_World_SetFarPlaneBias
     "Set the distance bias of the far clipping plane",
     EV_SETTER
 );
+// HZM converted maps: the console originals cap their distance fog (e.g. 44 %), so far scenery stays visible.
+Event EV_World_SetFarPlaneMaxFog
+(
+    "farplane_maxfog",
+    EV_DEFAULT,
+    "f",
+    "maxFogFraction",
+    "Set the highest density the farplane fog reaches (0-1, 1 = stock)",
+    EV_NORMAL
+);
 Event EV_World_SetFarPlaneBias2
 (
     "farplane_bias",
@@ -541,6 +551,7 @@ CLASS_DECLARATION(Entity, World, "worldspawn") {
     {&EV_World_GetFarPlaneBias,          &World::GetFarPlaneBias         },
     {&EV_World_SetFarPlaneBias,          &World::SetFarPlaneBias         },
     {&EV_World_SetFarPlaneBias2,         &World::SetFarPlaneBias         },
+    {&EV_World_SetFarPlaneMaxFog,        &World::SetFarPlaneMaxFog       },
     {&EV_World_GetSkyboxFarPlane,        &World::GetSkyboxFarplane       },
     {&EV_World_SetSkyboxFarPlane,        &World::SetSkyboxFarplane       },
     {&EV_World_SetSkyboxFarPlane2,       &World::SetSkyboxFarplane       },
@@ -605,6 +616,7 @@ World::World()
     // set the default farplane parameters
     farplane_distance               = 0;
     farplane_bias                   = 0.0;
+    farplane_maxfog                 = 1.0;
     farplane_color                  = vec_zero;
     farplane_cull                   = qtrue;
     skybox_farplane                 = 0.0;
@@ -712,6 +724,11 @@ void World::UpdateFog(void)
                farplane_color.z);
     }
 
+    if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN && farplane_maxfog < 0.999f) {
+        // HZM converted maps: an optional 14th field; every other map keeps the stock string byte for byte
+        fogInfoString = va("%s %.3f", fogInfoString, farplane_maxfog);
+    }
+
     gi.setConfigstring(CS_FOGINFO, fogInfoString);
 }
 
@@ -777,6 +794,15 @@ void World::SetFarPlaneBias(Event *ev)
     }
 
     farplane_bias = ev->GetFloat(1);
+    UpdateFog();
+}
+
+void World::SetFarPlaneMaxFog(Event *ev)
+{
+    farplane_maxfog = ev->GetFloat(1);
+    if (farplane_maxfog <= 0.0f || farplane_maxfog > 1.0f) {
+        farplane_maxfog = 1.0f;
+    }
     UpdateFog();
 }
 

@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "tiki.h"
 
 cvar_t *cg_showtempmodels;
+qboolean CG_HzmConvFxMap(void);
 cvar_t *cg_max_tempmodels;
 cvar_t *cg_cullTempModels;   // HZM coop - PVS-cull tempmodels so brass/debris/FX don't render through walls
 cvar_t *cg_reserve_tempmodels;
@@ -240,12 +241,19 @@ void ClientGameCommandManager::FreeSomeTempModels(void)
         count++;
     }
 
-    if (cg_reserve_tempmodels->integer <= (cg_max_tempmodels->integer - count)) {
+    // HZM coop [convfx] converted maps carry the original's own particle systems, which need more room
+    // than the archived default; the user's cvar is left alone
+    int hzmMax = cg_max_tempmodels->integer;
+    if (hzmMax < 3200 && CG_HzmConvFxMap()) {
+        hzmMax = 3200;
+    }
+
+    if (cg_reserve_tempmodels->integer <= (hzmMax - count)) {
         // nothing to free
         return;
     }
 
-    numToFree = cg_reserve_tempmodels->integer - (cg_max_tempmodels->integer - count);
+    numToFree = cg_reserve_tempmodels->integer - (hzmMax - count);
 
     for (i = 0; i < numToFree; i++) {
         FreeTempModel(m_active_tempmodels.prev);
@@ -441,6 +449,72 @@ void ClientGameCommandManager::UpdateSwarm(ctempmodel_t *p)
     }
 }
 
+// HZM coop [convfx] age (ms) the next spawned particle starts at; set only while an emitter prerolls
+int cg_hzmConvPrerollAge = 0;
+
+static float CG_HzmConvRamp(float x, float lo, float hi)
+{
+    // 0 at lo, 1 at hi (either order); a degenerate ramp is a step at lo
+    if (hi == lo) {
+        return (x >= lo) ? 1.0f : 0.0f;
+    }
+    x = (x - lo) / (hi - lo);
+    return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
+}
+
+// HZM coop [convfx] colour and alpha of a converted-map particle at this moment of its life
+static void CG_HzmConvFxShade(ctempmodel_t *p)
+{
+    const hzmConvFx_t *c = &p->cgd.conv;
+    float              f = p->cgd.life > 0 ? (float)p->aliveTime / (float)p->cgd.life : 1.0f;
+    float              a;
+    int                i;
+
+    f = f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
+
+    if (c->on & 1) {
+        for (i = 0; i < 3; i++) {
+            float v = c->pc0[i] + (c->pc1[i] - c->pc0[i]) * f;
+            p->ent.shaderRGBA[i] = (byte)(v < 0.0f ? 0 : (v > 1.0f ? 255 : (int)(v * 255.0f)));
+        }
+    }
+
+    if (c->on & 2) {
+        a = c->pa0 + (c->aend - c->pa0) * f;
+        if (c->fin > 0.0f && f < c->fin) {
+            a *= f / c->fin;
+        }
+        if (c->fout < 1.0f && f > c->fout) {
+            a *= (1.0f - f) / (1.0f - c->fout);
+        }
+    } else {
+        a = p->ent.shaderRGBA[3] / 255.0f;
+    }
+
+    if ((c->on & 8) && a > 0.0f) {
+        vec3_t d;
+        float  dist;
+
+        VectorSubtract(p->cgd.origin, cg.refdef.vieworg, d);
+        dist = VectorLength(d);
+        if (c->dist[1] > 0.0f || c->dist[0] > 0.0f) {
+            a *= CG_HzmConvRamp(dist, c->dist[0], c->dist[1]);
+        }
+        if (c->dist[3] > 0.0f) {
+            a *= 1.0f - CG_HzmConvRamp(dist, c->dist[2], c->dist[3]);
+        }
+    }
+
+    if ((c->on & 16) && a > 0.0f) {
+        float h = p->cgd.origin[2] - c->baseZ;
+
+        a *= CG_HzmConvRamp(h, c->height[0], c->height[1]);
+        a *= 1.0f - CG_HzmConvRamp(h, c->height[2], c->height[3]);
+    }
+
+    p->ent.shaderRGBA[3] = (byte)(a < 0.0f ? 0 : (a > 1.0f ? 255 : (int)(a * 255.0f)));
+}
+
 qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, float ftime, float scale)
 {
     float fade, fadein;
@@ -573,6 +647,11 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
         } else {
             p->ent.shaderRGBA[3] = p->cgd.color[3] * random;
         }
+    }
+
+    // HZM coop [convfx] the converted-map life curves replace the stock colour and alpha
+    if (p->cgd.conv.on) {
+        CG_HzmConvFxShade(p);
     }
 
     // Check for completely faded out model
@@ -755,7 +834,22 @@ qboolean ClientGameCommandManager::TempModelPhysics(ctempmodel_t *p, float ftime
     // Check for collision
     if (trace.fraction == 1.0) {
         // Acceleration of velocity
-        if (p->cgd.flags2 & T2_ACCEL) {
+        if (p->cgd.conv.on & 4) {
+            // HZM coop [convfx] the launch velocity and the acceleration each run to a ratio of themselves
+            // over the particle's life (per world axis)
+            const hzmConvFx_t *c  = &p->cgd.conv;
+            float              lf = p->cgd.life > 0 ? (float)p->aliveTime / (float)p->cgd.life : 1.0f;
+            float              ls = p->cgd.life > 0 ? ftime * 1000.0f / (float)p->cgd.life : 0.0f;
+            int                k;
+
+            lf = lf > 1.0f ? 1.0f : lf;
+            for (k = 0; k < 3; k++) {
+                if (p->cgd.flags2 & T2_ACCEL) {
+                    p->cgd.velocity[k] += ftime * p->cgd.accel[k] * (1.0f + (c->accend[k] - 1.0f) * lf);
+                }
+                p->cgd.velocity[k] += c->v0[k] * (c->velend[k] - 1.0f) * ls;
+            }
+        } else if (p->cgd.flags2 & T2_ACCEL) {
             p->cgd.velocity = p->cgd.velocity + ftime * p->cgd.accel;
         }
 
@@ -1061,10 +1155,29 @@ void ClientGameCommandManager::AddTempModels(void)
     // HZM coop - view leaf for PVS-culling tempmodels (see cg_cullTempModels); computed once per frame
     int viewLeafNum = cgi.CM_PointLeafnum(cg.refdef.vieworg);
 
+    // HZM coop [convfx] cg_hzmConvFxStat 1: once a second, how many particles are alive, how many of them belong to
+    // converted systems, and how many of those the leaf test would hide (^~^~^ CONVFX)
+    static cvar_t *hzmConvStat = NULL, *hzmConvCull = NULL;
+    static int     hzmConvStatTime = 0;
+    int            hzmAlive = 0, hzmConv = 0, hzmConvHidden = 0;
+    if (!hzmConvStat) {
+        hzmConvStat = cgi.Cvar_Get("cg_hzmConvFxStat", "0", 0);
+        hzmConvCull = cgi.Cvar_Get("cg_hzmConvFxCull", "0", 0);
+    }
+
     p = m_active_tempmodels.prev;
     for (; p != &m_active_tempmodels; p = next) {
         // grab next now, so if the local entity is freed we still have it
         next = p->prev;
+        if (hzmConvStat->integer) {
+            hzmAlive++;
+            if (p->cgd.conv.on) {
+                hzmConv++;
+                if (!cgi.CM_LeafInPVS(viewLeafNum, cgi.CM_PointLeafnum(p->cgd.origin))) {
+                    hzmConvHidden++;
+                }
+            }
+        }
 
         if ((p->cgd.flags & T_DETAIL) && !cg_detail->integer) {
             FreeTempModel(p);
@@ -1205,7 +1318,11 @@ void ClientGameCommandManager::AddTempModels(void)
                 p->cgd.color[2],
                 p->cgd.lightType
             );
-        } else if (!cg_cullTempModels->integer || CG_HzmTempModelInView(p, viewLeafNum, newEnt.origin)) {
+        } else if (!cg_cullTempModels->integer || (p->cgd.conv.on && !hzmConvCull->integer)
+                   || CG_HzmTempModelInView(p, viewLeafNum, newEnt.origin)) {
+            // HZM coop [convfx] a converted system's particles are not leaf-culled: flames sit in the burning roof
+            // and smoke climbs above the map's last brush, both places whose leaf is "not visible", and the
+            // original drew them by distance alone (its own near / far clip, see CG_HzmConvFxShade)
             // HZM coop - only draw when the tempmodel's leaf is in the view PVS (no through-wall casings)
             qboolean bHzmDraw = qtrue;
 
@@ -1236,6 +1353,18 @@ void ClientGameCommandManager::AddTempModels(void)
 
         // Local tempmodel count stat
         count++;
+    }
+
+    if (hzmConvStat->integer && (cg.time - hzmConvStatTime >= 1000 || cg.time < hzmConvStatTime)) {
+        hzmConvStatTime = cg.time;
+        cgi.Printf(
+            "^~^~^ CONVFX alive %d converted %d leafhidden %d max %d detail %.2f\n",
+            hzmAlive,
+            hzmConv,
+            hzmConvHidden,
+            cg_max_tempmodels->integer,
+            cg_effectdetail->value
+        );
     }
 
     current_entity        = old_ent;
@@ -1290,7 +1419,8 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
         current_entity_scale *= current_scale;
     }
 
-    if (mcount > 1) {
+    // HZM coop [convfx] a converted system emits what its own data says; "effect detail" thins the stock effects only
+    if (mcount > 1 && !m_spawnthing->cgd.conv.on) {
         mcount *= cg_effectdetail->value;
     }
 
@@ -1764,6 +1894,45 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
             VectorCopy(mat[1], p->ent.axis[1]);
             VectorCopy(mat[2], p->ent.axis[2]);
             MatrixToEulerAngles(p->ent.axis, p->cgd.angles);
+        }
+
+        // HZM coop [convfx] this particle's own picks from the ranges, and a prerolled particle's head start
+        if (p->cgd.conv.on || cg_hzmConvPrerollAge > 0) {
+            hzmConvFx_t *c = &p->cgd.conv;
+            float        r0 = random(), r1 = random();
+            int          k;
+
+            for (k = 0; k < 3; k++) {
+                c->pc0[k] = c->c0[k] + (c->c0[k + 3] - c->c0[k]) * r0;
+                c->pc1[k] = c->c1[k] + (c->c1[k + 3] - c->c1[k]) * r1;
+                c->v0[k]  = p->cgd.velocity[k];
+            }
+            c->pa0   = c->a0 + (c->a1 - c->a0) * random();
+            c->baseZ = m_spawnthing->cgd.origin[2];
+            if (m_spawnthing->cgd.flags & (T_HARDLINK | T_PARENTLINK)) {
+                c->on &= ~16;
+            }
+
+            if (cg_hzmConvPrerollAge > 0 && cg_hzmConvPrerollAge < p->cgd.life) {
+                float t = cg_hzmConvPrerollAge * 0.001f;
+
+                p->aliveTime = cg_hzmConvPrerollAge;
+                p->cgd.createTime -= cg_hzmConvPrerollAge;
+                p->cgd.origin += p->cgd.velocity * t;
+                if (p->cgd.flags2 & T2_ACCEL) {
+                    p->cgd.origin += p->cgd.accel * (0.5f * t * t);
+                    p->cgd.velocity += p->cgd.accel * t;
+                }
+                if (p->cgd.scaleRate) {
+                    p->ent.scale += p->cgd.scale * p->cgd.scaleRate * t;
+                    if (p->ent.scale < 0.001f) {
+                        p->ent.scale = 0.001f;
+                    }
+                }
+                p->cgd.oldorigin = p->cgd.origin;
+                VectorCopy(p->cgd.origin, p->ent.origin);
+                p->lastEnt = p->ent;
+            }
         }
     }
 }
