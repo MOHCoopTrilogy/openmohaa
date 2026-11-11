@@ -85,6 +85,8 @@ struct wxState_t {
     float hour;
     float key[5];          // night, dawn, day, golden, dusk
     float overcast, rain, storm;
+    float intensity;       // [rain73] the continuous rain intensity 0..1 (drizzle < .15, light < .35, steady < .6, heavy < .85, storm)
+    float fog;             // [rain73] fog 0..1: calm morning fog, or the storm's haze
     float roomFlash;       // the strike as the room glow sees it (before ui_wxFlashGain)
     float flash;
     vec3_t tint;
@@ -102,11 +104,19 @@ static int WxKeyIndex(const char *k)
     return 2;
 }
 
+// [v1.10.73] the window's SOUND tab (ui_wxAmbLevel, archived): 0 off, 1 LOW (-6 dB), 2 MED (the default), 3 HIGH (+5 dB)
+static float WxAmbLevelGain(void)
+{
+    const int l = Cvar_VariableIntegerValue("ui_wxAmbLevel");
+    return l <= 0 ? 0.0f : (l == 1 ? 0.5f : (l == 2 ? 1.0f : 1.8f));
+}
+
 static const wxState_t& WxUpdate(void)
 {
     static wxState_t st;
     static int       last = -1;
     static int       cur = -1, holdUntil = 0, nextFlash = 0, flashAt = -100000, thunderAt = 0, thunderN = 0;
+    static float     strikeKm = 2.0f;          // [rain73] how far the last strike was: the thunder's delay and loudness, the flash's strength
     static float     amt[3] = {0, 0, 0};
     static int       lastAmt = 0;
     if (uid.time == last) {
@@ -144,35 +154,110 @@ static const wxState_t& WxUpdate(void)
             break;
         }
     }
-    // ---- the weather: forced, or a random pick held 20-40 min
+    // ---- [rain73] the weather: a regime held 20-40 min (fair 55 % / overcast 22 % / rain 16 % / storm 7 %, as before), and inside it a
+    // CONTINUOUS rain intensity I: showers that build (1-3 min), peak, hold and ease, over the regime's base. Fog F: a calm morning
+    // fog (dawn / morning, fair or overcast, about as often as storms) that rolls in over ~a minute, holds and lifts, or the storm's
+    // haze (F follows I past 0.75). The old consumers keep st.overcast / st.rain / st.storm, now derived from I.
+    // QA: ui_wxWeather 1..4 forces a regime (as before); ui_wxForce "I F" holds intensity and fog (both 0..1); "" = live.
+    // Mirrors for content / logs: ui_wxRainI, ui_wxFogF (twice a second).
     const int forced = Cvar_VariableIntegerValue("ui_wxWeather");
-    int       want   = cur;
+    static int   showerT0 = 0, showerUp = 0, showerHold = 0, showerDown = 0, nextShower = 0;
+    static float showerPk = 0.0f, I = 0.0f, F = 0.0f, fogTarget = 0.0f;
+    static int   fogUntil = 0, lastMirror = 0;
+    int          want     = cur;
     if (forced >= 1 && forced <= 4) {
         want = forced - 1;
     } else if (cur < 0 || now >= holdUntil) {
         const int r = rand() % 100;
         want        = r < 55 ? 0 : (r < 77 ? 1 : (r < 93 ? 2 : 3));
         holdUntil   = now + (20 + rand() % 21) * 60000;
+        // a calm morning fog: dawn / morning (05:00-10:30), only in a fair or overcast regime, ~1 regime in 12 (storms are ~1 in 14)
+        fogTarget = 0.0f;
+        if (want <= 1 && h >= 5.0 && h <= 10.5 && rand() % 12 == 0) {
+            fogTarget = 0.45f + 0.5f * (rand() % 100) / 100.0f;
+            fogUntil  = now + (8 + rand() % 18) * 60000;
+        }
     }
     static int lastForced = 0;
-    const bool snap       = forced >= 1 && forced <= 4 && forced != lastForced;      // a forced change (QA / the menu cvar) cuts, no 20 s fade
+    const bool snap       = forced >= 1 && forced <= 4 && forced != lastForced;      // a forced change (QA / the menu cvar) cuts, no fade
     lastForced            = forced;
-    if (cur < 0 || snap) {
-        static const float A0[4][3] = {{0, 0, 0}, {0.80f, 0, 0}, {0.92f, 1, 0}, {1, 1, 1}};
-        for (int k = 0; k < 3; k++) {
-            amt[k] = A0[want][k];                       // the first frame starts in the state, no fade-in
+    cur                   = want;
+    // the regime's base and its showers' peaks
+    static const float BASE[4] = {0.0f, 0.0f, 0.18f, 0.55f}, PK0[4] = {0.0f, 0.10f, 0.32f, 0.85f}, PK1[4] = {0.0f, 0.16f, 0.62f, 1.00f};
+    static const float OVC[4]  = {0.0f, 0.80f, 0.92f, 1.0f};
+    if (cur >= 1 && now >= nextShower && (!showerT0 || now > showerT0 + showerUp + showerHold + showerDown)) {
+        // the next shower (overcast: an occasional drizzle only)
+        if (cur >= 2 || rand() % 3 == 0) {
+            showerT0   = now;
+            showerUp   = (60 + rand() % 121) * 1000;                    // builds 1-3 min
+            showerHold = (cur == 3 ? 60 + rand() % 181 : 30 + rand() % 91) * 1000;      // a storm's peak holds 1-4 min
+            showerDown = (90 + rand() % 150) * 1000;                    // eases 1.5-4 min
+            showerPk   = PK0[cur] + (PK1[cur] - PK0[cur]) * (rand() % 100) / 100.0f;
         }
+        nextShower = now + (2 + rand() % 6) * 60000;
     }
-    cur = want;
+    float target = BASE[cur];
+    if (showerT0 && cur >= 1) {
+        const float ts = (float)(now - showerT0);
+        float       e  = 0.0f;
+        if (ts < showerUp) {
+            const float u = ts / showerUp;
+            e             = u * u * (3.0f - 2.0f * u);
+        } else if (ts < showerUp + showerHold) {
+            e = 1.0f;
+        } else if (ts < showerUp + showerHold + showerDown) {
+            const float u = (ts - showerUp - showerHold) / showerDown;
+            e             = 1.0f - u * u * (3.0f - 2.0f * u);
+        }
+        target = target + (showerPk - target) * e * (showerPk > target ? 1.0f : 0.0f);
+    }
+    if (cur == 0) {
+        target = 0.0f;
+    }
+    const float fogMorning = (fogTarget > 0.0f && now < fogUntil) ? fogTarget : 0.0f;
+    const char *fc = Cvar_VariableString("ui_wxForce");
+    float       fI = -1.0f, fF = -1.0f;
+    if (fc[0]) {
+        sscanf(fc, "%f %f", &fI, &fF);
+    }
     {
-        static const float A[4][3] = {{0, 0, 0}, {0.80f, 0, 0}, {0.92f, 1, 0}, {1, 1, 1}};
         const float dt = lastAmt ? (now - lastAmt) * 0.001f : 0.0f;
         lastAmt        = now;
-        const float a  = dt > 0.0f ? 1.0f - expf(-dt / 6.0f) : 0.0f;
-        for (int k = 0; k < 3; k++) {
-            amt[k] += (A[cur][k] - amt[k]) * a;
+        const float aI = dt > 0.0f ? 1.0f - expf(-dt / 20.0f) : 0.0f;          // intensity eases over ~20 s
+        const float aF = dt > 0.0f ? 1.0f - expf(-dt / 45.0f) : 0.0f;          // fog rolls in / lifts over ~a minute
+        const float aO = dt > 0.0f ? 1.0f - expf(-dt / 6.0f) : 0.0f;
+        const float fT = fogMorning > 0.0f ? fogMorning : 0.0f;
+        if (fI >= 0.0f) {
+            I = fI > 1.0f ? 1.0f : fI;
+        } else if (cur < 0 || snap || !lastAmt) {
+            I = target;
+        } else {
+            I += (target - I) * aI;
+        }
+        const float haze = I > 0.75f ? (I - 0.75f) / 0.25f * 0.9f : 0.0f;    // the storm's haze swallows the town at its peak
+        const float fogT = fT > haze ? fT : haze;
+        if (fF >= 0.0f) {
+            F = fF > 1.0f ? 1.0f : fF;
+        } else if (snap) {
+            F = fogT;
+        } else {
+            F += (fogT - F) * aF;
+        }
+        const float ovT = OVC[cur] > I ? OVC[cur] : (I > 0.05f ? 0.9f + 0.1f * I : OVC[cur]);
+        if (snap || cur < 0) {
+            amt[0] = ovT;
+        } else {
+            amt[0] += (ovT - amt[0]) * aO;
+        }
+        if (fF >= 0.0f || fI >= 0.0f) {
+            amt[0] = ovT > F ? ovT : F;
         }
     }
+    // the old consumers: rain = it is raining (drizzle already shows), storm = the heavy end
+    const float rainA = I < 0.03f ? 0.0f : (I > 0.30f ? 1.0f : (I - 0.03f) / 0.27f);
+    const float stormA = I < 0.70f ? 0.0f : (I > 0.95f ? 1.0f : (I - 0.70f) / 0.25f);
+    amt[1] = rainA * (0.35f + 0.65f * (I > 0.6f ? 1.0f : I / 0.6f));        // a drizzle is a light rain layer, not a full one
+    amt[2] = stormA;
     st.overcast = amt[0];
     {                                                  // banners and the like: their storm flap (scenemodelcvar ui_wxWindy)
         static int windy = -1;
@@ -182,8 +267,15 @@ static const wxState_t& WxUpdate(void)
             Cvar_Set("ui_wxWindy", wn ? "1" : "0");
         }
     }
-    st.rain     = amt[1];
-    st.storm    = amt[2];
+    st.rain      = amt[1];
+    st.storm     = amt[2];
+    st.intensity = I;
+    st.fog       = F;
+    if (now - lastMirror > 500) {
+        lastMirror = now;
+        Cvar_Set("ui_wxRainI", va("%.2f", I));
+        Cvar_Set("ui_wxFogF", va("%.2f", F));
+    }
     // ---- lightning
     if (st.storm < 0.5f) {
         nextFlash = 0;                                 // a strike still pending when the storm ended never comes
@@ -197,14 +289,18 @@ static const wxState_t& WxUpdate(void)
     }
     if (nextFlash && now >= nextFlash) {
         flashAt   = now;
-        thunderAt = now + 1200 + rand() % 2800;
-        nextFlash = st.storm > 0.5f ? now + 7000 + rand() % 15000 : 0;
+        // [rain73] each strike at its own distance (0.4-6 km, most of them far): the thunder follows at the speed of sound,
+        // ~2.9 s a km (a near one cracks almost at once, a far one rumbles in 15 s later), louder the nearer it is
+        strikeKm  = 0.4f + 5.6f * powf((rand() % 1000) / 1000.0f, 1.4f);
+        thunderAt = now + (int)(strikeKm * 2915.0f) + 80;
+        nextFlash = st.storm > 0.5f ? now + (int)((7000 + rand() % 15000) / (0.5f + st.storm)) : 0;      // [rain73] denser at the peak
     }
     {
         const float t = (now - flashAt) * 0.001f;
         float       f = 0.0f;
         if (t >= 0.0f && t < 1.2f) {
             f = expf(-t / 0.07f) + (t > 0.16f ? 0.75f * expf(-(t - 0.16f) / 0.12f) : 0.0f) + (t > 0.42f ? 0.25f * expf(-(t - 0.42f) / 0.12f) : 0.0f);
+            f *= strikeKm < 1.0f ? 1.0f : (strikeKm > 6.0f ? 0.45f : 1.0f - 0.11f * (strikeKm - 1.0f));      // [rain73] a far strike lights less
         }
         st.flash = f > 1.0f ? 1.0f : f;
         st.roomFlash = st.flash;
@@ -222,8 +318,16 @@ static const wxState_t& WxUpdate(void)
         thunderN  = (thunderN % 3) + 1;
         const char *onCv = Cvar_VariableString("ui_wxAmbience");
         if ((!onCv[0] || atoi(onCv) != 0) && Cvar_VariableIntegerValue("ui_wxAmbLevel") > 0) {
-            const float close = Cvar_VariableIntegerValue("ui_atcStop") == 3 ? 1.0f : 0.0f;
-            S_StartLocalSoundVolume(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), 0.5f * (0.16f + 0.16f * close) * Cvar_VariableValue("ui_wxAmbVol") * (Cvar_VariableIntegerValue("ui_wxAmbLevel") >= 2 ? 2.0f : 1.0f));
+            // [v1.10.73 user: "I honestly don't hear it raining"] was 0.08 at home (MED 0.16): ~-28 dB under the menu music, lost.
+            // Now ~-13 dB (RMS over the clap; its peaks are right up with the music) at home and ~-8 dB at the window or the skylight
+            const float close = Cvar_VariableIntegerValue("ui_atcStop") >= 3 ? 1.0f : 0.0f;
+            float       tv    = WxAmbLevelGain() * (0.55f + 0.30f * close) * Cvar_VariableValue("ui_wxAmbVol");
+            tv *= strikeKm < 0.8f ? 1.35f : (1.5f / (0.3f + strikeKm) > 0.35f ? 1.5f / (0.3f + strikeKm) : 0.35f);   // [rain73] near = loud, far = a low rumble
+            thunderN = strikeKm < 1.5f ? 1 : (strikeKm < 3.5f ? 2 : 3);                                              // (the sharper clap for the near ones)
+            if (Cvar_VariableIntegerValue("ui_wxDebug")) {
+                Com_Printf("^~^~^ WXTHUNDER %.1f km, %.1f s after the flash, vol %.2f, thunder%d\n", strikeKm, (now - flashAt) * 0.001f, tv, thunderN);
+            }
+            S_StartLocalSoundVolume(va("sound/menu/hzm_wx_thunder%d.wav", thunderN), tv > 1.0f ? 1.0f : tv);
         }
     }
     // ---- the outside light (silhouettes, the tree): by time, dimmed by cloud, lifted by a flash
@@ -475,14 +579,15 @@ static void WxAmbience(const wxState_t& w, int now)
         reg = true;
         Cvar_Get("ui_wxAmbience", "1", CVAR_ARCHIVE);     // the off switch (the AUDIO options' Window Ambience)
         Cvar_Get("ui_wxAmbVol", "1", CVAR_ARCHIVE);
-        Cvar_Get("ui_wxAmbLevel", "1", CVAR_ARCHIVE);     // the window's SOUND tab: 0 off, 1 low (default), 2 med (+6 dB)
+        Cvar_Get("ui_wxAmbLevel", "2", CVAR_ARCHIVE);     // the window's SOUND tab: 0 off, 1 low (-6 dB), 2 med (default), 3 high (+5 dB)
     }
     const bool    dbg = Cvar_VariableIntegerValue("ui_wxDebug") != 0;
     const char   *onCv = Cvar_VariableString("ui_wxAmbience");
     const bool    on   = !onCv[0] || atoi(onCv) != 0;
     const char   *vCv  = Cvar_VariableString("ui_wxAmbVol");
     const int     lvl  = Cvar_VariableIntegerValue("ui_wxAmbLevel");
-    const float   user = (vCv[0] ? (float)atof(vCv) : 1.0f) * (lvl <= 0 ? 0.0f : (lvl >= 2 ? 2.0f : 1.0f));
+    const float   user = (vCv[0] ? (float)atof(vCv) : 1.0f) * (lvl <= 0 ? 0.0f : 1.0f);
+    const float   lg   = WxAmbLevelGain();
     const float   dt   = last ? (now - last) * 0.001f : 0.0f;
     last               = now;
     s_wxAmbDrawn       = Sys_Milliseconds();
@@ -498,21 +603,33 @@ static void WxAmbience(const wxState_t& w, int now)
     // the LOOK OUTSIDE view: louder and clearer (eased ~1.5 s)
     const float closeT = Cvar_VariableIntegerValue("ui_atcStop") >= 3 ? 1.0f : 0.0f;      // the window or the skylight
     close += (closeT - close) * (dt > 0.0f ? 1.0f - expf(-dt / 0.6f) : 1.0f);
-    // [v1.10.67 user: "the generated ambient sounds are overbearing everything else"] -12 dB at home (0.32 -> 0.08), the window
-    // view only +6 dB over that; the beds are barely there unless you are at the window
-    const float master = user * (0.08f + 0.08f * close);
-    const float bed    = 0.35f + 0.65f * close;
+    // [v1.10.67 user: "the generated ambient sounds are overbearing everything else"] the one-shots (birds, bell, tank, chatter,
+    // loudspeaker, dogs, owl, gusts) keep that subtle level: master is the v1.10.72 MED / LOW scale, unchanged.
+    // [v1.10.73 user: "I honestly don't hear it raining outside in the main menu" / "You'd think you'd hear pattering on the windows
+    // and roofs, and rain in general"] the v1.10.67 cut also took the RAIN beds to ~-40 dB under the music at home (MED; -46 at
+    // LOW) - silent. The beds now have their own gains (docs/proposals/leaderboard_2026-11-10/AUDIO73.md has the dB table): three
+    // rain layers clearly under the music at home, muffled (the _h copies) - the roof and skylight drumming ~-14 dB, the patter on
+    // the window ~-16 dB, the wide wash outside ~-18 dB (a storm adds ~+6 dB of heavy rain) - and open and louder at the window or
+    // the skylight (~-6 to -8 dB). Wind, drips and night sounds stay low (~-26 dB). LOW -6 dB, HIGH +5 dB.
+    // [rain73] fog damps the distant one-shots (-6 dB at thick fog); planes and the loudspeaker stay away in fog (below)
+    const float master = user * (lvl >= 2 ? 2.0f : 1.0f) * 0.08f * (1.0f + close) * (1.0f - 0.5f * w.fog);
+    const float beds   = user * lg;
     // wetness: what drips after the rain stops (~2 min)
     wet = w.rain > wet ? w.rain : wet * (dt > 0.0f ? expf(-dt / 120.0f) : 1.0f);
     const float night = w.key[0] + 0.5f * w.key[4];
     const float dayk  = w.key[1] + w.key[2] + 0.6f * w.key[3];
+    // home (muffled, _h) and window (open) gains per bed at full rain / storm / wind; crossfaded with the view
+    static const float gHome[6] = {0.75f, 0.55f, 0.50f, 0.13f, 0.10f, 0.10f};
+    static const float gWin[6]  = {1.00f, 1.00f, 0.90f, 0.30f, 0.30f, 0.25f};
+    // [rain73] the three rain layers follow the continuous intensity: a drizzle is a gentle patter, a storm heavy drumming
+    const float I_ = w.intensity;
     const float lv[6] = {
-        0.55f * w.rain * (0.7f + 0.3f * w.storm),                  // rain on the roof
-        0.45f * w.rain * (0.25f + 0.75f * close),                  // rain on the glass: mostly at the window
-        0.40f * w.rain * w.storm,                                  // the storm's heavy rain
-        0.30f * wet * (1.0f - w.rain),                             // dripping after it
-        0.12f + 0.12f * w.overcast + 0.26f * w.storm,              // wind
-        0.35f * (night > 1.0f ? 1.0f : night) * (1.0f - w.rain),   // crickets
+        sqrtf(w.rain) * (0.45f + 0.55f * I_),                      // rain on the roof and the skylight: soft drumming -> heavy (sqrt: a drizzle is heard)
+        sqrtf(w.rain) * (0.55f + 0.45f * I_),                      // patter on the window glass
+        w.rain * (0.20f + 0.80f * I_ * I_),                        // the wide wash of rain outside: grows fastest at the heavy end
+        wet * (1.0f - w.rain),                                     // dripping after it
+        0.40f + 0.25f * w.overcast + 0.35f * w.storm,              // wind
+        (night > 1.0f ? 1.0f : night) * (1.0f - w.rain),           // crickets
     };
     for (int i = 0; i < 6; i++) {
         if (!L[i].h) {
@@ -520,9 +637,10 @@ static void WxAmbience(const wxState_t& w, int now)
             L[i].hh = S_RegisterSound(va("sound/menu/amb/%s_h.wav", L[i].name), qfalse, qfalse);
         }
         // the room hears the muffled version, the window the open one: crossfaded with the view; window rain x2 (QA mix: -17 dB)
-        const float v   = lv[i] * master * bed * (i <= 2 ? 1.0f + close : 1.0f);
         static const vec3_t zero = {0, 0, 0};
-        const float vw = v * close, vh = v * (1.0f - close);
+        float       vw = lv[i] * beds * gWin[i] * close, vh = lv[i] * beds * gHome[i] * (1.0f - close);
+        vw = vw > 1.0f ? 1.0f : vw;
+        vh = vh > 1.0f ? 1.0f : vh;
         if (L[i].h && vw > 0.002f) {
             S_AddLoopingSound(zero, zero, L[i].h, vw, -1.0f, -1.0f, 1.0f, 1 /* LOOPSOUND_FLAG_NO_PAN: centred, not spatialized */);
             s_wxAmbLoops = true;
@@ -535,7 +653,8 @@ static void WxAmbience(const wxState_t& w, int now)
     if (dbg && now - lastDbg > 2000) {
         lastDbg = now;
         Com_Printf("^~^~^ WXAMB loops roof %.3f glass %.3f heavy %.3f drips %.3f wind %.3f night %.3f | close %.2f master %.2f\n",
-                   lv[0] * master, lv[1] * master, lv[2] * master, lv[3] * master, lv[4] * master, lv[5] * master, close, master);
+                   lv[0] * beds * gHome[0], lv[1] * beds * gHome[1], lv[2] * beds * gHome[2], lv[3] * beds * gHome[3], lv[4] * beds * gHome[4],
+                   lv[5] * beds * gHome[5], close, master);
     }
     const char *test = Cvar_VariableString("ui_wxAmbTest");           // QA: play a named one-shot now (logged with ui_wxDebug)
     if (test[0]) {
@@ -611,7 +730,7 @@ static void WxAmbience(const wxState_t& w, int now)
     // a German loudspeaker announcement across the town (the game's own m2l2 base PA lines): rarely, by day, never in a storm
     if (now >= nextPA) {
         nextPA = now + (int)WxRand(240000, 540000);
-        if (night < 0.5f && calm && w.flash < 0.01f && now >= busyUntil) {
+        if (night < 0.5f && calm && w.fog < 0.4f && w.flash < 0.01f && now >= busyUntil) {
             busyUntil = now + 13000;
             WxAmbPlay(va("wx_pa%d", 1 + rand() % 4), 0.10f * master, dbg);
         }
@@ -684,6 +803,16 @@ static void WxEntityColor(const wxState_t& w, int role, int key, byte *rgba)
     case 6:                                                    // flash
         r = g = b = 0.45f * w.flash;
         break;
+    case 8: {                                                  // [rain73] fog bank <weight %>: alpha = fog x the card's depth weight;
+        // grey lit by the daylight and the outside tint, lit up by a lightning strike, a faint warm glow from the lit windows at night
+        a = w.fog * (float)key / 100.0f;
+        const float l = (0.16f + 0.52f * w.daylight) * (1.0f - 0.25f * w.storm);     // [rain73 v2] the overcast sky's grey (QA: read as white glass)
+        const float glow = 0.10f * w.key[0];
+        r = l * (0.55f + 0.45f * w.tint[0]) + glow * 1.0f + 0.55f * w.flash;
+        g = l * (0.55f + 0.45f * w.tint[1]) + glow * 0.75f + 0.55f * w.flash;
+        b = l * (0.58f + 0.45f * w.tint[2]) + glow * 0.45f + 0.60f * w.flash;
+        break;
+    }
     }
     rgba[0] = (byte)(255.0f * (r < 0 ? 0 : (r > 1 ? 1 : r)));
     rgba[1] = (byte)(255.0f * (g < 0 ? 0 : (g > 1 ? 1 : g)));
@@ -753,6 +882,262 @@ void       UI_SceneRendererRestart(void)
     s_sceneBgPending = true; // every room has to register again: the ones not on screen in the background
 }
 
+/*
+[rain73] DYNAMIC RAIN in the menu scene (stages 2 + 3 of docs/proposals/rain73_2026-11-10/PLAN.md). Gated to scenes that carry the
+weather layers (m_hasWx) and to the menu (never in a game: the cgame owns the scene there). Everything is drawn as polys into the
+scene being rendered (RE_AddPolyToScene, GL2 r_maxpolys 131072), no allocation per frame:
+  * FALLING RAIN (stage 3): persistent streaks in two boxes OUTDOORS only - beyond the gable wall (x > 362) and clear of the
+    attic's wing (y > -18), and above the roof plane over the skylight. Count follows the intensity I, the slant follows the wind,
+    a lightning strike lights them. Billboards along their fall, nearer = longer and fainter.
+  * DROPS ON THE GLASS (stage 2): a small simulation per pane (the gable pane, the skylight), in the pane's own plane: drops land at
+    a rate set by I, grow, merge when they touch, and RUN DOWN the pane's fall line once heavy enough (the skylight's runs follow its
+    slope), leaving a wet trail that fades; when the rain stops nothing new lands and the glass slowly dries.
+Shaders (content, hzm_wxrain73.shader): hzm_wx_streak, hzm_wx_glassdrop, hzm_wx_glasstrail - rgbGen / alphaGen vertex.
+QA: ui_wxRainParts 0 switches both off (the content's static sheets / drops are retired in the rain73 urcs).
+*/
+struct wxPane_t {
+    vec3_t org, u, v, n;   // origin (top-left, outside face), u across, v DOWN the fall line, n outward; u/v in game units
+    float  w, h;           // extent along u / v
+    float  slope;          // 1 = vertical glass, ~0.4 = the skylight (gravity along the pane is weaker)
+};
+struct wxDrop_t {
+    float x, y, r, vy, life;
+    int   trail;            // 1 = a wet-trail bead (fades), 0 = a drop
+};
+#define WX_MAXDROPS 360
+#define WX_MAXSTREAK 1600
+static wxPane_t s_wxPanes[2];
+static wxDrop_t s_wxDrops[2][WX_MAXDROPS];
+static int      s_wxNDrops[2];
+static float    s_wxStreak[WX_MAXSTREAK][4];          // x y z, phase
+static bool     s_wxRainInit = false;
+static qhandle_t s_wxShStreak, s_wxShDrop, s_wxShTrail, s_wxShDrop2, s_wxShDrop3, s_wxShSkyDrop;
+static int      s_wxRainEpoch = -1;
+
+static float WxFrand(void) { return (rand() & 32767) / 32767.0f; }
+
+static void WxRainInit(void)
+{
+    // the gable pane (gen_window_view: window67.json, the drops quad just outside the mullions at x 360.6)
+    wxPane_t& g = s_wxPanes[0];
+    VectorSet(g.org, 360.9f, 251.4f, 109.6f);
+    VectorSet(g.u, 0, -1, 0);
+    VectorSet(g.v, 0, 0, -1);
+    VectorSet(g.n, 1, 0, 0);
+    g.w = 82.8f, g.h = 51.2f, g.slope = 1.0f;
+    // the skylight (SKY_CORNERS, game units): high edge y 128.6 z 168.2 -> low edge y 175.9 z 146.2; outward normal (0, .42, .91)
+    wxPane_t& s = s_wxPanes[1];
+    VectorSet(s.n, 0.0f, 0.4205f, 0.9073f);
+    VectorSet(s.org, 232.05f + 0.0f, 128.6f + 0.4205f * 1.2f, 168.2f + 0.9073f * 1.2f);
+    VectorSet(s.u, -1, 0, 0);
+    {
+        vec3_t d = {0.0f, 175.9f - 128.6f, 146.2f - 168.2f};
+        VectorNormalize(d);
+        VectorCopy(d, s.v);
+    }
+    s.w = 58.8f, s.h = 52.2f, s.slope = 0.42f;
+    s_wxNDrops[0] = s_wxNDrops[1] = 0;
+    for (int i = 0; i < WX_MAXSTREAK; i++) {
+        s_wxStreak[i][0] = WxFrand();
+        s_wxStreak[i][1] = WxFrand();
+        s_wxStreak[i][2] = WxFrand();
+        s_wxStreak[i][3] = WxFrand();
+    }
+    s_wxRainInit = true;
+}
+
+static void WxPanePoint(const wxPane_t& p, float x, float y, float lift, vec3_t out)
+{
+    for (int k = 0; k < 3; k++) {
+        out[k] = p.org[k] + p.u[k] * x + p.v[k] * y + p.n[k] * lift;
+    }
+}
+
+static void WxQuad(qhandle_t sh, const vec3_t c, const vec3_t a, const vec3_t b, const byte *rgba)
+{
+    polyVert_t v[4];
+    for (int k = 0; k < 3; k++) {
+        v[0].xyz[k] = c[k] - a[k] - b[k];
+        v[1].xyz[k] = c[k] + a[k] - b[k];
+        v[2].xyz[k] = c[k] + a[k] + b[k];
+        v[3].xyz[k] = c[k] - a[k] + b[k];
+    }
+    v[0].st[0] = 0, v[0].st[1] = 1;
+    v[1].st[0] = 1, v[1].st[1] = 1;
+    v[2].st[0] = 1, v[2].st[1] = 0;
+    v[3].st[0] = 0, v[3].st[1] = 0;
+    for (int i = 0; i < 4; i++) {
+        memcpy(v[i].modulate, rgba, 4);
+    }
+    re.AddPolyToScene(sh, 4, v, 1);
+}
+
+static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
+{
+    if (Cvar_VariableString("ui_wxRainParts")[0] && !Cvar_VariableIntegerValue("ui_wxRainParts")) {
+        return;
+    }
+    if (!s_wxRainInit) {
+        WxRainInit();
+    }
+    if (s_wxRainEpoch != s_sceneRendererEpoch) {          // (a vid_restart frees the shader handles)
+        s_wxRainEpoch = s_sceneRendererEpoch;
+        s_wxShStreak  = re.RegisterShader("hzm_wx_streak");
+        s_wxShDrop    = re.RegisterShader("hzm_wx_glassdrop");
+        s_wxShTrail   = re.RegisterShader("hzm_wx_glasstrail");
+        s_wxShDrop2   = re.RegisterShader("hzm_wx_glassdrop2");
+        s_wxShDrop3   = re.RegisterShader("hzm_wx_glassdrop3");
+        s_wxShSkyDrop = re.RegisterShader("hzm_wx_skydrop");
+    }
+    dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
+    const float I    = w.intensity;
+    const float wind = 0.12f + 0.55f * I + 0.25f * w.storm;            // slant (fraction of the fall speed, along +y)
+    const float lit  = 0.40f + 0.55f * w.daylight + 0.9f * w.flash;
+    // ---------------------------------------------------------------- falling rain (stage 3)
+    if (I > 0.02f && s_wxShStreak) {
+        const int   nG  = (int)(1200.0f * powf(I, 0.8f));
+        const int   nS  = (int)(380.0f * powf(I, 0.8f));
+        const float fall = 470.0f;                                       // ~9 m/s at 52.5 u/m
+        for (int i = 0; i < nG + nS && i < WX_MAXSTREAK; i++) {
+            float *s = s_wxStreak[i];
+            s[2] -= dt * fall / (i < nG ? 700.0f : 420.0f);
+            s[1] += dt * fall * wind / (i < nG ? 640.0f : 280.0f);
+            if (s[2] < 0.0f) {
+                s[2] += 1.0f, s[0] = WxFrand();
+            }
+            if (s[1] > 1.0f) {
+                s[1] -= 1.0f;
+            }
+            vec3_t p;
+            if (i < nG) {      // the gable box: x 362..1300 (nearer is denser), y -18..470, z -300..400
+                const float d = s[0] * s[0];
+                VectorSet(p, 362.0f + 938.0f * d, -18.0f + 488.0f * s[1], -300.0f + 700.0f * s[2]);
+            } else {           // over the skylight: x 140..265, y 95..210, z from the roof plane + 3 up to +420
+                const float y  = 95.0f + 115.0f * s[1];
+                const float rz = 146.2f + (175.9f - y) * (22.0f / 47.3f) + 3.0f;
+                VectorSet(p, 140.0f + 125.0f * s[0], y, rz + 420.0f * s[2]);
+            }
+            vec3_t vel = {0.0f, wind, -1.0f};
+            VectorNormalize(vel);
+            vec3_t toEye;
+            VectorSubtract(vieworg, p, toEye);
+            const float dist = VectorNormalize(toEye);
+            vec3_t side;
+            CrossProduct(vel, toEye, side);
+            VectorNormalize(side);
+            const float var = 0.55f + 0.9f * s[3];                       // [rain73 v2] each streak its own length / weight (less regular)
+            const bool  over = i >= nG;                                   // over the skylight: seen from BELOW, the fall is foreshortened
+            const float len = (4.0f + 0.009f * dist) * var * (over ? 0.30f : 1.0f);   // [rain73 v3] (LOOK UP QA: long straight lines)
+            const float wid = 0.08f + 0.0009f * dist;                     // thinner (QA)
+            vec3_t a, b;
+            VectorScale(side, wid, a);
+            VectorScale(vel, len, b);
+            const float al = (0.08f + 0.26f * I) * (0.6f + 0.5f * (1.0f - s[3])) * (dist < 60.0f ? dist / 60.0f : 1.0f) * (over ? 0.55f : 1.0f);
+            byte c[4] = {(byte)(255.0f * (lit > 1 ? 1 : lit) * 0.86f), (byte)(255.0f * (lit > 1 ? 1 : lit) * 0.90f),
+                         (byte)(255.0f * (lit > 1 ? 1 : lit)), (byte)(255.0f * (al > 1 ? 1 : al))};
+            WxQuad(s_wxShStreak, p, a, b, c);
+        }
+    }
+    // ---------------------------------------------------------------- drops on the glass (stage 2)
+    if (!s_wxShDrop) {
+        return;
+    }
+    for (int pi = 0; pi < 2; pi++) {
+        const wxPane_t& pn = s_wxPanes[pi];
+        wxDrop_t       *D  = s_wxDrops[pi];
+        int&            n  = s_wxNDrops[pi];
+        // land: up to ~45 a second on the pane at a storm's peak
+        float land = dt * 70.0f * I * I * (pi ? 1.3f : 1.0f);
+        // [rain73 v3] drops and trail beads have their own budgets (QA: on the skylight the trails filled the array and nothing new landed)
+        int nDrops = 0, nTrail = 0;
+        for (int i = 0; i < n; i++) {
+            (D[i].trail ? nTrail : nDrops)++;
+        }
+        while (land > 0.0f && nDrops < 200 && n < WX_MAXDROPS - 8) {
+            nDrops++;
+            if (land < 1.0f && WxFrand() > land) {
+                break;
+            }
+            land -= 1.0f;
+            wxDrop_t& d = D[n++];
+            d.x = WxFrand() * pn.w, d.y = WxFrand() * pn.h;
+            d.r = (0.16f + 0.26f * WxFrand() * WxFrand() + 0.06f * WxFrand()) * (pi ? 0.62f : 1.0f), d.vy = 0.0f, d.life = 1.0f, d.trail = 0;   // the skylight's beads are seen closer   // [rain73 v3] 3-9 px at 1080p: visible, varied
+        }
+        // grow (fine spray), run, trail, dry
+        const float runAt = pi ? 0.80f : 0.62f;                          // a drop runs once heavier than this (the skylight's grip is longer)
+        for (int i = 0; i < n; i++) {
+            wxDrop_t& d = D[i];
+            if (d.trail) {
+                d.life -= dt / (6.0f + 4.0f * I);
+                continue;
+            }
+            d.r += dt * 0.05f * I * WxFrand();
+            if (I < 0.02f) {
+                d.r -= dt * 0.008f;                                      // drying
+            }
+            if (d.r > runAt) {
+                d.vy += dt * (14.0f * pn.slope) * (d.r / runAt);
+                d.vy  = d.vy > 18.0f * pn.slope ? 18.0f * pn.slope : d.vy;
+                const float y0 = d.y;
+                d.y += d.vy * dt;
+                d.x += (WxFrand() - 0.5f) * dt * 2.0f;                     // a little wander
+                d.r -= dt * 0.035f;                                      // it leaves water behind
+                if (n < WX_MAXDROPS && nTrail < 140 && (int)(y0 / 0.6f) != (int)(d.y / 0.6f)) {
+                    nTrail++;
+                    wxDrop_t& tr = D[n++];
+                    tr.x = d.x, tr.y = y0, tr.r = d.r * 0.30f, tr.vy = 0.0f, tr.life = 1.0f, tr.trail = 1;
+                }
+            }
+        }
+        // merge (a running drop swallows what it touches) and cull the dead / fallen off
+        for (int i = 0; i < n; i++) {
+            wxDrop_t& a = D[i];
+            if (a.trail || a.r <= 0.0f) {
+                continue;
+            }
+            for (int j = i + 1; j < n; j++) {
+                wxDrop_t& b = D[j];
+                if (b.trail || b.r <= 0.0f) {
+                    continue;
+                }
+                const float dx = a.x - b.x, dy = a.y - b.y, rr = a.r + b.r;
+                if (dx * dx + dy * dy < rr * rr * 0.6f) {
+                    wxDrop_t& big = a.r >= b.r ? a : b;
+                    wxDrop_t& sm  = a.r >= b.r ? b : a;
+                    big.r = sqrtf(big.r * big.r + sm.r * sm.r);
+                    big.vy = big.vy > sm.vy ? big.vy : sm.vy;
+                    sm.r = 0.0f;
+                }
+            }
+        }
+        int k = 0;
+        for (int i = 0; i < n; i++) {
+            const wxDrop_t& d = D[i];
+            if ((d.trail && d.life > 0.0f) || (!d.trail && d.r > 0.03f && d.y < pn.h + 1.0f)) {
+                D[k++] = d;
+            }
+        }
+        n = k;
+        // draw: a lens sprite per drop (dark up the pane, light down it), trails as faint beads
+        for (int i = 0; i < n; i++) {
+            const wxDrop_t& d = D[i];
+            vec3_t c, a, b;
+            const float run = d.trail ? 0.0f : (d.vy > 0.0f ? (d.vy / (4.0f * pn.slope) > 2.5f ? 2.5f : d.vy / (4.0f * pn.slope)) : 0.0f);
+            const float rx = d.trail ? d.r * 0.8f : d.r * (1.0f - 0.18f * run);
+            const float ry = d.trail ? d.r * 1.6f : d.r * (1.0f + 0.15f + 0.9f * run);      // [rain73 v2] a running drop stretches up the pane
+            WxPanePoint(pn, d.x, d.y - (ry - d.r), 0.25f, c);                              // (its head stays where the drop is)
+            VectorScale(pn.u, rx, a);
+            VectorScale(pn.v, -ry, b);                                  // texture v up = up the pane
+            const float al = (d.trail ? 0.38f * d.life : 0.72f) * (pi ? 1.0f : 1.0f);       // [rain73 v3] the skylight's drops against the cloud
+            const float l  = (0.55f + 0.45f * w.daylight + 0.6f * w.flash) * (pi ? 1.05f : 1.0f);
+            byte col[4] = {(byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * al)};
+            const int shape = (int)(d.x * 7.31f + d.r * 113.0f) % 3;
+            const qhandle_t dsh = d.trail ? s_wxShTrail : (run > 0.6f && s_wxShDrop3 ? s_wxShDrop3 : (shape != 0 && s_wxShDrop2 ? s_wxShDrop2 : s_wxShDrop));
+            WxQuad((pi && !d.trail && run < 0.6f && shape != 1 && s_wxShSkyDrop) ? s_wxShSkyDrop : dsh, c, a, b, col);      // [rain73 v3] the skylight's beads have body
+        }
+    }
+}
+
 class UIScene3D : public UIWidget
 {
     struct animPlay_t {
@@ -803,7 +1188,7 @@ class UIScene3D : public UIWidget
         // [v1.10.66] scenemodelcvar: drawn only while a cvar holds a value (the gramophone's 3D sleeve / record of the playing track)
         str       gateCvar;
         str       gateVal;
-        int       wxRole;    // [v1.10.67] scenewx: 0 none, 1 sky, 2 cloud, 3 tint, 4 lights, 5 rain, 6 flash
+        int       wxRole;    // [v1.10.67] scenewx: 0 none, 1 sky, 2 cloud, 3 tint, 4 lights, 5 rain, 6 flash, 7 plane, 8 fog [rain73]
         int       wxKey;
     };
     struct sceneHot_t {
@@ -1564,16 +1949,16 @@ void UIScene3D::SceneModelCvar(Event *ev)
 
 void UIScene3D::SceneWx(Event *ev)
 {
-    static const char *roles[] = {"", "sky", "cloud", "tint", "lights", "rain", "flash", "plane"};
+    static const char *roles[] = {"", "sky", "cloud", "tint", "lights", "rain", "flash", "plane", "fog"};
     const str key  = ev->GetString(1);
     const str role = ev->GetString(2);
     int       r    = 0;
-    for (int i = 1; i < 8; i++) {
+    for (int i = 1; i < 9; i++) {
         if (!Q_stricmp(role.c_str(), roles[i])) {
             r = i;
         }
     }
-    const int k = ev->NumArgs() >= 3 ? (r == 7 ? atoi(ev->GetString(3)) : WxKeyIndex(ev->GetString(3))) : 2;      // plane: kind*8+slot
+    const int k = ev->NumArgs() >= 3 ? ((r == 7 || r == 8) ? atoi(ev->GetString(3)) : WxKeyIndex(ev->GetString(3))) : (r == 8 ? 100 : 2);   // plane: kind*8+slot; fog: its weight %
     int hits = 0;
     for (int i = 1; i <= m_models.NumObjects(); i++) {
         sceneModel_t *m = m_models.ObjectAt(i);
@@ -2808,6 +3193,26 @@ void UIScene3D::Draw(void)
         lastMs = nowMs;
     }
     const int tr0 = Sys_Milliseconds();
+    if (m_hasWx && clc.state != CA_ACTIVE) {                                // [rain73] dynamic rain: streaks outdoors + drops on the glass
+        static int lastRain = 0;
+        const float rdt     = lastRain ? (uid.time - lastRain) * 0.001f : 0.0f;
+        lastRain            = uid.time;
+        const auto r0 = std::chrono::steady_clock::now();
+        WxRainDraw(WxUpdate(), rd.vieworg, rdt);
+        if (Cvar_VariableIntegerValue("ui_wxDebug")) {                       // [rain73] QA: the dynamic rain's CPU per frame
+            static double us = 0.0, mx = 0.0;
+            static int    nf = 0;
+            const double  d  = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - r0).count();
+            us += d;
+            mx = d > mx ? d : mx;
+            if (++nf == 240) {
+                Com_Printf("^~^~^ WXRAIN cpu %.3f ms/frame avg, %.3f max (240 frames), I %.2f F %.2f drops %d/%d\n", us / 240000.0, mx / 1000.0,
+                           WxUpdate().intensity, WxUpdate().fog, s_wxNDrops[0], s_wxNDrops[1]);
+                us = mx = 0.0;
+                nf = 0;
+            }
+        }
+    }
     re.RenderScene(&rd);
     if (dbg) {
         static int   n = 0, acc = 0;
