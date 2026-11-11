@@ -47,7 +47,7 @@ static const hzmOpsEntry_t hzmOpsEntries[HZM_OPS_NENTRIES] = {
     {0, "dm/mohdm7", "Algiers", 2, 5, 9, "", 18, 10, 10},
     {0, "dm/mohdm7", "Algiers", 3, 13, 19, "allies", 2, 10, 12},
     {1, "lib/mp_anzio_lib", "Anzio", 3, 14, 20, "allies", 3, 10, 12},
-    {2, "obj/mp_ardennes_tow", "Ardennes", 3, 13, 19, "allies", 2, 11, 12},
+    {2, "obj/mp_ardennes_tow", "Ardennes", 3, 13, 18, "allies", 2, 11, 12},
     {3, "dm/mp_bazaar_dm", "Bazaar", 3, 12, 15, "allies", 2, 7, 8},
     {4, "obj/mp_berlin_tow", "Berlin", 3, 17, 25, "allies", 2, 12, 12},
     {5, "lib/mp_bizerteharbor_lib", "Bizerte", 3, 17, 25, "allies", 2, 12, 12},
