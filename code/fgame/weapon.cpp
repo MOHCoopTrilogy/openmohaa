@@ -1052,6 +1052,8 @@ CLASS_DECLARATION(Item, Weapon, NULL) {
 Weapon::Weapon()
 {
     entflags |= ECF_WEAPON;
+    m_pCoopRof         = NULL; // HZM coop [real rof] looked up lazily, once the model is set (not archived)
+    m_iCoopRofResolved = 0;
 
     mAIRange = RANGE_SHORT;
 
@@ -2407,13 +2409,13 @@ void Weapon::Shoot(Event *ev)
                         right,
                         up,
                         bulletrange[mode],
-                        bulletdamage[mode],
+                        CoopShotDamage(mode), // HZM coop [real rof] the TTK-holding retune of a re-rated gun
                         bulletlarge[mode],
                         bulletknockback[mode],
                         0,
                         GetMeansOfDeath(mode),
                         vSpread,
-                        bulletcount[mode],
+                        (int)CoopShotCount(mode), // HZM coop [real rof] MG42 / M1919: one real round = one bullet
                         ownerPtr,
                         tracerFrequency,
                         &tracercount[mode],
@@ -2743,7 +2745,22 @@ void Weapon::Shoot(Event *ev)
             }
         }
 
-        m_fLastFireTime = level.time;
+        // HZM coop [real rof, measured 2026-11-10] KEEP THE CADENCE. Rounds can only leave on a server frame (25 ms at
+        // sv_fps 40) and ReadyToFire wants level.time STRICTLY past last + delay, so stamping the fire time with the frame
+        // rounded every interval UP to whole frames: a 1,200 rpm MG 42 (50 ms) fired every 75 ms = 800 rpm, the PPSh 800
+        // instead of 1,050, the MP40 480 instead of 500 (server round trace). While the trigger is held, the next round is
+        // now due one real interval after the last one was DUE, not after the frame it happened to leave on - the average
+        // is the real rate. Never banks: a pause, a mode change or a late frame restarts from now. Real-rate guns only.
+        {
+            float fDelay = FireDelay(mode);
+            if (mode == FIRE_PRIMARY && CoopRof() && m_eLastFireMode == mode && fDelay > 0.0f
+                && level.time - m_fLastFireTime <= fDelay + level.frametime + 0.001f) {
+                m_fLastFireTime += fDelay;
+                if (m_fLastFireTime > level.time) { m_fLastFireTime = level.time; }
+            } else {
+                m_fLastFireTime = level.time;
+            }
+        }
         m_eLastFireMode = mode;
     } else {
         // Landmine weapon
@@ -2817,8 +2834,12 @@ static void CoopLoadRecoilTable(void)
 // falls through to the legacy flat kick and nothing regresses.
 const coopRecoil_t *Weapon::CoopFindRecoil()
 {
-    str key;
-    int i, slash;
+    // [recoil 2026-11-10] plain char buffers: the str version (key = key.c_str() + slash, then str(key.c_str(), ...))
+    // returned the row on one call and NULL on the next for the same weapon - measured on the pattern lookup, which
+    // was a copy of this code (RECOILPATON flapped 1/0 every think; with char buffers it is stable)
+    char        key[128];
+    const char *m, *base;
+    int         i, len;
 
     if (s_coopRecoilCount < 0) {
         CoopLoadRecoilTable();
@@ -2827,12 +2848,15 @@ const coopRecoil_t *Weapon::CoopFindRecoil()
         return NULL;
     }
     // model is 'models/weapons/<name>.tik' - match on the bare name the table is keyed by
-    key   = model;
-    slash = key.length();
-    while (slash > 0 && key[slash - 1] != '/' && key[slash - 1] != 92) { slash--; } // 92 = backslash
-    key = key.c_str() + slash;
-    if (key.length() > 4 && !Q_stricmp(key.c_str() + key.length() - 4, ".tik")) {
-        key = str(key.c_str(), 0, key.length() - 4);
+    m    = model.c_str();
+    base = m;
+    for (; *m; m++) {
+        if (*m == '/' || *m == 92) { base = m + 1; } // 92 = backslash
+    }
+    Q_strncpyz(key, base, sizeof(key));
+    len = (int)strlen(key);
+    if (len > 4 && !Q_stricmp(key + len - 4, ".tik")) {
+        key[len - 4] = 0;
     }
     // [vet, bug-2140] THE VARIANT SUFFIX, for the fifth time in this project's history (TRAPS.md).
     // The mod ships 481 weapon TIKs, but only ~41 are base guns - the rest are finish variants named
@@ -2843,20 +2867,362 @@ const coopRecoil_t *Weapon::CoopFindRecoil()
     // a time - which resolves a variant to its base and never truncates a base gun, because the base
     // matched before any stripping could happen.
     for (;;) {
-        int cut;
+        char *cut;
         for (i = 0; i < s_coopRecoilCount; i++) {
-            if (!Q_stricmp(s_coopRecoil[i].name, key.c_str())) {
+            if (!Q_stricmp(s_coopRecoil[i].name, key)) {
                 return &s_coopRecoil[i];
             }
         }
-        cut = key.length();
-        while (cut > 0 && key[cut - 1] != '_') { cut--; }
-        if (cut <= 1) {
+        cut = strrchr(key, '_');
+        if (!cut || cut == key) {
             break;   // no underscore left to drop
         }
-        key = str(key.c_str(), 0, cut - 1);
+        *cut = 0;
     }
     return NULL;
+}
+// HZM coop [real rof, user 2026-11-10] "set every gun's rate of fire to its real-world value, and do the same for enemy and
+// friendly AI using those guns." The tik fire delays were tuned for feel (MP40 750 rpm against a real 500, PPSh 667
+// against a measured 1050). Rather than hand-editing ~1,000 weapon tiks, the real rate is a GENERATED table -
+// docs/tools/gen_weapon_rof.py -> coop_mod/weapon_rof.txt (rates from the recoil research, measured beats spec) - read
+// here, with the per-shot damage retune that keeps time-to-kill in line and the AI burst length. Finish variants share
+// their base row by suffix stripping, the recoil-pattern way. coop_realRof 0 = every tik's own numbers exactly.
+// (coopRof_t is declared in weapon.h - TurretGun reads it too)
+
+#define COOP_ROF_MAX 128
+static coopRof_t s_coopRof[COOP_ROF_MAX];
+static int       s_coopRofCount = -1;
+
+static void CoopLoadRof(void)
+{
+    char *buf = NULL;
+    int   len;
+
+    s_coopRofCount = 0;
+    len = gi.FS_ReadFile("coop_mod/weapon_rof.txt", (void **)&buf, qtrue);
+    if (len <= 0 || !buf) {
+        gi.Printf("coop: no coop_mod/weapon_rof.txt - the tiks' own fire rates are used\n");
+        return;
+    }
+    {
+        char *p = buf;
+        while (*p && s_coopRofCount < COOP_ROF_MAX) {
+            char line[256];
+            int  i = 0;
+            while (*p && *p != '\n' && i < 255) { line[i++] = *p++; }
+            while (*p && *p != '\n') { p++; }
+            if (*p == '\n') { p++; }
+            line[i] = 0;
+            if (line[0] && line[0] != '/' && line[0] != '\r' && line[0] != '#') {
+                coopRof_t *r = &s_coopRof[s_coopRofCount];
+                if (sscanf(line, "%63s %f %f %f %d %d", r->name, &r->rpm, &r->delay, &r->dmgScale, &r->count, &r->aiBurst) == 6
+                    && r->delay >= 0.02f && r->delay <= 2.0f) {
+                    if (r->dmgScale < 0.25f || r->dmgScale > 4.0f) { r->dmgScale = 1.0f; }
+                    if (r->count < 0 || r->count > 16) { r->count = 0; }
+                    if (r->aiBurst < 0) { r->aiBurst = 0; } // 0 = a turret row: no hand-held AI burst
+                    s_coopRofCount++;
+                }
+            }
+        }
+    }
+    gi.FS_FreeFile(buf);
+    gi.Printf("coop: loaded %d real fire-rate rows\n", s_coopRofCount);
+}
+
+const coopRof_t *Weapon::CoopRof()
+{
+    static cvar_t *pOn = NULL;
+    if (!pOn) { pOn = gi.Cvar_Get("coop_realRof", "1", CVAR_ARCHIVE); }
+    if (!pOn->integer) {
+        return NULL;
+    }
+    if (!m_iCoopRofResolved && model.length()) {
+        char        key[128];
+        const char *m, *base;
+        int         i, len;
+
+        m_iCoopRofResolved = 1;
+        m_pCoopRof         = NULL;
+        if (s_coopRofCount < 0) {
+            CoopLoadRof();
+        }
+        m    = model.c_str();
+        base = m;
+        for (; *m; m++) {
+            if (*m == '/' || *m == 92) { base = m + 1; }
+        }
+        Q_strncpyz(key, base, sizeof(key));
+        len = (int)strlen(key);
+        if (len > 4 && !Q_stricmp(key + len - 4, ".tik")) {
+            key[len - 4] = 0;
+        }
+        for (;;) {
+            char *cut;
+            for (i = 0; i < s_coopRofCount; i++) {
+                if (!Q_stricmp(s_coopRof[i].name, key)) {
+                    m_pCoopRof = &s_coopRof[i];
+                    break;
+                }
+            }
+            if (m_pCoopRof) { break; }
+            cut = strrchr(key, '_');
+            if (!cut || cut == key) { break; }
+            *cut = 0;
+        }
+    }
+    return m_pCoopRof;
+}
+
+float Weapon::CoopShotDamage(firemode_t mode)
+{
+    const coopRof_t *r = (mode == FIRE_PRIMARY) ? CoopRof() : NULL;
+    return r ? bulletdamage[mode] * r->dmgScale : bulletdamage[mode];
+}
+
+float Weapon::CoopShotCount(firemode_t mode)
+{
+    const coopRof_t *r = (mode == FIRE_PRIMARY) ? CoopRof() : NULL;
+    return (r && r->count > 0) ? (float)r->count : bulletcount[mode];
+}
+
+int Weapon::CoopAiBurst()
+{
+    const coopRof_t *r = CoopRof();
+    return r ? r->aiBurst : 0;
+}
+
+// HZM coop [recoil, user 2026-11-10] "We can make recoil patterns realistic to their actual weapons."
+//
+// A LEARNABLE recoil PATTERN per real gun. The authored-kick model above rolls every shot uniformly inside the TIK's
+// viewkick box, so no two bursts climb alike and there is nothing to learn - and its recovery floor (12 deg/s, running
+// between rounds) erased most of an SMG's climb mid-burst while the cgame camera rode an 8.5 deg climb the rounds never
+// followed. A pattern is mostly deterministic: round N of a burst kicks the same way every time (a first-round kick, a
+// climb that builds and then tapers once the stock is in the shoulder, a horizontal drift and sway), plus a little jitter.
+// The numbers come from the real weapon (cartridge impulse, weight, rate, stock line, muzzle device; measured where a
+// measurement exists): docs/tools/recoil_research.tsv + recoil_measured.tsv + recoil_shape.tsv ->
+// docs/tools/gen_recoil_pattern.py -> coop_mod/recoil_pattern.txt. Never hand-edit the table; edit a source and rerun.
+//
+// Server-authoritative like the model it replaces: the kick moves the real view (SetViewAngles) after the round has left,
+// so every round goes where the crosshair was and the next one where the climbed crosshair is - what you see is what you
+// hit, on a listen host and a remote client alike (the client renders the server's angles; nothing is predicted twice).
+typedef struct coopRecoilPat_s {
+    char  name[64];
+    float kick1;    // first round's climb, deg
+    float kick;     // the sustained per-round climb, deg
+    float grow;     // the climb builds by this fraction ...
+    float growN;    // ... over this many rounds
+    float plateau;  // from this round on the climb tapers (the stock is in the shoulder), 0 = never
+    float platMul;  //   to this share of itself
+    float drift;    // horizontal drift per round, share of that round's climb, + = right
+    float sway;     // horizontal sway amplitude, share of the climb
+    float period;   //   over this many rounds
+    float phase;    //   starting at this fraction of the period
+    float jitP;     // random share of the climb, +-
+    float jitY;     // random horizontal, share of the climb, +-
+    float cap;      // the accumulated climb never exceeds this, deg
+    float yawCap;   // nor the accumulated drift this
+    float hip;      // hip fire (no sights) multiplier
+    float ret;      // the share of the un-fought climb the recovery hands back
+    float recenter; // recovery speed, 1/s of the owed climb ...
+    float minDecay; //   ... at least this many deg/s
+    float maxDecay; //   ... at most this many
+    float settle;   // seconds off the trigger before the pattern is back at round one
+} coopRecoilPat_t;
+
+#define COOP_RECOILPAT_MAX 256
+static coopRecoilPat_t s_coopRecoilPat[COOP_RECOILPAT_MAX];
+static int             s_coopRecoilPatCount = -1;
+
+static void CoopLoadRecoilPatterns(void)
+{
+    char *buf = NULL;
+    int   len;
+
+    s_coopRecoilPatCount = 0;
+    len = gi.FS_ReadFile("coop_mod/recoil_pattern.txt", (void **)&buf, qtrue);
+    if (len <= 0 || !buf) {
+        gi.Printf("coop: no coop_mod/recoil_pattern.txt - recoil patterns off, the authored kick is used\n");
+        return;
+    }
+    {
+        char *p = buf;
+        while (*p && s_coopRecoilPatCount < COOP_RECOILPAT_MAX) {
+            char line[512];
+            int  i = 0;
+            while (*p && *p != '\n' && i < 511) { line[i++] = *p++; }
+            while (*p && *p != '\n') { p++; } // an over-long line is dropped whole, never parsed as two
+            if (*p == '\n') { p++; }
+            line[i] = 0;
+            if (line[0] && line[0] != '/' && line[0] != '\r' && line[0] != '#') {
+                coopRecoilPat_t *r = &s_coopRecoilPat[s_coopRecoilPatCount];
+                if (sscanf(line, "%63s %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f", r->name, &r->kick1,
+                           &r->kick, &r->grow, &r->growN, &r->plateau, &r->platMul, &r->drift, &r->sway, &r->period,
+                           &r->phase, &r->jitP, &r->jitY, &r->cap, &r->yawCap, &r->hip, &r->ret, &r->recenter,
+                           &r->minDecay, &r->maxDecay, &r->settle) == 21) {
+                    // sanity: a broken row degrades to a mild kick, never a teleport or a divide by zero
+                    if (r->growN < 1.0f) { r->growN = 1.0f; }
+                    if (r->period < 1.0f) { r->period = 1.0f; }
+                    if (r->settle < 0.05f) { r->settle = 0.05f; }
+                    if (r->cap <= 0.0f || r->cap > 20.0f) { r->cap = 20.0f; }
+                    if (r->yawCap <= 0.0f || r->yawCap > 10.0f) { r->yawCap = 10.0f; }
+                    if (r->ret < 0.0f) { r->ret = 0.0f; } else if (r->ret > 1.0f) { r->ret = 1.0f; }
+                    s_coopRecoilPatCount++;
+                }
+            }
+        }
+    }
+    gi.FS_FreeFile(buf);
+    gi.Printf("coop: loaded %d recoil pattern rows\n", s_coopRecoilPatCount);
+}
+
+// the same lookup as CoopFindRecoil: the exact name, then trailing _segments dropped one at a time (finish variants
+// share their base gun's pattern; a model variant that is a different real gun - thompsonsmg_tommy28 - has its own row
+// and matches before any stripping)
+const coopRecoilPat_t *Weapon::CoopFindRecoilPattern()
+{
+    // plain char buffers, no str juggling: the stem of models/weapons/<stem>.tik, then trailing _segments dropped
+    char        key[128];
+    const char *m, *base;
+    int         i, len;
+
+    if (s_coopRecoilPatCount < 0) {
+        CoopLoadRecoilPatterns();
+    }
+    if (s_coopRecoilPatCount <= 0) {
+        return NULL;
+    }
+    m    = model.c_str();
+    base = m;
+    for (; *m; m++) {
+        if (*m == '/' || *m == 92) { base = m + 1; } // 92 = backslash
+    }
+    Q_strncpyz(key, base, sizeof(key));
+    len = (int)strlen(key);
+    if (len > 4 && !Q_stricmp(key + len - 4, ".tik")) {
+        key[len - 4] = 0;
+    }
+    for (;;) {
+        char *cut;
+        for (i = 0; i < s_coopRecoilPatCount; i++) {
+            if (!Q_stricmp(s_coopRecoilPat[i].name, key)) {
+                return &s_coopRecoilPat[i];
+            }
+        }
+        cut = strrchr(key, '_');
+        if (!cut || cut == key) {
+            break;   // no underscore left to drop
+        }
+        *cut = 0;
+    }
+    return NULL;
+}
+
+// One round of the pattern. fMult carries the shooter terms the authored kick already applies (coop_recoilScale, the
+// breath hold, the brace / bipod cut), so a pattern never undoes a balance decision made there.
+qboolean Weapon::CoopApplyPatternKick(Player *player, float fMult)
+{
+    static cvar_t *pCrouch = NULL, *pProne = NULL, *pHip = NULL, *pMax = NULL, *pDbg = NULL;
+    const coopRecoilPat_t *r = CoopFindRecoilPattern();
+    float                  dt, interval, excess, v, h, fStance, fCap, fHoldGap;
+    int                    n;
+    int                    btn;
+    qboolean               bAimed;
+
+    if (!r) {
+        return qfalse;
+    }
+    if (!pCrouch) {
+        pCrouch = gi.Cvar_Get("coop_recoilCrouch", "0.80", CVAR_ARCHIVE);
+        pProne  = gi.Cvar_Get("coop_recoilProne", "0.55", CVAR_ARCHIVE);
+        pHip    = gi.Cvar_Get("coop_recoilHip", "1.0", CVAR_ARCHIVE);
+        pMax    = gi.Cvar_Get("coop_recoilMaxClimb", "12", CVAR_ARCHIVE);
+        pDbg    = gi.Cvar_Get("coop_recoilDebug", "0", 0);
+    }
+
+    // where in the pattern this round falls. The heat is the round count; off the trigger it bleeds away over the gun's
+    // settle time (linear, so a short pause resumes part-way up the pattern and a full one starts again at round one).
+    interval = FireDelay(FIRE_PRIMARY);
+    if (interval < 0.03f) { interval = 0.03f; }
+    if (player->m_pCoopRecoilPatRow != (const void *)r) {
+        player->m_pCoopRecoilPatRow = r;
+        player->m_fCoopRecoilHeat   = 0.0f;
+    }
+    dt     = level.time - player->m_fCoopRecoilShotT;
+    // [measured] rounds leave on server frames (sv_fps 40 = 0.025 s), so a 0.09 s fire delay fires every 0.1 - 0.125 s:
+    // 1.25 x the delay bled the heat a little every round and a PPSh's pattern never got past round 3. The burst counts
+    // as unbroken for 1.5 x the delay plus two server frames.
+    excess = dt - (interval * 1.5f + 0.05f);
+    if (excess > 0.0f) {
+        float k = 1.0f - excess / r->settle;
+        player->m_fCoopRecoilHeat *= (k > 0.0f) ? k : 0.0f;
+    }
+    n = (int)player->m_fCoopRecoilHeat;
+
+    // the climb
+    if (n <= 0) {
+        v = r->kick1;
+    } else {
+        float g = (float)(n - 1) / r->growN;
+        if (g > 1.0f) { g = 1.0f; }
+        v = r->kick * (1.0f + r->grow * g);
+        if (r->plateau > 0.0f && n >= (int)r->plateau) {
+            v *= r->platMul;
+        }
+    }
+    // the drift and sway - deterministic, keyed by the round number
+    h = v * (r->drift + r->sway * (float)sin(2.0 * M_PI * ((double)n / r->period + r->phase)));
+    // a little life in it
+    v *= 1.0f + r->jitP * crandom();
+    h += v * r->jitY * crandom();
+
+    // the shooter: stance, sights
+    btn    = player->GetLastButtons();
+    bAimed = (qboolean)(player->IsZoomed() || ((btn & BUTTON_COOPADS) && !player->CoopMpRealismOff(MPREALISM_NOADS)));
+    if (player->m_bCoopProne) {
+        fStance = pProne->value;
+    } else if (player->client && (player->client->ps.pm_flags & PMF_DUCKED)) {
+        fStance = pCrouch->value;
+    } else {
+        fStance = 1.0f;
+    }
+    if (fStance < 0.05f) { fStance = 0.05f; } else if (fStance > 2.0f) { fStance = 2.0f; }
+    fMult *= fStance;
+    if (!bAimed) {
+        fMult *= r->hip * ((pHip->value > 0.0f) ? pHip->value : 1.0f);
+    }
+    v *= fMult;
+    h *= fMult;
+
+    fCap = r->cap;
+    if (pMax->value > 0.0f && fCap > pMax->value) { fCap = pMax->value; }
+
+    player->m_fCoopRecoilHeat += 1.0f;
+    player->m_fCoopRecoilShotT = level.time;
+    // recovery waits while the burst runs - one and a half fire intervals and a beat after this round. Capped, so a bolt
+    // action's 1.5 s cycle does not leave its kick hanging: a single shot starts coming back within a quarter second.
+    // A semi-auto / bolt / pistol cadence (fire delay 0.125 s and over) recovers between deliberate rounds: only a beat.
+    // [real rof] an automatic is one the real-rate table knows (a 450 rpm M3 fires at 0.133 s - over the old 0.125 line)
+    if (CoopRof() || interval < 0.125f) {
+        fHoldGap = interval * 1.5f;
+        if (fHoldGap > 0.2f) { fHoldGap = 0.2f; }
+        fHoldGap += 0.05f;
+    } else {
+        fHoldGap = 0.06f;
+    }
+    player->m_fCoopRecoilHold = level.time + fHoldGap;
+    player->m_fCoopRecoilRet  = r->ret;
+    player->m_bCoopRecoilPat  = true;
+
+    // climb = negative pitch; drift right = negative yaw (Quake yaw turns left as it grows)
+    player->CoopAddRecoil(-v, -h, qfalse, fCap, r->yawCap, r->recenter, r->minDecay, r->maxDecay);
+
+    if (pDbg->integer) {
+        gi.Printf("^~^~^ RECOILPAT gun=%s n=%d v=%.3f h=%.3f mult=%.2f aimed=%d prone=%d duck=%d owed=%.2f,%.2f\n", r->name, n,
+                  v, h, fMult, (int)bAimed, (int)player->m_bCoopProne,
+                  (player->client && (player->client->ps.pm_flags & PMF_DUCKED)) ? 1 : 0, player->m_vCoopRecoilOwed[0],
+                  player->m_vCoopRecoilOwed[1]);
+    }
+    return qtrue;
 }
 // 0 = a pistol, 1 = a launcher. The one scalar every weight cue multiplies.
 //
@@ -2918,7 +3284,7 @@ qboolean Weapon::CoopApplyAuthoredKick(Player *player)
         return qfalse;
     }
     r = CoopFindRecoil();
-    if (!r) {
+    if (!r && !CoopFindRecoilPattern()) {
         return qfalse;
     }
 
@@ -2927,8 +3293,8 @@ qboolean Weapon::CoopApplyAuthoredKick(Player *player)
     // growth IS what bends the walk into a V. Computed here from a single shot, every V weapon (the
     // MP40, Thompson, Sten, every pistol - most of the table) drifted in a straight line instead.
     // The factor is handed down and resolved where the accumulator lives.
-    fPitch = r->pitchMin + random() * (r->pitchMax - r->pitchMin);
-    fYaw   = r->yawMin + random() * (r->yawMax - r->yawMin);
+    fPitch = r ? r->pitchMin + random() * (r->pitchMax - r->pitchMin) : 0.0f;
+    fYaw   = r ? r->yawMin + random() * (r->yawMax - r->yawMin) : 0.0f;
 
     // the existing steadiness multipliers still apply - they are about the shooter, not the weapon
     fMult = (pScale ? pScale->value : 1.0f);
@@ -2955,6 +3321,19 @@ qboolean Weapon::CoopApplyAuthoredKick(Player *player)
             fMult *= 1.0f - fBr * ((pBK ? pBK->value : 0.75f));
         }
     }
+    // HZM coop [recoil] the learnable per-gun PATTERN (coop_recoilPattern 1, default) - same shooter terms, its own shape
+    {
+        static cvar_t *pPat = NULL;
+        if (!pPat) { pPat = gi.Cvar_Get("coop_recoilPattern", "1", CVAR_ARCHIVE); }
+        if (pPat->integer && CoopApplyPatternKick(player, fMult)) {
+            return qtrue;
+        }
+    }
+    if (!r) {
+        return qfalse;
+    }
+    player->m_bCoopRecoilPat = false; // the owed recoil is the authored kick's again: no pull-down accounting
+
     fPitch *= fMult;
     fYaw   *= fMult;
 
@@ -3266,7 +3645,8 @@ qboolean Weapon::ReadyToFire(firemode_t mode, qboolean playsound)
     }
 
     // Make sure the weapon is in the ready state and the weapon has ammo
-    if (m_eLastFireMode != mode || level.time > (m_fLastFireTime + FireDelay(mode))) {
+    // [real rof] an exactly-due round of a real-rate gun is due (float: the strict '>' dropped it to the next frame)
+    if (m_eLastFireMode != mode || level.time > (m_fLastFireTime + FireDelay(mode)) - ((mode == FIRE_PRIMARY && CoopRof()) ? 0.001f : 0.0f)) {
         if (HasAmmoInClip(mode)) {
             if (m_fMaxFireMovement >= 1.f) {
                 return qtrue;
@@ -5082,6 +5462,13 @@ void Weapon::SetDMFireDelay(Event *ev)
 //======================
 float Weapon::FireDelay(firemode_t mode)
 {
+    // HZM coop [real rof] the real cyclic rate of an automatic (coop_mod/weapon_rof.txt) - primary fire only, never the bash
+    if (mode == FIRE_PRIMARY) {
+        const coopRof_t *r = CoopRof();
+        if (r) {
+            return r->delay;
+        }
+    }
     return fire_delay[mode];
 }
 

@@ -494,6 +494,16 @@ public:
     float  m_fCoopBraceLast;     // ditto for the brace envelope
     float  m_fCoopRecoilMinDecay;// the authored decay floor - the cgame defaults it to 12 deg/s
     float  m_fCoopRecoilMaxDecay;// and its ceiling, 25 deg/s
+    // HZM coop [recoil] the per-gun recoil PATTERN (coop_recoilPattern 1, Weapon::CoopApplyPatternKick)
+    float  m_fCoopRecoilHeat;    // shot index into the pattern; decays after the trigger is released
+    float  m_fCoopRecoilShotT;   // level.time of the last patterned shot
+    float  m_fCoopRecoilHold;    // level.time until which recovery waits (the burst is still running)
+    float  m_fCoopRecoilRet;     // the patterned gun's recovered fraction (replaces coop_recoilRecover)
+    bool   m_bCoopRecoilPat;     // the owed recoil came from a pattern: pull-down compensation is live
+    int    m_iCoopRecoilPatSent; // change-only publish of coop_recoilPatOn (the cgame's camera-kick trim)
+    float  m_fCoopRecoilPatSentT;// level.time of the next refresh of that publish
+    Vector m_vCoopRecoilViewLast;// view angles as the recoil code last left them - the delta is the player's own pull
+    const void *m_pCoopRecoilPatRow; // which pattern row the heat belongs to (a weapon swap restarts it)
     float m_fCoopBraceRest;      // distance to the support surface - where the weapon rests
     int   m_iCoopBraceRestSent;  // change-only publish of the above
     float m_fCoopBraceTop;       // [v1.10.53] height of the support's top above the feet (0 = no top: side / lean brace)
@@ -1283,6 +1293,7 @@ public:
     float CoopActiveHeft();   // HZM coop - the active weapon's 0..1 weight, one shared accessor
     float CoopStaminaDelay(); // HZM coop - one refill delay shared by every spend
     void  TickCoopRecoil(); // HZM coop - return the authored recoil over time
+    void  CoopResetRecoilPattern(); // HZM coop [recoil] clear the pattern state (death, respawn)
     void  CoopAddRecoil(float fPitch, float fYaw, qboolean bVee, float fPitchClamp, float fYawClamp,
                         float fRecenter, float fMinDecay, float fMaxDecay);
     void TickCoopBrace();   // HZM coop - gun bracing against geometry

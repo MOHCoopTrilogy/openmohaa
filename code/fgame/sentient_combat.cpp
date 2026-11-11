@@ -498,6 +498,93 @@ void Sentient::FireWeapon(int number, firemode_t mode)
     }
 }
 
+// HZM coop [real rof, user 2026-11-10] "do the same for enemy and friendly AI using those guns ... MG42 gunners firing
+// short bursts at the real rate." An AI does not hold a trigger: its fire ANIMATION carries 'fire' frame commands
+// (human_mp40.tik mp40_shootauto: every 2nd frame at 15 fps = one round per 0.133 s, eight rounds) and each one is a
+// single shot, so every automatic in a weapon group fired at the same ~450 rpm whatever the gun. Here each 'fire'
+// command stands for the slice of trigger time up to the next one: the gun fires as many rounds in it as its real rate
+// allows (the first now, the rest queued at the real interval), and a burst stops at the gun's real burst length
+// (weapon_rof.txt aiburst - MG42 5-7 by the Soviet manual) until the animation lets go. Semi-autos, bolts and anything
+// without a row keep the old one-command-one-shot exactly; so does coop_realRof 0.
+bool Sentient::CoopAiRofFire(int number)
+{
+    Weapon *w;
+    float   delay, gap, slot;
+    int     burst, n, k;
+
+    if (!IsSubclassOfActor() || number < 0 || number >= MAX_ACTIVE_WEAPONS) {
+        return false;
+    }
+    w = activeWeaponList[number];
+    if (!w || !w->CoopRof()) {
+        return false;
+    }
+    delay = w->FireDelay(FIRE_PRIMARY);
+    burst = w->CoopAiBurst();
+    if (delay <= 0.0f || burst <= 0) {
+        return false;
+    }
+
+    gap = level.time - m_fCoopAiFireLast;
+    if (gap > 0.35f || gap < 0.0f) {
+        m_iCoopAiBurstN    = 0;        // a new burst: the animation let go of the trigger in between
+        m_fCoopAiRofCredit = delay;    // its first round leaves at once
+        slot               = 0.133f;   // the stock shootauto spacing
+    } else {
+        slot = gap;
+    }
+    if (slot < 0.05f) { slot = 0.05f; } else if (slot > 0.25f) { slot = 0.25f; }
+    m_fCoopAiFireLast = level.time;
+
+    // [measured 2026-11-10] rounding each slot to whole rounds held a 500 rpm MP40 at the animation's 450 (one round per
+    // 0.133 s slot): the slot's trigger time is now CREDIT, carried to the next command, so the average is the real rate
+    m_fCoopAiRofCredit += (m_iCoopAiBurstN == 0 && gap > 0.35f) ? 0.0f : slot;
+    n = (int)(m_fCoopAiRofCredit / delay + 0.0001f);
+    m_fCoopAiRofCredit -= n * delay;
+    if (m_fCoopAiRofCredit > delay) { m_fCoopAiRofCredit = delay; }
+    if (n < 1) {
+        return true;                    // this command's slice is not yet a whole round; the gun stays on the trigger
+    }
+    for (k = 0; k < n; k++) {
+        if (m_iCoopAiBurstN >= burst) {
+            break;                      // the burst is over: the rest of the animation is the gunner letting off
+        }
+        m_iCoopAiBurstN++;
+        if (k == 0 && m_iCoopAiBurstN == 1) {
+            FireWeapon(number, FIRE_PRIMARY);   // the burst's first round: the normal ready test
+        } else if (k == 0) {
+            // [measured] mid-burst the slot's first round is the burst's own timing too: through ReadyToFire it was
+            // dropped whenever a queued round had left in the same frame, holding a 550 rpm StG 44 near 340
+            Event *ev = new Event(EV_Sentient_CoopAiRofShot);
+            ev->AddInteger(number);
+            EventCoopAiRofShot(ev);
+            delete ev;
+        } else {
+            Event *ev = new Event(EV_Sentient_CoopAiRofShot);
+            ev->AddInteger(number);
+            PostEvent(ev, delay * k);
+        }
+    }
+    return true;
+}
+
+void Sentient::EventCoopAiRofShot(Event *ev)
+{
+    int     number = ev->GetInteger(1);
+    Weapon *w;
+
+    if (health <= 0 || number < 0 || number >= MAX_ACTIVE_WEAPONS) {
+        return;
+    }
+    w = activeWeaponList[number];
+    // the queued round is the burst's own timing: no ReadyToFire time test (a server frame is 25 ms, so a 50 ms MG42
+    // interval lands exactly on the gate's '>' and would drop every other round) - but the clip and the reload still rule
+    if (!w || !w->CoopRof() || !w->HasAmmoInClip(FIRE_PRIMARY) || w->GetState() == WEAPON_RELOADING) {
+        return;
+    }
+    w->Fire(FIRE_PRIMARY);
+}
+
 void Sentient::FireWeapon(Event *ev)
 {
     firemode_t mode   = FIRE_PRIMARY;
@@ -531,6 +618,19 @@ void Sentient::FireWeapon(Event *ev)
         }
     }
 
+    {   // [real rof] coop_recoilDebug 3: every 'fire' an actor's animation sends, and whether the real-rate path took it
+        static cvar_t *pRofDbg = NULL;
+        if (!pRofDbg) { pRofDbg = gi.Cvar_Get("coop_recoilDebug", "0", 0); }
+        if (pRofDbg->integer >= 3 && IsSubclassOfActor()) {
+            Weapon *dw = (number >= 0 && number < MAX_ACTIVE_WEAPONS) ? (Weapon *)activeWeaponList[number] : NULL;
+            gi.Printf("^~^~^ AIFIRECMD t=%.3f ent=%d hand=%d mode=%d weap=%s model=%s row=%d burstN=%d\n", level.time, entnum, number,
+                      (int)mode, dw ? dw->GetItemName() : "none", dw ? dw->model.c_str() : "-", (dw && dw->CoopRof()) ? 1 : 0,
+                      m_iCoopAiBurstN);
+        }
+    }
+    if (mode == FIRE_PRIMARY && CoopAiRofFire(number)) {
+        return; // HZM coop [real rof] an AI's automatic fires at its real rate and burst length
+    }
     FireWeapon(number, mode);
 }
 

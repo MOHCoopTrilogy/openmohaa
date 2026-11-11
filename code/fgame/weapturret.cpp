@@ -692,6 +692,7 @@ TurretGun::TurretGun()
     // the retail-equivalent behaviour.
     m_bCoopNoResupply = false;
     m_bCoopAiBelt     = false;
+    m_fCoopAiRofDebt  = 1.0f;
     m_bCoopDryLatch   = false;
     m_fCoopHeatRate   = 50.0f;
     m_fCoopBleedRate  = 8.0f;
@@ -1782,6 +1783,7 @@ void TurretGun::AI_DoFiring()
     float  minBurstDelay, maxBurstDelay;
     float  fSavedDamage;
     Vector vSavedSpread;
+    float  fRofScale;
 
     // HZM coop [2026-10-12, left gun] coopaibelt: his rounds come off the belt (CoopShoot), and on
     // an empty belt the gun does not fire whatever the tracker or a script startfiring asks. The
@@ -1966,9 +1968,34 @@ void TurretGun::AI_DoFiring()
             }
             break;
         }
+        // HZM coop [real rof, user 2026-11-10] "MG42 gunners firing short bursts at the real rate". This case fires every
+        // server frame - 40 rounds a second, 2,400 rpm, twice an MG 42 and nearly five times an M1919. With a row in
+        // coop_mod/weapon_rof.txt (generated: mg42_gun 1200, 30cal 500 ...) an AI gunner's burst runs at the gun's real
+        // rate instead: trigger time accrues every frame and a round leaves each time a full real interval is owed.
+        // The nests were tuned at 40 a second, so each real round carries the rounds it replaces (frame rate / real rate,
+        // capped x2.5): an MG 42 nest keeps today's lethality in half the rounds; a .30 cal, slower for real, gets
+        // somewhat less dangerous. The burst / pause rhythm above is unchanged. coop_realRof 0 = every frame, as before.
+        fRofScale = 1.0f;
+        if (!m_bCoopAiBelt && owner && owner->IsSubclassOfActor() && level.frametime > 0.0f) {
+            const coopRof_s *rof = CoopRof();
+            if (rof && rof->delay > level.frametime) {
+                m_fCoopAiRofDebt += level.frametime;
+                if (m_fCoopAiRofDebt + 0.0005f < rof->delay) {
+                    goto coop_rof_skip;    // no round this frame; the burst timing below still runs
+                }
+                m_fCoopAiRofDebt -= rof->delay;
+                if (m_fCoopAiRofDebt > rof->delay) {
+                    m_fCoopAiRofDebt = rof->delay;
+                }
+                fRofScale = rof->delay / level.frametime;
+                if (fRofScale > 2.5f) {
+                    fRofScale = 2.5f;
+                }
+            }
+        }
         // HZM coop: AI damage scale for this shot only (see TG_MOH path above)
         fSavedDamage               = bulletdamage[FIRE_PRIMARY];
-        bulletdamage[FIRE_PRIMARY] = fSavedDamage * HZM_AiTurretDamageScale();
+        bulletdamage[FIRE_PRIMARY] = fSavedDamage * HZM_AiTurretDamageScale() * fRofScale;
         vSavedSpread               = m_vAIBulletSpread[FIRE_PRIMARY];
         {
             // HZM coop [user 2026-08-19] bug-1940: this bonus used to add to bulletspread[] -
@@ -1984,10 +2011,12 @@ void TurretGun::AI_DoFiring()
         Fire(FIRE_PRIMARY);
         m_vAIBulletSpread[FIRE_PRIMARY] = vSavedSpread;
         bulletdamage[FIRE_PRIMARY] = fSavedDamage;
+    coop_rof_skip:
 
         if (m_fMaxBurstTime > 0) {
             if (m_fFireToggleTime < level.time) {
                 m_iFiring         = TURRETFIRESTATE_BEGIN_FIRE;
+                m_fCoopAiRofDebt  = 1.0f; // [real rof] the next burst's first round leaves at once
                 m_fFireToggleTime = level.time + m_fMinBurstDelay + (m_fMaxBurstDelay - m_fMinBurstDelay) * random();
             }
         }

@@ -2560,6 +2560,9 @@ Player::Player()
     m_fCoopCoverAutoDwell = 0.0f; // HZM coop [user 2026-08-09] auto-cover dwell/backoff
     m_fCoopCoverAutoLast  = 0.0f; // [bug-3560]
     m_vCoopRecoilOwed     = Vector(0, 0, 0);
+    CoopResetRecoilPattern(); // HZM coop [recoil]
+    m_iCoopRecoilPatSent  = -1;
+    m_fCoopRecoilPatSentT = 0.0f;
     m_iCoopSpeedBase      = 0;   // [vet] was never assigned anywhere - the SPEEDPROBE read it raw
     if (LoadingSavegame) {
         return;
@@ -3736,6 +3739,7 @@ void Player::Killed(Event *ev)
     m_vCoopRecoilOwed     = Vector(0, 0, 0);
     m_fCoopRecoilRecenter = 0.0f;
     m_fCoopRecoilLast     = level.time;
+    CoopResetRecoilPattern(); // HZM coop [recoil] a new life starts at shot one
 
     // HZM coop [user 2026-09-04] QUICK-DRAW SIDEARM: unwind the slots on death, and do it HERE -
     // Killed() runs on every death on the server frame itself, and it runs BEFORE the
@@ -6110,6 +6114,27 @@ void Player::ClientThink(void)
         if (iHeft != m_iCoopGunHeftSent) {
             m_iCoopGunHeftSent = iHeft;
             gi.SendServerCommand(edict - g_entities, "stufftext \"set coop_gunHeft %d\"", iHeft);
+        }
+    }
+    // HZM coop [recoil] tell the cgame whether the gun in hand fires a recoil PATTERN (coop_recoilPattern 1 and the gun
+    // has a row). Change-only, the coop_gunHeft way - no protocol or serverinfo change. While it is 1 the cgame trims the
+    // TIK camera viewkick to a short punch (cg_recoilPatCam), so the crosshair shows where the next round goes: the
+    // climb you see is the server's real aim, not a camera-only climb the bullets never follow.
+    {
+        static cvar_t *pPat = NULL;
+        Weapon        *w    = GetActiveWeapon(WEAPON_MAIN);
+        int            iOn;
+        if (!pPat) { pPat = gi.Cvar_Get("coop_recoilPattern", "1", CVAR_ARCHIVE); }
+        iOn = (pPat->integer && w && w->CoopFindRecoilPattern()) ? 1 : 0;
+        // change-only, plus a refresh every 3 s: the cgame zeroes it in CG_Init (an old server never sends it), and a map
+        // restart re-inits the cgame without re-constructing this Player, so a change-only publish alone went unheard
+        if (iOn != m_iCoopRecoilPatSent || level.time >= m_fCoopRecoilPatSentT) {
+            m_iCoopRecoilPatSent  = iOn;
+            m_fCoopRecoilPatSentT = level.time + 3.0f;
+            gi.SendServerCommand(edict - g_entities, "stufftext \"set coop_recoilPatOn %d\"", iOn);
+            if (gi.Cvar_Get("coop_recoilDebug", "0", 0)->integer) {
+                gi.Printf("^~^~^ RECOILPATON %d gun=%s ent=%d pat=%d row=%p lt=%.3f\n", iOn, w ? w->model.c_str() : "none", entnum, pPat->integer, w ? (const void *)w->CoopFindRecoilPattern() : NULL, level.time);
+            }
         }
     }
 
@@ -15810,6 +15835,7 @@ void Player::CoopAddRecoil(float fPitch, float fYaw, qboolean bVee, float fPitch
     vAng[0] += fPitch;
     vAng[1] += fYaw;
     SetViewAngles(vAng);
+    m_vCoopRecoilViewLast = GetViewAngles(); // [recoil] the pull-down baseline
 
     // [vet] do NOT adopt a new weapon's recentre on top of an old accumulator - a fast weapon would
     // dump a slow weapon's accumulated climb in a single frame, which reads as a view teleport rather
@@ -15828,12 +15854,56 @@ void Player::CoopAddRecoil(float fPitch, float fYaw, qboolean bVee, float fPitch
     m_fCoopRecoilMaxDecay = (fMaxDecay > 0.0f) ? fMaxDecay : 25.0f;
 }
 
+void Player::CoopResetRecoilPattern()
+{
+    m_fCoopRecoilHeat     = 0.0f;
+    m_fCoopRecoilShotT    = 0.0f;
+    m_fCoopRecoilHold     = 0.0f;
+    m_fCoopRecoilRet      = 0.85f;
+    m_bCoopRecoilPat      = false;
+    m_vCoopRecoilViewLast = Vector(0, 0, 0);
+    m_pCoopRecoilPatRow   = NULL;
+}
+
 void Player::TickCoopRecoil()
 {
     static cvar_t *pRecover = NULL;
     float          dt;
     int            ax;
     Vector         vAng;
+    float          fRet;
+
+    // HZM coop [recoil] PULL-DOWN COMPENSATION. A patterned burst is meant to be fought with the mouse: the player drags the
+    // climb back down while firing. Whatever he has already dragged back is no longer owed - without this the recovery
+    // below would hand the whole climb back a second time on release and throw the sights under the target, which is the
+    // one thing that makes learned burst control feel wrong. The delta between the view as this code last left it and the
+    // view now is the player's own input (ClientThink applied the usercmd before this tick); only motion AGAINST the debt
+    // pays it off, so looking further up, or across, changes nothing. Pattern-owed recoil only: coop_recoilPattern 0 and
+    // the guns without a row recover exactly as before.
+    static cvar_t *pPullComp = NULL;
+    if (!pPullComp) { pPullComp = gi.Cvar_Get("coop_recoilPullComp", "1", CVAR_ARCHIVE); }
+    if (m_bCoopRecoilPat && pPullComp->integer && (m_vCoopRecoilOwed[0] != 0.0f || m_vCoopRecoilOwed[1] != 0.0f)) {
+        Vector vNow = GetViewAngles();
+        for (ax = 0; ax < 2; ax++) {
+            float d    = AngleSubtract(vNow[ax], m_vCoopRecoilViewLast[ax]);
+            float owed = m_vCoopRecoilOwed[ax];
+            if (owed < 0.0f && d > 0.0f) {
+                owed += d;
+                if (owed > 0.0f) { owed = 0.0f; }
+            } else if (owed > 0.0f && d < 0.0f) {
+                owed += d;
+                if (owed < 0.0f) { owed = 0.0f; }
+            }
+            m_vCoopRecoilOwed[ax] = owed;
+        }
+        m_vCoopRecoilViewLast = vNow;
+    }
+    // the burst is still running: recovery waits for the trigger (a recoil pattern is the climb you fight, not one the
+    // gun quietly takes back between rounds - the old model's 12 deg/s floor erased most of an SMG's climb mid-burst)
+    if (m_bCoopRecoilPat && level.time < m_fCoopRecoilHold) {
+        m_fCoopRecoilLast = level.time;
+        return;
+    }
 
     if (m_fCoopRecoilRecenter <= 0.0f
         || (m_vCoopRecoilOwed[0] == 0.0f && m_vCoopRecoilOwed[1] == 0.0f)) {
@@ -15841,6 +15911,7 @@ void Player::TickCoopRecoil()
         return;
     }
     if (!pRecover) { pRecover = gi.Cvar_Get("coop_recoilRecover", "0.85", CVAR_ARCHIVE); }
+    fRet = m_bCoopRecoilPat ? m_fCoopRecoilRet : pRecover->value;
 
     // [vet] ELAPSED TIME, not level.frametime. ClientThink runs once per usercmd, not once per server
     // frame, so integrating a fixed frame delta made the recovery scale with the client's framerate -
@@ -15870,13 +15941,14 @@ void Player::TickCoopRecoil()
         if (back > (float)fabs(owed)) { back = (float)fabs(owed); }
         if (owed < 0.0f) { back = -back; }
 
-        vAng[ax] -= back * pRecover->value;
+        vAng[ax] -= back * fRet;
         m_vCoopRecoilOwed[ax] -= back;
         if (m_vCoopRecoilOwed[ax] < 0.01f && m_vCoopRecoilOwed[ax] > -0.01f) {
             m_vCoopRecoilOwed[ax] = 0.0f;
         }
     }
     SetViewAngles(vAng);
+    m_vCoopRecoilViewLast = GetViewAngles(); // [recoil] the pull-down baseline
 }
 void Player::CoopAddSuppression(float amount)
 {
