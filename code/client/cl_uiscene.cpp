@@ -846,7 +846,7 @@ static wxDrop_t s_wxDrops[2][WX_MAXDROPS];
 static int      s_wxNDrops[2];
 static float    s_wxStreak[WX_MAXSTREAK][4];          // x y z, phase
 static bool     s_wxRainInit = false;
-static qhandle_t s_wxShStreak, s_wxShDrop, s_wxShTrail, s_wxShDrop2, s_wxShDrop3;
+static qhandle_t s_wxShStreak, s_wxShDrop, s_wxShTrail, s_wxShDrop2, s_wxShDrop3, s_wxShSkyDrop;
 static int      s_wxRainEpoch = -1;
 
 static float WxFrand(void) { return (rand() & 32767) / 32767.0f; }
@@ -922,6 +922,7 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
         s_wxShTrail   = re.RegisterShader("hzm_wx_glasstrail");
         s_wxShDrop2   = re.RegisterShader("hzm_wx_glassdrop2");
         s_wxShDrop3   = re.RegisterShader("hzm_wx_glassdrop3");
+        s_wxShSkyDrop = re.RegisterShader("hzm_wx_skydrop");
     }
     dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
     const float I    = w.intensity;
@@ -960,12 +961,13 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
             CrossProduct(vel, toEye, side);
             VectorNormalize(side);
             const float var = 0.55f + 0.9f * s[3];                       // [rain73 v2] each streak its own length / weight (less regular)
-            const float len = (4.0f + 0.009f * dist) * var;              // a streak's length (motion blur), longer far off
+            const bool  over = i >= nG;                                   // over the skylight: seen from BELOW, the fall is foreshortened
+            const float len = (4.0f + 0.009f * dist) * var * (over ? 0.30f : 1.0f);   // [rain73 v3] (LOOK UP QA: long straight lines)
             const float wid = 0.08f + 0.0009f * dist;                     // thinner (QA)
             vec3_t a, b;
             VectorScale(side, wid, a);
             VectorScale(vel, len, b);
-            const float al = (0.08f + 0.26f * I) * (0.6f + 0.5f * (1.0f - s[3])) * (dist < 60.0f ? dist / 60.0f : 1.0f);
+            const float al = (0.08f + 0.26f * I) * (0.6f + 0.5f * (1.0f - s[3])) * (dist < 60.0f ? dist / 60.0f : 1.0f) * (over ? 0.55f : 1.0f);
             byte c[4] = {(byte)(255.0f * (lit > 1 ? 1 : lit) * 0.86f), (byte)(255.0f * (lit > 1 ? 1 : lit) * 0.90f),
                          (byte)(255.0f * (lit > 1 ? 1 : lit)), (byte)(255.0f * (al > 1 ? 1 : al))};
             WxQuad(s_wxShStreak, p, a, b, c);
@@ -980,25 +982,31 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
         wxDrop_t       *D  = s_wxDrops[pi];
         int&            n  = s_wxNDrops[pi];
         // land: up to ~45 a second on the pane at a storm's peak
-        float land = dt * 45.0f * I * I * (pi ? 1.3f : 1.0f);
-        while (land > 0.0f && n < WX_MAXDROPS - 40) {
+        float land = dt * 70.0f * I * I * (pi ? 1.3f : 1.0f);
+        // [rain73 v3] drops and trail beads have their own budgets (QA: on the skylight the trails filled the array and nothing new landed)
+        int nDrops = 0, nTrail = 0;
+        for (int i = 0; i < n; i++) {
+            (D[i].trail ? nTrail : nDrops)++;
+        }
+        while (land > 0.0f && nDrops < 200 && n < WX_MAXDROPS - 8) {
+            nDrops++;
             if (land < 1.0f && WxFrand() > land) {
                 break;
             }
             land -= 1.0f;
             wxDrop_t& d = D[n++];
             d.x = WxFrand() * pn.w, d.y = WxFrand() * pn.h;
-            d.r = 0.07f + 0.16f * WxFrand() * WxFrand() * WxFrand() + 0.05f * WxFrand(), d.vy = 0.0f, d.life = 1.0f, d.trail = 0;   // [rain73 v2] smaller
+            d.r = (0.16f + 0.26f * WxFrand() * WxFrand() + 0.06f * WxFrand()) * (pi ? 0.62f : 1.0f), d.vy = 0.0f, d.life = 1.0f, d.trail = 0;   // the skylight's beads are seen closer   // [rain73 v3] 3-9 px at 1080p: visible, varied
         }
         // grow (fine spray), run, trail, dry
-        const float runAt = pi ? 0.44f : 0.34f;                          // a drop runs once heavier than this (the skylight's grip is longer)
+        const float runAt = pi ? 0.80f : 0.62f;                          // a drop runs once heavier than this (the skylight's grip is longer)
         for (int i = 0; i < n; i++) {
             wxDrop_t& d = D[i];
             if (d.trail) {
                 d.life -= dt / (6.0f + 4.0f * I);
                 continue;
             }
-            d.r += dt * 0.02f * I * WxFrand();
+            d.r += dt * 0.05f * I * WxFrand();
             if (I < 0.02f) {
                 d.r -= dt * 0.008f;                                      // drying
             }
@@ -1009,7 +1017,8 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
                 d.y += d.vy * dt;
                 d.x += (WxFrand() - 0.5f) * dt * 2.0f;                     // a little wander
                 d.r -= dt * 0.035f;                                      // it leaves water behind
-                if (n < WX_MAXDROPS && (int)(y0 / 0.6f) != (int)(d.y / 0.6f)) {
+                if (n < WX_MAXDROPS && nTrail < 140 && (int)(y0 / 0.6f) != (int)(d.y / 0.6f)) {
+                    nTrail++;
                     wxDrop_t& tr = D[n++];
                     tr.x = d.x, tr.y = y0, tr.r = d.r * 0.30f, tr.vy = 0.0f, tr.life = 1.0f, tr.trail = 1;
                 }
@@ -1054,12 +1063,12 @@ static void WxRainDraw(const wxState_t& w, const vec3_t vieworg, float dt)
             WxPanePoint(pn, d.x, d.y - (ry - d.r), 0.25f, c);                              // (its head stays where the drop is)
             VectorScale(pn.u, rx, a);
             VectorScale(pn.v, -ry, b);                                  // texture v up = up the pane
-            const float al = d.trail ? 0.38f * d.life : 0.72f;
-            const float l  = 0.55f + 0.45f * w.daylight + 0.6f * w.flash;
+            const float al = (d.trail ? 0.38f * d.life : 0.72f) * (pi ? 1.0f : 1.0f);       // [rain73 v3] the skylight's drops against the cloud
+            const float l  = (0.55f + 0.45f * w.daylight + 0.6f * w.flash) * (pi ? 1.05f : 1.0f);
             byte col[4] = {(byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * (l > 1 ? 1 : l)), (byte)(255.0f * al)};
             const int shape = (int)(d.x * 7.31f + d.r * 113.0f) % 3;
-            const qhandle_t dsh = d.trail ? s_wxShTrail : (run > 0.3f && s_wxShDrop3 ? s_wxShDrop3 : (shape == 1 && s_wxShDrop2 ? s_wxShDrop2 : s_wxShDrop));
-            WxQuad(dsh, c, a, b, col);
+            const qhandle_t dsh = d.trail ? s_wxShTrail : (run > 0.6f && s_wxShDrop3 ? s_wxShDrop3 : (shape != 0 && s_wxShDrop2 ? s_wxShDrop2 : s_wxShDrop));
+            WxQuad((pi && !d.trail && run < 0.6f && shape != 1 && s_wxShSkyDrop) ? s_wxShSkyDrop : dsh, c, a, b, col);      // [rain73 v3] the skylight's beads have body
         }
     }
 }
