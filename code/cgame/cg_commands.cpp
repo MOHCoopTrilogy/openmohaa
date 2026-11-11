@@ -351,6 +351,17 @@ Event EV_Client_SetOriginOffset(
     "without randomness.\n"
     "This offset is applied using the world axis."
 );
+// HZM coop [convfx]
+Event EV_Client_SetConvFx(
+    "convfx",
+    EV_DEFAULT,
+    "sFFFFFF",
+    "what n1 n2 n3 n4 n5 n6",
+    "Converted-map particle life curves (only on maps/coop_ea_* and maps/coop_fl_*):\n"
+    "color r g b R G B / colorend r g b R G B / alpha start startmax end fadeinstop fadeoutstart /\n"
+    "velend x y z / accelend x y z / dist nearclip nearfade farfade farclip /\n"
+    "height lowclip lowfade highfade highclip / preroll / emit emissionspersecond particlesperemission"
+);
 Event EV_Client_SetScaleRate(
     "scalerate",
     EV_DEFAULT,
@@ -1293,6 +1304,7 @@ CLASS_DECLARATION(Listener, ClientGameCommandManager, NULL) {
     {&EV_Client_SetSpawnRange,              &ClientGameCommandManager::SetSpawnRange             },
     {&EV_Client_SetSpawnRate,               &ClientGameCommandManager::SetSpawnRate              },
     {&EV_Client_SetScaleRate,               &ClientGameCommandManager::SetScaleRate              },
+    {&EV_Client_SetConvFx,                  &ClientGameCommandManager::SetConvFx                 },
     {&EV_Client_SetOriginOffset,            &ClientGameCommandManager::SetOriginOffset           },
     {&EV_Client_SetSphere,                  &ClientGameCommandManager::SetSphere                 },
     {&EV_Client_SetCircle,                  &ClientGameCommandManager::SetCircle                 },
@@ -2487,6 +2499,87 @@ void ClientGameCommandManager::SetScaleMax(Event *ev)
 
     m_spawnthing->cgd.flags |= T_RANDSCALE;
     m_spawnthing->cgd.scalemax = ev->GetFloat(1);
+}
+
+//=============
+// SetConvFx - HZM coop [convfx]
+//=============
+qboolean CG_HzmConvFxMap(void)
+{
+    const char *m = cgs.mapname;
+
+    if (!Q_stricmpn(m, "maps/", 5)) {
+        m += 5;
+    }
+    return !Q_stricmpn(m, "coop_ea_", 8) || !Q_stricmpn(m, "coop_fl_", 8);
+}
+
+void ClientGameCommandManager::SetConvFx(Event *ev)
+{
+    hzmConvFx_t *c;
+    str          what;
+    float        v[6];
+    int          i, n;
+
+    if (!m_spawnthing || !CG_HzmConvFxMap()) {
+        return;
+    }
+    c    = &m_spawnthing->cgd.conv;
+    what = ev->GetString(1);
+    n    = ev->NumArgs() - 1;
+    for (i = 0; i < 6; i++) {
+        v[i] = i < n ? ev->GetFloat(i + 2) : 0.0f;
+    }
+
+    if (what == "color" && n >= 6) {
+        for (i = 0; i < 6; i++) {
+            c->c0[i] = v[i];
+        }
+        if (!(c->on & 1)) {
+            memcpy(c->c1, c->c0, sizeof(c->c1));
+        }
+        c->on |= 1;
+    } else if (what == "colorend" && n >= 6) {
+        for (i = 0; i < 6; i++) {
+            c->c1[i] = v[i];
+        }
+        c->on |= 1;
+    } else if (what == "alpha" && n >= 5) {
+        c->a0   = v[0];
+        c->a1   = v[1];
+        c->aend = v[2];
+        c->fin  = v[3];
+        c->fout = v[4];
+        c->on |= 2;
+    } else if (what == "velend" && n >= 3) {
+        VectorCopy(v, c->velend);
+        if (!(c->on & 4)) {
+            VectorSet(c->accend, 1, 1, 1);
+        }
+        c->on |= 4;
+    } else if (what == "accelend" && n >= 3) {
+        VectorCopy(v, c->accend);
+        if (!(c->on & 4)) {
+            VectorSet(c->velend, 1, 1, 1);
+        }
+        c->on |= 4;
+    } else if (what == "dist" && n >= 4) {
+        for (i = 0; i < 4; i++) {
+            c->dist[i] = v[i];
+        }
+        c->on |= 8;
+    } else if (what == "height" && n >= 4) {
+        for (i = 0; i < 4; i++) {
+            c->height[i] = v[i];
+        }
+        c->on |= 16;
+    } else if (what == "preroll") {
+        c->preroll = 1;
+    } else if (what == "emit" && n >= 2 && v[0] > 0.0f) {
+        // an emission is a burst of particles; the first one comes the moment the system starts
+        m_spawnthing->spawnRate = 1000.0f / v[0];
+        c->burst                = v[1] < 1.0f ? 1 : (v[1] > 64.0f ? 64 : (int)v[1]);
+    }
 }
 
 //=============
@@ -5236,6 +5329,16 @@ void ClientGameCommandManager::UpdateEmitter(
             continue;
         }
 
+        // HZM coop [convfx] a system past its own far clip draws nothing, so it emits nothing; it
+        // prerolls again when the view comes back inside
+        if ((m_spawnthing->cgd.conv.on & 8) && m_spawnthing->cgd.conv.dist[3] > 0) {
+            Vector hzmD = m_spawnthing->cgd.origin - Vector(cg.refdef.vieworg);
+            if (hzmD.length() > m_spawnthing->cgd.conv.dist[3] + 96.0f) {
+                et->last_emit_time = 0;
+                continue;
+            }
+        }
+
         if (paused->integer) {
             et->last_emit_time = 0;
         } else if ((et->last_emit_time > 0) && (m_spawnthing->spawnRate)) {
@@ -5260,7 +5363,11 @@ void ClientGameCommandManager::UpdateEmitter(
             if (!count) {
                 continue;
             } else if (count == 1) {
-                SpawnEffect(1, 0);
+                SpawnEffect(m_spawnthing->cgd.conv.burst > 0 ? m_spawnthing->cgd.conv.burst : 1, 0); // HZM coop [convfx]
+                et = m_spawnthing->GetEmitTime(entity_number);
+                if (!et) {
+                    break;
+                }
                 et->last_emit_time = cg.time;
             } else {
                 lerpfrac = 1.0f / (float)count;
@@ -5275,7 +5382,7 @@ void ClientGameCommandManager::UpdateEmitter(
                         m_spawnthing->cgd.origin = et->oldorigin + (delta * lerp);
                     }
 
-                    SpawnEffect(1, dtime);
+                    SpawnEffect(m_spawnthing->cgd.conv.burst > 0 ? m_spawnthing->cgd.conv.burst : 1, dtime); // HZM coop [convfx]
 
                     et = m_spawnthing->GetEmitTime(entity_number);
                     if (!et) {
@@ -5287,6 +5394,33 @@ void ClientGameCommandManager::UpdateEmitter(
             }
         } else {
             et->last_emit_time = cg.time;
+            if (m_spawnthing->cgd.conv.burst > 0) {
+                // HZM coop [convfx] a bursting system emits the moment it starts
+                SpawnEffect(m_spawnthing->cgd.conv.burst, 0);
+                et = m_spawnthing ? m_spawnthing->GetEmitTime(entity_number) : NULL;
+                if (!et) {
+                    break;
+                }
+            }
+            // HZM coop [convfx] preroll: the system starts as if it had already run for one particle life
+            if (m_spawnthing->cgd.conv.preroll && m_spawnthing->spawnRate > 0 && m_spawnthing->cgd.life > 0) {
+                extern int cg_hzmConvPrerollAge;
+                int        n = (int)(m_spawnthing->cgd.life * cg_effectdetail->value / m_spawnthing->spawnRate);
+                int        k;
+
+                if (n > 160) {
+                    n = 160;
+                }
+                for (k = 0; k < n && m_spawnthing; k++) {
+                    cg_hzmConvPrerollAge = 1 + (int)(m_spawnthing->cgd.life * (k + 0.5f) / n);
+                    SpawnEffect(m_spawnthing->cgd.conv.burst > 0 ? m_spawnthing->cgd.conv.burst : 1, 0);
+                }
+                cg_hzmConvPrerollAge = 0;
+                et                   = m_spawnthing ? m_spawnthing->GetEmitTime(entity_number) : NULL;
+                if (!et) {
+                    break;
+                }
+            }
         }
 
         if (cg_showemitters->integer) {
