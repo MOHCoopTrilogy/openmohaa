@@ -53,6 +53,8 @@ void main()
 
 	// gl1: f = (END - c) / (END - START); the fogged fraction is 1 - f
 	float frac = clamp((dist - u_FogDistance.x) * u_FogDistance.z, 0.0, 1.0) * u_FogDistance.w;
+	// HZM converted maps: the console originals stop their fog at a ceiling (u_FogDepth.w, 1 = stock)
+	frac = min(frac, u_FogDepth.w);
 
 	// r_globalFogSky 0 -> leave sky pixels (depth at the far plane) untouched, which is
 	// what gl1 does for any sky shader carrying the nofog keyword (tr_shader.c clears

@@ -411,7 +411,7 @@ void RB_GlobalFog(FBO_t *srcFbo, ivec4_t srcBox, FBO_t *dstFbo, ivec4_t dstBox)
 		(rb_globalFog.projMat0 != 0.0f) ? (1.0f / rb_globalFog.projMat0) : 0.0f,
 		(rb_globalFog.projMat5 != 0.0f) ? (1.0f / rb_globalFog.projMat5) : 0.0f,
 		(r_globalFogRadial && r_globalFogRadial->integer) ? 1.0f : 0.0f,
-		0.0f);
+		(r_hzmFogCap && r_hzmFogCap->value > 0.0f && r_hzmFogCap->value < 1.0f) ? r_hzmFogCap->value : 1.0f);
 
 	if (r_globalFogDebug && r_globalFogDebug->integer == 1)
 	{

@@ -3478,6 +3478,7 @@ extern cvar_t* r_farclip;
 // r_globalFog* are tuning/diagnostic knobs; the shipped defaults reproduce gl1 1:1.
 //
 extern cvar_t* r_globalFog;				// 0 = off entirely (A/B kill switch)
+extern cvar_t* r_hzmFogCap;			// HZM converted maps: fog density ceiling, 1 = stock
 extern cvar_t* r_globalFogScale;		// multiplies the computed fog fraction
 extern cvar_t* r_globalFogStartScale;	// multiplies farplane_bias  (fog START)
 extern cvar_t* r_globalFogEndScale;		// multiplies farplane_distance (fog END)

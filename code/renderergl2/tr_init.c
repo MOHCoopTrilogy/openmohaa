@@ -373,6 +373,7 @@ cvar_t* r_farclip;
 // HZM gl2 fog parity - see tr_local.h / tr_postprocess.c RB_GlobalFog
 cvar_t* r_globalFog;
 cvar_t* r_globalFogScale;
+cvar_t* r_hzmFogCap;
 cvar_t* r_globalFogStartScale;
 cvar_t* r_globalFogEndScale;
 cvar_t* r_globalFogSky;
@@ -2245,6 +2246,7 @@ void R_Register( void )
 	// the scales exist so the A/B harness can bisect a residual mismatch live.
 	r_globalFog              = ri.Cvar_Get("r_globalFog",              "1", CVAR_ARCHIVE);
 	r_globalFogScale         = ri.Cvar_Get("r_globalFogScale",         "1", CVAR_ARCHIVE);
+	r_hzmFogCap              = ri.Cvar_Get("r_hzmFogCap",              "1", 0);	// set per map by cgame (worldspawn farplane_maxfog)
 	r_globalFogStartScale    = ri.Cvar_Get("r_globalFogStartScale",    "1", CVAR_ARCHIVE);
 	r_globalFogEndScale      = ri.Cvar_Get("r_globalFogEndScale",      "1", CVAR_ARCHIVE);
 	r_globalFogSky           = ri.Cvar_Get("r_globalFogSky",           "1", CVAR_ARCHIVE);
