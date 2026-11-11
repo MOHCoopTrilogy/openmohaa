@@ -550,8 +550,15 @@ bool Sentient::CoopAiRofFire(int number)
             break;                      // the burst is over: the rest of the animation is the gunner letting off
         }
         m_iCoopAiBurstN++;
-        if (k == 0) {
-            FireWeapon(number, FIRE_PRIMARY);
+        if (k == 0 && m_iCoopAiBurstN == 1) {
+            FireWeapon(number, FIRE_PRIMARY);   // the burst's first round: the normal ready test
+        } else if (k == 0) {
+            // [measured] mid-burst the slot's first round is the burst's own timing too: through ReadyToFire it was
+            // dropped whenever a queued round had left in the same frame, holding a 550 rpm StG 44 near 340
+            Event *ev = new Event(EV_Sentient_CoopAiRofShot);
+            ev->AddInteger(number);
+            EventCoopAiRofShot(ev);
+            delete ev;
         } else {
             Event *ev = new Event(EV_Sentient_CoopAiRofShot);
             ev->AddInteger(number);
@@ -611,6 +618,16 @@ void Sentient::FireWeapon(Event *ev)
         }
     }
 
+    {   // [real rof] coop_recoilDebug 3: every 'fire' an actor's animation sends, and whether the real-rate path took it
+        static cvar_t *pRofDbg = NULL;
+        if (!pRofDbg) { pRofDbg = gi.Cvar_Get("coop_recoilDebug", "0", 0); }
+        if (pRofDbg->integer >= 3 && IsSubclassOfActor()) {
+            Weapon *dw = (number >= 0 && number < MAX_ACTIVE_WEAPONS) ? (Weapon *)activeWeaponList[number] : NULL;
+            gi.Printf("^~^~^ AIFIRECMD t=%.3f ent=%d hand=%d mode=%d weap=%s model=%s row=%d burstN=%d\n", level.time, entnum, number,
+                      (int)mode, dw ? dw->GetItemName() : "none", dw ? dw->model.c_str() : "-", (dw && dw->CoopRof()) ? 1 : 0,
+                      m_iCoopAiBurstN);
+        }
+    }
     if (mode == FIRE_PRIMARY && CoopAiRofFire(number)) {
         return; // HZM coop [real rof] an AI's automatic fires at its real rate and burst length
     }
