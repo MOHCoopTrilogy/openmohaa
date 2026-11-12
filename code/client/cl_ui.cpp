@@ -5351,6 +5351,11 @@ static int s_memorialT0;     // cls.realtime when it started (the ^~^~^ MEMORIAL
 // [user 2026-10-05] "can we use the same logo anim we have for loadscreen?" - the looping old<->new medal
 // (scripts/coop_loadmorph.shader hzmLoadMedalMorph) under the memorial art, fading with it. NULL = no art, no logo.
 static UIReggedMaterial *s_memorialLogo;
+// [user 2026-11-11] the 3D menu's rooms load under the memorial's medal (cl_uiscene.cpp UI_SceneBootPump): what is
+// left, and the HOLD phase waits for it (at most HZM_MEMORIAL_LOAD_MAX ms from the start) so no load bar follows
+int UI_SceneBootPump(int budgetMs);
+static int s_memorialLoadLeft;
+#define HZM_MEMORIAL_LOAD_MAX 60000
 
 static void UI_MemorialPhase(int stage, float alphaStart, float alphaEnd, int ms)
 {
@@ -5446,6 +5451,11 @@ static void UI_MemorialAdvance(void)
         UI_MemorialPhase(HZM_MEMORIAL_STAGE_HOLD, 1.0f, 1.0f, (int)(hold * 1000.0f));
         break;
     case HZM_MEMORIAL_STAGE_HOLD:
+        if (s_memorialLoadLeft > 0 && cls.realtime - s_memorialT0 < HZM_MEMORIAL_LOAD_MAX) {
+            UI_MemorialPhase(HZM_MEMORIAL_STAGE_HOLD, 1.0f, 1.0f, 100); // the menu is still loading: the medal keeps turning
+            break;
+        }
+        Com_Printf("^~^~^ MEMORIAL loaded at=%d left=%d\n", cls.realtime - s_memorialT0, s_memorialLoadLeft);
         UI_MemorialPhase(HZM_MEMORIAL_STAGE_OUT, 1.0f, 0.0f, (int)(fout * 1000.0f));
         break;
     default:
@@ -5529,6 +5539,9 @@ static void UI_MemorialDraw(void)
             }
         }
     }
+
+    // the menu's rooms register behind the card, ~30 ms a frame (after this frame's card is queued)
+    s_memorialLoadLeft = UI_SceneBootPump(30);
 
     if (cls.realtime >= intro_stage.endtime) {
         CL_FinishedStartStage();

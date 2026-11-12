@@ -1525,6 +1525,14 @@ void CG_UpdateCountdown()
         message = "Waiting For Players";
     }
 
+    // HZM [user 2026-11-11] "there is a timer at the top left that differs from the timer you built". A Liberation
+    // hunt has its own clock (the script HUD, mp_ops.scr lib_watch) and it starts later than the engine's match
+    // clock, so the stock label is blanked for that mode only. Team Match and Objective operations keep it.
+    if (cgi.Cvar_Get("ui_opsLive", "0", 0)->integer == 1
+        && !Q_stricmp(cgi.Cvar_Get("ui_opsGoMode", "", 0)->string, "LIB")) {
+        message = "";
+    }
+
     if (strcmp(ui_timemessage->string, message)) {
         cgi.Cvar_Set("ui_timemessage", message);
     }

@@ -292,15 +292,30 @@ void UIWindowManager::UpdateViews(void)
         extern float UI_SceneLoadProgress(void);
         const float prog = UI_SceneLoadProgress();
         if (prog >= 0.0f) {
-            const float bw = uid.vidWidth * 0.3f, bh = uid.vidHeight / 270.0f + 1.0f;
-            const float bx = (uid.vidWidth - bw) * 0.5f, by = uid.vidHeight * 0.86f;
-            vec4_t      back = {0.25f, 0.22f, 0.18f, 1.0f}, fill = {0.86f, 0.66f, 0.32f, 1.0f};
+            // [user 2026-11-11] no load bar: the launch memorial's turning medal, centred, while the rooms load
+            // (the memorial was skipped or is off, or the menu comes back after a game). An older pak without it: the bar.
+            static UIReggedMaterial *medal = NULL;
 
+            if (!medal) {
+                medal = RegisterShader("hzmMemorialMedalMorph");
+            }
             set2D();
-            uii.Rend_SetColor(back);
-            uii.Rend_DrawBox(bx, by, bw, bh);
-            uii.Rend_SetColor(fill);
-            uii.Rend_DrawBox(bx, by, bw * (prog > 1.0f ? 1.0f : prog), bh);
+            if (medal && medal->GetMaterial()) {
+                const float s    = uid.vidHeight * 0.27f;
+                vec4_t      white = {1.0f, 1.0f, 1.0f, 1.0f};
+
+                uii.Rend_SetColor(white);
+                uii.Rend_DrawPicStretched((uid.vidWidth - s) * 0.5f, (uid.vidHeight - s) * 0.5f, s, s, 0, 0, 1, 1, medal->GetMaterial());
+            } else {
+                const float bw = uid.vidWidth * 0.3f, bh = uid.vidHeight / 270.0f + 1.0f;
+                const float bx = (uid.vidWidth - bw) * 0.5f, by = uid.vidHeight * 0.86f;
+                vec4_t      back = {0.25f, 0.22f, 0.18f, 1.0f}, fill = {0.86f, 0.66f, 0.32f, 1.0f};
+
+                uii.Rend_SetColor(back);
+                uii.Rend_DrawBox(bx, by, bw, bh);
+                uii.Rend_SetColor(fill);
+                uii.Rend_DrawBox(bx, by, bw * (prog > 1.0f ? 1.0f : prog), bh);
+            }
         }
     }
 

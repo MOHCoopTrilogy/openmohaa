@@ -2754,6 +2754,25 @@ void UIScene3D::Project(const vec3_t p, const vec3_t org, vec3_t axis[3], float 
     *sy = h * 0.5f - (z / x) * (h * 0.5f) / tan(fovy * M_PI / 360.0);
 }
 
+// [user 2026-11-11] "instead of the load bar when you launch the game, just keep the moh emblem spinning we have as the
+// intro, make it load behind that": the launch memorial (cl_ui.cpp UI_MemorialDraw) calls this every frame, so the boot
+// load of every room runs under its medal; the memorial holds until nothing is left. Returns what is left (0 = done,
+// or nothing to do: no 3D menu / not the boot load).
+int UI_SceneBootPump(int budgetMs)
+{
+    if (!s_sceneBootAll || !s_numScenes) {
+        return 0;
+    }
+    s_loadFrames++;
+    const int left = SceneLoadStep(s_allScenes[0], budgetMs);
+    if (!left) {
+        s_sceneBootAll   = false;
+        s_sceneBgPending = false;
+        s_loadProgress   = -1.0f;
+    }
+    return left;
+}
+
 void UIScene3D::OnClick(Event *ev)
 {
     if (m_hover >= 0 && m_hover < m_hots.NumObjects() && !UIWidget::CamMoveActive()) {

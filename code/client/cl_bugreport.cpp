@@ -3793,6 +3793,70 @@ void CL_ByoFrame( void )
 #endif
 }
 
+/*
+[user 2026-11-11] "make sure going fwd we dont run into this issue again on my build or other players": a converted disc
+mission stayed on the converter that first wrote it unless the game was started through the updater (launch_coop), which
+is what ran the silent re-convert. A player who starts openmohaa.exe directly kept a stale mission for ever (the user
+played Sealed Orders on its first conversion, with none of the later fixes). So the GAME now starts the same check:
+byo_convert.ps1 -Reconvert, hidden and at low priority, does nothing unless a remembered disc's missions were written
+by an older converter. The new paks wait in byo_pending (the mounted ones are in use) and the script moves them in once
+this process has exited (-WaitPid), so the next start plays the current conversion.
+*/
+static void CL_ByoReconvertStart( void )
+{
+#ifdef _WIN32
+    char  exeDir[MAX_OSPATH], ps1[MAX_OSPATH], home[MAX_OSPATH], base[MAX_OSPATH], mem[MAX_OSPATH], sysdir[MAX_PATH];
+    char  cmd[4 * MAX_OSPATH];
+    char *slash;
+
+    GetModuleFileNameA( NULL, exeDir, sizeof( exeDir ) );
+    exeDir[sizeof( exeDir ) - 1] = 0;
+    slash                        = strrchr( exeDir, '\\' );
+    if ( slash ) {
+        *slash = 0;
+    }
+    Com_sprintf( ps1, sizeof( ps1 ), "%s\\byo_convert.ps1", exeDir );
+    if ( GetFileAttributesA( ps1 ) == INVALID_FILE_ATTRIBUTES ) {
+        return;
+    }
+    Q_strncpyz( home, FS_BuildOSPath( Cvar_VariableString( "fs_homepath" ), FS_GetCurrentGameDir(), "" ), sizeof( home ) );
+    Q_strncpyz( base, Cvar_VariableString( "fs_basepath" ), sizeof( base ) );
+    for ( char *c = home; *c; c++ ) {
+        if ( *c == '/' ) {
+            *c = '\\';
+        }
+    }
+    while ( strlen( home ) > 3 && ( home[strlen( home ) - 1] == '\\' ) ) {
+        home[strlen( home ) - 1] = 0;
+    }
+    if ( strchr( home, '"' ) || strchr( base, '"' ) || strchr( exeDir, '"' ) ) {
+        return;
+    }
+    Com_sprintf( mem, sizeof( mem ), "%s\\byo_images.txt", home );
+    if ( GetFileAttributesA( mem ) == INVALID_FILE_ATTRIBUTES ) {
+        return; // no disc was ever converted here
+    }
+    GetSystemDirectoryA( sysdir, sizeof( sysdir ) );
+    Com_sprintf( cmd, sizeof( cmd ),
+                 "\"%s\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass "
+                 "-WindowStyle Hidden -File \"%s\" -Reconvert -GameHome \"%s\" -MohaaBase \"%s\" -WaitPid %lu",
+                 sysdir, ps1, home, base, (unsigned long)GetCurrentProcessId() );
+
+    STARTUPINFOA        si;
+    PROCESS_INFORMATION pi;
+    memset( &si, 0, sizeof( si ) );
+    si.cb = sizeof( si );
+    memset( &pi, 0, sizeof( pi ) );
+    if ( !CreateProcessA( NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, NULL, exeDir, &si, &pi ) ) {
+        Com_Printf( "coop byo: could not start the re-convert check (err %lu)\n", (unsigned long)GetLastError() );
+        return;
+    }
+    CloseHandle( pi.hThread );
+    CloseHandle( pi.hProcess );
+    Com_Printf( "^~^~^ BYO reconvert check started\n" );
+#endif
+}
+
 void CL_ByoInit( void )
 {
     // [v1.10.69] advertise the bring-your-own-disc maps this PC has (userinfo "byo": "fl_1_1 ea_1_11 briefingfl1 ...",
@@ -3808,6 +3872,9 @@ void CL_ByoInit( void )
     cl_byoBusy   = Cvar_Get( "coop_byoBusy", "0", 0 );
     cl_byoStatus = Cvar_Get( "coop_byoStatus", "", 0 );
     Cmd_AddCommand( "coop_byoconvert", CL_ByoConvert_f );
+    if ( !Cvar_VariableIntegerValue( "coop_byoNoAuto" ) ) { // tests / private homes: +set coop_byoNoAuto 1
+        CL_ByoReconvertStart();
+    }
 }
 
 #endif /* !BUGREPORT_SELFTEST */

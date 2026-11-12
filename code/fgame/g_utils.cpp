@@ -2400,6 +2400,13 @@ void G_PrintDeathMessage(
     char       attackerNameSanitized[MAX_NAME_LENGTH];
     char       victimNameSanitized[MAX_NAME_LENGTH];
 
+    // HZM [user 2026-11-11] "remove in these modes the killed bot whatever on the left text and the kill messages
+    // near that". A live operation (any type) sends no obituary at all. ui_opsLive is the operation host's cvar, and a
+    // listen host shares its cvar table with its server; every other server reads 0 and is unchanged.
+    if (gi.Cvar_Get("ui_opsLive", "0", 0)->integer == 1) {
+        return;
+    }
+
     SanitizeName(attackerName, attackerNameSanitized, MAX_NAME_LENGTH);
     SanitizeName(victimName, victimNameSanitized, MAX_NAME_LENGTH);
 

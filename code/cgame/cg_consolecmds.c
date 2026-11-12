@@ -1748,6 +1748,14 @@ void CG_PushMenuTeamSelect_f(void)
     if (CG_HzmSkipAutoPicker("team")) {
         return;
     }
+    // HZM [user 2026-11-11] "joining liberation is a bit buggy, you see the select team screen for a second". A live
+    // operation chooses the side itself (cl_hzm_ops.cpp joins it 1.5 s after the map is up), so the server's stuffed
+    // team picker has nothing to offer the operation host and only flashes. ui_opsLive is the host's own cvar: a
+    // remote client and every ordinary match (ui_opsLive 0) keep the picker.
+    if (cgi.Cvar_Get("ui_opsLive", "0", 0)->integer == 1) {
+        cgi.Printf("^~^~^ UIPICKER skipped the team picker: operation live\n");
+        return;
+    }
 
     cgi.Cmd_Execute(EXEC_NOW, "ui_getplayermodel\n");
     switch (cgs.gametype) {

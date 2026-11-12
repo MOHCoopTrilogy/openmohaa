@@ -1217,11 +1217,16 @@ static void CG_CoopItemKeys(void)
     nextMs = cg.time + 1000; // bindings change in a menu, never mid-frame: once a second is plenty
     for (i = 0; i < COOPITEM_N; i++) {
         coopItem_t *it = &s_coopItems[i];
-        const char *nm;
+        const char *nm, *cmd = it->bindCmd;
 
+        // [user 2026-11-11] the same readout outside a co-op session (a match, a live operation): the bandage
+        // there is used by holding USE, the co-op medkit key does nothing, so the cap under it names USE
+        if (i == 0 && !cgi.Cvar_Get("coop_isCoopSession", "0", 0)->integer) {
+            cmd = "+use";
+        }
         it->key[0] = 0;
         k1 = k2 = -1;
-        cgi.Key_GetKeysForCommand(it->bindCmd, &k1, &k2);
+        cgi.Key_GetKeysForCommand(cmd, &k1, &k2);
         if (k1 < 0) {
             continue;
         }
@@ -1481,7 +1486,7 @@ static void CG_SubWrap(const char *t, float a, float maxX, fontheader_t *f)
 
 static void CG_CoopSubtitles(void)
 {
-    static cvar_t       *cv[SUB_N], *pSess = NULL, *pAlpha = NULL, *pOur = NULL;
+    static cvar_t       *cv[SUB_N], *pSess = NULL, *pAlpha = NULL, *pOur = NULL, *pOpsLive = NULL, *pOpsMode = NULL;
     static fontheader_t *f = NULL;
     int                  i, dt, now = cg.time;
     float                sx = cgs.uiHiResScale[0], sy = cgs.uiHiResScale[1], fh, maxX, a, fac;
@@ -1497,8 +1502,13 @@ static void CG_CoopSubtitles(void)
         pSess  = cgi.Cvar_Get("coop_isCoopSession", "0", 0);
         pAlpha = cgi.Cvar_Get("subAlpha", "0.5", 0);
         pOur   = cgi.Cvar_Get("coop_subAlpha", "0.65", CVAR_ARCHIVE);
+        pOpsLive = cgi.Cvar_Get("ui_opsLive", "0", 0);
+        pOpsMode = cgi.Cvar_Get("ui_opsGoMode", "", 0);
     }
-    if (!pSess->integer) {
+    // [user 2026-11-11] "the subtitles for the radio call are on the center on the screen, it should be in our bottom
+    // left text scroller like any other subtitle is". A Liberation hunt is not a co-op session, so its radio line fell
+    // to the exe's stock overlay (and a centred script caption). It takes this exact path now.
+    if (!pSess->integer && !(pOpsLive->integer == 1 && !Q_stricmp(pOpsMode->string, "LIB"))) {
         if (s_subTaken) {
             cgi.Cvar_Set("subAlpha", "0.5");
             s_subTaken = 0;

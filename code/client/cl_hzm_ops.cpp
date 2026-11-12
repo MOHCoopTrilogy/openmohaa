@@ -59,9 +59,12 @@ static int              s_dispSlot[HZM_OPS_SHOW_MAX + 1];
 // the operation in flight
 static int  s_state;                     // 0 idle, 1 deployed (loading), 2 in the match, 3 leaving
 static int  s_stateAt, s_joinAt, s_endAt, s_interAt, s_wasActive;
-static char s_aimSaved[4][32];
-static const char *const s_aimCvars[4] = {"bot_aimSpread", "bot_aimConvMs", "bot_aimAngErr", "bot_aimTurnMax"};
-static const char *const s_aimDefault[4] = {"1.0", "1800", "1.1", "200"};
+// [user 2026-11-11] Liberation also slows the reaction, so those two are saved and restored with the tier
+#define HZM_OPS_NAIM 6
+static char s_aimSaved[HZM_OPS_NAIM][32];
+static const char *const s_aimCvars[HZM_OPS_NAIM] = {"bot_aimSpread", "bot_aimConvMs", "bot_aimAngErr",
+                                                     "bot_aimTurnMax", "bot_reactMs",   "bot_reactRandMs"};
+static const char *const s_aimDefault[HZM_OPS_NAIM] = {"1.0", "1800", "1.1", "200", "300", "350"};
 // the test clock: ui_opsFakeUtc <utc> runs the board from that second (0 = the real clock)
 static int  s_fakeBase, s_fakeAt;
 
@@ -208,6 +211,66 @@ static int OPS_Roll(long long utc, hzmOpsContract_t *out)
     return n;
 }
 
+// [user 2026-11-11] "when you fail an opp it doesnt disappear": the board is a pure roll of the clock, so a contract that
+// was PLAYED (won or lost) came straight back on the map until its window ran out. A played contract is SPENT: its key
+// (born minute . slot) goes into the archived ui_opsSpent list (the last HZM_OPS_SPENT_MAX, so it survives a restart) and
+// the board leaves it out. The stamped card itself stays up until FILE AWAY (the open card is frozen on the map).
+#define HZM_OPS_SPENT_MAX 12
+
+static int OPS_IsSpent(const hzmOpsContract_t *c)
+{
+    const char *p = Cvar_VariableString("ui_opsSpent");
+    const char *k = va("%d.%d", c->born, c->slot);
+    const int   n = (int)strlen(k);
+
+    while (*p) {
+        if (!strncmp(p, k, n) && (p[n] == ' ' || !p[n])) {
+            return 1;
+        }
+        while (*p && *p != ' ') {
+            p++;
+        }
+        while (*p == ' ') {
+            p++;
+        }
+    }
+    return 0;
+}
+
+static void OPS_Spend(const hzmOpsContract_t *c)
+{
+    char        buf[256];
+    const char *p;
+    int         n = 0;
+
+    if (!c->valid || OPS_IsSpent(c)) {
+        return;
+    }
+    Com_sprintf(buf, sizeof(buf), "%d.%d %s", c->born, c->slot, Cvar_VariableString("ui_opsSpent"));
+    for (p = buf; *p; p++) {                      // keep the newest HZM_OPS_SPENT_MAX keys
+        if (*p == ' ' && ++n >= HZM_OPS_SPENT_MAX) {
+            buf[p - buf] = 0;
+            break;
+        }
+    }
+    Cvar_Get("ui_opsSpent", "", CVAR_ARCHIVE);
+    Cvar_Set("ui_opsSpent", buf);
+    Com_Printf("^~^~^ OPS spent %d.%d\n", c->born, c->slot);
+}
+
+// the roll the BOARD shows: the clock's roll less the contracts already played
+static int OPS_RollLive(long long utc, hzmOpsContract_t *out)
+{
+    int n = OPS_Roll(utc, out), i, k = 0;
+
+    for (i = 0; i < n; i++) {
+        if (!OPS_IsSpent(&out[i])) {
+            out[k++] = out[i];
+        }
+    }
+    return k;
+}
+
 static long long OPS_Utc(void)
 {
     const int fake = Cvar_VariableIntegerValue("ui_opsFakeUtc");
@@ -317,7 +380,7 @@ static void OPS_Board(void)
     int              has[HZM_OPS_NSLOTS];
     int              i, k;
 
-    s_nlive = OPS_Roll(utc, s_live);
+    s_nlive = OPS_RollLive(utc, s_live);
     memset(has, 0, sizeof(has));
     for (i = 0; i < s_nlive; i++) {
         has[s_live[i].slot] = 1;
@@ -387,7 +450,7 @@ static void OPS_OpenCardSlot(int slot1)
     if (s_cardOpen && s_card.valid && s_card.slot == slot1 - 1) {
         return;                                   // already open: keep it frozen
     }
-    s_nlive = OPS_Roll(OPS_Utc(), s_live);        // the roll as of now, not as of the last board tick (up to 1 s old)
+    s_nlive = OPS_RollLive(OPS_Utc(), s_live);    // the roll as of now, not as of the last board tick (up to 1 s old)
     for (i = 0; i < s_nlive; i++) {
         if (s_live[i].slot == slot1 - 1) {
             s_card     = s_live[i];
@@ -403,7 +466,7 @@ static void OPS_OpenCardSlot(int slot1)
 static void OPS_AimRestore(void)
 {
     int i;
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < HZM_OPS_NAIM; i++) {
         Cvar_Set(s_aimCvars[i], s_aimSaved[i][0] ? s_aimSaved[i] : s_aimDefault[i]);
     }
 }
@@ -419,7 +482,7 @@ static void OPS_Deploy(void)
     }
     c = &s_card;
     e = &hzmOpsEntries[c->entry];
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < HZM_OPS_NAIM; i++) {
         Q_strncpyz(s_aimSaved[i], Cvar_VariableString(s_aimCvars[i]), sizeof(s_aimSaved[i]));
     }
     // the contract, for the MP operations script (a listen server shares this cvar table)
@@ -522,6 +585,8 @@ void CL_HzmOps_Frame(void)
 
     if (!s_init) {
         s_init = 1;
+        // [user 2026-11-11] the played-contract list is archived: registered here so the config value keeps the flag
+        Cvar_Get("ui_opsSpent", "", CVAR_ARCHIVE);
         for (i = 0; i < HZM_OPS_NSLOTS; i++) {
             if (hzmOpsSlots[i].group + 1 > s_ngroups) {
                 s_ngroups = hzmOpsSlots[i].group + 1;
@@ -579,6 +644,9 @@ void CL_HzmOps_Frame(void)
             const char *res = Cvar_VariableString("ui_opsResult");
             s_cardRes  = !Q_stricmp(res, "won") ? 1 : (!Q_stricmp(res, "lost") ? 2 : 0);
             s_cardOpen = s_card.valid ? 1 : 0;
+            if (s_cardRes) {
+                OPS_Spend(&s_card);               // played, won or lost: off the map once its card is filed away
+            }
             s_state    = 0;
             Cvar_Set("ui_opsLive", "0");
             OPS_AimRestore();

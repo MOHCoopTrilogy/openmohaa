@@ -3994,9 +3994,12 @@ void Player::KilledPlayerInDeathmatch(Player *killed, meansOfDeath_t meansofdeat
 
     if (killed == this) {
         pDMTeam->AddKills(this, -1);
-        gi.SendServerCommand(
-            edict - g_entities, "print \"" HUD_MESSAGE_WHITE "%s\n\"", gi.LV_ConvertString("You killed yourself")
-        );
+        // HZM [user 2026-11-11] no kill lines during a live operation (see G_PrintDeathMessage)
+        if (gi.Cvar_Get("ui_opsLive", "0", 0)->integer != 1) {
+            gi.SendServerCommand(
+                edict - g_entities, "print \"" HUD_MESSAGE_WHITE "%s\n\"", gi.LV_ConvertString("You killed yourself")
+            );
+        }
 
         return;
     }
@@ -4011,12 +4014,15 @@ void Player::KilledPlayerInDeathmatch(Player *killed, meansOfDeath_t meansofdeat
         current_team->AddKills(this, 1);
     }
 
-    gi.SendServerCommand(
-        edict - g_entities,
-        "print \"" HUD_MESSAGE_WHITE "%s %s\n\"",
-        gi.LV_ConvertString("You killed"),
-        killed->client->pers.netname
-    );
+    // HZM [user 2026-11-11] no kill lines during a live operation (see G_PrintDeathMessage)
+    if (gi.Cvar_Get("ui_opsLive", "0", 0)->integer != 1) {
+        gi.SendServerCommand(
+            edict - g_entities,
+            "print \"" HUD_MESSAGE_WHITE "%s %s\n\"",
+            gi.LV_ConvertString("You killed"),
+            killed->client->pers.netname
+        );
+    }
 }
 
 void Player::Pain(Event *ev)
