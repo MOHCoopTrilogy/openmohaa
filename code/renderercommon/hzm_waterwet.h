@@ -213,6 +213,12 @@ static ID_INLINE int HZM_WaterRampFor( const char *shaderName, float *rmin, floa
 	return 0;
 }
 
+// the maps the COLD preset was authored on: only these get its ice plates along the quay walls
+static ID_INLINE qboolean HZM_WaterColdNativeMap( const char *mapName ) {
+	static const char *const cold[] = { "m2l2a", "m2l2b", "m2l2c", "co_lobby7" };
+	return HZM_WaterMapIn( mapName, cold, (int)( sizeof( cold ) / sizeof( cold[0] ) ) );
+}
+
 // preset for (shader, map): HZM_WPRESET_*; only allowlisted shader names are ever asked
 static ID_INLINE int HZM_WaterPresetFor( const char *shaderName, const char *mapName ) {
 	static const char *const cold[] = { "m2l2a", "m2l2b", "m2l2c", "co_lobby7" };
@@ -234,6 +240,13 @@ static ID_INLINE int HZM_WaterPresetFor( const char *shaderName, const char *map
 	}
 	if ( !Q_stricmp( shaderName, "textures/central_europe_winter/frozenriver" ) ) {
 		return HZM_WPRESET_ICE;
+	}
+	// [user 2026-11-11, of the U-boat pen sea: "That's the water I'm looking for", "It looks the best of all"] ONE look for
+	// all water: every allowlisted water shader gets the COLD preset - sea, shoreline, canal, river, pond, dock. Frozen
+	// rivers stay ICE (above). The Omaha maps keep exactly the presets they had (below). The renderer scales the swell
+	// down for small bodies and keeps the ice plates to the four maps the preset was made for (tr_hzm_water.c).
+	if ( !HZM_WaterWetOmahaMap( mapName ) ) {
+		return HZM_WPRESET_COLD;
 	}
 	if ( ( !Q_stricmp( shaderName, "textures/misc_outside/subpen_water4" )
 	       || !Q_stricmp( shaderName, "textures/misc_outside/canal_sludge" ) )

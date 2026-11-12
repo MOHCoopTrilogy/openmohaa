@@ -591,7 +591,8 @@ enum
 	TB_HZMFLOE     = 12,
 	TB_HZMICE      = 13,
 	TB_HZMPLANAR   = 14,
-	NUM_TEXTURE_UNITS = 15
+	TB_HZMFARMASK  = 15,	// HZM far water plane: where the sea may be drawn (tr_hzm_water.c)
+	NUM_TEXTURE_UNITS = 16
 };
 
 typedef enum
@@ -735,6 +736,8 @@ typedef struct shader_s {
 	float		hzmWaterLmRef;			// HZM water pass: p90 lightmap luminance of this shader name, 0 = no glint gate
 	int			hzmWaterLazy;			// HZM water pass: model/entity shader (not a BSP surface) already checked against the allowlist
 	int			hzmWaterPreset;			// HZM water pass: HZM_WPRESET_* for the loaded map (0 = the plain reflection layer)
+	float		hzmWaterZ;				// HZM water pass: mean height of this shader's world water surfaces (the mirrored view is for one height)
+	float		hzmWaterScale;			// HZM water pass: 0.12..1 swell scale from the size of the water body this shader covers
 	int			hzmReflect;				// HZM real reflections: 1 glass, 2 metal - a world shader whose first stage is an env stage (tr_hzm_reflect.c)
 	int			hzmGvClass;				// HZM ground variety: 0 none, 1 macro, 2 macro + hex (tr_hzm_groundvar.c)
 	float		hzmGvPeriod;			// HZM ground variety: world units per texture repeat (generated list)
@@ -1198,6 +1201,8 @@ typedef enum
 
 	// HZM real reflections (tr_hzm_reflect.c, generic_fp USE_HZM_REFLECT): (head-on strength, grazing gain, cube lod,
 	// planar mix), the planar view's plane, (1/viewport w, 1/h, planar fade start, 1/fade length)
+	UNIFORM_HZMFAR0,		// far water plane: (1 = this draw is the plane, view zFar, 0, 0)
+	UNIFORM_HZMFARMAP,		// sampler, TB_HZMFARMASK
 	UNIFORM_HZMREFL0,
 	UNIFORM_HZMREFL1,
 	UNIFORM_HZMREFL2,
@@ -2959,6 +2964,7 @@ typedef struct {
     float hzmColdZ;						// its waterline
     vec2_t hzmFlowDir;					// RIVER preset: principal axis of its water surfaces (world xy)
     image_t *hzmPlanarImage;			// planar reflection colour (half scene size, scene format)
+    image_t *hzmFarMaskImage;			// far water plane: 255 where the sea reaches (the rain-occlusion grid, flood-filled)
     FBO_t *hzmPlanarFbo;
     qboolean hzmPlanarLive;				// the planar view was rendered THIS frame
     shaderProgram_t hzmWaterShader[2];	// [1] = USE_DEFORM_VERTEXES, the fogShader split
@@ -4977,6 +4983,8 @@ void RB_HZMWaterDbg( const char *why );
 void R_HZMWaterLazyTag( shader_t *sh );
 void RB_HZMWaterPass( int deformGen, const vec5_t deformParams );
 void RB_HZMWaterDepthSnapshot( void );
+void RB_HZMWaterFar( void );
+extern qboolean hzmWaterFarDone;
 extern qboolean hzmWaterSnapValid;
 
 #ifdef __cplusplus

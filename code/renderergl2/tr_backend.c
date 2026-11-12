@@ -965,6 +965,11 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			if ( shader->hzmWaterPreset && shader->hzmWaterPreset != 2 && !hzmWaterSnapValid && !backEnd.depthFill ) {
 				RB_HZMWaterDepthSnapshot();
 			}
+			// HZM far water: the plane that carries a sea or river past the end of its brush, once a view, before its first
+			// water batch (tess is empty here; the real water then draws over it)
+			if ( shader->hzmWaterPreset && shader->hzmWaterPreset != 2 && !hzmWaterFarDone && !backEnd.depthFill ) {
+				RB_HZMWaterFar();
+			}
 			RB_BeginSurface( shader, fogNum, cubemapIndex );
 			backEnd.pc.c_surfBatches++;
 			oldShader = shader;
@@ -1730,6 +1735,7 @@ const void	*RB_DrawSurfs( const void *data ) {
 	backEnd.refdef = cmd->refdef;
 	backEnd.viewParms = cmd->viewParms;
 	hzmWaterSnapValid = qfalse;     // HZM water presets: this view's scene-depth snapshot is not taken yet
+	hzmWaterFarDone = qfalse;
 
 	// HZM coop [scopes1025] the scope picture-in-picture's view weapon: not drawn here, kept and drawn last on top of the composited scene (tr_hzm_lens.c)
 	if ( backEnd.viewParms.flags & VPF_ONLYVIEWMODEL ) {

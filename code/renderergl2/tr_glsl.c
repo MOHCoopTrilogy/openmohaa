@@ -322,6 +322,8 @@ static uniformInfo_t uniformsInfo[] =
 	{ "u_VclAmbBot",       GLSL_VEC4 },
 	{ "u_VclFog",          GLSL_VEC4 },
 	{ "u_VclProcC",        GLSL_VEC4 },
+	{ "u_HzmFar0",         GLSL_VEC4 },   // HZM far water plane (tr_hzm_water.c)
+	{ "u_HzmFarMap",       GLSL_INT },
 	{ "u_HzmRefl0",        GLSL_VEC4 },   // HZM real reflections (tr_hzm_reflect.c)
 	{ "u_HzmRefl1",        GLSL_VEC4 },
 	{ "u_HzmRefl2",        GLSL_VEC4 },
@@ -1983,6 +1985,7 @@ void GLSL_InitGPUShaders(void)
 		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMFLOEMAP,   TB_HZMFLOE);
 		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMICEMAP,    TB_HZMICE);
 		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMPLANARMAP, TB_HZMPLANAR);
+		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMFARMAP,    TB_HZMFARMASK);
 		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMDEPTHMAP,  TB_SCREENDEPTH);
 		GLSL_FinishGPUShader(&tr.hzmWaterShader[i]);
 		numEtcShaders++;

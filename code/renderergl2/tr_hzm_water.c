@@ -578,16 +578,159 @@ void	FBO_AttachImage( FBO_t *fbo, image_t *image, GLenum attachment, GLuint cube
 qboolean R_CheckFBO( const FBO_t *fbo );
 
 // the planar reflection target: half the scene size, the scene's colour format, own depth renderbuffer
+#define HZM_WATER_MAXLEVELS 48
+static qboolean	s_farOn;        // this map's dominant water body runs off the map: draw the far plane
+static qboolean	s_farDraw;      // RB_HZMWaterPass is drawing the far plane, not a tess
+static float	s_farZ;
+static shader_t	*s_farShader;
+static cvar_t	*r_hzmWaterFar;
+static cvar_t	*r_hzmWaterLookDbg;
+qboolean		hzmWaterFarDone;   // reset per view in RB_DrawSurfs (tr_backend.c)
+
+/*
+================
+R_HZMWaterBuildFarMask - where may the far water plane be drawn INSIDE the map? The rain-occlusion grid (top-down max
+height, 8 u cells) is read back and flood-filled from the real water at the waterline through every cell that is
+empty or whose top lies under the waterline. What the fill reaches is sea; a pit below sea level that the water cannot
+reach (a dry dock, a cellar street behind a quay wall) is not. One R8 texture on the grid's own transform.
+================
+*/
+static void R_HZMWaterBuildFarMask( float zw, int dominantLevel, const float *levelZ )
+{
+	image_t			*occ = tr.hzmRainOccImage;
+	unsigned short	*raw;
+	byte			*mask;
+	int				*stack;
+	int				w, h, i, k, sp = 0, n = 0;
+	float			x0 = tr.hzmRainOccXform[0], y0 = tr.hzmRainOccXform[1], sx, sy;
+
+	tr.hzmFarMaskImage = NULL;
+	(void)dominantLevel;
+	if ( !occ || !occ->texnum || !qglGetTexImage || tr.hzmRainOccXform[2] <= 0.0f || tr.hzmRainOccXform[3] <= 0.0f ) {
+		return;
+	}
+	w = occ->width;
+	h = occ->height;
+	sx = w * tr.hzmRainOccXform[2];     // cells per world unit
+	sy = h * tr.hzmRainOccXform[3];
+	raw = malloc( (size_t)w * h * 2 * sizeof( unsigned short ) );      /* CRT, not the zone: up to 16 MB each */
+	mask = malloc( (size_t)w * h );
+	stack = malloc( (size_t)w * h * sizeof( int ) );
+	if ( !raw || !mask || !stack ) {
+		free( raw ); free( mask ); free( stack );
+		return;
+	}
+	qglActiveTexture( GL_TEXTURE0 );
+	qglBindTexture( GL_TEXTURE_2D, occ->texnum );
+	qglGetTexImage( GL_TEXTURE_2D, 0, GL_RG, GL_UNSIGNED_SHORT, raw );
+	GL_BindNullTextures();
+	Com_Memset( mask, 0, w * h );
+	// seeds: the cells under the flat water surfaces of the waterline level
+	for ( i = 0; i < tr.world->numsurfaces; i++ ) {
+		msurface_t *surf = &tr.world->surfaces[i];
+		srfBspSurface_t *srf;
+		vec3_t mins, maxs;
+		int cx0, cy0, cx1, cy1, cx, cy;
+		if ( !surf->shader || surf->shader->hzmWaterPreset != HZM_WPRESET_COLD || !surf->data
+		     || ( *surf->data != SF_FACE && *surf->data != SF_GRID && *surf->data != SF_TRIANGLES ) ) {
+			continue;
+		}
+		srf = (srfBspSurface_t *)surf->data;
+		ClearBounds( mins, maxs );
+		for ( k = 0; k < srf->numVerts; k++ ) {
+			AddPointToBounds( srf->verts[k].xyz, mins, maxs );
+		}
+		if ( maxs[2] - mins[2] > 8.0f || fabs( 0.5f * ( mins[2] + maxs[2] ) - levelZ[0] ) > 6.0f ) {
+			continue;
+		}
+		cx0 = (int)( ( mins[0] - x0 ) * sx ); cx1 = (int)( ( maxs[0] - x0 ) * sx );
+		cy0 = (int)( ( mins[1] - y0 ) * sy ); cy1 = (int)( ( maxs[1] - y0 ) * sy );
+		for ( cy = MAX( cy0, 0 ); cy <= cy1 && cy < h; cy++ ) {
+			for ( cx = MAX( cx0, 0 ); cx <= cx1 && cx < w; cx++ ) {
+				if ( !mask[cy * w + cx] ) {
+					mask[cy * w + cx] = 255;
+					stack[sp++] = cy * w + cx;
+				}
+			}
+		}
+	}
+	// the border of the grid is open sea too when the body runs off the map there (every border cell that is open)
+	while ( sp > 0 ) {
+		static const int dxy[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+		int c = stack[--sp], cx = c % w, cy = c / w;
+		n++;
+		for ( k = 0; k < 4; k++ ) {
+			int nx = cx + dxy[k][0], ny = cy + dxy[k][1], q;
+			float top;
+			if ( nx < 0 || ny < 0 || nx >= w || ny >= h ) {
+				continue;
+			}
+			q = ny * w + nx;
+			if ( mask[q] ) {
+				continue;
+			}
+			top = raw[q * 2] * ( 1.0f / 65535.0f ) * tr.hzmRainOccZ[1] + tr.hzmRainOccZ[0];
+			if ( raw[q * 2] == 0 || top < zw - 8.0f ) {
+				mask[q] = 255;
+				stack[sp++] = q;
+			}
+		}
+	}
+	{
+		// R_CreateImage reads RGBA bytes whatever the internal format (a 1-byte buffer here crashed the map load)
+		byte *rgba = malloc( (size_t)w * h * 4 );
+		if ( rgba ) {
+			for ( i = 0; i < w * h; i++ ) {
+				rgba[i * 4 + 0] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = mask[i];
+				rgba[i * 4 + 3] = 255;
+			}
+			tr.hzmFarMaskImage = R_CreateImage( "*hzmFarMask", rgba, w, h, IMGTYPE_COLORALPHA,
+			                                    IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE | IMGFLAG_NOLIGHTSCALE, GL_RGBA8 );
+			free( rgba );
+		}
+	}
+	{
+		int nz = 0, land = 0;
+		for ( i = 0; i < w * h; i++ ) {
+			if ( raw[i * 2] ) {
+				nz++;
+				if ( raw[i * 2] * ( 1.0f / 65535.0f ) * tr.hzmRainOccZ[1] + tr.hzmRainOccZ[0] >= zw - 8.0f ) {
+					land++;
+				}
+			}
+		}
+		ri.Printf( PRINT_ALL, "^~^~^ HZMWATERFAR mask %dx%d sea cells %d of %d (grid: %d with geometry, %d at or above the waterline)\n",
+		           w, h, n, w * h, nz, land );
+	}
+	free( stack );
+	free( mask );
+	free( raw );
+}
+
 static void R_HZMWaterBuildPlanar( void )
 {
 	float	zsum = 0.0f;
 	int		zn = 0, i, k, w, h, fmt;
+	struct { float z, area, bestArea; vec2_t mins, maxs; shader_t *shader; } levels[HZM_WATER_MAXLEVELS];
+	struct { shader_t *shader; float area, zsum; } shStat[HZM_WATER_MAXLEVELS];
+	int		numLevels = 0, numSh = 0;
 
 	tr.hzmColdWorld = qfalse;
 	tr.hzmPlanarLive = qfalse;
+	s_farOn = qfalse;
+	s_farShader = NULL;
+	tr.hzmFarMaskImage = NULL;
+	(void)zsum;
+	// [2026-11-11] COLD is every map's water now, so one map can hold water at several heights. Flat water surfaces are
+	// grouped by height; the level with the most area is THE waterline (mirrored view, far plane). Per shader: its mean
+	// height (the mirrored view is only right for water on the waterline) and the area it covers (small bodies get a
+	// smaller swell: a canal or a pond must not carry ocean waves).
 	for ( i = 0; i < tr.world->numsurfaces; i++ ) {
 		msurface_t *surf = &tr.world->surfaces[i];
 		srfBspSurface_t *srf;
+		vec3_t mins, maxs;
+		float a, zc;
+		int L, s;
 		if ( !surf->shader || surf->shader->hzmWaterPreset != HZM_WPRESET_COLD || !surf->data ) {
 			continue;
 		}
@@ -595,16 +738,100 @@ static void R_HZMWaterBuildPlanar( void )
 			continue;
 		}
 		srf = (srfBspSurface_t *)surf->data;
+		if ( srf->numVerts < 3 ) {
+			continue;
+		}
+		ClearBounds( mins, maxs );
 		for ( k = 0; k < srf->numVerts; k++ ) {
-			zsum += srf->verts[k].xyz[2];
-			zn++;
+			AddPointToBounds( srf->verts[k].xyz, mins, maxs );
+		}
+		if ( maxs[2] - mins[2] > 8.0f ) {
+			continue;       // not a flat sheet (a waterfall, a sloped ramp)
+		}
+		a = ( maxs[0] - mins[0] ) * ( maxs[1] - mins[1] );
+		zc = 0.5f * ( mins[2] + maxs[2] );
+		zn++;
+		for ( L = 0; L < numLevels; L++ ) {
+			if ( fabs( levels[L].z - zc ) < 6.0f ) {
+				break;
+			}
+		}
+		if ( L == numLevels ) {
+			if ( numLevels == HZM_WATER_MAXLEVELS ) {
+				continue;
+			}
+			numLevels++;
+			Com_Memset( &levels[L], 0, sizeof( levels[L] ) );
+			levels[L].z = zc;
+			levels[L].mins[0] = levels[L].mins[1] = 1.0e30f;
+			levels[L].maxs[0] = levels[L].maxs[1] = -1.0e30f;
+		}
+		levels[L].area += a;
+		levels[L].mins[0] = MIN( levels[L].mins[0], mins[0] );
+		levels[L].mins[1] = MIN( levels[L].mins[1], mins[1] );
+		levels[L].maxs[0] = MAX( levels[L].maxs[0], maxs[0] );
+		levels[L].maxs[1] = MAX( levels[L].maxs[1], maxs[1] );
+		if ( a > levels[L].bestArea ) {
+			levels[L].bestArea = a;
+			levels[L].shader = surf->shader;
+		}
+		for ( s = 0; s < numSh; s++ ) {
+			if ( shStat[s].shader == surf->shader ) {
+				break;
+			}
+		}
+		if ( s == numSh && numSh < HZM_WATER_MAXLEVELS ) {
+			numSh++;
+			shStat[s].shader = surf->shader;
+			shStat[s].area = shStat[s].zsum = 0.0f;
+		}
+		if ( s < numSh ) {
+			shStat[s].area += a;
+			shStat[s].zsum += zc * a;
 		}
 	}
-	if ( !zn ) {
+	if ( !zn || !numLevels ) {
 		return;
 	}
+	for ( i = 1, k = 0; i < numLevels; i++ ) {
+		if ( levels[i].area > levels[k].area ) {
+			k = i;
+		}
+	}
 	tr.hzmColdWorld = qtrue;
-	tr.hzmColdZ = zsum / zn;
+	tr.hzmColdZ = levels[k].z;
+	for ( i = 0; i < numSh; i++ ) {
+		float sc = (float)sqrt( shStat[i].area ) / 3000.0f;
+		shStat[i].shader->hzmWaterZ = shStat[i].area > 0.0f ? shStat[i].zsum / shStat[i].area : tr.hzmColdZ;
+		shStat[i].shader->hzmWaterScale = HZM_WaterColdNativeMap( tr.world->baseName ) ? 1.0f : ( sc < 0.12f ? 0.12f : ( sc > 1.0f ? 1.0f : sc ) );
+	}
+	// FAR PLANE: only for a body that runs off the map - its extent reaches the edge of everything the map has (the
+	// top-down height map's bounds) on at least one side. A canal inside a town never qualifies. Never Omaha.
+	{
+		float x0 = tr.hzmRainOccXform[0], y0 = tr.hzmRainOccXform[1];
+		float x1 = x0 + ( tr.hzmRainOccXform[2] > 0.0f ? 1.0f / tr.hzmRainOccXform[2] : 0.0f );
+		float y1 = y0 + ( tr.hzmRainOccXform[3] > 0.0f ? 1.0f / tr.hzmRainOccXform[3] : 0.0f );
+		float dx = levels[k].maxs[0] - levels[k].mins[0], dy = levels[k].maxs[1] - levels[k].mins[1];
+		int   touch = 0;
+		if ( tr.hzmRainOccImage ) {
+			touch |= ( levels[k].mins[0] <= x0 + 512.0f ) ? 1 : 0;
+			touch |= ( levels[k].maxs[0] >= x1 - 512.0f ) ? 2 : 0;
+			touch |= ( levels[k].mins[1] <= y0 + 512.0f ) ? 4 : 0;
+			touch |= ( levels[k].maxs[1] >= y1 - 512.0f ) ? 8 : 0;
+		}
+		s_farZ = levels[k].z;
+		s_farShader = levels[k].shader;
+		s_farOn = ( touch && !tr.hzmOmahaWorld && s_farShader && dx * dx + dy * dy >= 1500.0f * 1500.0f ) ? qtrue : qfalse;
+		if ( s_farOn ) {
+			R_HZMWaterBuildFarMask( levels[k].z, k, &levels[k].z );
+			if ( !tr.hzmFarMaskImage ) {
+				s_farOn = qfalse;
+			}
+		}
+		ri.Printf( PRINT_ALL, "^~^~^ HZMWATERFAR map %s levels %d waterline %.0f area %.0f box %.0f %.0f %.0f %.0f map %.0f %.0f %.0f %.0f touch %d far %d shader %s\n",
+		           tr.world->baseName, numLevels, levels[k].z, levels[k].area, levels[k].mins[0], levels[k].mins[1], levels[k].maxs[0],
+		           levels[k].maxs[1], x0, y0, x1, y1, touch, s_farOn, s_farShader ? s_farShader->name : "-" );
+	}
 	if ( !glRefConfig.framebufferObject || !tr.renderImage ) {
 		return;
 	}
@@ -674,7 +901,7 @@ static void R_HZMWaterBuildPresets( void )
 	R_HZMWaterBuildFloeNoise();
 	R_HZMWaterBuildIce();
 	R_HZMWaterBuildPlanar();      // finds the COLD waterline (tr.hzmColdWorld) and makes the planar target
-	if ( tr.hzmColdWorld ) {
+	if ( tr.hzmColdWorld && HZM_WaterColdNativeMap( tr.world->baseName ) ) {     // [2026-11-11] the ice plates stay on the maps they were made for
 		R_HZMWaterBuildQuay();    // the quay-distance map is only for the floes of the COLD preset
 	}
 }
@@ -695,6 +922,8 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterContact = ri.Cvar_Get( "r_hzmWaterContact", "1", 0 );
 	r_hzmWaterIce = ri.Cvar_Get( "r_hzmWaterIce", "0.7", 0 );
 	r_hzmWaterPlanarDbg = ri.Cvar_Get( "r_hzmWaterPlanarDbg", "0", 0 );
+	r_hzmWaterLookDbg = ri.Cvar_Get( "r_hzmWaterLookDbg", "0", 0 );
+	r_hzmWaterFar = ri.Cvar_Get( "r_hzmWaterFar", "1", 0 );     // the far water plane (RB_HZMWaterFar); 0 = off, live
 
 	tr.hzmWaterReady = qfalse;
 	tr.hzmRippleImage = NULL;
@@ -879,7 +1108,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	}
 	// contact foam needs the scene-depth snapshot RB_HZMWaterDepthSnapshot took at the first preset water batch of this view
 	contactOn = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && r_hzmWaterContact && r_hzmWaterContact->integer
-	              && tr.hdrDepthImage && hzmWaterSnapValid ) ? qtrue : qfalse;
+	              && tr.hdrDepthImage && hzmWaterSnapValid && !s_farDraw ) ? qtrue : qfalse;
 	GLSL_BindProgram( sp );
 
 	GLSL_SetUniformMat4( sp, UNIFORM_MODELVIEWPROJECTIONMATRIX, glState.modelviewProjection );
@@ -900,7 +1129,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	}
 	GLSL_SetUniformVec3( sp, UNIFORM_VIEWORIGIN, backEnd.viewParms.or.origin );
 
-	if ( tess.shader->hzmWaterLmRef > 0.0f ) {
+	if ( tess.shader->hzmWaterLmRef > 0.0f && !s_farDraw ) {
 		lm = HZM_WaterLightmapImage( tess.shader );
 	}
 	water[0] = fade;
@@ -936,16 +1165,20 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 
 	// water presets (hzm_waterwet.h): the body / swell / chop / floe parameters of this shader's preset; mode 0 = legacy
 	{
-		const hzmWaterPreset_t	*pr = &hzmWaterPresets[tess.shader->hzmWaterPreset > 0 && tess.shader->hzmWaterPreset < HZM_WPRESET_COUNT
-		                                                 ? tess.shader->hzmWaterPreset : 0];
+		// r_hzmWaterLookDbg N (debug, live): draw COLD water with preset N instead, for side-by-side look comparisons
+		int						pi = ( tess.shader->hzmWaterPreset == HZM_WPRESET_COLD && r_hzmWaterLookDbg && r_hzmWaterLookDbg->integer > 0
+								       && r_hzmWaterLookDbg->integer < HZM_WPRESET_COUNT ) ? r_hzmWaterLookDbg->integer : tess.shader->hzmWaterPreset;
+		const hzmWaterPreset_t	*pr = &hzmWaterPresets[pi > 0 && pi < HZM_WPRESET_COUNT ? pi : 0];
 		vec4_t					c0, c1, c2, c4;
 		qboolean				on = ( pr->cover > 0.0f && tr.hzmFloeImage && tr.hzmIceImage && r_hzmWaterPreset && r_hzmWaterPreset->integer ) ? qtrue : qfalse;
 
-		HZM_V4( c0, on ? (float)tess.shader->hzmWaterPreset : 0.0f, pr->cover, pr->swell, pr->chop );
+		// the swell and chop of a small body are scaled down (hzmWaterScale, from the area its shader covers)
+		float					sc = ( tess.shader->hzmWaterPreset == HZM_WPRESET_COLD && tess.shader->hzmWaterScale > 0.0f ) ? tess.shader->hzmWaterScale : 1.0f;
+		HZM_V4( c0, on ? (float)pi : 0.0f, pr->cover, pr->swell * sc, pr->chop * ( 0.5f + 0.5f * sc ) );
 		float					bg = ( tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && r_hzmWaterBody ) ? r_hzmWaterBody->value : 1.0f;
 		float					fg = r_hzmWaterFloe ? r_hzmWaterFloe->value : 1.0f;
 		HZM_V4( c1, pr->deep[0] * bg, pr->deep[1] * bg, pr->deep[2] * bg, pr->floe * fg * ( tr.hzmQuayImage ? 1.0f : 0.0f ) );
-		HZM_V4( c2, pr->shallow[0] * bg, pr->shallow[1] * bg, pr->shallow[2] * bg, ( on && tr.hzmPlanarLive && tr.hzmPlanarImage ) ? pr->planar : 0.0f );
+		HZM_V4( c2, pr->shallow[0] * bg, pr->shallow[1] * bg, pr->shallow[2] * bg, ( on && tr.hzmPlanarLive && tr.hzmPlanarImage && fabs( tess.shader->hzmWaterZ - tr.hzmColdZ ) < 4.0f ) ? pr->planar : 0.0f );     // the mirrored view is for water ON the waterline
 		HZM_V4( c4, tr.hzmQuayMax, pr->drift, pr->lmgain * ( r_hzmWaterIce ? r_hzmWaterIce->value : 1.0f ), 0.0f );
 		if ( tess.shader->hzmWaterPreset == HZM_WPRESET_COLD ) {
 			c4[2] = 1.0f / MAX( 1, backEnd.viewParms.viewportWidth );     // COLD: 1 / main viewport, for the planar lookup
@@ -998,9 +1231,90 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	GL_BindToTMU( tr.hzmRainOccImage ? tr.hzmRainOccImage : tr.whiteImage, TB_HZMRAINOCC );
 	GL_BindToTMU( tr.hzmRippleImage, TB_HZMWETNOISE );
 	GL_BindToTMU( lm ? lm : tr.whiteImage, TB_LIGHTMAP );
+	GL_BindToTMU( ( s_farDraw && tr.hzmFarMaskImage ) ? tr.hzmFarMaskImage : tr.whiteImage, TB_HZMFARMASK );
 
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
+	{
+		vec4_t far0;
+		HZM_V4( far0, s_farDraw ? 1.0f : 0.0f, backEnd.viewParms.zFar, 0.0f, 0.0f );
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFAR0, far0 );
+	}
+	if ( s_farDraw ) {
+		// one quad at the waterline (half a unit under it, so the real water always wins), centred under the camera and as
+		// wide as the far plane; world coordinates, normal up
+		float	r = backEnd.viewParms.zFar > 1000.0f ? backEnd.viewParms.zFar : 1000.0f;
+		float	cx = backEnd.viewParms.or.origin[0], cy = backEnd.viewParms.or.origin[1], z = s_farZ - 0.5f;
+		vec3_t	up = { 0.0f, 0.0f, 1.0f };
+		int		v;
+		static const float corner[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
+
+		if ( r > 60000.0f ) {
+			r = 60000.0f;
+		}
+		tess.numVertexes = 0;
+		tess.numIndexes = 0;
+		tess.firstIndex = 0;
+		for ( v = 0; v < 4; v++ ) {
+			VectorSet4( tess.xyz[v], cx + corner[v][0] * r, cy + corner[v][1] * r, z, 1.0f );
+			R_VaoPackNormal( tess.normal[v], up );
+			tess.texCoords[v][0] = tess.texCoords[v][1] = 0.0f;
+			tess.lightCoords[v][0] = tess.lightCoords[v][1] = 0.0f;
+		}
+		tess.numVertexes = 4;
+		tess.indexes[0] = 0; tess.indexes[1] = 1; tess.indexes[2] = 2;
+		tess.indexes[3] = 0; tess.indexes[4] = 2; tess.indexes[5] = 3;
+		tess.numIndexes = 6;
+		GL_Cull( CT_TWO_SIDED );
+		RB_UpdateTessVao( ATTR_POSITION | ATTR_NORMAL | ATTR_TEXCOORD | ATTR_LIGHTCOORD );
+		R_DrawElements( tess.numIndexes, tess.firstIndex );
+		return;
+	}
 	R_DrawElements( tess.numIndexes, tess.firstIndex );
+}
+
+
+/*
+================
+RB_HZMWaterFar - back end, from RB_RenderDrawSurfList right before a view's first preset water batch (tess is empty).
+Draws the far water plane: one sheet at the waterline, as wide as the view reaches, with the map's own water look
+(the dominant water shader's pass). hzmwater_fp keeps it to where the map has no geometry at all and fades it before
+the far plane. r_hzmWaterFar 0 switches it off.
+================
+*/
+void RB_HZMWaterFar( void )
+{
+	static const vec5_t	noDeform = { 0, 0, 0, 0, 0 };
+	trRefEntity_t	*oldEntity = backEnd.currentEntity;
+	orientationr_t	oldOr = backEnd.or;
+	shader_t		*oldShader = tess.shader;
+	mat4_t			oldMv;
+
+	hzmWaterFarDone = qtrue;
+	if ( !s_farOn || !s_farShader || !r_hzmWaterFar || !r_hzmWaterFar->integer || backEnd.projection2D
+	     || backEnd.viewParms.isPortal || backEnd.viewParms.isPortalSky
+	     || ( backEnd.viewParms.flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW | VPF_HZMPLANAR ) )
+	     || ( tr.renderCubeFbo && backEnd.viewParms.targetFbo == tr.renderCubeFbo )
+	     || backEnd.viewParms.or.origin[2] < s_farZ + 2.0f ) {
+		return;
+	}
+	Mat4Copy( glState.modelview, oldMv );
+	backEnd.currentEntity = &tr.worldEntity;
+	backEnd.or = backEnd.viewParms.world;
+	GL_SetModelviewMatrix( backEnd.or.modelMatrix );
+	tess.shader = s_farShader;
+	tess.numVertexes = 0;
+	tess.numIndexes = 6;        // the pass only asks that there is something to draw
+	tess.firstIndex = 0;
+	s_farDraw = qtrue;
+	RB_HZMWaterPass( DGEN_NONE, noDeform );
+	s_farDraw = qfalse;
+	tess.numVertexes = 0;
+	tess.numIndexes = 0;
+	tess.firstIndex = 0;
+	tess.shader = oldShader;
+	backEnd.currentEntity = oldEntity;
+	backEnd.or = oldOr;
+	GL_SetModelviewMatrix( oldMv );
 }
 
 

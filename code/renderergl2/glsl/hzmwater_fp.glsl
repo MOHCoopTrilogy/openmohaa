@@ -24,6 +24,8 @@ uniform vec4      u_HzmCold4;       // quay map max distance, drift
 uniform vec4      u_HzmCold5;       // whitecap amount, shoreline alpha ramp (min, max, axis 0/1 S/2 T)
 uniform vec4      u_HzmCold6;       // swell yaw (rad), shore foam amount, flow 0/1
 uniform vec4      u_HzmCold7;       // flow direction xy
+uniform vec4      u_HzmFar0;        // far water plane: (1 = this draw is the plane, view zFar, 0, 0)
+uniform sampler2D u_HzmFarMap;      // R: 1 where the sea reaches (same grid as u_HzmOccMap)
 // contact foam (scene-depth snapshot): view basis, projection terms, foam size; u_HzmCont2.w = 0 switches it off
 uniform vec4      u_HzmCont0;       // forward xyz, tan half fov x
 uniform vec4      u_HzmCont1;       // right xyz, tan half fov y
@@ -94,6 +96,24 @@ void main()
 	if (var_NormalZ < 0.7 || u_ViewOrigin.z < P.z)
 	{
 		discard;
+	}
+	// FAR WATER PLANE (tr_hzm_water.c RB_HZMWaterFar): a sheet at the waterline out to the far plane, so a sea or river
+	// does not stop where its brush stops. Inside the map it is drawn only where the mask says the sea reaches: open
+	// cells and cells whose ground lies under the waterline, CONNECTED to the real water (a flood fill at map load) - a
+	// dry dock or a low street behind a wall stays dry. Outside the map it is drawn everywhere. It fades out before the
+	// far plane so its end is never a line.
+	float farK = 1.0;
+	if (u_HzmFar0.x > 0.5)
+	{
+		if (u_HzmWetOccZ.y > 0.0)
+		{
+			vec2 ouv = (P.xy - u_HzmWetOcc.xy) * u_HzmWetOcc.zw;
+			if (ouv.x > 0.0 && ouv.x < 1.0 && ouv.y > 0.0 && ouv.y < 1.0 && texture2D(u_HzmFarMap, ouv).r < 0.5)
+			{
+				discard;
+			}
+		}
+		farK = clamp((u_HzmFar0.y * 0.97 - dist) / (u_HzmFar0.y * 0.12), 0.0, 1.0);
 	}
 
 
@@ -377,7 +397,7 @@ void main()
 			float rc = (u_HzmCold5.w < 1.5) ? var_St.x : var_St.y;
 			ramp = clamp((u_HzmCold5.z - u_HzmCold5.y) * rc + u_HzmCold5.y, 0.0, 1.0);
 		}
-		float ac2 = u_HzmCold0.y * u_HzmWater.x * ramp * ((u_HzmCold0.x < 1.5) ? 1.0 : shallowK);     // the pens' water is opaque by design; only open water lets things at the surface show through
+		float ac2 = farK * u_HzmCold0.y * u_HzmWater.x * ramp * ((u_HzmCold0.x < 1.5) ? 1.0 : shallowK);     // the pens' water is opaque by design; only open water lets things at the surface show through
 		gl_FragColor = vec4(col * ac2, ac2);
 		return;
 	}
