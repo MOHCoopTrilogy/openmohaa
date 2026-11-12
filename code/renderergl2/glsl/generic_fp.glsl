@@ -14,6 +14,60 @@ varying vec2      var_Tex2;
 
 varying vec4      var_Color;
 
+#if defined(USE_HZM_REFLECT)
+// HZM real reflections (tr_hzm_reflect.c). The stage's fixed `tcGen environment` picture is replaced by what is really
+// there: the surface's cubemap probe along the mirror direction (parallax-corrected, the lightall_fp recipe), and on
+// the pane the planar view was rendered for, that view at this fragment's own screen position.
+//   u_HzmRefl0 = (strength head-on, extra strength at a grazing angle, cube lod, planar mix 0..1)
+//   u_HzmRefl1 = the planar view's plane (normal, dist)
+//   u_HzmRefl2 = (1/viewport w, 1/viewport h, distance the planar picture starts to fade, 1/fade length)
+//   u_HzmRefl3 = (probe brightness, 1 = debug: the opposite cube lookup, 0, 0)
+uniform samplerCube u_CubeMap;
+uniform vec4      u_CubeMapInfo;
+uniform sampler2D u_HzmPlanarMap;
+uniform vec4      u_HzmRefl0;
+uniform vec4      u_HzmRefl1;
+uniform vec4      u_HzmRefl2;
+uniform vec4      u_HzmRefl3;
+varying vec3      var_HzmViewDir;
+varying vec3      var_HzmNormal;
+varying vec3      var_HzmPos;
+
+vec4 HzmReflect()
+{
+	vec3  N = normalize(var_HzmNormal);
+	vec3  E = normalize(var_HzmViewDir);
+	if (dot(N, E) < 0.0)
+	{
+		N = -N;     // a two-sided pane seen from behind
+	}
+	vec3  R        = reflect(E, N);
+	// parallax: the mirror ray (-R) from this fragment is run out to the probe's proxy sphere and the cube is read toward
+	// the point it hits. q = (probe - fragment) / radius. gl2's cubes are stored point-mirrored, so the lookup is the
+	// negated hit direction: q + t * R (lightall_fp's cheap form is this with t = 1, which only holds beside the probe).
+	vec3  q    = u_CubeMapInfo.xyz + u_CubeMapInfo.w * var_HzmViewDir;
+	float qd   = -dot(q, R);
+	float disc = qd * qd - dot(q, q) + 1.0;
+	float t    = (dot(q, q) < 1.0 && disc > 0.0) ? qd + sqrt(disc) : 1.0;
+	vec3  look = q + t * R;
+	if (u_HzmRefl3.y > 0.5)
+	{
+		look = -look;     // debug (r_hzmReflectDbg 128): the opposite lookup, to prove the convention on screen
+	}
+	vec3  refl = textureCubeLod(u_CubeMap, look, u_HzmRefl0.z).rgb * u_HzmRefl3.x;
+
+	if (u_HzmRefl0.w > 0.0 && abs(dot(var_HzmPos, u_HzmRefl1.xyz) - u_HzmRefl1.w) < 2.0 && dot(N, u_HzmRefl1.xyz) > 0.99)
+	{
+		float k = u_HzmRefl0.w * clamp(1.0 - (length(var_HzmViewDir) - u_HzmRefl2.z) * u_HzmRefl2.w, 0.0, 1.0);
+		vec2  uv = clamp(gl_FragCoord.xy * u_HzmRefl2.xy, vec2(0.002), vec2(0.998));
+		refl = mix(refl, texture2D(u_HzmPlanarMap, uv).rgb, k);
+	}
+
+	float f = 1.0 - clamp(dot(N, E), 0.0, 1.0);
+	return vec4(refl * (u_HzmRefl0.x + u_HzmRefl0.y * f * f * f), 1.0);
+}
+#endif
+
 // HZM gl2 FORWARD GLOBAL FOG (r_globalFogForward, bug-1306) - see the long note in
 // lightall_fp.glsl. Duplicated rather than factored out because these two fragment shaders
 // are stringified independently and there is no include mechanism. Keep the bodies identical.
@@ -135,7 +189,11 @@ void ApplySoftParticle(inout vec3 rgb, inout float a)
 
 void main()
 {
+#if defined(USE_HZM_REFLECT)
+	vec4 color  = HzmReflect();
+#else
 	vec4 color  = texture2D(u_DiffuseMap, var_DiffuseTex);
+#endif
 
 	float alpha = color.a * var_Color.a;
 	vec3  rgb   = color.rgb * var_Color.rgb;

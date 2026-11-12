@@ -1634,6 +1634,7 @@ void R_Register( void )
 	// (tr_hzm_lodfog_rb.c; docs/proposals/fog_lod_pop_2026-09-27)
 	R_HZM_LodFogRegister();
 	R_HzmLt_Register();   // HZM coop [2026-09-27] realistic lightning (tr_hzm_lightning.c)
+	R_HZM_ReflectRegister();   // HZM coop [2026-11-11] real reflections (tr_hzm_reflect.c)
 
 	// HZM (bug-1237) automatic probe placement from info_pathnode - see R_PlaceCubemapsAuto.
 	// NOT latched on purpose: both are read at map load, so a change applies on the next map

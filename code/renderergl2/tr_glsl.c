@@ -322,6 +322,10 @@ static uniformInfo_t uniformsInfo[] =
 	{ "u_VclAmbBot",       GLSL_VEC4 },
 	{ "u_VclFog",          GLSL_VEC4 },
 	{ "u_VclProcC",        GLSL_VEC4 },
+	{ "u_HzmRefl0",        GLSL_VEC4 },   // HZM real reflections (tr_hzm_reflect.c)
+	{ "u_HzmRefl1",        GLSL_VEC4 },
+	{ "u_HzmRefl2",        GLSL_VEC4 },
+	{ "u_HzmRefl3",        GLSL_VEC4 },
 };
 
 // HZM gl2 [2026-09-26] vet_phaseS F10: this table is indexed by uniform_t and GLSL_InitUniforms walks it to
@@ -1421,6 +1425,29 @@ void GLSL_InitGPUShaders(void)
 	}
 
 
+	// HZM real reflections (tr_hzm_reflect.c): the generic program with the first stage's picture taken from a cubemap
+	// probe / the planar view. World surfaces only, so no deform, animation or fog variant. Optional: a failed compile
+	// leaves program 0 and the stage keeps its retail picture.
+	attribs = ATTR_POSITION | ATTR_TEXCOORD | ATTR_LIGHTCOORD | ATTR_NORMAL | ATTR_COLOR;
+	extradefines[0] = '\0';
+	Q_strcat(extradefines, 1024, "#define USE_TCGEN\n#define USE_TCMOD\n#define USE_RGBAGEN\n#define USE_HZM_REFLECT\n");
+	if (GLSL_InitGPUShaderMsaaDepth(&tr.hzmReflectShader, "generic", attribs, qtrue, extradefines, qtrue, fallbackShader_generic_vp, fallbackShader_generic_fp) == 1)
+	{
+		GLSL_InitUniforms(&tr.hzmReflectShader);
+		GLSL_SetUniformInt(&tr.hzmReflectShader, UNIFORM_DIFFUSEMAP, TB_DIFFUSEMAP);
+		GLSL_SetUniformInt(&tr.hzmReflectShader, UNIFORM_LIGHTMAP,   TB_LIGHTMAP);
+		GLSL_SetUniformInt(&tr.hzmReflectShader, UNIFORM_SCREENDEPTHMAP, TB_SCREENDEPTH);
+		GLSL_SetUniformInt(&tr.hzmReflectShader, UNIFORM_CUBEMAP, TB_CUBEMAP);
+		GLSL_SetUniformInt(&tr.hzmReflectShader, UNIFORM_HZMPLANARMAP, TB_HZMPLANAR);
+		GLSL_FinishGPUShader(&tr.hzmReflectShader);
+		numEtcShaders++;
+	}
+	else
+	{
+		ri.Printf(PRINT_WARNING, "WARNING: hzm reflect shader failed; r_hzmReflect is unavailable\n");
+		Com_Memset(&tr.hzmReflectShader, 0, sizeof(tr.hzmReflectShader));
+	}
+
 	attribs = ATTR_POSITION | ATTR_TEXCOORD;
 
 	if (!GLSL_InitGPUShader(&tr.textureColorShader, "texturecolor", attribs, qtrue, extradefines, qtrue, fallbackShader_texturecolor_vp, fallbackShader_texturecolor_fp))
@@ -2510,6 +2537,7 @@ void GLSL_ShutdownGPUShaders(void)
 	GLSL_DeleteGPUShader(&tr.rainDropsShader);
 	GLSL_DeleteGPUShader(&tr.hzmWaterShader[0]);      // HZM water pass
 	GLSL_DeleteGPUShader(&tr.hzmWaterShader[1]);
+	GLSL_DeleteGPUShader(&tr.hzmReflectShader);       // HZM real reflections
 	GLSL_DeleteGPUShader(&tr.heatHazeShader);
 	GLSL_DeleteGPUShader(&tr.lowHealthShader);
 	GLSL_DeleteGPUShader(&tr.suppressionShader);

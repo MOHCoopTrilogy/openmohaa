@@ -1006,6 +1006,9 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	     || !r_hzmWaterPlanar || !r_hzmWaterPlanar->integer || !r_hzmWaterPreset || !r_hzmWaterPreset->integer ) {
 		return;
 	}
+	if ( R_HZM_ReflectPlanarTaken() ) {
+		return;     // HZM real reflections: a window pane has this frame's one planar view (tr_hzm_reflect.c)
+	}
 	if ( ( fd->rdflags & RDF_NOWORLDMODEL ) || mainParms->isPortal || mainParms->isPortalSky || mainParms->targetFbo
 	     || ( mainParms->flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW ) ) || HZM_WaterFade() <= 0.0f ) {
 		return;
@@ -1037,11 +1040,14 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 		}
 	}
 	Com_Memset( &pp.portalPlane, 0, sizeof( pp.portalPlane ) );
-	// Q3 portal-plane convention (R_MirrorViewBySurface): the normal points toward the mirrored camera and what lies on
-	// that side is clipped. The mirrored camera is BELOW the waterline, so the normal points down and everything below
-	// the water is cut; what is above it (the reflected world) is kept.
-	pp.portalPlane.normal[2] = -1.0f;
-	pp.portalPlane.dist = -zw;
+	// Q3 portal-plane convention (R_MirrorViewBySurface, R_SetupProjectionZ): the normal points AWAY from the mirrored
+	// camera, toward the side that is KEPT. The mirrored camera is below the waterline, so the normal points up: what is
+	// above the water (the reflected world) is kept and everything below it is cut. [2026-11-11] It pointed down until
+	// now, which cut the whole reflected world - the black picture the oblique clip was switched off for on 2026-10-25.
+	// The same convention is proven on screen for window panes (tr_hzm_reflect.c); for the water it is NOT yet: the clip
+	// stays opt-in (r_hzmWaterPlanarDbg 1) until someone has looked at it.
+	pp.portalPlane.normal[2] = 1.0f;
+	pp.portalPlane.dist = zw;
 	pp.targetFbo = tr.hzmPlanarFbo;
 	pp.targetFboLayer = 0;
 	pp.targetFboCubemapIndex = 0;

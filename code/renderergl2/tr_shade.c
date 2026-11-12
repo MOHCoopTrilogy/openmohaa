@@ -2037,11 +2037,26 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 
 			sp = &pStage->glslShaderGroup[index];
 
+			// HZM real reflections (tr_hzm_reflect.c): gl2 folds a retail window's env stage and its lightmap stage into ONE
+			// lightall stage (env picture as the diffuse). That stage is drawn by the reflect program instead: the probe /
+			// planar picture, already lit, so without the lightmap factor.
+			if (RB_HZM_ReflectStage(input, pStage, stage))
+			{
+				sp = &tr.hzmReflectShader;
+			}
+
 			backEnd.pc.c_lightallDraws++;
 		}
 		else
 		{
 			sp = GLSL_GetGenericShaderProgram(stage);
+
+			// HZM real reflections (tr_hzm_reflect.c): a world glass / metal env stage reads its probe (and the planar
+			// view) instead of the fixed picture
+			if (RB_HZM_ReflectStage(input, pStage, stage))
+			{
+				sp = &tr.hzmReflectShader;
+			}
 
 			backEnd.pc.c_genericDraws++;
 		}
@@ -2625,6 +2640,11 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 			VectorScale4(vec, 1.0f / cubemap->parallaxRadius, vec);
 
 			GLSL_SetUniformVec4(sp, UNIFORM_CUBEMAPINFO, vec);
+		}
+
+		if (sp == &tr.hzmReflectShader)
+		{
+			RB_HZM_ReflectUniforms(sp, input, pStage);   // HZM real reflections: after the stage's own binds
 		}
 
 		//

@@ -1604,6 +1604,9 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
     // first-person WEAPON is excluded separately by RF_FIRST_PERSON + VPF_NOVIEWMODEL in
     // tr_main.c, which sun views set.
     personalModel = (ent->e.renderfx & RF_THIRD_PERSON) && !tr.viewParms.isPortal;
+    if (personalModel && (tr.viewParms.flags & VPF_HZMPLANAR) && !hzmReflNoBody) {
+        personalModel = qfalse;   // HZM real reflections: the planar (mirror) view shows the player's own body
+    }
     if (personalModel && r_charShadows && r_charShadows->integer
         && (tr.viewParms.flags & VPF_DEPTHSHADOW)) {
         personalModel = qfalse;

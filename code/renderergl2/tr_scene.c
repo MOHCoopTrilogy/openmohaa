@@ -969,6 +969,7 @@ void RE_RenderScene( const refdef_t *fd ) {
 		R_GfxProbe_ViewBegin(GFXVIEW_MAIN);
 	}
 	if (!( fd->rdflags & RDF_NOWORLDMODEL )) {
+		R_HZM_ReflectPlanarView( &parms, fd );    // HZM real reflections: the mirrored view for the nearest pane (takes the frame's one planar view)
 		R_HZM_RenderWaterPlanar( &parms, fd );     // water presets: the planar reflection view, BEFORE the main view
 	}
 

@@ -11,7 +11,8 @@ project(omohrenderergl2)
 #      2026-09-29 added tr_hzm_groundvar.c - ground variety r_groundVariety, docs/proposals/ground_variety_2026-09-29;
 #      2026-10-05 added tr_hzm_scope.c, glsl/hzmscope_fp.glsl - modern scope optics, bug-3462;
 #      2026-10-25 added tr_hzm_lens.c, glsl/hzmlens_fp.glsl - PiP scope lens (scopes1025);
-#      2026-10-12 added tr_hzm_clouds.c + glsl/vclouds_*.glsl - volumetric clouds r_hzmClouds, docs/proposals/volumetric_clouds_2026-09-26)
+#      2026-10-12 added tr_hzm_clouds.c + glsl/vclouds_*.glsl - volumetric clouds r_hzmClouds, docs/proposals/volumetric_clouds_2026-09-26;
+#      2026-11-11 added tr_hzm_reflect.c - real reflections r_hzmReflect, docs/proposals/reflections_2026-11-11)
 file(GLOB SOURCES_RENDERER "*.c" "*.cpp" "../renderercommon/tr_*.c")
 # Remove Quake III old model source
 list(REMOVE_ITEM SOURCES_RENDERER "${CMAKE_CURRENT_SOURCE_DIR}/tr_model.c")

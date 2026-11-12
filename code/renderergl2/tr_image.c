@@ -3786,7 +3786,9 @@ void R_CreateBuiltinImages( void ) {
 			tr.screenShadowImage = R_CreateImage("*screenShadow", NULL, width, height, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_RGBA8);
 		}
 
-		if (r_cubeMapping->integer)
+		// HZM real reflections: the bake target also exists with r_cubeMapping 0 (r_hzmReflect bakes its own probes,
+		// decided per map load, so it cannot depend on a latched cvar). One r_cubemapSize^2 cube.
+		if (r_cubeMapping->integer || QGL_VERSION_ATLEAST( 3, 0 ))
 		{
 			tr.renderCubeImage = R_CreateImage("*renderCube", NULL, r_cubemapSize->integer, r_cubemapSize->integer, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE | IMGFLAG_MIPMAP | IMGFLAG_CUBEMAP, rgbFormat);
 		}

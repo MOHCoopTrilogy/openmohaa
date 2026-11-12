@@ -735,6 +735,7 @@ typedef struct shader_s {
 	float		hzmWaterLmRef;			// HZM water pass: p90 lightmap luminance of this shader name, 0 = no glint gate
 	int			hzmWaterLazy;			// HZM water pass: model/entity shader (not a BSP surface) already checked against the allowlist
 	int			hzmWaterPreset;			// HZM water pass: HZM_WPRESET_* for the loaded map (0 = the plain reflection layer)
+	int			hzmReflect;				// HZM real reflections: 1 glass, 2 metal - a world shader whose first stage is an env stage (tr_hzm_reflect.c)
 	int			hzmGvClass;				// HZM ground variety: 0 none, 1 macro, 2 macro + hex (tr_hzm_groundvar.c)
 	float		hzmGvPeriod;			// HZM ground variety: world units per texture repeat (generated list)
 	int			hzmGvWorld;				// HZM ground variety: the world load that tagged it (stale tags never count)
@@ -1194,6 +1195,13 @@ typedef enum
 	UNIFORM_VCLAMBBOT,
 	UNIFORM_VCLFOG,
 	UNIFORM_VCLPROCC,		// v1.1 look v2: (billow frequency, base crispness, BASE1, TOPK)
+
+	// HZM real reflections (tr_hzm_reflect.c, generic_fp USE_HZM_REFLECT): (head-on strength, grazing gain, cube lod,
+	// planar mix), the planar view's plane, (1/viewport w, 1/h, planar fade start, 1/fade length)
+	UNIFORM_HZMREFL0,
+	UNIFORM_HZMREFL1,
+	UNIFORM_HZMREFL2,
+	UNIFORM_HZMREFL3,		// (probe brightness, 1 = debug: opposite cube lookup, 0, 0)
 
 	UNIFORM_COUNT
 } uniform_t;
@@ -2953,6 +2961,7 @@ typedef struct {
     FBO_t *hzmPlanarFbo;
     qboolean hzmPlanarLive;				// the planar view was rendered THIS frame
     shaderProgram_t hzmWaterShader[2];	// [1] = USE_DEFORM_VERTEXES, the fogShader split
+    shaderProgram_t hzmReflectShader;	// HZM real reflections: generic + USE_HZM_REFLECT (tr_hzm_reflect.c)
     // HZM coop [2026-09-27] realistic lightning (tr_hzm_lightning.c). In tr so R_Init's memset clears all of it: the
     // program and the bolt image are created on the first lit frame and GLSL_ShutdownGPUShaders / the image shutdown
     // free them, after which the memset re-arms the lazy creation.
@@ -4948,6 +4957,20 @@ void RB_HZM_GroundVarUniforms( shaderProgram_t *sp, const shaderCommands_t *inpu
 
 // HZM water pass - tr_hzm_water.c
 void R_HZMWaterBuild( void );
+// HZM real reflections (tr_hzm_reflect.c)
+void     R_HZM_ReflectRegister( void );
+int      R_HZM_ReflectLevel( void );
+qboolean R_HZM_ReflectMapOn( void );
+int      R_HZM_ReflectProbeBudget( void );
+qboolean R_HZM_ReflectMapBegin( world_t *w );
+int      R_HZM_ReflectFilterNodes( world_t *w, vec3_t *nodes, int numNodes );
+void     R_HZM_ReflectAssign( world_t *w );
+void     R_HZM_ReflectMapEnd( void );
+qboolean RB_HZM_ReflectStage( const shaderCommands_t *input, const shaderStage_t *pStage, int stage );
+void     RB_HZM_ReflectUniforms( shaderProgram_t *sp, const shaderCommands_t *input, const shaderStage_t *pStage );
+qboolean R_HZM_ReflectPlanarTaken( void );
+void     R_HZM_ReflectPlanarView( viewParms_t *mainParms, const refdef_t *fd );
+extern qboolean hzmReflNoBody;
 void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd );
 void RB_HZMWaterDbg( const char *why );
 void R_HZMWaterLazyTag( shader_t *sh );

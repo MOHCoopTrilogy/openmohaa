@@ -2861,9 +2861,11 @@ anywhere the camera would sit inside it. Nothing here writes game, network or co
 See the caller in CG_ModelAnim for the submit order, which is the one thing that can break the sight alignments.
 ===============
 */
+static qboolean s_coopFpMirrorOnly; // [reflections 2026-11-11] this frame's copies exist for the mirror view alone
+
 static qboolean CoopFpBodyBuild(centity_t *cent, const refEntity_t *pModel, refEntity_t *pDraw, refEntity_t *pShadow)
 {
-    static cvar_t *pOn = NULL, *pBack = NULL, *pHide = NULL, *pDebug = NULL;
+    static cvar_t *pOn = NULL, *pBack = NULL, *pHide = NULL, *pDebug = NULL, *pReflect = NULL;
     static int     s_fpTag[NUM_BONE_CONTROLLERS];
     static vec4_t  s_fpQuat[NUM_BONE_CONTROLLERS];
     static void   *s_lastDebugTiki = NULL;
@@ -2879,8 +2881,14 @@ static qboolean CoopFpBodyBuild(centity_t *cent, const refEntity_t *pModel, refE
         pBack  = cgi.Cvar_Get("cg_fpBodyBack", "10", CVAR_ARCHIVE);
         pHide  = cgi.Cvar_Get("cg_fpBodyHide", "head hand us_helmet us_helmet_inside bob_helmet_camo inside outside", CVAR_ARCHIVE);
         pDebug = cgi.Cvar_Get("cg_fpBodyDebug", "0", CVAR_ARCHIVE);
+        pReflect = cgi.Cvar_Get("r_hzmReflect", "-1", 0); // the renderer's own registration (tr_hzm_reflect.c), same default
     }
-    if (!pOn->integer || !pModel->tiki || !cg.snap) {
+    // [reflections 2026-11-11] r_hzmReflect 2 renders one mirrored view a frame for the nearest window pane.
+    // In first person the player's model IS the view rig, so there is no body in the world for that view to
+    // show. With the full-body prototype off, the full copy alone is built and submitted (RF_THIRD_PERSON: the renderer
+    // draws it only into that view; RF_NOSHADOW: nobody's shadows change). It carries no weapon: the gun is the view rig's.
+    s_coopFpMirrorOnly = (!pOn->integer && pReflect->integer >= 2) ? qtrue : qfalse;
+    if ((!pOn->integer && !s_coopFpMirrorOnly) || !pModel->tiki || !cg.snap) {
         return qfalse;
     }
 
@@ -2948,6 +2956,9 @@ static qboolean CoopFpBodyBuild(centity_t *cent, const refEntity_t *pModel, refE
     pDraw->renderfx |= RF_NOSHADOW;
     pShadow->renderfx &= ~(RF_FIRST_PERSON | RF_DEPTHHACK | RF_NOSHADOW);
     pShadow->renderfx |= RF_THIRD_PERSON;
+    if (s_coopFpMirrorOnly) {
+        pShadow->renderfx |= RF_NOSHADOW;
+    }
 
     cgi.ForceUpdatePose(pDraw);
     cgi.ForceUpdatePose(pShadow);
@@ -5256,8 +5267,10 @@ coopOthersDone:;
             if (!pFpShadow) {
                 pFpShadow = cgi.Cvar_Get("cg_fpBodyShadow", "1", CVAR_ARCHIVE);
             }
-            cgi.R_AddRefEntityToScene(&s_coopFpBodyDraw, ENTITYNUM_NONE);
-            if (pFpShadow->integer) {
+            if (!s_coopFpMirrorOnly) {
+                cgi.R_AddRefEntityToScene(&s_coopFpBodyDraw, ENTITYNUM_NONE);
+            }
+            if (pFpShadow->integer || s_coopFpMirrorOnly) {
                 cgi.R_AddRefEntityToScene(&s_coopFpBodyShadow, ENTITYNUM_NONE);
             }
         }

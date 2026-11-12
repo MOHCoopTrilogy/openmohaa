@@ -2683,6 +2683,9 @@ static void R_PlaceCubemapsAuto(void)
 	float     zlift, radius;
 
 	budget = r_cubemapAuto->integer;
+	if (!r_cubeMapping->integer) {
+		budget = R_HZM_ReflectProbeBudget();   // HZM real reflections: the probes exist for r_hzmReflect alone
+	}
 	if (budget <= 0) {
 		return;
 	}
@@ -2719,6 +2722,11 @@ static void R_PlaceCubemapsAuto(void)
 			VectorCopy(origin, nodes[numNodes]);
 			numNodes++;
 		}
+	}
+
+	if (!r_cubeMapping->integer) {
+		// HZM real reflections: only the pathnodes in front of a reflective surface, so the budget goes where it shows
+		numNodes = R_HZM_ReflectFilterNodes(&s_worldData, nodes, numNodes);
 	}
 
 	if (numNodes < 2) {
@@ -2760,6 +2768,7 @@ static void R_PlaceCubemapsAuto(void)
 	{
 		cubemap_t *cm = &tr.cubemaps[i];
 		int        j;
+		int        cur = chosen;   // [2026-11-11] the node just chosen: `chosen` itself moves inside the loop below
 		float      best;
 
 		VectorCopy(nodes[chosen], cm->origin);
@@ -2775,7 +2784,10 @@ static void R_PlaceCubemapsAuto(void)
 			vec3_t d;
 			float  dist;
 
-			VectorSubtract(nodes[j], nodes[chosen], d);
+			// [2026-11-11] was nodes[chosen]: the loop reassigns `chosen` as it goes, so every node after the first
+			// farther one was measured against the wrong point and the picks collapsed onto one node (24 probes, 23 of
+			// them in the same place on m5l1b)
+			VectorSubtract(nodes[j], nodes[cur], d);
 			dist = DotProduct(d, d);
 			if (dist < mindist[j]) {
 				mindist[j] = dist;
@@ -4006,7 +4018,10 @@ void RE_LoadWorldMap( const char *name ) {
 	}
 
 	// load cubemaps
-	if (r_cubeMapping->integer)
+	// HZM real reflections (tr_hzm_reflect.c): the probes are also placed and baked with r_cubeMapping 0 when the map
+	// has reflective glass / metal and r_hzmReflect is on; lightall then never samples them, only those env stages do
+	R_HZM_ReflectMapEnd();
+	if (r_cubeMapping->integer || R_HZM_ReflectMapBegin(&s_worldData))
 	{
 		// Try loading an env.json file first
 		R_LoadEnvironmentJson(s_worldData.baseName);
@@ -4031,7 +4046,11 @@ void RE_LoadWorldMap( const char *name ) {
 
 		if (tr.numCubemaps)
 		{
-			R_AssignCubemapsToWorldSurfaces();
+			if (r_cubeMapping->integer)
+			{
+				R_AssignCubemapsToWorldSurfaces();
+			}
+			R_HZM_ReflectAssign(&s_worldData);
 		}
 	}
 
@@ -4077,7 +4096,7 @@ void RE_LoadWorldMap( const char *name ) {
     // framebuffer on the way out, so anything drawing afterwards - notably the loading-screen
     // progress bar driven by the UI_LoadResource calls around this block - lands in the cubemap
     // FBO instead of the window and is simply never seen. Bind the default target back.
-    if (r_cubeMapping->integer && tr.numCubemaps && glRefConfig.framebufferObject)
+    if ((r_cubeMapping->integer || R_HZM_ReflectMapOn()) && tr.numCubemaps && glRefConfig.framebufferObject)
     {
         R_BindNullVao();
         R_LoadCubemaps();

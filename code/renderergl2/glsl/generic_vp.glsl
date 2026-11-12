@@ -90,6 +90,13 @@ varying vec2   var_DiffuseTex;
 varying vec2   var_Tex2; // HZM gl2 re-port (bug-gl2-nextbundle2)
 varying vec4   var_Color;
 
+#if defined(USE_HZM_REFLECT)
+// HZM real reflections (tr_hzm_reflect.c): world surfaces only, so model space is world space
+varying vec3   var_HzmViewDir;   // surface -> eye, not normalised (its length is the distance)
+varying vec3   var_HzmNormal;
+varying vec3   var_HzmPos;
+#endif
+
 #if defined(USE_DEFORM_VERTEXES)
 vec3 DeformPosition(const vec3 pos, const vec3 normal, const vec2 st)
 {
@@ -383,5 +390,11 @@ void main()
 
 #if defined(USE_FOG)
 	var_Color *= vec4(1.0) - u_FogColorMask * sqrt(clamp(CalcFog(position), 0.0, 1.0));
+#endif
+
+#if defined(USE_HZM_REFLECT)
+	var_HzmViewDir = u_LocalViewOrigin - position;
+	var_HzmNormal  = normal;
+	var_HzmPos     = position;
 #endif
 }
