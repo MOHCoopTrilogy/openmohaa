@@ -318,6 +318,15 @@ Event EV_Layout_RenderModelTiltCvar
     "cvar",
     "HZM v1.10.63: vertical mouse drag adds degrees to this cvar (tilt about the screen's horizontal axis, with modelorbit)."
 );
+Event EV_Layout_RenderModelClickCommand
+(
+    "modelclickcommand",
+    EV_DEFAULT,
+    "s",
+    "command",
+    "HZM [free placement]: a left click on the model widget that is not a drag runs this command with the mouse position "
+    "(real pixels) appended - the Customize bench puts the selected piece where the click's ray meets the gun (hzmcust click)."
+);
 Event EV_Layout_RenderModelZoomCvar
 (
     "modelzoomcvar",
@@ -370,6 +379,7 @@ CLASS_DECLARATION(UILabel, UIFakkLabel, NULL) {
     {&EV_Layout_RenderModelOrbit,          &UIFakkLabel::LayoutRenderModelOrbit       },
     {&EV_Layout_RenderModelTiltCvar,       &UIFakkLabel::LayoutRenderModelTiltCvar    },
     {&EV_Layout_RenderModelZoomCvar,       &UIFakkLabel::LayoutRenderModelZoomCvar    },
+    {&EV_Layout_RenderModelClickCommand,   &UIFakkLabel::LayoutRenderModelClickCommand},
     {&W_LeftMouseDown,                     &UIFakkLabel::OnSpinPressed                },
     {&W_LeftMouseDragged,                  &UIFakkLabel::OnSpinDragged                },
     {&W_LeftMouseUp,                       &UIFakkLabel::OnSpinReleased               },
@@ -687,6 +697,12 @@ void UIFakkLabel::LayoutRenderModelTiltCvar(Event *ev)
     AllowActivate(true);
 }
 
+void UIFakkLabel::LayoutRenderModelClickCommand(Event *ev)
+{
+    m_clickcmd = ev->GetString(1);
+    AllowActivate(true);
+}
+
 void UIFakkLabel::LayoutRenderModelZoomCvar(Event *ev)
 {
     m_zoomcvar = ev->GetString(1);
@@ -733,9 +749,20 @@ void UIFakkLabel::OnSpinReleased(Event *ev)
     if (!m_spincvar.length()) {
         return;
     }
-    m_spinning = false;
+    // HZM [free placement]: a press and release in (nearly) the same place is a click, not a turn of the gun
+    const bool click = m_spinning && m_clickcmd.length() && abs(uid.mouseX - m_spinStartX) <= 3 && abs(uid.mouseY - m_spinStartY) <= 3;
+    m_spinning       = false;
     if (uWinMan.getFirstResponder() == this) {
         uWinMan.setFirstResponder(NULL);
+    }
+    if (click) {
+        if (m_spincvar.length()) {
+            Cvar_Set(m_spincvar.c_str(), va("%f", m_spinStartVal)); // the few pixels of drag are not a turn
+        }
+        if (m_tiltcvar.length()) {
+            Cvar_Set(m_tiltcvar.c_str(), va("%f", m_tiltStartVal));
+        }
+        Cbuf_AddText(va("%s %d %d\n", m_clickcmd.c_str(), uid.mouseX, uid.mouseY));
     }
 }
 

@@ -78,6 +78,7 @@ protected:
     // framed by its bounding SPHERE, so no rotation can push it out of the widget at any aspect; vertical drag tilts, the wheel zooms
     bool                      m_orbit;
     str                       m_tiltcvar;
+    str                       m_clickcmd;     // HZM [free placement]: a click without a drag runs "<cmd> <mouse x> <mouse y>"
     str                       m_zoomcvar;
     float                     m_tiltStartVal;
     int                       m_spinStartY;
@@ -129,6 +130,7 @@ public:
     void OnSpinReleased(Event *ev);               // HZM coop: click-drag rotate (W_LeftMouseUp)
     void LayoutRenderModelOrbit(Event *ev);       // HZM v1.10.63 weapon viewer
     void LayoutRenderModelTiltCvar(Event *ev);    // HZM v1.10.63 weapon viewer
+    void LayoutRenderModelClickCommand(Event *ev); // HZM [free placement] Customize bench
     void LayoutRenderModelZoomCvar(Event *ev);    // HZM v1.10.63 weapon viewer
     qboolean KeyEvent(int key, unsigned int time) override;   // HZM v1.10.63 weapon viewer: wheel = zoom
     bool     WantsHoverWheel(void) override;      // HZM v1.10.63 weapon viewer: the wheel over the viewer zooms without a click first

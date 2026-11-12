@@ -18,6 +18,13 @@ Per gun, the player's bench choices (cvar cl_cust_<key>, items separated by ';')
       t <spot> du dv rot scale mirror          the engraving
       d <decal> <spot> du dv rot scale mirror  a player emblem (at most HZE_MAX_PLAYER)
       notext | nofinish
+  [free placement 2026-11-11] a piece put where the player clicked on the bench's gun carries its own frame instead of a
+  spot's name (the bench ray-casts the click against the posed mesh and checks the size against it; this table only
+  builds the quad, the same one for the bench and for the gun in hand):
+      tf o(3) u(3) n(3) width kind metal rot scale mirror            the engraving (kind = the text layout 0 / 1 / 3)
+      df <decal> o(3) u(3) n(3) width metal rot scale mirror         a player emblem
+  o = the clicked point, n = the surface's outward normal there, u = the reading direction on the surface, width = the
+  quad's width at SIZE 100 %, all in the gun's entity space like a spot. Strings without these load exactly as before.
 An empty value = the defaults: the engraving on its anchor + the equipped finish's decals.
 ===========================================================================
 */
@@ -110,7 +117,15 @@ typedef struct {
     float du, dv, rot, scale;
     int   mirror;
     int   decal;                  // -1 = the engraving
+    // [free placement] 1 = placed by a click on the bench: its own frame, no spot (du / dv unused)
+    int   free;
+    float fo[3], fu[3], fn[3];    // the point, the reading direction, the surface's outward normal (entity space)
+    float fw;                     // the quad's width at SIZE 100 %
+    int   fkind, fmetal;          // the text layout (0 / 1 / 3) and the material under it
 } hzeItem_t;
+
+#define HZE_FREE_SPOT "free"      // hzeQuad_t.spot of a free placement (never a spot's name)
+#define HZE_CUST_MAX  640         // a cl_cust_<gun> / cl_custEdit string: three free pieces + the flags fit with room
 
 typedef struct {
     hzeItem_t text;
@@ -338,17 +353,49 @@ static void HZE_ItemDefaults(hzeItem_t *it, int decal)
     it->decal = decal;
 }
 
+// [free placement] f = o(3) u(3) n(3) width: the frame is made orthonormal here (the string carries 3 decimals), so
+// every reader builds the same quad from it; a degenerate frame leaves the item on its spot
+static void HZE_ItemSetFree(hzeItem_t *it, const float *f, int kind, int metal)
+{
+    float n[3] = {f[6], f[7], f[8]}, u[3] = {f[3], f[4], f[5]}, ln, lu, d;
+    int   i;
+    ln = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (ln < 1e-4f || !(f[9] > 0.01f)) return;
+    for (i = 0; i < 3; i++) n[i] /= ln;
+    d = u[0] * n[0] + u[1] * n[1] + u[2] * n[2];
+    for (i = 0; i < 3; i++) u[i] -= d * n[i];
+    lu = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    if (lu < 1e-4f) return;
+    for (i = 0; i < 3; i++) {
+        it->fo[i] = f[i];
+        it->fu[i] = u[i] / lu;
+        it->fn[i] = n[i];
+    }
+    it->fw     = f[9];
+    it->fkind  = (kind == 1 || kind == 3) ? kind : 0;
+    it->fmetal = metal ? 1 : 0;
+    it->free   = 1;
+    it->du = it->dv = 0;
+    it->spot[0]     = 0;
+}
+
+static int HZE_WriteFree(const hzeItem_t *e, char *out, int size)
+{
+    return snprintf(out, size, "%.2f %.2f %.2f %.3f %.3f %.3f %.3f %.3f %.3f %.2f", e->fo[0], e->fo[1], e->fo[2], e->fu[0], e->fu[1],
+                    e->fu[2], e->fn[0], e->fn[1], e->fn[2], e->fw);
+}
+
 static void HZE_ParseCust(const hzeTables_t *t, const char *s, hzeCust_t *c)
 {
-    char tok[128];
+    char tok[256];
     memset(c, 0, sizeof(*c));
     HZE_ItemDefaults(&c->text, -1);
     while (s && *s) {
         const char *e = strchr(s, ';');
         int         n = e ? (int)(e - s) : (int)strlen(s);
         char        a[32], b[16];
-        float       du = 0, dv = 0, rot = 0, sc = 1;
-        int         mir = 0;
+        float       du = 0, dv = 0, rot = 0, sc = 1, f[10];
+        int         mir = 0, kind = 0, metal = 1;
         if (n > (int)sizeof(tok) - 1) n = sizeof(tok) - 1;
         memcpy(tok, s, n);
         tok[n] = 0;
@@ -358,6 +405,30 @@ static void HZE_ParseCust(const hzeTables_t *t, const char *s, hzeCust_t *c)
             c->notext = 1;
         } else if (!hze_stricmp(a, "nofinish")) {
             c->nofinish = 1;
+        } else if (!hze_stricmp(a, "tf")) {
+            // [free placement] the engraving where the player clicked
+            if (sscanf(tok, " %*s %f %f %f %f %f %f %f %f %f %f %d %d %f %f %d", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7],
+                       &f[8], &f[9], &kind, &metal, &rot, &sc, &mir)
+                < 12) {
+                continue;
+            }
+            HZE_ItemDefaults(&c->text, -1);
+            HZE_ItemSetFree(&c->text, f, kind, metal);
+            c->text.rot = rot, c->text.scale = sc, c->text.mirror = mir;
+        } else if (!hze_stricmp(a, "df") && c->numEmb < HZE_MAX_PLAYER) {
+            char nm[32];
+            int  k;
+            if (sscanf(tok, " %*s %31s %f %f %f %f %f %f %f %f %f %f %d %f %f %d", nm, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6],
+                       &f[7], &f[8], &f[9], &metal, &rot, &sc, &mir)
+                < 12) {
+                continue;
+            }
+            k = HZE_FindDecal(t, nm);
+            if (k < 0) continue;
+            HZE_ItemDefaults(&c->emb[c->numEmb], k);
+            HZE_ItemSetFree(&c->emb[c->numEmb], f, 0, metal);
+            c->emb[c->numEmb].rot = rot, c->emb[c->numEmb].scale = sc, c->emb[c->numEmb].mirror = mir;
+            c->numEmb++;
         } else if (!hze_stricmp(a, "t") && sscanf(tok, " %*s %15s %f %f %f %f %d", b, &du, &dv, &rot, &sc, &mir) >= 1) {
             hze_cpy(c->text.spot, b, sizeof(c->text.spot));
             c->text.du = du, c->text.dv = dv, c->text.rot = rot, c->text.scale = sc, c->text.mirror = mir;
@@ -383,17 +454,28 @@ static void HZE_WriteCust(const hzeTables_t *t, const hzeCust_t *c, char *out, i
     n      = 0;
     if (c->notext) n += snprintf(out + n, size - n, "notext;");
     if (c->nofinish && n < size) n += snprintf(out + n, size - n, "nofinish;");
-    if (!c->notext && n < size && (c->text.spot[0] || c->text.du || c->text.dv || c->text.rot || c->text.scale != 1.0f || c->text.mirror)) {
+    if (!c->notext && n < size && c->text.free) {
+        n += snprintf(out + n, size - n, "tf ");
+        if (n < size) n += HZE_WriteFree(&c->text, out + n, size - n);
+        if (n < size) n += snprintf(out + n, size - n, " %d %d %.0f %.2f %d;", c->text.fkind, c->text.fmetal, c->text.rot, c->text.scale, c->text.mirror);
+    } else if (!c->notext && n < size && (c->text.spot[0] || c->text.du || c->text.dv || c->text.rot || c->text.scale != 1.0f || c->text.mirror)) {
         n += snprintf(out + n, size - n, "t %s %.3f %.3f %.0f %.2f %d;", c->text.spot[0] ? c->text.spot : "engrave", c->text.du, c->text.dv,
                       c->text.rot, c->text.scale, c->text.mirror);
     }
     for (i = 0; i < c->numEmb && n < size; i++) {
         const hzeItem_t *e = &c->emb[i];
         if (e->decal < 0 || e->decal >= t->numDecals) continue;
+        if (e->free) {
+            n += snprintf(out + n, size - n, "df %s ", t->decals[e->decal].name);
+            if (n < size) n += HZE_WriteFree(e, out + n, size - n);
+            if (n < size) n += snprintf(out + n, size - n, " %d %.0f %.2f %d;", e->fmetal, e->rot, e->scale, e->mirror);
+            continue;
+        }
         n += snprintf(out + n, size - n, "d %s %s %.3f %.3f %.0f %.2f %d;", t->decals[e->decal].name, e->spot[0] ? e->spot : "engrave",
                       e->du, e->dv, e->rot, e->scale, e->mirror);
     }
-    if (n > 0 && n < size && out[n - 1] == ';') out[n - 1] = 0;
+    if (n >= size) n = size - 1;
+    if (n > 0 && out[n - 1] == ';') out[n - 1] = 0;
 }
 
 static float hze_clamp(float x, float a, float b)
@@ -676,6 +758,34 @@ static void HZE_PlaceText(const hzeSpot_t *s, const hzeItem_t *it, hzeQuad_t *q)
     q->decal = -1;
 }
 
+// [free placement] the quad of a piece the player put down with a click: centred on the clicked point, flat on the
+// surface's tangent plane there (n), reading along u, turned by TILT, sized by SIZE. No spot, no face: the bench checked
+// the size against the mesh when it was placed, and re-checks on every MOVE / TILT / SIZE press.
+static void HZE_PlaceFree(const hzeItem_t *it, float aspect, hzeQuad_t *q)
+{
+    float       sc = hze_clamp(it->scale, HZE_SCALE_MIN, HZE_SCALE_MAX);
+    float       r  = hze_clamp(it->rot, -30.0f, 30.0f) * 0.01745329f, cr = cosf(r), sr = sinf(r);
+    const float *u = it->fu, *n = it->fn;
+    float       v[3];
+    int         i;
+    v[0] = n[1] * u[2] - n[2] * u[1]; // v = n x u, so u x v = n: read from outside, the piece is not mirrored
+    v[1] = n[2] * u[0] - n[0] * u[2];
+    v[2] = n[0] * u[1] - n[1] * u[0];
+    for (i = 0; i < 3; i++) {
+        q->o[i] = it->fo[i];
+        q->u[i] = cr * u[i] + sr * v[i];
+        q->v[i] = -sr * u[i] + cr * v[i];
+        q->n[i] = n[i];
+        if (it->mirror) q->u[i] = -q->u[i];
+    }
+    q->width  = it->fw * sc;
+    q->aspect = aspect;
+    q->metal  = it->fmetal;
+    q->decal  = it->decal;
+    q->kind   = it->decal >= 0 ? 2 : it->fkind;
+    hze_cpy(q->spot, HZE_FREE_SPOT, sizeof(q->spot));
+}
+
 // textLen: the letters of the words (0 = none); words of up to HZE_SHORT_LEN letters use the gun's engrave_short spot (two
 // lines on a 2:1 quad: bigger letters) when it has one and the player kept the default place
 #define HZE_SHORT_LEN 10
@@ -692,7 +802,10 @@ static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr
     hze_cpy(finish, fin, sizeof(finish));
     if (strlen(finish) > 4) finish[strlen(finish) - 4] = 0; // drop ".tik"
 
-    if (textLen > 0 && !c.notext && nq < maxq) {
+    if (textLen > 0 && !c.notext && nq < maxq && c.text.free) {
+        HZE_PlaceFree(&c.text, HZE_AspectOfKind(c.text.fkind), &out[nq]);
+        nq++;
+    } else if (textLen > 0 && !c.notext && nq < maxq) {
         const hzeSpot_t *s = NULL;
         if (textLen <= HZE_SHORT_LEN && (!c.text.spot[0] || !hze_stricmp(c.text.spot, "engrave"))) {
             s = hze_spot((hzeTables_t *)t, key, "engrave_short");
@@ -707,7 +820,15 @@ static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr
         }
     }
     for (i = 0; i < c.numEmb && nq < maxq; i++) {
-        const hzeSpot_t *s = HZE_PickSpot(t, key, c.emb[i].spot, 0, out, nq);
+        const hzeSpot_t *s;
+        if (c.emb[i].free) {
+            if (c.emb[i].decal >= 0 && c.emb[i].decal < t->numDecals && !t->decals[c.emb[i].decal].missing) {
+                HZE_PlaceFree(&c.emb[i], t->decals[c.emb[i].decal].aspect, &out[nq]);
+                nq++;
+            }
+            continue;
+        }
+        s = HZE_PickSpot(t, key, c.emb[i].spot, 0, out, nq);
         if (s && !t->decals[c.emb[i].decal].missing && HZE_PlaceDecal(t, s, c.emb[i].decal, 0, &c.emb[i], &out[nq])) {
             nq++;
         }

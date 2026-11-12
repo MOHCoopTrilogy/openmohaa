@@ -660,6 +660,8 @@ static hzeCust_t    s_edit;
 static char         s_editKey[48], s_editTiki[MAX_QPATH];
 static int          s_editItem;      // 0 = the engraving, 1.. = emblem slots
 static int          s_editDirty;
+static int          s_viewPending;   // [free placement] CL_Engrave_ZoomEntity framed the bench's gun: the entity that follows is its
+static void         CL_Bench_KeepView(const refEntity_t *ent, const refdef_t *rd);
 
 static void CL_Bench_ReadInto(const char *path, void (*parse)(hzeTables_t *, const char *))
 {
@@ -737,6 +739,10 @@ void CL_Engrave_AddToEntity(const refEntity_t *ent)
     key  = HZE_KeyForTiki(s_bt, name);
     if (!key[0]) {
         return;
+    }
+    if (s_viewPending) {
+        s_viewPending = 0;
+        CL_Bench_KeepView(ent, NULL); // [free placement] the bench's gun exactly as it is drawn: what a click is cast against
     }
     {
         int letters;
@@ -1017,6 +1023,8 @@ void CL_Engrave_ZoomEntity(refEntity_t *ent, const refdef_t *rd)
     VectorSubtract(shift, c, shift);
     VectorAdd(ent->origin, shift, ent->origin);
     VectorAdd(ent->oldorigin, shift, ent->oldorigin);
+    CL_Bench_KeepView(NULL, rd); // [free placement] this projection + the entity CL_Engrave_AddToEntity sees next
+    s_viewPending = 1;
 }
 
 // ------------------------------------------------------------------------------------------------- the bench's state -> cvars
@@ -1062,7 +1070,7 @@ static void CL_Bench_PublishWords(void)
 
 static void CL_Bench_Publish(void)
 {
-    char             buf[256];
+    char             buf[HZE_CUST_MAX];
     const hzeItem_t *it = CL_Bench_Item();
     int              e;
 
@@ -1084,9 +1092,13 @@ static void CL_Bench_Publish(void)
         Cvar_Set("cl_custEmbTxt", s_bt->decals[it->decal].label);
     }
     Cvar_Set("cl_custEmbLbl", (s_editItem > 0 && it->decal >= 0 && it->decal < s_bt->numDecals) ? s_bt->decals[it->decal].name : "");
-    Cvar_Set("cl_custSpotTxt", CL_Bench_SpotLabel(it->spot));
-    Cvar_Set("cl_custNudgeTxt", va("MOVE %+.1f/%+.1f  TILT %+.0f  SIZE %d%%%s", it->du, it->dv, it->rot, (int)(it->scale * 100.0f + 0.5f),
-                                   it->mirror ? "  MIRR" : ""));
+    Cvar_Set("cl_custSpotTxt", it->free ? "WHERE YOU CLICKED" : CL_Bench_SpotLabel(it->spot));
+    if (it->free) {
+        Cvar_Set("cl_custNudgeTxt", va("PLACED BY HAND  TILT %+.0f  SIZE %d%%%s", it->rot, (int)(it->scale * 100.0f + 0.5f), it->mirror ? "  MIRR" : ""));
+    } else {
+        Cvar_Set("cl_custNudgeTxt", va("MOVE %+.1f/%+.1f  TILT %+.0f  SIZE %d%%%s", it->du, it->dv, it->rot, (int)(it->scale * 100.0f + 0.5f),
+                                       it->mirror ? "  MIRR" : ""));
+    }
     Cvar_Set("cl_custFinTxt", s_edit.nofinish ? "FINISH EMBLEM: OFF" : "FINISH EMBLEM: ON");
     CL_Bench_PublishWords();
     Cvar_Set("cl_custState", s_editDirty ? "UNSAVED CHANGES" : "SAVED");
@@ -1138,6 +1150,8 @@ static void CL_Bench_CycleSpot(hzeItem_t *it, int dir)
     it->du = it->dv = 0;
 }
 
+static qboolean CL_Bench_FreeAgain(void);
+
 static void CL_Bench_CycleDecal(hzeItem_t *it, int dir)
 {
     int n = s_bt->numDecals, k = it->decal, tries;
@@ -1156,11 +1170,20 @@ static void CL_Bench_CycleDecal(hzeItem_t *it, int dir)
         }
     }
     it->decal = k;
+    if (it->free) {
+        // [free placement] another emblem at the clicked place: its own shape and size, fitted there again; a shape the
+        // place has no room for goes to an automatic spot
+        if (k < 0 || !CL_Bench_FreeAgain()) {
+            it->free = 0;
+        } else {
+            return;
+        }
+    }
     if (k >= 0 && !it->spot[0]) {
         // a new emblem goes on the first free emblem-sized spot (never on top of the words or the other emblem)
         hzeQuad_t        placed[HZE_MAX_QUADS];
         hzeCust_t        other = s_edit;
-        char             buf[256];
+        char             buf[HZE_CUST_MAX];
         const hzeSpot_t *sp;
         int              np;
         other.emb[s_editItem - 1].decal = -1;
@@ -1193,7 +1216,7 @@ static void CL_Bench_SettleItem(hzeItem_t *it);
 static float CL_Bench_PlacedWidth(void)
 {
     hzeQuad_t quads[HZE_MAX_QUADS];
-    char      buf[256];
+    char      buf[HZE_CUST_MAX];
     int       nq, k;
     hzeItem_t *it = s_editItem == 0 ? &s_edit.text : &s_edit.emb[s_editItem - 1];
 
@@ -1250,7 +1273,7 @@ static void CL_Bench_Turn(int turned)
 static void CL_Bench_SettleItem(hzeItem_t *it)
 {
     hzeQuad_t quads[HZE_MAX_QUADS];
-    char      buf[256];
+    char      buf[HZE_CUST_MAX];
     int       nq, k;
 
     HZE_WriteCust(s_bt, &s_edit, buf, sizeof(buf));
@@ -1273,6 +1296,733 @@ static void CL_Bench_SettleItem(hzeItem_t *it)
     }
 }
 
+// ================================================================================================= free placement
+// [free placement 2026-11-11] User: "on some guns the engraving ends up on the scope ... I want to choose precisely where
+// on the gun it goes". A click on the bench's gun puts the selected piece (the words or an emblem) exactly there:
+//   - the click becomes a ray through the preview's own projection (the refdef and the entity as they were last drawn,
+//     kept by CL_Engrave_ZoomEntity / CL_Engrave_AddToEntity), cast against the gun's mesh posed as the renderer poses it
+//     (TIKI_SetPoseInternal + TIKI_GetFrameInternal, the skd's weights, the tik's scale) - in the gun's entity space, the
+//     space the whole placement table is written in, so the result is right for the gun in hand too;
+//   - the hit point and the surface's normal there make the quad's frame: flat on the surface, reading along the
+//     screen's right (snapped to the gun's own long axis when that is within 20 degrees), upright on screen;
+//   - its size is the largest that stays on the gun: every sample of the quad must have gun under it, flush (not
+//     floating past a corner, not buried under a step), facing the same way, and not an optic or a hand;
+//   - a hit on a scope (its glass, rings, mount), a hand, a magazine / belt (it leaves the gun on every reload), the
+//     inside of the mesh or a surface seen edge-on is refused with a note. What a triangle is comes from the anchor table's `tris` lines (docs/tools/engrave/gunclass.py - the
+//     same classes the solver keeps its own spots off), by surface name when a table has none.
+// MOVE walks the piece over the surface (each step is a new cast along the piece's own normal), TILT / SIZE are checked
+// against the mesh the same way, the SPOT stepper takes the piece back to a named spot. The piece is stored with its own
+// frame (HZE_ItemSetFree, "tf" / "df" in the gun's string) and built by HZE_PlaceFree for every reader.
+#define BENCH_CLS_METAL  0
+#define BENCH_CLS_WOOD   1
+#define BENCH_CLS_OPTIC  2
+#define BENCH_CLS_HAND   3
+#define BENCH_CLS_LOOSE  4          // a magazine, a belt, a shell: it leaves the gun on every reload, a piece on it would hang in the air
+#define BENCH_CLS_HIDDEN 255        // a surface the preview does not draw (a loose clip): never hit
+#define BENCH_REACH      0.5f       // how far above / below a point the surface under it is looked for (units)
+#define BENCH_FLOAT_MAX  0.09f      // the quad may stand this far off the surface at a sample (a round stock falls away)
+#define BENCH_BURY_MAX   0.03f      // ... or the surface this far above the quad (the quad's own lift is 0.03)
+#define BENCH_TEXT_CAP   0.34f      // letter height of a free engraving at SIZE 100 % (units), when the surface has the room
+
+typedef struct {
+    refEntity_t ent;                // the bench's gun as it was last drawn (after the bench's own framing)
+    refdef_t    rd;
+    int         haveRd, haveEnt;
+} benchView_t;
+
+typedef struct {
+    float        (*xyz)[3];         // the gun's entity space (the table's space: tik scale applied, entity scale not)
+    float        (*nrm)[3];
+    int          (*tri)[3];
+    unsigned char *cls;             // per triangle: BENCH_CLS_*
+    const char  **surf;             // per triangle: its surface's name
+    int           numVerts, numTris;
+} benchMesh_t;
+
+typedef struct {
+    int   tri;
+    float t;                        // along the ray
+    float p[3], n[3];               // the point, the outward normal there (smooth where the mesh is, flat where it is not)
+    float g[3];                     // the hit triangle's own outward normal
+    float facing;                   // n . (-dir)
+    int   back;                     // the triangle faces away from the ray's origin
+} benchHit_t;
+
+static benchView_t    s_view;
+static unsigned char *s_clsData;    // the edited gun's `tris` classes
+static int            s_clsCount;
+static char           s_clsKey[48];
+static int            s_pickNoteAt;
+
+static void CL_Bench_Note(const char *msg)
+{
+    Cvar_Set("cl_custPickNote", msg);
+    s_pickNoteAt = msg[0] ? cls.realtime : 0;
+}
+
+// the `tris <key> <count> <runs>` line of this gun -> one class a triangle (skd order); none: s_clsCount 0
+static void CL_Bench_LoadClasses(const char *key)
+{
+    void       *buf = NULL;
+    const char *p, *e;
+    long        len;
+    size_t      kl = strlen(key);
+
+    if (!Q_stricmp(s_clsKey, key)) {
+        return;
+    }
+    Q_strncpyz(s_clsKey, key, sizeof(s_clsKey));
+    if (s_clsData) {
+        Z_Free(s_clsData);
+        s_clsData = NULL;
+    }
+    s_clsCount = 0;
+    len        = FS_ReadFileEx("scripts/hzm_engrave_anchors.txt", &buf, qtrue);
+    if (len <= 0 || !buf) {
+        return;
+    }
+    for (p = (const char *)buf; p && *p; p = e ? e + 1 : NULL) {
+        int count, n = 0;
+        e = strchr(p, '\n');
+        if (strncmp(p, "tris ", 5) || Q_stricmpn(p + 5, key, (int)kl) || p[5 + kl] != ' ') {
+            continue;
+        }
+        p += 5 + kl + 1;
+        count = atoi(p);
+        if (count <= 0 || count > 200000) {
+            break;
+        }
+        while (*p && *p != ' ' && *p != '\n') p++;
+        s_clsData = (unsigned char *)Z_Malloc(count);
+        memset(s_clsData, BENCH_CLS_METAL, count);
+        while (*p == ' ') p++;
+        while (*p == 'm' || *p == 'w' || *p == 'o' || *p == 'h') {
+            int c = *p == 'm' ? BENCH_CLS_METAL : (*p == 'w' ? BENCH_CLS_WOOD : (*p == 'o' ? BENCH_CLS_OPTIC : BENCH_CLS_HAND));
+            int run = atoi(++p);
+            while (*p >= '0' && *p <= '9') p++;
+            for (; run > 0 && n < count; run--) {
+                s_clsData[n++] = (unsigned char)c;
+            }
+        }
+        s_clsCount = n == count ? count : 0; // a short line is a broken line: fall back to the names
+        break;
+    }
+    FS_FreeFile(buf);
+}
+
+// a surface with no table class: by its name (the solver's first rule, gunclass.OPTIC_WORDS / HAND_WORDS)
+static int CL_Bench_ClassByName(const char *name)
+{
+    static const char *const optic[] = {"scope", "lens", "glass", "optic", "eyering", NULL};
+    static const char *const hand[]  = {"hand", "arm", "glove", "sleeve", NULL};
+    char                     low[MAX_QPATH];
+    int                      i;
+    Q_strncpyz(low, name, sizeof(low));
+    Q_strlwr(low);
+    for (i = 0; optic[i]; i++) {
+        if (strstr(low, optic[i])) return BENCH_CLS_OPTIC;
+    }
+    for (i = 0; hand[i]; i++) {
+        if (!strncmp(low, hand[i], strlen(hand[i]))) return BENCH_CLS_HAND;
+    }
+    return BENCH_CLS_METAL;
+}
+
+// a part that comes off the gun when it is reloaded (by its surface's name: the table's classes do not know it)
+static qboolean CL_Bench_LooseByName(const char *name)
+{
+    static const char *const loose[] = {"clip", "mag", "belt", "shell", "drum", "rocket", "bullet", "round", "proj", NULL};
+    char                     low[MAX_QPATH];
+    int                      i;
+    Q_strncpyz(low, name, sizeof(low));
+    Q_strlwr(low);
+    for (i = 0; loose[i]; i++) {
+        if (strstr(low, loose[i])) return qtrue;
+    }
+    return qfalse;
+}
+
+static void CL_Bench_FreeMesh(benchMesh_t *m)
+{
+    if (m->xyz) Z_Free(m->xyz);
+    if (m->nrm) Z_Free(m->nrm);
+    if (m->tri) Z_Free(m->tri);
+    if (m->cls) Z_Free(m->cls);
+    if (m->surf) Z_Free((void *)m->surf);
+    memset(m, 0, sizeof(*m));
+}
+
+// the gun's mesh as the renderer skins it for this entity (RB_SkelMesh without the LOD collapse), in entity space
+static qboolean CL_Bench_BuildMesh(const refEntity_t *ent, const char *key, benchMesh_t *m)
+{
+    dtiki_t         *tiki = (dtiki_t *)ent->tiki;
+    skelAnimFrame_t *fr;
+    int              nch, mesh, i, nv = 0, nt = 0, gs = 0, v0 = 0, t0 = 0, mesh0Tris = 0;
+
+    memset(m, 0, sizeof(*m));
+    if (!tiki) {
+        return qfalse;
+    }
+    for (mesh = 0; mesh < tiki->numMeshes; mesh++) {
+        skelHeaderGame_t  *sk = TIKI_GetSkel(tiki->mesh[mesh]);
+        skelSurfaceGame_t *sf;
+        if (!sk) {
+            return qfalse;
+        }
+        for (i = 0, sf = sk->pSurfaces; i < sk->numSurfaces && sf; i++, sf = sf->pNext) {
+            nv += sf->numVerts;
+            nt += sf->numTriangles;
+            if (mesh == 0) {
+                mesh0Tris += sf->numTriangles;
+            }
+        }
+    }
+    if (nv <= 0 || nt <= 0) {
+        return qfalse;
+    }
+    nch = tiki->m_boneList.NumChannels();
+    fr  = (skelAnimFrame_t *)Z_Malloc(sizeof(skelAnimFrame_t) + nch * sizeof(SkelMat4));
+    TIKI_SetPoseInternal(TIKI_GetSkeletor(tiki, ent->entityNumber), ent->frameInfo, ent->bone_tag, ent->bone_quat, ent->actionWeight,
+                         ent->bone_count);
+    TIKI_GetFrameInternal(tiki, ent->entityNumber, fr);
+
+    m->xyz      = (float (*)[3])Z_Malloc(nv * sizeof(float[3]));
+    m->nrm      = (float (*)[3])Z_Malloc(nv * sizeof(float[3]));
+    m->tri      = (int (*)[3])Z_Malloc(nt * sizeof(int[3]));
+    m->cls      = (unsigned char *)Z_Malloc(nt);
+    m->surf     = (const char **)Z_Malloc(nt * sizeof(char *));
+    m->numVerts = nv;
+    m->numTris  = nt;
+    CL_Bench_LoadClasses(key);
+
+    for (mesh = 0; mesh < tiki->numMeshes; mesh++) {
+        skelHeaderGame_t  *sk = TIKI_GetSkel(tiki->mesh[mesh]);
+        skelSurfaceGame_t *sf;
+        for (i = 0, sf = sk->pSurfaces; i < sk->numSurfaces && sf; i++, sf = sf->pNext, gs++) {
+            skeletorVertex_t *vert   = sf->pVerts;
+            const int         hidden = gs < MAX_MODEL_SURFACES && (ent->surfaces[gs] & MDL_SURFACE_NODRAW);
+            const int         byName = CL_Bench_ClassByName(sf->name);
+            const qboolean    loose  = CL_Bench_LooseByName(sf->name);
+            int               k, j, c;
+            for (k = 0; k < sf->numVerts; k++) {
+                skelWeight_t *w = (skelWeight_t *)((byte *)vert + sizeof(skeletorVertex_t) + sizeof(skeletorMorph_t) * vert->numMorphs);
+                float        *o = m->xyz[v0 + k], *n = m->nrm[v0 + k];
+                VectorClear(o);
+                VectorClear(n);
+                for (j = 0; j < vert->numWeights; j++, w++) {
+                    const SkelMat4 *b = (w->boneIndex >= 0 && w->boneIndex < nch) ? &fr->bones[w->boneIndex] : NULL;
+                    if (!b) {
+                        continue;
+                    }
+                    for (c = 0; c < 3; c++) {
+                        o[c] += (w->offset[0] * b->val[0][c] + w->offset[1] * b->val[1][c] + w->offset[2] * b->val[2][c] + b->val[3][c])
+                              * w->boneWeight;
+                        n[c] += (vert->normal[0] * b->val[0][c] + vert->normal[1] * b->val[1][c] + vert->normal[2] * b->val[2][c])
+                              * w->boneWeight;
+                    }
+                }
+                VectorScale(o, tiki->load_scale, o);
+                VectorNormalize(n);
+                vert = (skeletorVertex_t *)w;
+            }
+            for (k = 0; k < sf->numTriangles; k++) {
+                int g = t0 + k;
+                for (c = 0; c < 3; c++) {
+                    int idx = sf->pTriangles[k * 3 + c];
+                    m->tri[g][c] = v0 + (idx >= 0 && idx < sf->numVerts ? idx : 0);
+                }
+                m->surf[g] = sf->name;
+                // the table's classes are in the first mesh's skd order; they count only when the count is that mesh's
+                if (hidden) {
+                    m->cls[g] = BENCH_CLS_HIDDEN;
+                } else if (mesh == 0 && s_clsCount == mesh0Tris) {
+                    m->cls[g] = s_clsData[g];
+                } else {
+                    m->cls[g] = (unsigned char)byName;
+                }
+                if (loose && (m->cls[g] == BENCH_CLS_METAL || m->cls[g] == BENCH_CLS_WOOD)) {
+                    m->cls[g] = BENCH_CLS_LOOSE;
+                }
+            }
+            v0 += sf->numVerts;
+            t0 += sf->numTriangles;
+        }
+    }
+    Z_Free(fr);
+    return qtrue;
+}
+
+// the triangle's normal on the outside of the gun (the stored vertex normals say which side that is)
+static void CL_Bench_TriOut(const benchMesh_t *m, int t, float *out)
+{
+    const float *a = m->xyz[m->tri[t][0]], *b = m->xyz[m->tri[t][1]], *c = m->xyz[m->tri[t][2]];
+    vec3_t       e1, e2, vn;
+    VectorSubtract(b, a, e1);
+    VectorSubtract(c, a, e2);
+    CrossProduct(e1, e2, out);
+    VectorNormalize(out);
+    VectorAdd(m->nrm[m->tri[t][0]], m->nrm[m->tri[t][1]], vn);
+    VectorAdd(vn, m->nrm[m->tri[t][2]], vn);
+    if (DotProduct(vn, out) < 0) {
+        VectorNegate(out, out);
+    }
+}
+
+// the triangle a ray crosses nearest to the distance `ref` along it (ref 0 = the first one hit), within [t0, t1]
+static qboolean CL_Bench_Ray(const benchMesh_t *m, const float *org, const float *dir, float t0, float t1, float ref, benchHit_t *h)
+{
+    float best = 1e30f, bu = 0, bv = 0;
+    int   i, hit = -1;
+
+    for (i = 0; i < m->numTris; i++) {
+        const float *a = m->xyz[m->tri[i][0]], *b = m->xyz[m->tri[i][1]], *c = m->xyz[m->tri[i][2]];
+        vec3_t       e1, e2, pv, tv, qv;
+        float        det, inv, u, v, t;
+        if (m->cls[i] == BENCH_CLS_HIDDEN) {
+            continue;
+        }
+        VectorSubtract(b, a, e1);
+        VectorSubtract(c, a, e2);
+        CrossProduct(dir, e2, pv);
+        det = DotProduct(e1, pv);
+        if (det > -1e-9f && det < 1e-9f) {
+            continue;
+        }
+        inv = 1.0f / det;
+        VectorSubtract(org, a, tv);
+        u = DotProduct(tv, pv) * inv;
+        if (u < -1e-5f || u > 1.0f + 1e-5f) {
+            continue;
+        }
+        CrossProduct(tv, e1, qv);
+        v = DotProduct(dir, qv) * inv;
+        if (v < -1e-5f || u + v > 1.0f + 1e-5f) {
+            continue;
+        }
+        t = DotProduct(e2, qv) * inv;
+        if (t < t0 || t > t1 || fabs(t - ref) >= best) {
+            continue;
+        }
+        best = (float)fabs(t - ref), hit = i, bu = u, bv = v;
+        h->t = t;
+    }
+    if (hit < 0) {
+        return qfalse;
+    }
+    {
+        vec3_t geo, sm;
+        int    c;
+        CL_Bench_TriOut(m, hit, geo);
+        for (c = 0; c < 3; c++) {
+            sm[c] = m->nrm[m->tri[hit][0]][c] * (1.0f - bu - bv) + m->nrm[m->tri[hit][1]][c] * bu + m->nrm[m->tri[hit][2]][c] * bv;
+        }
+        // the lighting's own normal where it agrees with the face (a round stock, a barrel shroud), the face's where the
+        // mesh has a hard edge the stored normals smooth over
+        if (VectorNormalize(sm) < 1e-4f || DotProduct(sm, geo) < 0.8f) {
+            VectorCopy(geo, sm);
+        }
+        h->tri = hit;
+        VectorMA(org, h->t, dir, h->p);
+        VectorCopy(sm, h->n);
+        VectorCopy(geo, h->g);
+        h->back   = DotProduct(geo, dir) > 0;
+        h->facing = -DotProduct(sm, dir);
+    }
+    return qtrue;
+}
+
+// does a quad (centre o, along u, up v, normal n, w x h) lie on the gun: gun under every one of 9 x 5 points of it,
+// flush, facing the quad's way, and neither an optic, a hand nor a magazine? (5 x 3 points stepped over the ribs of the
+// StG44's handguard: the lower line of the words was cut by them)
+static qboolean CL_Bench_QuadFits(const benchMesh_t *m, const float *o, const float *u, const float *v, const float *n, float w, float h)
+{
+    vec3_t down;
+    int    a, b;
+    VectorNegate(n, down);
+    for (a = -4; a <= 4; a++) {
+        for (b = -2; b <= 2; b++) {
+            benchHit_t hit;
+            vec3_t     p, geo;
+            float      d;
+            VectorMA(o, a * 0.125f * w * 0.96f, u, p);
+            VectorMA(p, b * 0.25f * h * 0.96f, v, p);
+            VectorMA(p, BENCH_REACH, n, p);
+            if (!CL_Bench_Ray(m, p, down, 0.0f, 2.0f * BENCH_REACH, BENCH_REACH, &hit)) {
+                return qfalse; // off the edge
+            }
+            d = hit.t - BENCH_REACH; // > 0: the surface is below the quad there (the quad floats), < 0: above it (buried)
+            if (d > BENCH_FLOAT_MAX || d < -BENCH_BURY_MAX || m->cls[hit.tri] == BENCH_CLS_OPTIC || m->cls[hit.tri] == BENCH_CLS_HAND
+                || m->cls[hit.tri] == BENCH_CLS_LOOSE) {
+                return qfalse;
+            }
+            CL_Bench_TriOut(m, hit.tri, geo);
+            if (DotProduct(geo, n) < 0.6f) {
+                return qfalse; // round a corner
+            }
+        }
+    }
+    return qtrue;
+}
+
+// the widest quad of this shape (up to wmax) that fits at this place; 0 = not even a third of it
+static float CL_Bench_MaxWidth(const benchMesh_t *m, const float *o, const float *u, const float *v, const float *n, float wmax, float aspect)
+{
+    float lo = wmax * 0.2f, hi = wmax;
+    int   k;
+    if (CL_Bench_QuadFits(m, o, u, v, n, wmax, wmax / aspect)) {
+        return wmax;
+    }
+    if (!CL_Bench_QuadFits(m, o, u, v, n, lo, lo / aspect)) {
+        return 0.0f;
+    }
+    for (k = 0; k < 7; k++) {
+        float mid = 0.5f * (lo + hi);
+        if (CL_Bench_QuadFits(m, o, u, v, n, mid, mid / aspect)) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+// the quad a free item really draws (HZE_PlaceFree) and whether the gun carries it
+static qboolean CL_Bench_FreeFits(const benchMesh_t *m, const hzeItem_t *it)
+{
+    hzeQuad_t q;
+    float     aspect = it->decal >= 0 ? s_bt->decals[it->decal].aspect : HZE_AspectOfKind(it->fkind);
+    vec3_t    u, v;
+    HZE_PlaceFree(it, aspect, &q);
+    VectorCopy(q.u, u);
+    if (it->mirror) {
+        VectorNegate(u, u);
+    }
+    CrossProduct(q.n, u, v);
+    return CL_Bench_QuadFits(m, q.o, u, v, q.n, q.width, q.width / aspect);
+}
+
+// the bench's gun as last drawn, when it is the gun being edited
+static const refEntity_t *CL_Bench_ViewEnt(void)
+{
+    if (!s_view.haveEnt || !s_view.haveRd || !s_view.ent.tiki || !s_editKey[0]) {
+        return NULL;
+    }
+    if (Q_stricmp(TIKI_Name((dtiki_t *)s_view.ent.tiki), s_editTiki)) {
+        return NULL;
+    }
+    return &s_view.ent;
+}
+
+// put the edited piece on the surface at `hit` (entity space), reading along `along` (projected onto the surface);
+// keepSize: a MOVE - the piece keeps its size / tilt and the step is refused when they do not fit there
+static qboolean CL_Bench_PlaceOnHitN(const benchMesh_t *m, const benchHit_t *hit, const float *along, qboolean keepSize);
+
+// how big a free piece is, for comparing two candidates: the letters' height of the words, the width of an emblem
+static float CL_Bench_FreeMeasure(const hzeItem_t *it)
+{
+    return it->decal >= 0 ? it->fw : HZE_TextCapFrac(it->fkind) * it->fw / HZE_AspectOfKind(it->fkind);
+}
+
+static qboolean CL_Bench_PlaceOnHit(const benchMesh_t *m, const benchHit_t *hit0, const float *along, qboolean keepSize)
+{
+    // two candidate planes at the point: the lighting's (smooth) normal and the hit triangle's own. On a faceted stock
+    // the smooth one tips the quad off the facet, on a round one the facet's is as good: the plane that carries the
+    // bigger piece wins (the smooth one on a tie)
+    hzeItem_t *it = CL_Bench_Item(), was = *it, a;
+    benchHit_t hit = *hit0;
+    qboolean   okA = CL_Bench_PlaceOnHitN(m, &hit, along, keepSize), okB;
+    if (DotProduct(hit0->n, hit0->g) > 0.9995f) {
+        return okA;
+    }
+    a   = *it;
+    *it = was;
+    VectorCopy(hit0->g, hit.n);
+    okB = CL_Bench_PlaceOnHitN(m, &hit, along, keepSize);
+    if (okA && (!okB || CL_Bench_FreeMeasure(&a) >= CL_Bench_FreeMeasure(it))) {
+        *it = a;
+        okB = qtrue;
+    }
+    if (okB) {
+        CL_Bench_Note("");
+    }
+    return okB;
+}
+
+static qboolean CL_Bench_PlaceOnHitN(const benchMesh_t *m, const benchHit_t *hit, const float *along, qboolean keepSize)
+{
+    hzeItem_t *it = CL_Bench_Item(), was = *it;
+    vec3_t     u, v;
+    float      f[10], d, best = 0.0f;
+    int        kind = 0, k, c;
+
+    if (m->cls[hit->tri] == BENCH_CLS_OPTIC) {
+        CL_Bench_Note("NOT ON THE SCOPE - PICK THE GUN ITSELF");
+        return qfalse;
+    }
+    if (m->cls[hit->tri] == BENCH_CLS_HAND) {
+        CL_Bench_Note("NOT ON THE HAND - PICK THE GUN ITSELF");
+        return qfalse;
+    }
+    if (m->cls[hit->tri] == BENCH_CLS_LOOSE) {
+        CL_Bench_Note("NOT ON THE MAGAZINE - IT COMES OFF THE GUN");
+        return qfalse;
+    }
+    d = DotProduct(along, hit->n);
+    VectorMA(along, -d, hit->n, u);
+    if (VectorNormalize(u) < 1e-3f) {
+        CL_Bench_Note("TOO EDGE-ON - TURN THE GUN TO FACE IT");
+        return qfalse;
+    }
+    CrossProduct(hit->n, u, v);
+    for (c = 0; c < 3; c++) {
+        f[c] = hit->p[c], f[3 + c] = u[c], f[6 + c] = hit->n[c];
+    }
+    if (keepSize) {
+        f[9] = was.fw;
+        kind = was.fkind;
+    } else if (s_editItem == 0) {
+        // the words: the layout that gets the letters tallest here (BENCH_TEXT_CAP at most); short words prefer the
+        // compact two-line layouts (their letters fill those), long ones the single line
+        const int letters = CL_Engrave_LettersKey(s_editKey);
+        static const int longOrder[3] = {0, 1, 3}, shortOrder[3] = {3, 1, 0};
+        const int *order = (letters > 0 && letters <= HZE_SHORT_LEN) ? shortOrder : longOrder;
+        f[9] = 0.0f;
+        for (k = 0; k < 3; k++) {
+            float asp = HZE_AspectOfKind(order[k]), wmax = BENCH_TEXT_CAP / HZE_TextCapFrac(order[k]) * asp;
+            float w   = CL_Bench_MaxWidth(m, hit->p, u, v, hit->n, wmax, asp), cap = HZE_TextCapFrac(order[k]) * w / asp;
+            if (cap > best * 1.05f) {
+                best = cap, kind = order[k], f[9] = w;
+            }
+        }
+    } else {
+        const hzeDecal_t *dc = &s_bt->decals[it->decal];
+        float             wmax = dc->aspect >= 1.0f ? dc->size : dc->size * dc->aspect;
+        f[9] = CL_Bench_MaxWidth(m, hit->p, u, v, hit->n, wmax, dc->aspect);
+    }
+    if (f[9] <= 0.0f) {
+        CL_Bench_Note("NO ROOM THERE - PICK A FLATTER, WIDER PART");
+        return qfalse;
+    }
+    HZE_ItemSetFree(it, f, kind, m->cls[hit->tri] != BENCH_CLS_WOOD);
+    if (!it->free) {
+        *it = was;
+        return qfalse;
+    }
+    if (keepSize) {
+        it->rot = was.rot, it->scale = was.scale, it->mirror = was.mirror;
+        if (!CL_Bench_FreeFits(m, it)) {
+            *it = was;
+            CL_Bench_Note("NO ROOM THAT WAY");
+            return qfalse;
+        }
+    } else {
+        it->rot    = 0.0f;
+        it->scale  = 1.0f;
+        it->mirror = was.mirror;
+    }
+    Com_DPrintf("^~^~^ CUSTPICK ok item=%d surf=%s cls=%d o=%.2f %.2f %.2f n=%.3f %.3f %.3f u=%.3f %.3f %.3f w=%.2f kind=%d facing=%.2f\n",
+                s_editItem, m->surf[hit->tri], m->cls[hit->tri], it->fo[0], it->fo[1], it->fo[2], it->fn[0], it->fn[1], it->fn[2], it->fu[0],
+                it->fu[1], it->fu[2], it->fw, it->fkind, hit->facing);
+    return qtrue;
+}
+
+// a click on the preview at (px, py) real pixels: the selected piece goes where the click's ray meets the gun
+static qboolean CL_Bench_Click(float px, float py)
+{
+    const refEntity_t *ent = CL_Bench_ViewEnt();
+    const refdef_t    *rd  = &s_view.rd;
+    hzeItem_t         *it  = CL_Bench_Item();
+    benchMesh_t        m;
+    benchHit_t         hit;
+    vec3_t             dirW, org, dir, rgtE, along, d;
+    float              sx, sy, tx, ty;
+    qboolean           ok = qfalse;
+    int                i;
+
+    if (!ent || rd->width < 2 || rd->height < 2) {
+        return qfalse;
+    }
+    if (s_editItem > 0 && (it->decal < 0 || it->decal >= s_bt->numDecals)) {
+        CL_Bench_Note("PICK AN EMBLEM FIRST (THE < > ARROWS)");
+        return qfalse;
+    }
+    sx = (px - rd->x) / rd->width * 2.0f - 1.0f;
+    sy = 1.0f - (py - rd->y) / rd->height * 2.0f;
+    if (sx < -1.0f || sx > 1.0f || sy < -1.0f || sy > 1.0f) {
+        return qfalse;
+    }
+    tx = (float)tan(DEG2RAD(rd->fov_x * 0.5f));
+    ty = (float)tan(DEG2RAD(rd->fov_y * 0.5f));
+    // viewaxis: forward, LEFT, up
+    VectorMA(rd->viewaxis[0], -sx * tx, rd->viewaxis[1], dirW);
+    VectorMA(dirW, sy * ty, rd->viewaxis[2], dirW);
+    VectorNormalize(dirW);
+    VectorSubtract(rd->vieworg, ent->origin, d);
+    for (i = 0; i < 3; i++) {
+        // into the gun's entity space. The widget's fit scales the model through the AXIS (its vectors are not unit
+        // length), so the inverse divides by the squared length: a plain dot product put every click near the origin
+        float len2 = DotProduct(ent->axis[i], ent->axis[i]);
+        if (len2 < 1e-12f) {
+            return qfalse;
+        }
+        org[i]  = DotProduct(d, ent->axis[i]) / (len2 * ent->scale);
+        dir[i]  = DotProduct(dirW, ent->axis[i]) / len2;
+        rgtE[i] = -DotProduct(rd->viewaxis[1], ent->axis[i]) / len2;
+    }
+    VectorNormalize(dir);
+    VectorNormalize(rgtE);
+    if (!CL_Bench_BuildMesh(ent, s_editKey, &m)) {
+        return qfalse;
+    }
+    if (!CL_Bench_Ray(&m, org, dir, 0.01f, 1e9f, 0.0f, &hit)) {
+        CL_Bench_Note("CLICK ON THE GUN");
+        Com_DPrintf("^~^~^ CUSTPICK miss\n");
+    } else if (hit.back) {
+        CL_Bench_Note("THAT IS THE INSIDE - TURN THE GUN OVER");
+        Com_DPrintf("^~^~^ CUSTPICK back surf=%s\n", m.surf[hit.tri]);
+    } else if (hit.facing < 0.2f) {
+        CL_Bench_Note("TOO EDGE-ON - TURN THE GUN TO FACE IT");
+        Com_DPrintf("^~^~^ CUSTPICK edge surf=%s facing=%.2f\n", m.surf[hit.tri], hit.facing);
+    } else {
+        // reading along the screen's right; the gun's own long axis when that is within 20 degrees of it on the surface
+        vec3_t mins, maxs, axis = {0, 0, 0}, ap;
+        VectorCopy(rgtE, along);
+        if (HZE_Bounds(s_bt, s_editKey, mins, maxs)) {
+            int   L = 0;
+            float dd;
+            for (i = 1; i < 3; i++) {
+                if (maxs[i] - mins[i] > maxs[L] - mins[L]) L = i;
+            }
+            axis[L] = 1.0f;
+            dd      = DotProduct(axis, hit.n);
+            VectorMA(axis, -dd, hit.n, ap);
+            if (VectorNormalize(ap) > 0.5f) {
+                vec3_t rp;
+                dd = DotProduct(rgtE, hit.n);
+                VectorMA(rgtE, -dd, hit.n, rp);
+                if (VectorNormalize(rp) > 1e-3f && fabs(DotProduct(rp, ap)) > 0.94f) {
+                    VectorScale(ap, DotProduct(rp, ap) > 0 ? 1.0f : -1.0f, along);
+                }
+            }
+        }
+        if (m.cls[hit.tri] == BENCH_CLS_OPTIC || m.cls[hit.tri] == BENCH_CLS_HAND || m.cls[hit.tri] == BENCH_CLS_LOOSE) {
+            Com_DPrintf("^~^~^ CUSTPICK refused surf=%s cls=%d\n", m.surf[hit.tri], m.cls[hit.tri]);
+        }
+        ok = CL_Bench_PlaceOnHit(&m, &hit, along, qfalse);
+        if (ok) {
+            if (s_editItem == 0) {
+                s_edit.notext = 0; // placing the words shows them
+            }
+            CL_Bench_Note(s_editItem == 0 && !CL_Engrave_LettersKey(s_editKey) ? "PLACED - TYPE YOUR WORDS TO SEE THEM" : "");
+        }
+    }
+    CL_Bench_FreeMesh(&m);
+    return ok;
+}
+
+// MOVE on a free piece: step over the surface in the piece's own frame (du along its reading direction, dv up)
+static qboolean CL_Bench_FreeMove(float du, float dv)
+{
+    const refEntity_t *ent = CL_Bench_ViewEnt();
+    hzeItem_t         *it  = CL_Bench_Item();
+    benchMesh_t        m;
+    benchHit_t         hit;
+    vec3_t             v, p, down;
+    qboolean           ok = qfalse;
+
+    if (!ent || !CL_Bench_BuildMesh(ent, s_editKey, &m)) {
+        return qfalse;
+    }
+    CrossProduct(it->fn, it->fu, v);
+    VectorMA(it->fo, du, it->fu, p);
+    VectorMA(p, dv, v, p);
+    VectorMA(p, BENCH_REACH, it->fn, p);
+    VectorNegate(it->fn, down);
+    if (!CL_Bench_Ray(&m, p, down, 0.0f, 2.0f * BENCH_REACH, BENCH_REACH, &hit) || DotProduct(hit.n, it->fn) < 0.5f) {
+        CL_Bench_Note("THAT IS THE EDGE");
+    } else {
+        ok = CL_Bench_PlaceOnHit(&m, &hit, it->fu, qtrue);
+        if (ok) {
+            CL_Bench_Note("");
+        }
+    }
+    CL_Bench_FreeMesh(&m);
+    return ok;
+}
+
+// TILT / SIZE / MIRROR / CENTRE on a free piece: `was` is the piece before the press. The press stands when the gun
+// carries the piece as it now is; a SIZE + that does not fit is cut back to the biggest that does
+static void CL_Bench_FreeCheck(const hzeItem_t *was, const char *noRoom)
+{
+    const refEntity_t *ent = CL_Bench_ViewEnt();
+    hzeItem_t         *it  = CL_Bench_Item();
+    benchMesh_t        m;
+
+    if (!ent || !CL_Bench_BuildMesh(ent, s_editKey, &m)) {
+        return; // nothing to check against (a script before the first frame): the press stands
+    }
+    if (!CL_Bench_FreeFits(&m, it)) {
+        if (it->scale > was->scale) {
+            float lo = was->scale, hi = it->scale;
+            int   k;
+            for (k = 0; k < 6; k++) {
+                it->scale = 0.5f * (lo + hi);
+                if (CL_Bench_FreeFits(&m, it)) lo = it->scale;
+                else hi = it->scale;
+            }
+            it->scale = (float)floor(lo * 20.0f) / 20.0f; // a whole 5 %
+            if (it->scale < was->scale) {
+                it->scale = was->scale;
+            }
+            Cvar_Set("cl_custSizeNote", "MAX FOR THIS PLACE");
+        } else {
+            *it = *was;
+            CL_Bench_Note(noRoom);
+        }
+    }
+    CL_Bench_FreeMesh(&m);
+}
+
+// the piece again at the place it already has (another emblem was chosen): fitted as on a click
+static qboolean CL_Bench_FreeAgain(void)
+{
+    const refEntity_t *ent = CL_Bench_ViewEnt();
+    hzeItem_t         *it  = CL_Bench_Item();
+    benchMesh_t        m;
+    benchHit_t         hit;
+    vec3_t             p, down, along;
+    float              rot = it->rot;
+    qboolean           ok  = qfalse;
+
+    if (!ent || !CL_Bench_BuildMesh(ent, s_editKey, &m)) {
+        return qfalse;
+    }
+    VectorMA(it->fo, BENCH_REACH, it->fn, p);
+    VectorNegate(it->fn, down);
+    VectorCopy(it->fu, along);
+    if (CL_Bench_Ray(&m, p, down, 0.0f, 2.0f * BENCH_REACH, BENCH_REACH, &hit)) {
+        ok = CL_Bench_PlaceOnHit(&m, &hit, along, qfalse);
+        if (ok) {
+            it->rot = rot;
+            if (!CL_Bench_FreeFits(&m, it)) {
+                it->rot = 0.0f;
+            }
+            CL_Bench_Note("");
+        }
+    }
+    CL_Bench_FreeMesh(&m);
+    return ok;
+}
+
+static void CL_Bench_KeepView(const refEntity_t *ent, const refdef_t *rd)
+{
+    if (rd) {
+        s_view.rd     = *rd;
+        s_view.haveRd = 1;
+    }
+    if (ent) {
+        s_view.ent     = *ent;
+        s_view.haveEnt = 1;
+    }
+}
+
 static void CL_Bench_f(void)
 {
     const char *a = Cmd_Argv(1);
@@ -1289,6 +2039,8 @@ static void CL_Bench_f(void)
             Cvar_Set("cl_custTilt", "0");
             Cvar_Set("cl_custSizeNote", "");
             Cvar_Set("cl_custZoom", "0");
+            CL_Bench_Note("");
+            s_view.haveEnt = s_view.haveRd = 0; // [free placement] no click is cast against another gun's last frame
             CL_Bench_Turn(1); // open on the side the first-person engraving spots are on (the hip view sees the gun's left)
             CL_Bench_Publish();
             return;
@@ -1302,7 +2054,7 @@ static void CL_Bench_f(void)
         Cvar_Set("cl_custEdit", "");
         return;
     } else if (!Q_stricmp(a, "save")) {
-        char buf[256];
+        char buf[HZE_CUST_MAX];
         if (!s_editKey[0]) {
             return;
         }
@@ -1322,7 +2074,7 @@ static void CL_Bench_f(void)
         // "popmenu 0" - never "popmenu 1", which restores every cvar the bench's widgets link to (the words field) to its
         // value from when the bench opened: that silently undid the typed words on every exit (bug, v1.10.68-72)
         if (s_editKey[0]) {
-            char buf[256];
+            char buf[HZE_CUST_MAX];
             HZE_WriteCust(s_bt, &s_edit, buf, sizeof(buf));
             Cvar_Get(va("cl_cust_%s", s_editKey), "", CVAR_ARCHIVE);
             Cvar_Set(va("cl_cust_%s", s_editKey), buf);
@@ -1362,12 +2114,52 @@ static void CL_Bench_f(void)
             s_editItem = 0;
         }
         changed = 0;
+    } else if (!Q_stricmp(a, "click") || !Q_stricmp(a, "clickf")) {
+        // [free placement] "click <px> <py>": the preview was clicked there (real pixels, sent by the widget's
+        // modelclickcommand); "clickf <fx> <fy>": the same as fractions of the preview box (scripted QA, any resolution)
+        float px = (float)atof(Cmd_Argv(2)), py = (float)atof(Cmd_Argv(3));
+        if (!Q_stricmp(a, "clickf")) {
+            px = s_view.rd.x + px * s_view.rd.width;
+            py = s_view.rd.y + py * s_view.rd.height;
+        }
+        Cvar_Set("cl_custSizeNote", "");
+        changed = CL_Bench_Click(px, py);
     } else if (!Q_stricmp(a, "spot")) {
+        if (it->free) {
+            it->free = 0; // [free placement] the stepper takes a hand-placed piece back to the gun's named spots
+            it->spot[0] = 0;
+            it->rot     = 0.0f;
+            it->scale   = 1.0f;
+        }
         CL_Bench_CycleSpot(it, atoi(Cmd_Argv(2)) < 0 ? -1 : 1);
     } else if (!Q_stricmp(a, "emblem")) {
         if (s_editItem > 0) {
             CL_Bench_CycleDecal(it, atoi(Cmd_Argv(2)) < 0 ? -1 : 1);
         }
+    } else if (!Q_stricmp(a, "move") && it->free) {
+        changed = CL_Bench_FreeMove((float)atof(Cmd_Argv(2)), (float)atof(Cmd_Argv(3))); // [free placement] over the surface
+    } else if (!Q_stricmp(a, "rot") && it->free) {
+        hzeItem_t was = *it;
+        it->rot       = hze_clamp(it->rot + (float)atof(Cmd_Argv(2)), -30.0f, 30.0f);
+        CL_Bench_FreeCheck(&was, "NO ROOM TO TILT IT THERE");
+    } else if (!Q_stricmp(a, "scale") && it->free) {
+        hzeItem_t was   = *it;
+        float     press = (float)atof(Cmd_Argv(2));
+        it->scale       = hze_clamp(was.scale + press, HZE_SCALE_MIN, HZE_SCALE_MAX);
+        Cvar_Set("cl_custSizeNote", "");
+        if (it->scale == was.scale) {
+            Cvar_Set("cl_custSizeNote", press > 0 ? "MAX SIZE" : "MIN SIZE");
+        } else {
+            CL_Bench_FreeCheck(&was, "");
+            if (press > 0 && it->scale <= was.scale) {
+                Cvar_Set("cl_custSizeNote", "MAX FOR THIS PLACE");
+            }
+        }
+    } else if (!Q_stricmp(a, "center") && it->free) {
+        hzeItem_t was = *it;
+        it->rot       = 0.0f;
+        it->scale     = 1.0f;
+        CL_Bench_FreeCheck(&was, "NO ROOM AT FULL SIZE THERE");
     } else if (!Q_stricmp(a, "move")) {
         it->du += (float)atof(Cmd_Argv(2));
         it->dv += (float)atof(Cmd_Argv(3));
@@ -1416,7 +2208,7 @@ static void CL_Bench_f(void)
         it->du = it->dv = it->rot = 0;
         it->scale = 1.0f;
     } else {
-        Com_Printf("hzmcust open|close|save|reset|item <0-2>|spot <+1|-1>|emblem <+1|-1>|move <du> <dv>|rot <deg>|scale <d>|mirror|finish|text|done|turn|zoom|tilt <deg>|spin <deg>|center\n");
+        Com_Printf("hzmcust open|close|save|reset|item <0-2>|spot <+1|-1>|emblem <+1|-1>|move <du> <dv>|rot <deg>|scale <d>|mirror|finish|text|done|turn|zoom|tilt <deg>|spin <deg>|center|click <px> <py>|clickf <fx> <fy>\n");
         return;
     }
     if (changed) {
@@ -1487,6 +2279,9 @@ void CL_Engrave_Frame(void)
         }
         if (s_editKey[0]) {
             CL_Bench_PublishWords();
+        }
+        if (s_pickNoteAt && cls.realtime - s_pickNoteAt > 4000) {
+            CL_Bench_Note(""); // [free placement] "NOT ON THE SCOPE" and the like stay up for four seconds
         }
     }
     {
