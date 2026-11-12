@@ -326,6 +326,7 @@ static uniformInfo_t uniformsInfo[] =
 	{ "u_HzmRefl1",        GLSL_VEC4 },
 	{ "u_HzmRefl2",        GLSL_VEC4 },
 	{ "u_HzmRefl3",        GLSL_VEC4 },
+	{ "u_HzmRefl4",        GLSL_VEC4 },
 };
 
 // HZM gl2 [2026-09-26] vet_phaseS F10: this table is indexed by uniform_t and GLSL_InitUniforms walks it to

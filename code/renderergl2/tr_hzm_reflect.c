@@ -14,7 +14,12 @@ at draw time - no shader, texture or map file changes, so gl1 and a gl2 with the
   2  PLANAR. One mirrored view of the scene per frame, into the water pass's half-size planar target, for the nearest
      flat pane the camera stands in front of (inside r_hzmReflectDist). It carries what a probe cannot: the player's own
      body (RF_THIRD_PERSON is drawn in this view), the other players, the AI. A pane on that plane shows it, faded into
-     its probe with distance. The COLD preset water's own planar view (r_hzmWaterPlanar, tr_hzm_water.c) yields the frame to it.
+     its probe with distance. No pane in range: the COLD preset water gets the view instead (tr_hzm_water.c).
+  +  ROOMS (level 1 and 2, r_hzmReflectRooms). Every flat upright glass pane also gets a room behind it that exists only
+     in the shader (generic_fp.glsl HzmRoom): the view ray is run into a box centred on the pane and the wall, floor,
+     ceiling, door, cupboard, picture or curtain it meets is shaded there - no texture, no geometry, nothing from the
+     game's assets. A hash of the pane's world position varies it; when it is dark outside a share of rooms has a lamp
+     on. The room is lit by the outside light (the probe's most blurred level) and the reflection lies over it.
 
 WHERE. World BSP surfaces only whose shader's FIRST stage is an opaque `tcGen environment` stage with no deform. Never
 on the five Omaha BSPs (HZM_WaterWetOmahaMap). Never in the cube bake, the planar view itself, a shadow or depth view.
@@ -22,17 +27,22 @@ on the five Omaha BSPs (HZM_WaterWetOmahaMap). Never in the cube bake, the plana
 CVARS (all flags 0, defaults ship - TRAPS T7):
   r_hzmReflect        -1 = auto (1). 0 off, 1 probes, 2 probes + the planar view. Level 0 <-> 1/2 needs the next map
                       load (the probes are baked there); 1 <-> 2 is live.
-  r_hzmReflectProbes  24   probe budget on a map (<= MAX_AUTO_CUBEMAPS); each is six small scene renders at load
+  r_hzmReflectProbes  48   probe budget on a map (<= MAX_AUTO_CUBEMAPS); each is six small scene renders at load
+                           (measured: 48 probes 182 ms on m5l1b, 24 probes 82 ms on m2l2a)
+  r_hzmReflectRooms   -1   auto (on): rooms behind the glass; 0 off. Live.
+  r_hzmReflectRoomsLit 0.3 share of rooms with the lamp on when it is dark outside, r_hzmReflectRoomsLamp 0.6 its brightness
+  r_hzmReflectRoomsDay 4.5 how much of the outside light reaches into a room
   r_hzmReflectGlass   0.6  reflection strength of glass seen head-on, r_hzmReflectGrazing 0.4 added at a grazing angle
   r_hzmReflectMetal   0.85 strength on everything that is not glass
   r_hzmReflectProbe   1.2  brightness of a probe picture against the live scene (by eye against the planar view of the
                            same pane on m5l1b: head-on the baked cube reads darker, at a grazing angle 1.7 washed out)
   r_hzmReflectRadius  600  the proxy sphere the probe picture is assumed to lie on (parallax); live
-  r_hzmReflectLod     0.5  cubemap mip (blur) the probes are read at
+  r_hzmReflectLod     0    cubemap mip (blur) the probes are read at
   r_hzmReflectDist    320  the planar view's cut-off: nearest pane farther than this = no view
   r_hzmReflectDbg     bits: 1 log panes / probes / the pane choice, 2 one ^~^~^ HZMREFLECT perf line a second (mean frame
                       interval), 4 planar view without the oblique clip, 8 without the mirror cull flip, 16 without the
-                      player's body, 32 multiply by the pane's lightmap, 128 opposite cube lookup
+                      player's body, 32 multiply by the pane's lightmap, 64 rooms alone and bright (red = glass or metal
+                      with no room, green = a pane the shader could not size), 128 opposite cube lookup
 ===========================================================================
 */
 
@@ -48,6 +58,8 @@ extern int hzmPlanarNoOblique;                                                  
 #define HZM_REFL_MAX_PANES  2048
 #define HZM_REFL_GLASS      1
 #define HZM_REFL_METAL      2
+#define HZM_REFL_PROBEMASK  1023        // msurface_t.cubemapIndex: the probe + 1 ...
+#define HZM_REFL_ROOM       1024        // ... and this bit: a pane with nothing real behind it (rooms behind the glass)
 
 typedef struct {
 	vec3_t	normal;
@@ -65,6 +77,10 @@ static cvar_t *r_hzmReflectDist;
 static cvar_t *r_hzmReflectDbg;
 static cvar_t *r_hzmReflectRadius;
 static cvar_t *r_hzmReflectProbe;
+static cvar_t *r_hzmReflectRooms;      // -1 auto (1): rooms behind glass that has nothing real behind it; 0 off. Live.
+static cvar_t *r_hzmReflectRoomsLit;   // share of rooms with the lamp on when it is dark outside
+static cvar_t *r_hzmReflectRoomsLamp;  // lamp brightness
+static cvar_t *r_hzmReflectRoomsDay;   // how much of the outside light reaches into a room
 
 static qboolean		s_mapOn;            // this map has probes baked for reflective surfaces
 static hzmPane_t	s_panes[HZM_REFL_MAX_PANES];
@@ -81,15 +97,19 @@ qboolean			hzmReflNoBody;      // debug (r_hzmReflectDbg 16): the planar view wi
 void R_HZM_ReflectRegister( void )
 {
 	r_hzmReflect        = ri.Cvar_Get( "r_hzmReflect", "-1", 0 );
-	r_hzmReflectProbes  = ri.Cvar_Get( "r_hzmReflectProbes", "24", 0 );
+	r_hzmReflectProbes  = ri.Cvar_Get( "r_hzmReflectProbes", "48", 0 );
 	r_hzmReflectGlass   = ri.Cvar_Get( "r_hzmReflectGlass", "0.6", 0 );
 	r_hzmReflectGrazing = ri.Cvar_Get( "r_hzmReflectGrazing", "0.4", 0 );
 	r_hzmReflectMetal   = ri.Cvar_Get( "r_hzmReflectMetal", "0.85", 0 );
-	r_hzmReflectLod     = ri.Cvar_Get( "r_hzmReflectLod", "0.5", 0 );
+	r_hzmReflectLod     = ri.Cvar_Get( "r_hzmReflectLod", "0", 0 );
 	r_hzmReflectDist    = ri.Cvar_Get( "r_hzmReflectDist", "320", 0 );
 	r_hzmReflectDbg     = ri.Cvar_Get( "r_hzmReflectDbg", "0", 0 );
 	r_hzmReflectRadius  = ri.Cvar_Get( "r_hzmReflectRadius", "600", 0 );
 	r_hzmReflectProbe   = ri.Cvar_Get( "r_hzmReflectProbe", "1.2", 0 );
+	r_hzmReflectRooms   = ri.Cvar_Get( "r_hzmReflectRooms", "-1", 0 );
+	r_hzmReflectRoomsLit  = ri.Cvar_Get( "r_hzmReflectRoomsLit", "0.3", 0 );
+	r_hzmReflectRoomsLamp = ri.Cvar_Get( "r_hzmReflectRoomsLamp", "0.6", 0 );
+	r_hzmReflectRoomsDay  = ri.Cvar_Get( "r_hzmReflectRoomsDay", "4.5", 0 );
 }
 
 int R_HZM_ReflectLevel( void )
@@ -113,7 +133,7 @@ qboolean R_HZM_ReflectMapOn( void )
 
 int R_HZM_ReflectProbeBudget( void )
 {
-	int n = r_hzmReflectProbes ? r_hzmReflectProbes->integer : 24;
+	int n = r_hzmReflectProbes ? r_hzmReflectProbes->integer : 48;
 
 	if ( n < 1 ) {
 		n = 1;
@@ -357,7 +377,7 @@ is tagged, and the flat glass ones are listed as planar-view candidates.
 */
 void R_HZM_ReflectAssign( world_t *w )
 {
-	int i, j, nSurf = 0, nShader = 0;
+	int i, j, nSurf = 0, nShader = 0, nRoom = 0;
 
 	if ( !s_mapOn || !w || !tr.numCubemaps ) {
 		s_mapOn = qfalse;
@@ -393,6 +413,14 @@ void R_HZM_ReflectAssign( world_t *w )
 			continue;
 		}
 		surf->cubemapIndex = bi + 1;
+		// rooms: every flat, upright glass pane. Its first stage is opaque, so nothing real is ever seen through it, whatever
+		// lies behind (two tests of "is there a real room behind" were tried and dropped, 2026-11-11: the BSP leaf behind the
+		// pane is the street leaf where walls are detail brushes, and a collision trace finds the hollow inside of a house
+		// nobody can enter). Never with r_cubeMapping on (lightall indexes tr.cubemaps with the raw value there).
+		if ( kind == HZM_REFL_GLASS && planar && !r_cubeMapping->integer && fabs( normal[2] ) < 0.3f ) {
+			surf->cubemapIndex |= HZM_REFL_ROOM;
+			nRoom++;
+		}
 		if ( !surf->shader->hzmReflect ) {
 			nShader++;
 		}
@@ -425,8 +453,8 @@ void R_HZM_ReflectAssign( world_t *w )
 		}
 	}
 	HZM_ReflectEnsurePlanarFbo();
-	ri.Printf( PRINT_ALL, "^~^~^ HZMREFLECT map %s surfaces %d shaders %d panes %d probes %d size %d planarfbo %d\n",
-	           w->baseName, nSurf, nShader, s_numPanes, tr.numCubemaps, r_cubemapSize->integer, tr.hzmPlanarFbo ? 1 : 0 );
+	ri.Printf( PRINT_ALL, "^~^~^ HZMREFLECT map %s surfaces %d shaders %d panes %d rooms %d probes %d size %d planarfbo %d\n",
+	           w->baseName, nSurf, nShader, s_numPanes, nRoom, tr.numCubemaps, r_cubemapSize->integer, tr.hzmPlanarFbo ? 1 : 0 );
 }
 
 void R_HZM_ReflectMapEnd( void )
@@ -444,13 +472,15 @@ RB_HZM_ReflectStage - back end, RB_IterateStagesGeneric: qtrue = draw this stage
 */
 qboolean RB_HZM_ReflectStage( const shaderCommands_t *input, const shaderStage_t *pStage, int stage )
 {
-	if ( !s_mapOn || stage != 0 || !input->cubemapIndex || !input->shader->hzmReflect || !tr.hzmReflectShader.program ) {
+	int probe = input->cubemapIndex & HZM_REFL_PROBEMASK;
+
+	if ( !s_mapOn || stage != 0 || !probe || !input->shader->hzmReflect || !tr.hzmReflectShader.program ) {
 		return qfalse;
 	}
 	if ( backEnd.currentEntity != &tr.worldEntity || backEnd.depthFill || backEnd.projection2D || input->fogNum
 	     || glState.vertexAnimation || glState.boneAnimation || r_lightmap->integer
 	     || pStage->bundle[0].tcGen != TCGEN_ENVIRONMENT_MAPPED || input->shader->numDeforms
-	     || input->cubemapIndex > tr.numCubemaps || !tr.cubemaps[input->cubemapIndex - 1].image
+	     || probe > tr.numCubemaps || !tr.cubemaps[probe - 1].image
 	     || ( backEnd.viewParms.flags & ( VPF_HZMPLANAR | VPF_SHADOWMAP | VPF_DEPTHSHADOW ) )
 	     || ( tr.renderCubeFbo && ( backEnd.viewParms.targetFbo == tr.renderCubeFbo || glState.currentFBO == tr.renderCubeFbo ) )
 	     || R_HZM_ReflectLevel() < 1 ) {
@@ -461,7 +491,7 @@ qboolean RB_HZM_ReflectStage( const shaderCommands_t *input, const shaderStage_t
 
 void RB_HZM_ReflectUniforms( shaderProgram_t *sp, const shaderCommands_t *input, const shaderStage_t *pStage )
 {
-	const cubemap_t	*cubemap = &tr.cubemaps[input->cubemapIndex - 1];
+	const cubemap_t	*cubemap = &tr.cubemaps[( input->cubemapIndex & HZM_REFL_PROBEMASK ) - 1];
 	vec4_t			v, r0, r1, r2;
 	qboolean		glass = ( input->shader->hzmReflect == HZM_REFL_GLASS ) ? qtrue : qfalse;
 	qboolean		planar;
@@ -505,8 +535,12 @@ void RB_HZM_ReflectUniforms( shaderProgram_t *sp, const shaderCommands_t *input,
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMREFL0, r0 );
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMREFL1, r1 );
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMREFL2, r2 );
-	VectorSet4( r2, r_hzmReflectProbe->value, ( r_hzmReflectDbg->integer & 128 ) ? 1.0f : 0.0f, 0.0f, 0.0f );
+	VectorSet4( r2, r_hzmReflectProbe->value, ( r_hzmReflectDbg->integer & 128 ) ? 1.0f : 0.0f,
+	            ( r_hzmReflectDbg->integer & 64 ) ? 1.0f : 0.0f, 0.0f );
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMREFL3, r2 );
+	VectorSet4( r2, ( glass && ( input->cubemapIndex & HZM_REFL_ROOM ) && r_hzmReflectRooms->integer ) ? 1.0f : 0.0f,
+	            r_hzmReflectRoomsLit->value, r_hzmReflectRoomsLamp->value, r_hzmReflectRoomsDay->value );
+	GLSL_SetUniformVec4( sp, UNIFORM_HZMREFL4, r2 );
 }
 
 // R_inPVS (tr_world.c) dereferences whatever ri.CM_ClusterPVS returns, and that crashed the client on the first frame a

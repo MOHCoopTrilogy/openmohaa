@@ -33,6 +33,161 @@ varying vec3      var_HzmViewDir;
 varying vec3      var_HzmNormal;
 varying vec3      var_HzmPos;
 
+// ROOMS BEHIND THE GLASS (r_hzmReflectRooms). A pane with nothing real behind it gets a room that exists only in this
+// shader: the view ray is run from the glass into a box (side walls, floor, ceiling, back wall) and the surface it hits is
+// shaded here - no texture, no geometry. The pane is found from the window texture's own coordinates (one repeat of the
+// texture = one pane; screen-space derivatives give its size and its up axis in the world), so the box is centred on
+// each pane, and a hash of the pane's world position picks the wallpaper, the room size, the furniture, the curtains and
+// whether the lamp is on. u_HzmRefl4 = (1 = on, share of lit rooms, lamp gain, daylight gain).
+uniform vec4      u_HzmRefl4;
+varying vec2      var_HzmSt;
+
+float HzmHash(vec3 p)
+{
+	p  = fract(p * vec3(0.1031, 0.1030, 0.0973));
+	p += dot(p, p.yzx + 33.33);
+	return fract((p.x + p.y) * p.z);
+}
+
+// rgb = what is seen through the glass; a < 0.5 = no room here (the pane is too small, too large or degenerate)
+vec4 HzmRoom(vec3 N, vec3 E, vec3 day)
+{
+	vec3  dPx = dFdx(var_HzmPos), dPy = dFdy(var_HzmPos);
+	vec2  dSx = dFdx(var_HzmSt),  dSy = dFdy(var_HzmSt);
+	float det = dSx.x * dSy.y - dSx.y * dSy.x;
+	if (abs(det) < 1e-12)
+	{
+		return vec4(0.0);
+	}
+	vec3  A = (dPx * dSy.y - dPy * dSx.y) / det;      // world units along one repeat of s
+	vec3  B = (dPy * dSx.x - dPx * dSy.x) / det;      // ... of t
+	vec2  p = fract(var_HzmSt);
+	if (abs(A.z) > abs(B.z))
+	{
+		vec3 sw = A; A = B; B = sw;
+		p = p.yx;
+	}
+	if (B.z < 0.0)
+	{
+		B = -B;
+		p.y = 1.0 - p.y;
+	}
+	float w = length(A), h = length(B);
+	if (w < 20.0 || h < 20.0 || w > 320.0 || h > 320.0)
+	{
+		return vec4(0.0);
+	}
+	vec3  Ah = A / w, Bh = B / h;
+	vec3  centre = var_HzmPos - A * (p.x - 0.5) - B * (p.y - 0.5);
+	vec3  cell = floor(centre / 24.0 + 0.5);
+	float h1 = HzmHash(cell), h2 = HzmHash(cell + 17.0), h3 = HzmHash(cell + 41.0), h4 = HzmHash(cell + 73.0);
+
+	float dayL = dot(day, vec3(0.299, 0.587, 0.114));
+	bool  lit  = h4 < u_HzmRefl4.y * smoothstep(0.30, 0.06, dayL);
+
+	// curtains hang in the plane of the glass: a drawn pair at the sides, sometimes closed
+	vec2  q = vec2((p.x - 0.5) * w, (p.y - 0.5) * h);
+	float open = (h2 < 0.10) ? 0.0 : ((h2 < 0.55) ? 0.5 * w - (9.0 + 12.0 * h3) : 1e6);
+	if (abs(q.x) > open)
+	{
+		// soft, uneven folds: two incommensurate waves, a little wider toward the hem
+		float fx   = q.x * (0.42 + 0.0009 * (q.y + 0.5 * h)) + 1.7 * sin(q.y * 0.017 + h1 * 6.0);
+		float fold = 0.80 + 0.13 * sin(fx) + 0.07 * sin(fx * 2.3 + h3 * 4.0);
+		vec3  cloth = mix(vec3(0.46, 0.40, 0.31), vec3(0.34, 0.20, 0.17), h3) * fold;
+		vec3  back  = lit ? vec3(1.0, 0.74, 0.44) * 0.30 * u_HzmRefl4.z : vec3(0.0);
+		return vec4(cloth * (day * 0.55 * u_HzmRefl4.w + 0.012) + cloth * back, 1.0);
+	}
+
+	// the box, in world units, origin at the pane centre: x along the wall, y up, z into the building
+	float hx = 0.5 * w + 34.0 + 70.0 * h1;
+	float y0 = -0.5 * h - 34.0, y1 = 0.5 * h + 22.0 + 20.0 * h3;
+	float dz = 130.0 + 110.0 * h2;
+	vec3  o  = vec3(q, 0.0);
+	vec3  d  = vec3(dot(-E, Ah), dot(-E, Bh), max(dot(E, N), 0.02));
+	float tx = ((d.x > 0.0 ? hx : -hx) - o.x) / (abs(d.x) > 1e-5 ? d.x : 1e-5);
+	float ty = ((d.y > 0.0 ? y1 : y0) - o.y) / (abs(d.y) > 1e-5 ? d.y : 1e-5);
+	float tz = dz / d.z;
+	float t  = min(tz, min(tx, ty));
+	vec3  hit = o + d * t;
+
+	vec3  paper = mix(mix(vec3(0.50, 0.46, 0.36), vec3(0.40, 0.45, 0.42), h1), vec3(0.52, 0.40, 0.33), h3 * h3);
+	vec3  alb;
+	vec3  nrm;
+	if (t == ty)
+	{
+		if (d.y > 0.0)
+		{
+			alb = vec3(0.58, 0.56, 0.50);                        // ceiling
+			nrm = vec3(0.0, -1.0, 0.0);
+		}
+		else
+		{
+			float plank = smoothstep(0.0, 0.08, abs(fract(hit.x / 7.0) - 0.5) * 2.0 - 0.02);
+			alb = vec3(0.26, 0.18, 0.11) * (0.72 + 0.28 * plank) * (0.9 + 0.2 * HzmHash(vec3(floor(hit.x / 7.0), cell.xy)));
+			nrm = vec3(0.0, 1.0, 0.0);
+		}
+	}
+	else
+	{
+		// a wall: skirting board, dado rail, paper with a faint stripe; the back wall also carries a door or a cupboard
+		float u   = (t == tz) ? hit.x : hit.z;
+		float yf  = hit.y - y0;                                   // height above the floor
+		alb = paper * (0.93 + 0.07 * step(0.5, fract(u / 9.0)));
+		if (yf < 30.0)
+		{
+			alb = paper * 0.55;
+		}
+		if (yf < 5.0 || abs(yf - 31.0) < 1.2)
+		{
+			alb = vec3(0.20, 0.14, 0.09);
+		}
+		nrm = (t == tz) ? vec3(0.0, 0.0, -1.0) : vec3(-sign(d.x), 0.0, 0.0);
+		if (t == tz)
+		{
+			float dxc = (h1 - 0.5) * 1.1 * hx;                   // where the door / cupboard stands
+			float ax  = abs(hit.x - dxc);
+			if (h3 < 0.55)
+			{
+				if (ax < 17.0 && yf < 80.0)                      // a panelled door in its frame
+				{
+					alb = vec3(0.23, 0.15, 0.09);
+					if (ax < 14.5 && yf < 77.5)
+					{
+						float px = abs(ax - 7.0), py = min(abs(yf - 22.0), abs(yf - 56.0));
+						alb = vec3(0.30, 0.20, 0.12) * ((px < 4.5 && py < 13.0) ? 0.82 : 1.0);
+					}
+				}
+			}
+			else if (ax < 24.0 && yf < 62.0)                     // a cupboard: two doors, a dark top
+			{
+				alb = vec3(0.21, 0.13, 0.08) * ((abs(ax - 0.6) < 0.6 || yf > 59.0) ? 0.6 : 1.0);
+			}
+			float fx = abs(hit.x + dxc * 0.8), fy = abs(yf - 58.0);   // a framed picture on the other side
+			if (fx < 11.0 && fy < 8.0)
+			{
+				alb = (fx < 9.5 && fy < 6.5) ? mix(vec3(0.30, 0.33, 0.30), vec3(0.42, 0.36, 0.26), h2) : vec3(0.16, 0.11, 0.07);
+			}
+		}
+	}
+
+	// light: daylight falls in through the pane itself (brightest on what faces the glass and lies near it); a lit room
+	// adds one warm ceiling lamp. Corners darken a little.
+	vec3  toWin = normalize(vec3(-hit.x * 0.35, -hit.y * 0.35, -hit.z - 4.0));
+	float ld    = max(dot(nrm, toWin), 0.0) * 0.75 + 0.25;
+	float fall  = 1.0 / (1.0 + dot(hit, hit) / (170.0 * 170.0));
+	vec3  light = day * u_HzmRefl4.w * ld * fall;
+	if (lit)
+	{
+		vec3  lp = vec3((h2 - 0.5) * hx * 0.6, y1 - 14.0, dz * 0.55);
+		vec3  lv = lp - hit;
+		float l2 = dot(lv, lv);
+		light += vec3(1.0, 0.74, 0.44) * u_HzmRefl4.z * (max(dot(nrm, lv * inversesqrt(l2)), 0.0) * 0.8 + 0.2) / (1.0 + l2 / (70.0 * 70.0));
+	}
+	float ex = min(hx - abs(hit.x), min(hit.y - y0, y1 - hit.y));
+	float ao = 0.55 + 0.45 * smoothstep(0.0, 22.0, min(ex, dz - hit.z + 6.0));
+	return vec4(alb * light * ao + alb * 0.006, 1.0);
+}
+
 vec4 HzmReflect()
 {
 	vec3  N = normalize(var_HzmNormal);
@@ -64,7 +219,28 @@ vec4 HzmReflect()
 	}
 
 	float f = 1.0 - clamp(dot(N, E), 0.0, 1.0);
-	return vec4(refl * (u_HzmRefl0.x + u_HzmRefl0.y * f * f * f), 1.0);
+	float F = u_HzmRefl0.x + u_HzmRefl0.y * f * f * f;
+	if (u_HzmRefl4.x > 0.5)
+	{
+		// the room is seen THROUGH the glass and the reflection lies over it: a dark room leaves the reflection, a lit one
+		// shows through it. The daylight entering the room is the probe's most blurred level, facing out of the pane.
+		vec3 day  = textureCubeLod(u_CubeMap, q - N, 6.0).rgb * u_HzmRefl3.x;
+		vec4 room = HzmRoom(N, E, day);
+		if (u_HzmRefl3.z > 0.5)
+		{
+			// debug (r_hzmReflectDbg 64): the room alone, bright; green = a room pane the shader could not size
+			return (room.a > 0.5) ? vec4(room.rgb * 12.0, 1.0) : vec4(0.0, 0.6, 0.0, 1.0);
+		}
+		if (room.a > 0.5)
+		{
+			return vec4(room.rgb * (1.0 - 0.35 * F) + refl * F * 0.75, 1.0);
+		}
+	}
+	if (u_HzmRefl3.z > 0.5)
+	{
+		return vec4(0.5, 0.0, 0.0, 1.0);     // debug: glass or metal without a room
+	}
+	return vec4(refl * F, 1.0);
 }
 #endif
 

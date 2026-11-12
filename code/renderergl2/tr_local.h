@@ -1202,6 +1202,7 @@ typedef enum
 	UNIFORM_HZMREFL1,
 	UNIFORM_HZMREFL2,
 	UNIFORM_HZMREFL3,		// (probe brightness, 1 = debug: opposite cube lookup, 0, 0)
+	UNIFORM_HZMREFL4,		// rooms behind the glass: (1 = on for this batch, share of lit rooms, lamp gain, daylight gain)
 
 	UNIFORM_COUNT
 } uniform_t;

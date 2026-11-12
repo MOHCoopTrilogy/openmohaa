@@ -95,6 +95,7 @@ varying vec4   var_Color;
 varying vec3   var_HzmViewDir;   // surface -> eye, not normalised (its length is the distance)
 varying vec3   var_HzmNormal;
 varying vec3   var_HzmPos;
+varying vec2   var_HzmSt;        // the raw texcoord: one window texture = one pane (rooms behind the glass)
 #endif
 
 #if defined(USE_DEFORM_VERTEXES)
@@ -396,5 +397,6 @@ void main()
 	var_HzmViewDir = u_LocalViewOrigin - position;
 	var_HzmNormal  = normal;
 	var_HzmPos     = position;
+	var_HzmSt      = attr_TexCoord0.st;
 #endif
 }

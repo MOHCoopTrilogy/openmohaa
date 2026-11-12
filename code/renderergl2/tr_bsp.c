@@ -4099,8 +4099,12 @@ void RE_LoadWorldMap( const char *name ) {
     if ((r_cubeMapping->integer || R_HZM_ReflectMapOn()) && tr.numCubemaps && glRefConfig.framebufferObject)
     {
         R_BindNullVao();
-        R_LoadCubemaps();
-        R_RenderMissingCubemaps();
+        {
+            int hzmBakeT0 = ri.Milliseconds();   // HZM real reflections: what the bake adds to the map load, in the log
+            R_LoadCubemaps();
+            R_RenderMissingCubemaps();
+            ri.Printf(PRINT_ALL, "^~^~^ HZMREFLECT bake %d probes %d ms\n", tr.numCubemaps, ri.Milliseconds() - hzmBakeT0);
+        }
         FBO_Bind(NULL);
         R_BindNullVao();
     }

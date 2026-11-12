@@ -50,7 +50,7 @@ void RB_HZM_BindSceneDepth( void );
 static cvar_t *r_hzmWater;
 static cvar_t *r_hzmWaterDbg;
 static cvar_t *r_hzmWaterPlanar;     // 1 = render the planar reflection of COLD preset water; 0 (default, until proven) = sky probe only
-static cvar_t *r_hzmWaterPlanarDbg;  // debug bits: 1 no oblique clip, 4 isMirror off, 8 no axis reflection, 16 render without VPF_NOVIEWMODEL
+static cvar_t *r_hzmWaterPlanarDbg;  // debug bits: 1 NO oblique clip (it is on by default since 2026-11-11), 4 isMirror off, 8 no axis reflection, 16 render without VPF_NOVIEWMODEL
 qboolean hzmWaterSnapValid;          // the scene-depth snapshot of THIS view was taken at its first preset water batch (reset in RB_DrawSurfs)
 int hzmPlanarNoOblique;              // read by R_SetupProjection (tr_main.c)
 static cvar_t *r_hzmWaterBody;       // tuning: multiplies the preset body colours (default 2.0)
@@ -847,6 +847,15 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	if ( fade > 0.0f && backEnd.currentEntity != &tr.worldEntity && !HZM_WaterEntityAtOrigin() ) {
 		RB_HZMWaterDbg( "entity-transform(now handled by u_ModelMatrix)" );
 	}
+	if ( r_hzmWaterDbg && ( r_hzmWaterDbg->integer & 2 ) ) {
+		// [2026-11-11] the pass decision, spelled out (the 'seen' line alone could not say why nothing drew)
+		RB_HZMWaterDbg( va( "pass fade=%.2f master=%d ready=%d omaha=%d presetworld=%d depthFill=%d 2d=%d flags=0x%x portal=%d sky=%d cubefbo=%d anim=%d lm=%d prog=%d",
+		                    fade, r_hzmWater ? r_hzmWater->integer : -9, tr.hzmWaterReady, tr.hzmOmahaWorld, tr.hzmWaterPresetWorld,
+		                    backEnd.depthFill, backEnd.projection2D, (unsigned)backEnd.viewParms.flags, backEnd.viewParms.isPortal,
+		                    backEnd.viewParms.isPortalSky, ( tr.renderCubeFbo && glState.currentFBO == tr.renderCubeFbo ) ? 1 : 0,
+		                    ( glState.vertexAnimation || glState.boneAnimation ) ? 1 : 0, r_lightmap->integer,
+		                    tr.hzmWaterShader[deformGen != DGEN_NONE ? 1 : 0].program ? 1 : 0 ) );
+	}
 	if ( fade <= 0.0f
 	     || ( backEnd.currentEntity != &tr.worldEntity && !tess.shader->hzmWaterPreset )
 	     || backEnd.depthFill
@@ -874,7 +883,16 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	GLSL_BindProgram( sp );
 
 	GLSL_SetUniformMat4( sp, UNIFORM_MODELVIEWPROJECTIONMATRIX, glState.modelviewProjection );
-	GLSL_SetUniformMat4( sp, UNIFORM_MODELMATRIX, backEnd.or.transformMatrix );   // moving / rotated wave sheets: world position in the vp
+	// moving / rotated wave sheets: world position in the vp. [2026-11-11] The WORLD's orientation has no transformMatrix:
+	// R_RotateForViewer clears tr.or and fills modelMatrix only (R_RotateForEntity is the one writer, tr_main.c:581), so a
+	// world water surface got an all-zero u_ModelMatrix - position 0, normal z 0 - and the shader's first test
+	// (var_NormalZ < 0.7) discarded every fragment. Since f8f8ff40 only water drawn by an entity ever showed the pass.
+	if ( backEnd.currentEntity == &tr.worldEntity ) {
+		static const float identity[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELMATRIX, identity );
+	} else {
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELMATRIX, backEnd.or.transformMatrix );
+	}
 	GLSL_SetUniformInt( sp, UNIFORM_DEFORMGEN, deformGen );
 	if ( deformGen != DGEN_NONE ) {
 		GLSL_SetUniformFloat5( sp, UNIFORM_DEFORMPARAMS, deformParams );
@@ -1003,7 +1021,7 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 
 	tr.hzmPlanarLive = qfalse;
 	if ( !tr.hzmColdWorld || !tr.hzmPlanarFbo || !tr.hzmPlanarImage || tr.hzmOmahaWorld
-	     || !r_hzmWaterPlanar || !r_hzmWaterPlanar->integer || !r_hzmWaterPreset || !r_hzmWaterPreset->integer ) {
+	     || !r_hzmWaterPlanar || ( !r_hzmWaterPlanar->integer && R_HZM_ReflectLevel() < 2 ) || !r_hzmWaterPreset || !r_hzmWaterPreset->integer ) {
 		return;
 	}
 	if ( R_HZM_ReflectPlanarTaken() ) {
@@ -1021,7 +1039,9 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	// in-engine finding (t5, 2026-10-25): mirrored camera + oblique near-plane clip renders black (the Lengyel clip matrix
 	// drops everything for this plane); without it the reflection is correct (the staged boat is mirrored). So the oblique
 	// clip is OPT-IN (bit 1); the water-pass shaders are still skipped in the view (R_AddDrawSurf).
-	hzmPlanarNoOblique = ( dbg & 1 ) ? 0 : 1;
+	// [2026-11-11] the clip is ON again (bit 1 now switches it OFF): with the plane the right way round the picture is
+	// correct and nothing below the waterline shows (m2l2a pens, stills r22 b_planar vs c_planar_clip).
+	hzmPlanarNoOblique = ( dbg & 1 ) ? 1 : 0;
 	pp = *mainParms;
 	pp.viewportX = 0;
 	pp.viewportY = 0;
@@ -1044,8 +1064,7 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	// camera, toward the side that is KEPT. The mirrored camera is below the waterline, so the normal points up: what is
 	// above the water (the reflected world) is kept and everything below it is cut. [2026-11-11] It pointed down until
 	// now, which cut the whole reflected world - the black picture the oblique clip was switched off for on 2026-10-25.
-	// The same convention is proven on screen for window panes (tr_hzm_reflect.c); for the water it is NOT yet: the clip
-	// stays opt-in (r_hzmWaterPlanarDbg 1) until someone has looked at it.
+	// Proven on screen for window panes (tr_hzm_reflect.c) and for this water (m2l2a).
 	pp.portalPlane.normal[2] = 1.0f;
 	pp.portalPlane.dist = zw;
 	pp.targetFbo = tr.hzmPlanarFbo;
