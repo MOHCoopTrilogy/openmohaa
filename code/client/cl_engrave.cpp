@@ -1307,8 +1307,9 @@ static void CL_Bench_SettleItem(hzeItem_t *it)
 //     screen's right (snapped to the gun's own long axis when that is within 20 degrees), upright on screen;
 //   - its size is the largest that stays on the gun: every sample of the quad must have gun under it, flush (not
 //     floating past a corner, not buried under a step), facing the same way, and not an optic or a hand;
-//   - a hit on a scope (its glass, rings, mount), a hand, a magazine / belt (it leaves the gun on every reload), the
-//     inside of the mesh or a surface seen edge-on is refused with a note. What a triangle is comes from the anchor table's `tris` lines (docs/tools/engrave/gunclass.py - the
+//   - any drawn surface takes a piece - the scope's body and mount, a magazine (with a note: it leaves the gun on a
+//     reload and the piece stays), grips, both sides. Refused with a note: glass, a hand, the inside of the mesh, a
+//     surface seen edge-on, a place with no room. What a triangle is comes from the anchor table's `tris` lines (docs/tools/engrave/gunclass.py - the
 //     same classes the solver keeps its own spots off), by surface name when a table has none.
 // MOVE walks the piece over the surface (each step is a new cast along the piece's own normal), TILT / SIZE are checked
 // against the mesh the same way, the SPOT stepper takes the piece back to a named spot. The piece is stored with its own
@@ -1317,7 +1318,8 @@ static void CL_Bench_SettleItem(hzeItem_t *it)
 #define BENCH_CLS_WOOD   1
 #define BENCH_CLS_OPTIC  2
 #define BENCH_CLS_HAND   3
-#define BENCH_CLS_LOOSE  4          // a magazine, a belt, a shell: it leaves the gun on every reload, a piece on it would hang in the air
+#define BENCH_CLS_LOOSE  4          // a magazine, a belt, a shell: it leaves the gun on every reload (allowed, with a warning)
+#define BENCH_CLS_GLASS  5          // a lens: see-through, nothing can be cut into it
 #define BENCH_CLS_HIDDEN 255        // a surface the preview does not draw (a loose clip): never hit
 #define BENCH_REACH      0.5f       // how far above / below a point the surface under it is looked for (units)
 #define BENCH_FLOAT_MAX  0.09f      // the quad may stand this far off the surface at a sample (a round stock falls away)
@@ -1428,6 +1430,18 @@ static int CL_Bench_ClassByName(const char *name)
     return BENCH_CLS_METAL;
 }
 
+// [anywhere 2026-11-11] User: "I really want us to be able to engrave just about anywhere on any gun we would want".
+// A click may land on the scope's body, its mount, a magazine, a belt, a grip - any drawn surface. Only two things are
+// still refused: glass (a lens is see-through) and a hand. The AUTOMATIC spots stay off optics (the solver's rule); a
+// piece on a magazine gets a note, because the magazine leaves the gun on every reload and the piece does not go with it.
+static qboolean CL_Bench_GlassByName(const char *name)
+{
+    char low[MAX_QPATH];
+    Q_strncpyz(low, name, sizeof(low));
+    Q_strlwr(low);
+    return strstr(low, "lens") || strstr(low, "glass");
+}
+
 // a part that comes off the gun when it is reloaded (by its surface's name: the table's classes do not know it)
 static qboolean CL_Bench_LooseByName(const char *name)
 {
@@ -1503,6 +1517,7 @@ static qboolean CL_Bench_BuildMesh(const refEntity_t *ent, const char *key, benc
             const int         hidden = gs < MAX_MODEL_SURFACES && (ent->surfaces[gs] & MDL_SURFACE_NODRAW);
             const int         byName = CL_Bench_ClassByName(sf->name);
             const qboolean    loose  = CL_Bench_LooseByName(sf->name);
+            const qboolean    glass  = CL_Bench_GlassByName(sf->name);
             int               k, j, c;
             for (k = 0; k < sf->numVerts; k++) {
                 skelWeight_t *w = (skelWeight_t *)((byte *)vert + sizeof(skeletorVertex_t) + sizeof(skeletorMorph_t) * vert->numMorphs);
@@ -1542,6 +1557,9 @@ static qboolean CL_Bench_BuildMesh(const refEntity_t *ent, const char *key, benc
                 }
                 if (loose && (m->cls[g] == BENCH_CLS_METAL || m->cls[g] == BENCH_CLS_WOOD)) {
                     m->cls[g] = BENCH_CLS_LOOSE;
+                }
+                if (glass && m->cls[g] != BENCH_CLS_HIDDEN) {
+                    m->cls[g] = BENCH_CLS_GLASS;
                 }
             }
             v0 += sf->numVerts;
@@ -1651,13 +1669,12 @@ static qboolean CL_Bench_QuadFits(const benchMesh_t *m, const float *o, const fl
                 return qfalse; // off the edge
             }
             d = hit.t - BENCH_REACH; // > 0: the surface is below the quad there (the quad floats), < 0: above it (buried)
-            if (d > BENCH_FLOAT_MAX || d < -BENCH_BURY_MAX || m->cls[hit.tri] == BENCH_CLS_OPTIC || m->cls[hit.tri] == BENCH_CLS_HAND
-                || m->cls[hit.tri] == BENCH_CLS_LOOSE) {
+            if (d > BENCH_FLOAT_MAX || d < -BENCH_BURY_MAX || m->cls[hit.tri] == BENCH_CLS_GLASS || m->cls[hit.tri] == BENCH_CLS_HAND) {
                 return qfalse;
             }
             CL_Bench_TriOut(m, hit.tri, geo);
-            if (DotProduct(geo, n) < 0.6f) {
-                return qfalse; // round a corner
+            if (fabs(DotProduct(geo, n)) < 0.6f) {
+                return qfalse; // round a corner (either sign: a surface with inward normals is placed on from the click's side)
             }
         }
     }
@@ -1752,16 +1769,12 @@ static qboolean CL_Bench_PlaceOnHitN(const benchMesh_t *m, const benchHit_t *hit
     float      f[10], d, best = 0.0f;
     int        kind = 0, k, c;
 
-    if (m->cls[hit->tri] == BENCH_CLS_OPTIC) {
-        CL_Bench_Note("NOT ON THE SCOPE - PICK THE GUN ITSELF");
+    if (m->cls[hit->tri] == BENCH_CLS_GLASS) {
+        CL_Bench_Note("NOT ON THE GLASS - PICK THE SCOPE'S BODY");
         return qfalse;
     }
     if (m->cls[hit->tri] == BENCH_CLS_HAND) {
         CL_Bench_Note("NOT ON THE HAND - PICK THE GUN ITSELF");
-        return qfalse;
-    }
-    if (m->cls[hit->tri] == BENCH_CLS_LOOSE) {
-        CL_Bench_Note("NOT ON THE MAGAZINE - IT COMES OFF THE GUN");
         return qfalse;
     }
     d = DotProduct(along, hit->n);
@@ -1874,9 +1887,9 @@ static qboolean CL_Bench_Click(float px, float py)
     if (!CL_Bench_Ray(&m, org, dir, 0.01f, 1e9f, 0.0f, &hit)) {
         CL_Bench_Note("CLICK ON THE GUN");
         Com_DPrintf("^~^~^ CUSTPICK miss\n");
-    } else if (hit.back) {
-        CL_Bench_Note("THAT IS THE INSIDE - TURN THE GUN OVER");
-        Com_DPrintf("^~^~^ CUSTPICK back surf=%s\n", m.surf[hit.tri]);
+    } else if (hit.back && (VectorNegate(hit.n, hit.n), VectorNegate(hit.g, hit.g), hit.facing = -hit.facing, 0)) {
+        // [anywhere] a surface whose stored normals point inwards (the Thompson's magazine) is still a surface the
+        // preview draws: the piece goes on the side that was clicked (the normals are turned to face the click)
     } else if (hit.facing < 0.2f) {
         CL_Bench_Note("TOO EDGE-ON - TURN THE GUN TO FACE IT");
         Com_DPrintf("^~^~^ CUSTPICK edge surf=%s facing=%.2f\n", m.surf[hit.tri], hit.facing);
@@ -1902,7 +1915,7 @@ static qboolean CL_Bench_Click(float px, float py)
                 }
             }
         }
-        if (m.cls[hit.tri] == BENCH_CLS_OPTIC || m.cls[hit.tri] == BENCH_CLS_HAND || m.cls[hit.tri] == BENCH_CLS_LOOSE) {
+        if (m.cls[hit.tri] == BENCH_CLS_GLASS || m.cls[hit.tri] == BENCH_CLS_HAND) {
             Com_DPrintf("^~^~^ CUSTPICK refused surf=%s cls=%d\n", m.surf[hit.tri], m.cls[hit.tri]);
         }
         ok = CL_Bench_PlaceOnHit(&m, &hit, along, qfalse);
@@ -1910,7 +1923,8 @@ static qboolean CL_Bench_Click(float px, float py)
             if (s_editItem == 0) {
                 s_edit.notext = 0; // placing the words shows them
             }
-            CL_Bench_Note(s_editItem == 0 && !CL_Engrave_LettersKey(s_editKey) ? "PLACED - TYPE YOUR WORDS TO SEE THEM" : "");
+            CL_Bench_Note(m.cls[hit.tri] == BENCH_CLS_LOOSE ? "PLACED - IT STAYS PUT WHILE THE MAGAZINE IS OUT"
+                          : (s_editItem == 0 && !CL_Engrave_LettersKey(s_editKey) ? "PLACED - TYPE YOUR WORDS TO SEE THEM" : ""));
         }
     }
     CL_Bench_FreeMesh(&m);
