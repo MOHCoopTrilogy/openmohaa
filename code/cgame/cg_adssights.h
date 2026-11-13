@@ -388,7 +388,7 @@ static const adsSight_t s_adsSights[] = {
     {"models/weapons/thompsonsmg_lv_famastommy.tik", "Thompson (FAMAS II)", {22.4168f, -0.8148f, -5.1548f}, {-6.7622f, -0.7969f, -5.5601f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // thompson
     {"models/weapons/thompsonsmg_lv_tttommy.tik", "Thompson (Team Tactics)", {22.4168f, -0.8148f, -5.1548f}, {-6.7622f, -0.7969f, -5.5601f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // thompson
     {"models/weapons/thompsonsmg_m1a1dk.tik", "Thompson (M1A1 Remodel)", {21.8651f, -0.7900f, -5.1164f}, {-6.3288f, -0.8099f, -5.1702f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // thompson_m1a1
-    {"models/weapons/thompsonsmg_tommy1928d.tik", "Thompson (1928 Tommy)", {23.6157f, -0.7918f, -5.6185f}, {-6.9362f, -0.7778f, -5.4238f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // thompson_1928
+    {"models/weapons/thompsonsmg_tommy1928d.tik", "Thompson (1928 Tommy)", {23.6157f, -0.7918f, -5.6185f}, {-6.6900f, -0.7918f, -5.6000f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // thompson_1928 (R = raised Lyman aperture, hand-set 2026-11-13: docs/proposals/thompson_peep_2026-11-12/tools/lyman.py)
     {"models/weapons/thompsonsmg_tommy27a1.tik", "Thompson (27A1 Commando)", {22.4168f, -0.8148f, -5.1548f}, {-6.7622f, -0.7969f, -5.5601f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // thompson_27a1
     {"models/weapons/thompsonsmg_tommy28.tik", "Thompson (M1928)", {22.6248f, -0.7292f, -5.5323f}, {-6.3361f, -0.7285f, -5.8120f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // thompson_m1928
     {"models/weapons/tt33.tik", "TT-33 Tokarev", {10.8151f, -0.6104f, -3.3761f}, {0.3725f, -0.5703f, -3.3384f}, 0.000000f, {0.000f, 0.000f, -1.000f}, 0.000f}, // tt_33_tokarev
