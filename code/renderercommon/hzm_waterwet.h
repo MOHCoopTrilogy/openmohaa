@@ -28,6 +28,14 @@ Header-only; needs q_shared.h first (Q_stricmpn).
 
 #define HZM_WET_AUTO    1   // r_hzmWet   -1 means this. ON since v1.10.3 (plan D7, the user's decision 2026-09-28)
 #define HZM_WATER_AUTO  1   // r_hzmWater -1 means this. ON since v1.10.3 (plan D7, the user's decision 2026-09-28)
+// [2026-11-13, user-approved water extras 3/5/6] r_hzmWaterShore (soft shore edge + shore foam), r_hzmWaterRipples
+// (bullet / explosion rings, rain rings, boat wakes), r_hzmWaterCaustics (light patterns just below and beside the
+// waterline): each -1 = AUTO = this. COLD-preset water only, never on the Omaha maps (HZM_WaterExtrasBlocked).
+#define HZM_WATERFX_AUTO 1
+// caustics AUTO is OFF (2026-11-13): the pass runs and lands where it should, but on the dark quay faces of the test maps
+// (roofed pens, overcast Sealed Orders, night t1l3) a multiplied light pattern stayed invisible in every still. Off until a
+// sunlit map proves it (r_hzmWaterCaustics 1 turns it on; r_hzmWaterFxDbg 32 / 64 show where it lands).
+#define HZM_WATERFX_CAUSTICS_AUTO 0
 
 // W1 easing, seconds (cgame)
 #define HZM_WET_TAU_UP      12.0f
@@ -58,6 +66,24 @@ static ID_INLINE qboolean HZM_WaterWetOmahaMap( const char *mapName ) {
 		}
 	}
 	return qfalse;
+}
+
+// the maps the water extras (HZM_WATERFX_AUTO) never touch: the Omaha list above, and m3l3* (the brief named m3l3 next to
+// Omaha; it stays off there too rather than guess)
+static ID_INLINE qboolean HZM_WaterExtrasBlocked( const char *mapName ) {
+	const char	*base;
+
+	if ( HZM_WaterWetOmahaMap( mapName ) ) {
+		return qtrue;
+	}
+	if ( !mapName ) {
+		return qfalse;
+	}
+	base = mapName + strlen( mapName );
+	while ( base > mapName && base[-1] != '/' && base[-1] != '\\' ) {
+		base--;
+	}
+	return !Q_stricmpn( base, "m3l3", 4 ) ? qtrue : qfalse;
 }
 
 // W3 the water pass draws ONLY on these shaders (exact names, case-insensitive): real water surfaces, none of the

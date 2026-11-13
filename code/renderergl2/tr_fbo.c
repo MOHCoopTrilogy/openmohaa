@@ -537,6 +537,15 @@ void FBO_Init(void)
 		R_CheckFBO(tr.hdrDepthFbo);
 	}
 
+	// HZM water extras [2026-11-13]: the colour snapshot target (tr_hzm_water.c); an incomplete FBO leaves the shore edge off
+	if (tr.hzmWaterColorImage)
+	{
+		tr.hzmWaterColorFbo = FBO_Create("_hzmWaterColor", tr.hzmWaterColorImage->width, tr.hzmWaterColorImage->height);
+		FBO_AttachImage(tr.hzmWaterColorFbo, tr.hzmWaterColorImage, GL_COLOR_ATTACHMENT0, 0);
+		if (!R_CheckFBO(tr.hzmWaterColorFbo))
+			tr.hzmWaterColorFbo = NULL;
+	}
+
 	if (tr.screenSsaoImage)
 	{
 		tr.screenSsaoFbo = FBO_Create("_screenssao", tr.screenSsaoImage->width, tr.screenSsaoImage->height);

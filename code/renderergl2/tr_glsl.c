@@ -65,6 +65,7 @@ extern const char *fallbackShader_suppression_fp;
 extern const char *fallbackShader_hitblood_fp;
 extern const char *fallbackShader_hzmscope_fp;   // HZM coop [bug-3462]
 extern const char *fallbackShader_hzmlens_fp;    // HZM coop [scopes1025]
+extern const char *fallbackShader_hzmcaustic_fp;  // HZM water extras: caustics (tr_hzm_water.c)
 extern const char *fallbackShader_heathaze_fp;
 extern const char *fallbackShader_dof_fp;
 extern const char *fallbackShader_underwater_fp;
@@ -329,6 +330,23 @@ static uniformInfo_t uniformsInfo[] =
 	{ "u_HzmRefl2",        GLSL_VEC4 },
 	{ "u_HzmRefl3",        GLSL_VEC4 },
 	{ "u_HzmRefl4",        GLSL_VEC4 },
+	{ "u_HzmFx0",          GLSL_VEC4 },   // HZM water extras (tr_hzm_water.c, 2026-11-13)
+	{ "u_HzmFx1",          GLSL_VEC4 },
+	{ "u_HzmFx2",          GLSL_VEC4 },
+	{ "u_HzmHit0",         GLSL_VEC4 },
+	{ "u_HzmHit1",         GLSL_VEC4 },
+	{ "u_HzmHit2",         GLSL_VEC4 },
+	{ "u_HzmHit3",         GLSL_VEC4 },
+	{ "u_HzmHit4",         GLSL_VEC4 },
+	{ "u_HzmHit5",         GLSL_VEC4 },
+	{ "u_HzmHit6",         GLSL_VEC4 },
+	{ "u_HzmHit7",         GLSL_VEC4 },
+	{ "u_HzmBoat0",        GLSL_VEC4 },
+	{ "u_HzmBoat1",        GLSL_VEC4 },
+	{ "u_HzmBoat2",        GLSL_VEC4 },
+	{ "u_HzmBoat3",        GLSL_VEC4 },
+	{ "u_HzmSceneColor",   GLSL_INT },
+	{ "u_HzmWaterMask",    GLSL_INT },
 };
 
 // HZM gl2 [2026-09-26] vet_phaseS F10: this table is indexed by uniform_t and GLSL_InitUniforms walks it to
@@ -1987,6 +2005,8 @@ void GLSL_InitGPUShaders(void)
 		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMPLANARMAP, TB_HZMPLANAR);
 		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMFARMAP,    TB_HZMFARMASK);
 		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMDEPTHMAP,  TB_SCREENDEPTH);
+		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMSCENECOLOR, TB_NORMALMAP);    // water extras: units this program leaves free
+		GLSL_SetUniformInt(&tr.hzmWaterShader[i], UNIFORM_HZMWATERMASK,  TB_DELUXEMAP);
 		GLSL_FinishGPUShader(&tr.hzmWaterShader[i]);
 		numEtcShaders++;
 	}
@@ -2073,6 +2093,23 @@ void GLSL_InitGPUShaders(void)
 	else
 	{
 		ri.Printf(PRINT_WARNING, "hzmlens shader failed to build - picture-in-picture scope disabled\n");
+	}
+
+	// HZM water extras [2026-11-13] the caustic screen pass (tr_hzm_water.c RB_HZMWaterCaustics). TRY-built: a driver that
+	// rejects it costs the caustics only, never the session.
+	attribs = ATTR_POSITION | ATTR_TEXCOORD;
+	extradefines[0] = 0;
+	if (GLSL_TryInitGPUShader(&tr.hzmCausticShader, "hzmcaustic", attribs, qtrue, extradefines, qtrue, fallbackShader_tonemap_vp, fallbackShader_hzmcaustic_fp))
+	{
+		GLSL_InitUniforms(&tr.hzmCausticShader);
+		GLSL_SetUniformInt(&tr.hzmCausticShader, UNIFORM_TEXTUREMAP,   TB_COLORMAP);     // the scene-depth snapshot
+		GLSL_SetUniformInt(&tr.hzmCausticShader, UNIFORM_HZMWATERMASK, TB_DELUXEMAP);
+		GLSL_SetUniformInt(&tr.hzmCausticShader, UNIFORM_HZMOCCMAP,    TB_HZMRAINOCC);
+		GLSL_FinishGPUShader(&tr.hzmCausticShader);
+	}
+	else
+	{
+		ri.Printf(PRINT_WARNING, "hzmcaustic shader failed to build - water caustics disabled\n");
 	}
 
 	numEtcShaders++;
@@ -2548,6 +2585,7 @@ void GLSL_ShutdownGPUShaders(void)
 	GLSL_DeleteGPUShader(&tr.hitBloodShader);   // HZM coop [user 08-02]
 	GLSL_DeleteGPUShader(&tr.hzmScopeShader);   // HZM coop [bug-3462] (zeroed struct when it never built: no-op)
 	GLSL_DeleteGPUShader(&tr.hzmLensShader);    // HZM coop [scopes1025]
+	GLSL_DeleteGPUShader(&tr.hzmCausticShader); // HZM water extras
 	GLSL_DeleteGPUShader(&tr.dofShader);
 	GLSL_DeleteGPUShader(&tr.underwaterShader);
 	if (tr.hzmLtSkyShaderOk) {

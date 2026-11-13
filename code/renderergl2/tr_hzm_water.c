@@ -36,11 +36,14 @@ BUILT ONCE PER MAP LOAD (R_HZMWaterBuild, from R_HZMWetBuild), only on a non-Oma
 
 #include "tr_local.h"
 #include "tr_dsa.h"
+#include "tr_fbo.h"
 #include "../renderercommon/hzm_waterwet.h"
 #include "../renderercommon/hzm_storm.h" // HZM coop [2026-09-28] storm darkness
 void R_HZM_StormWetUniforms( shaderProgram_t *sp );   // tr_hzm_wet.c
 qboolean RB_HZM_SceneDepthSnapshot( void );           // tr_backend.c
 void RB_HZM_BindSceneDepth( void );
+void RB_HZM_RestoreViewport( void );                  // tr_backend.c
+static float HZM_WaterFade( void );
 
 #define HZM_V4(v, a, b, c, d) ( (v)[0] = (a), (v)[1] = (b), (v)[2] = (c), (v)[3] = (d) )
 #define HZM_RIPPLE_SIZE     256         // power of two: the FFT below
@@ -51,6 +54,7 @@ static cvar_t *r_hzmWater;
 static cvar_t *r_hzmWaterDbg;
 static cvar_t *r_hzmWaterPlanar;     // 1 = render the planar reflection of COLD preset water; 0 (default, until proven) = sky probe only
 static cvar_t *r_hzmWaterPlanarDbg;  // debug bits: 1 NO oblique clip (it is on by default since 2026-11-11), 4 isMirror off, 8 no axis reflection, 16 render without VPF_NOVIEWMODEL
+qboolean hzmWaterColorSnapValid;     // the scene colour snapshot of THIS view (water extras: shore edge), same lifetime
 qboolean hzmWaterSnapValid;          // the scene-depth snapshot of THIS view was taken at its first preset water batch (reset in RB_DrawSurfs)
 int hzmPlanarNoOblique;              // read by R_SetupProjection (tr_main.c)
 static cvar_t *r_hzmWaterPlanarRange;
@@ -978,11 +982,492 @@ static void R_HZMWaterBuildFlow( void )
 	}
 }
 
+/*
+=====================================================================================================================
+WATER EXTRAS (user-approved 2026-11-12 after the reworked water: items 3, 5 and 6). COLD-preset water only - which is all
+non-Omaha water - and never on the Omaha maps or m3l3 (HZM_WaterExtrasBlocked). Each has its own cvar, flags 0, "-1" =
+AUTO = HZM_WATERFX_AUTO (on), live:
+  r_hzmWaterShore     (3) soft shore edge + shore foam: where the bed comes up to the surface the water thins over what
+                      lies under it (the scene colour copied with the contact-foam depth snapshot), and a broken foam
+                      line runs where they meet. Path length through the water, not vertical depth, so a grazing view
+                      does not open a wide clear strip along a quay wall.
+  r_hzmWaterRipples   (5) rings from bullets entering the water and explosions over it (cgame publishes them in
+                      r_hzmWaterHits), rain rings while it rains on open water (cgame r_hzmRainNow, the rain-occlusion
+                      map keeps them out from under roofs), and a Kelvin wake + churned centre line behind moving boats
+                      (refentities whose model name says boat / higgins, by their own frame-to-frame motion).
+  r_hzmWaterCaustics  (6) a screen pass between the depth snapshot and the colour snapshot: dancing light on what lies
+                      just below the waterline (seen through the shore edge) and reflected light on walls and hulls just
+                      above it. Multiplies the lit scene (dst * (1 + c)), so shadow stays shadow.
+r_hzmWaterFxDbg (debug, live): 1 = rain rings as if raining, 2 = a test impact every 0.8 s 400 u ahead on the water,
+4 = an explosion-size one, 8 = a test boat circling 500 u ahead, 32 = caustics x4, 64 = caustic pass debug colours + a gating
+line every 2 s.
+=====================================================================================================================
+*/
+static cvar_t	*r_hzmWaterShore;
+static cvar_t	*r_hzmWaterRipples;
+static cvar_t	*r_hzmWaterCaustics;
+static cvar_t	*r_hzmWaterFxDbg;
+static cvar_t	*r_hzmWaterHits;          // cgame: "id x y z kind;..." the latest impacts (cg_view.c CG_HZMWaterHit)
+static cvar_t	*r_hzmRainNow;            // cgame: 0..1 rain on this map now (cg_view.c CG_HZMWorldWetness)
+static qboolean	s_fxBlocked;              // this map never gets the extras
+
+#define HZM_FX_HITS  8
+#define HZM_FX_BOATS 2
+typedef struct { vec3_t p; double t0; int kind; } hzmFxHit_t;
+static hzmFxHit_t	s_fxHit[HZM_FX_HITS];
+static int			s_fxHitNext;
+static int			s_fxHitLastId = -1;   // -1 = prime on the next read (map load): never replay old hits
+static int			s_fxHitsMod = -1;
+static int			s_fxFrame = -1;
+static vec4_t		s_fxHitU[HZM_FX_HITS];
+static vec4_t		s_fxBoatU[HZM_FX_BOATS * 2];
+static float		s_fxRain;
+typedef struct { int ent; const void *tiki; vec3_t p; vec2_t v; double t; int frame; float beam; } hzmFxBoat_t;
+static hzmFxBoat_t	s_fxBoat[8];
+static struct { const void *tiki; int boat; } s_fxTikiCache[64];
+static int			s_fxTikiN;
+static double		s_fxDbgHitT;
+
+/*
+a water shader whose retail stages write depth (t1l3's canal_water) is already in the depth buffer - and so in the depth
+snapshot - when its pass runs: every pixel of it reads 'bed right under the surface', which turned the whole canal into
+shore foam in the first t1l3 stills. The shore edge cannot see under such water; it is off for it.
+*/
+static qboolean HZM_WaterWritesDepth( const shader_t *sh )
+{
+	int i;
+
+	if ( sh->sort <= SS_OPAQUE ) {
+		return qtrue;
+	}
+	for ( i = 0; i < MAX_SHADER_STAGES; i++ ) {
+		if ( sh->stages[i] && sh->stages[i]->active && ( sh->stages[i]->stateBits & GLS_DEPTHMASK_TRUE ) ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+static int HZM_WaterFxCvar( const cvar_t *cv )
+{
+	if ( !cv || s_fxBlocked || tr.hzmOmahaWorld ) {
+		return 0;
+	}
+	return cv->integer < 0 ? ( cv == r_hzmWaterCaustics ? HZM_WATERFX_CAUSTICS_AUTO : HZM_WATERFX_AUTO ) : cv->integer;
+}
+
+/*
+R_HZMWaterBuildMask - the water-proximity mask for the caustic pass: every COLD water triangle rasterised top-down into a
+16 u grid (its height kept), then spread 96 u outward carrying the nearest water height, so a quay wall or hull beside
+the water knows the waterline it stands in. R = 1 on the water falling to 0 at 96 u, G = height in [zmin, zmin + zrange].
+*/
+static void R_HZMWaterBuildMask( void )
+{
+	enum { MAXDIM = 1024, SPREAD = 6 };
+	float		lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, zmin = 1e9f, zmax = -1e9f, cell = 16.0f;
+	int			i, t, gw, gh, x, y, pass, n = 0;
+	float		*h, *d;
+	byte		*img;
+
+	tr.hzmWaterMaskImage = NULL;
+	for ( i = 0; i < tr.world->numsurfaces; i++ ) {
+		msurface_t *surf = &tr.world->surfaces[i];
+		srfBspSurface_t *srf;
+		int k;
+		if ( !surf->shader || surf->shader->hzmWaterPreset != HZM_WPRESET_COLD || !surf->data
+		     || ( *surf->data != SF_FACE && *surf->data != SF_GRID && *surf->data != SF_TRIANGLES ) ) {
+			continue;
+		}
+		srf = (srfBspSurface_t *)surf->data;
+		for ( k = 0; k < srf->numVerts; k++ ) {
+			const float *p = srf->verts[k].xyz;
+			lo[0] = MIN( lo[0], p[0] ); lo[1] = MIN( lo[1], p[1] );
+			hi[0] = MAX( hi[0], p[0] ); hi[1] = MAX( hi[1], p[1] );
+			zmin = MIN( zmin, p[2] ); zmax = MAX( zmax, p[2] );
+			n++;
+		}
+	}
+	if ( !n ) {
+		return;
+	}
+	lo[0] -= 128.0f; lo[1] -= 128.0f; hi[0] += 128.0f; hi[1] += 128.0f;
+	while ( ( hi[0] - lo[0] ) / cell > MAXDIM || ( hi[1] - lo[1] ) / cell > MAXDIM ) {
+		cell *= 2.0f;
+	}
+	gw = (int)( ( hi[0] - lo[0] ) / cell ) + 1;
+	gh = (int)( ( hi[1] - lo[1] ) / cell ) + 1;
+	h = ri.Malloc( gw * gh * sizeof( float ) );
+	d = ri.Malloc( gw * gh * sizeof( float ) );
+	for ( i = 0; i < gw * gh; i++ ) {
+		h[i] = -1e9f;
+		d[i] = 1e6f;
+	}
+	for ( i = 0; i < tr.world->numsurfaces; i++ ) {
+		msurface_t *surf = &tr.world->surfaces[i];
+		srfBspSurface_t *srf;
+		if ( !surf->shader || surf->shader->hzmWaterPreset != HZM_WPRESET_COLD || !surf->data
+		     || ( *surf->data != SF_FACE && *surf->data != SF_GRID && *surf->data != SF_TRIANGLES ) ) {
+			continue;
+		}
+		srf = (srfBspSurface_t *)surf->data;
+		for ( t = 0; t + 2 < srf->numIndexes; t += 3 ) {
+			const float *a, *b, *c;
+			float	x0, x1, y0, y1, den;
+			int		ix0, ix1, iy0, iy1;
+			if ( srf->indexes[t] >= (glIndex_t)srf->numVerts || srf->indexes[t + 1] >= (glIndex_t)srf->numVerts
+			     || srf->indexes[t + 2] >= (glIndex_t)srf->numVerts ) {
+				continue;
+			}
+			a = srf->verts[srf->indexes[t]].xyz;
+			b = srf->verts[srf->indexes[t + 1]].xyz;
+			c = srf->verts[srf->indexes[t + 2]].xyz;
+			den = ( b[1] - c[1] ) * ( a[0] - c[0] ) + ( c[0] - b[0] ) * ( a[1] - c[1] );
+			if ( fabsf( den ) < 1e-3f ) {
+				continue;     // vertical or degenerate: not a water sheet seen from above
+			}
+			x0 = MIN( a[0], MIN( b[0], c[0] ) ); x1 = MAX( a[0], MAX( b[0], c[0] ) );
+			y0 = MIN( a[1], MIN( b[1], c[1] ) ); y1 = MAX( a[1], MAX( b[1], c[1] ) );
+			ix0 = MAX( 0, (int)( ( x0 - lo[0] ) / cell ) ); ix1 = MIN( gw - 1, (int)( ( x1 - lo[0] ) / cell ) );
+			iy0 = MAX( 0, (int)( ( y0 - lo[1] ) / cell ) ); iy1 = MIN( gh - 1, (int)( ( y1 - lo[1] ) / cell ) );
+			for ( y = iy0; y <= iy1; y++ ) {
+				for ( x = ix0; x <= ix1; x++ ) {
+					float px = lo[0] + ( x + 0.5f ) * cell, py = lo[1] + ( y + 0.5f ) * cell;
+					float l1 = ( ( b[1] - c[1] ) * ( px - c[0] ) + ( c[0] - b[0] ) * ( py - c[1] ) ) / den;
+					float l2 = ( ( c[1] - a[1] ) * ( px - c[0] ) + ( a[0] - c[0] ) * ( py - c[1] ) ) / den;
+					float l3 = 1.0f - l1 - l2;
+					// half a cell of slack: a narrow canal still marks the cells its centre line crosses
+					float sl = -0.5f * cell / MAX( 1.0f, MAX( x1 - x0, y1 - y0 ) );
+					if ( l1 >= sl && l2 >= sl && l3 >= sl ) {
+						float z = l1 * a[2] + l2 * b[2] + l3 * c[2];
+						h[y * gw + x] = MAX( h[y * gw + x], z );
+						d[y * gw + x] = 0.0f;
+					}
+				}
+			}
+		}
+	}
+	// spread: chamfer passes carrying the nearest water's height with the distance
+	for ( pass = 0; pass < 2; pass++ ) {
+		int ys = pass ? gh - 1 : 0, ye = pass ? -1 : gh, st = pass ? -1 : 1;
+		for ( y = ys; y != ye; y += st ) {
+			int xs = pass ? gw - 1 : 0, xe = pass ? -1 : gw;
+			for ( x = xs; x != xe; x += st ) {
+				static const int off[4][2] = { { -1, 0 }, { 0, -1 }, { -1, -1 }, { 1, -1 } };
+				static const float w[4] = { 1.0f, 1.0f, 1.4142f, 1.4142f };
+				int o;
+				for ( o = 0; o < 4; o++ ) {
+					int nx = x + off[o][0] * st, ny = y + off[o][1] * st;
+					if ( nx < 0 || ny < 0 || nx >= gw || ny >= gh ) {
+						continue;
+					}
+					if ( d[ny * gw + nx] + w[o] < d[y * gw + x] ) {
+						d[y * gw + x] = d[ny * gw + nx] + w[o];
+						h[y * gw + x] = h[ny * gw + nx];
+					}
+				}
+			}
+		}
+	}
+	img = ri.Malloc( gw * gh * 4 );
+	for ( i = 0; i < gw * gh; i++ ) {
+		float r = 1.0f - d[i] * cell / ( SPREAD * 16.0f );
+		float g = ( zmax - zmin > 0.5f && h[i] > -1e8f ) ? ( h[i] - zmin ) / ( zmax - zmin ) : 0.0f;
+		r = r < 0.0f ? 0.0f : ( r > 1.0f ? 1.0f : r );
+		g = g < 0.0f ? 0.0f : ( g > 1.0f ? 1.0f : g );
+		img[i * 4 + 0] = (byte)( r * 255.0f + 0.5f );
+		img[i * 4 + 1] = (byte)( g * 255.0f + 0.5f );
+		img[i * 4 + 2] = 0;
+		img[i * 4 + 3] = 255;
+	}
+	tr.hzmWaterMaskImage = R_CreateImage( "*hzmWaterMask", img, gw, gh, IMGTYPE_COLORALPHA,
+	                                      IMGFLAG_NO_COMPRESSION | IMGFLAG_NOLIGHTSCALE | IMGFLAG_CLAMPTOEDGE, GL_RGBA8 );
+	tr.hzmWaterMaskXform[0] = lo[0];
+	tr.hzmWaterMaskXform[1] = lo[1];
+	tr.hzmWaterMaskXform[2] = 1.0f / ( gw * cell );
+	tr.hzmWaterMaskXform[3] = 1.0f / ( gh * cell );
+	tr.hzmWaterMaskZ[0] = zmin;
+	tr.hzmWaterMaskZ[1] = zmax - zmin;
+	ri.Free( img );
+	ri.Free( d );
+	ri.Free( h );
+	ri.Printf( PRINT_DEVELOPER, "^~^~^ HZMWATER fx mask %dx%d cell %.0f z %.1f..%.1f\n", gw, gh, cell, zmin, zmax );
+}
+
+// is this refentity's model a boat (cached per model)
+static qboolean HZM_FxIsBoat( const trRefEntity_t *ent )
+{
+	const dtiki_t	*tk = ent->e.tiki;
+	int				i;
+	qboolean		boat;
+
+	if ( !tk || !tk->name ) {
+		return qfalse;
+	}
+	for ( i = 0; i < s_fxTikiN; i++ ) {
+		if ( s_fxTikiCache[i].tiki == tk ) {
+			return s_fxTikiCache[i].boat ? qtrue : qfalse;
+		}
+	}
+	{
+		char lw[MAX_QPATH];
+		Q_strncpyz( lw, tk->name, sizeof( lw ) );
+		Q_strlwr( lw );
+		boat = ( strstr( lw, "boat" ) || strstr( lw, "higgins" ) || strstr( lw, "lcvp" ) ) ? qtrue : qfalse;
+		if ( strstr( lw, "weapon" ) || strstr( lw, "fx/" ) || strstr( lw, "emitter" ) ) {
+			boat = qfalse;
+		}
+	}
+	if ( s_fxTikiN < (int)ARRAY_LEN( s_fxTikiCache ) ) {
+		s_fxTikiCache[s_fxTikiN].tiki = tk;
+		s_fxTikiCache[s_fxTikiN].boat = boat;
+		s_fxTikiN++;
+	}
+	return boat;
+}
+
+/*
+HZM_WaterFxFrame - once a frame, at the first water batch: the impacts cgame published, the boats in this scene, rain
+*/
+static void HZM_WaterFxFrame( void )
+{
+	double	now = backEnd.refdef.floatTime;
+	int		i, dbg = r_hzmWaterFxDbg ? r_hzmWaterFxDbg->integer : 0;
+
+	if ( s_fxFrame == tr.frameCount ) {
+		return;
+	}
+	s_fxFrame = tr.frameCount;
+
+	// impacts: "id x y z kind;" newest last; a new id is a new hit, timed by this clock from the frame it arrived
+	if ( r_hzmWaterHits && r_hzmWaterHits->modificationCount != s_fxHitsMod ) {
+		const char	*s = r_hzmWaterHits->string;
+		int			maxId = s_fxHitLastId;
+		s_fxHitsMod = r_hzmWaterHits->modificationCount;
+		while ( s && *s ) {
+			int id, kind;
+			float x, y, z;
+			if ( sscanf( s, "%d %f %f %f %d", &id, &x, &y, &z, &kind ) == 5 ) {
+				if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
+					hzmFxHit_t *hh = &s_fxHit[s_fxHitNext++ % HZM_FX_HITS];
+					VectorSet( hh->p, x, y, z );
+					hh->t0 = now;
+					hh->kind = kind ? 1 : 0;
+				}
+				maxId = MAX( maxId, id );
+			}
+			s = strchr( s, ';' );
+			if ( s ) {
+				s++;
+			}
+		}
+		// a reconnect restarts cgame's counter: follow it down instead of ignoring every later hit
+		s_fxHitLastId = ( maxId < s_fxHitLastId - 64 ) ? maxId : MAX( maxId, 0 );
+	} else if ( s_fxHitLastId < 0 ) {
+		s_fxHitLastId = 0;
+	}
+	if ( ( dbg & 6 ) && now - s_fxDbgHitT > 0.8 ) {
+		hzmFxHit_t *hh = &s_fxHit[s_fxHitNext++ % HZM_FX_HITS];
+		const float *o = backEnd.viewParms.or.origin, *f = backEnd.viewParms.or.axis[0];
+		float fl = sqrtf( f[0] * f[0] + f[1] * f[1] ) + 1e-4f;
+		s_fxDbgHitT = now;
+		VectorSet( hh->p, o[0] + f[0] / fl * 400.0f, o[1] + f[1] / fl * 400.0f, s_planarZ != 0.0f ? s_planarZ : tr.hzmColdZ );
+		hh->t0 = now;
+		hh->kind = ( dbg & 4 ) ? 1 : 0;
+		if ( hh->kind ) {
+			hh->p[2] += 40.0f;
+		}
+	}
+	for ( i = 0; i < HZM_FX_HITS; i++ ) {
+		const hzmFxHit_t *hh = &s_fxHit[i];
+		float age = (float)( now - hh->t0 ), life = hh->kind ? 5.0f : 2.4f;
+		if ( hh->t0 > 0.0 && age >= 0.0f && age < life ) {
+			HZM_V4( s_fxHitU[i], hh->p[0], hh->p[1], hh->p[2], age + 16.0f * hh->kind );
+		} else {
+			HZM_V4( s_fxHitU[i], 0.0f, 0.0f, 0.0f, -1.0f );
+		}
+	}
+
+	// rain on this map now (cgame); the debug bit rains everywhere
+	s_fxRain = ( dbg & 1 ) ? 1.0f : ( r_hzmRainNow ? Com_Clamp( 0.0f, 1.0f, r_hzmRainNow->value ) : 0.0f );
+
+	// boats: refentities of a boat model, their velocity from their own motion between frames (scripts move them with
+	// flypath / moveto, which never reaches the renderer as a velocity)
+	for ( i = 0; i < HZM_FX_BOATS * 2; i++ ) {
+		HZM_V4( s_fxBoatU[i], 0.0f, 0.0f, 0.0f, 0.0f );
+	}
+	{
+		int		e, best[HZM_FX_BOATS] = { -1, -1 }, nb = 0;
+		float	bestD[HZM_FX_BOATS] = { 1e30f, 1e30f };
+		for ( e = 0; e < backEnd.refdef.num_entities; e++ ) {
+			const trRefEntity_t	*ent = &backEnd.refdef.entities[e];
+			hzmFxBoat_t			*b = NULL;
+			int					k, freeK = -1, oldK = 0;
+			if ( ent->e.reType != RT_MODEL || ( ent->e.renderfx & ( RF_FIRST_PERSON | RF_DEPTHHACK ) ) || !HZM_FxIsBoat( ent ) ) {
+				continue;
+			}
+			for ( k = 0; k < (int)ARRAY_LEN( s_fxBoat ); k++ ) {
+				if ( s_fxBoat[k].tiki == ent->e.tiki && s_fxBoat[k].ent == ent->e.entityNumber ) {
+					b = &s_fxBoat[k];
+					break;
+				}
+				if ( freeK < 0 && s_fxBoat[k].frame < tr.frameCount - 30 ) {
+					freeK = k;
+				}
+				if ( s_fxBoat[k].frame < s_fxBoat[oldK].frame ) {
+					oldK = k;
+				}
+			}
+			if ( !b ) {
+				b = &s_fxBoat[freeK >= 0 ? freeK : oldK];
+				Com_Memset( b, 0, sizeof( *b ) );
+				b->ent = ent->e.entityNumber;
+				b->tiki = ent->e.tiki;
+				VectorCopy( ent->e.origin, b->p );
+				b->t = now;
+				b->beam = ( ent->e.tiki && ent->e.tiki->name && Q_stristr( ent->e.tiki->name, "rowboat" ) ) ? 26.0f : 44.0f;
+			} else if ( now - b->t > 0.02 ) {
+				float	dt = (float)( now - b->t ), vx, vy, kk;
+				vx = ( ent->e.origin[0] - b->p[0] ) / dt;
+				vy = ( ent->e.origin[1] - b->p[1] ) / dt;
+				if ( dt > 0.5f || vx * vx + vy * vy > 1200.0f * 1200.0f ) {
+					vx = vy = 0.0f;     // a teleport or a stale track: start over
+				}
+				kk = MIN( 1.0f, dt / 0.35f );
+				b->v[0] += ( vx - b->v[0] ) * kk;
+				b->v[1] += ( vy - b->v[1] ) * kk;
+				VectorCopy( ent->e.origin, b->p );
+				b->t = now;
+			}
+			b->frame = tr.frameCount;
+			// the two nearest moving ones
+			{
+				float sp = sqrtf( b->v[0] * b->v[0] + b->v[1] * b->v[1] );
+				float dd = Distance( b->p, backEnd.viewParms.or.origin );
+				int s;
+				if ( sp < 12.0f ) {
+					continue;
+				}
+				for ( s = 0; s < HZM_FX_BOATS; s++ ) {
+					if ( dd < bestD[s] ) {
+						if ( s + 1 < HZM_FX_BOATS ) {
+							bestD[s + 1] = bestD[s];
+							best[s + 1] = best[s];
+						}
+						bestD[s] = dd;
+						best[s] = (int)( b - s_fxBoat );
+						break;
+					}
+				}
+			}
+		}
+		for ( nb = 0; nb < HZM_FX_BOATS; nb++ ) {
+			const hzmFxBoat_t *b;
+			float sp;
+			if ( best[nb] < 0 ) {
+				continue;
+			}
+			b = &s_fxBoat[best[nb]];
+			sp = sqrtf( b->v[0] * b->v[0] + b->v[1] * b->v[1] );
+			{
+				static int s_dbgT;
+				if ( ri.Milliseconds() - s_dbgT > 3000 ) {     // developer: which boat makes the wake (QA)
+					s_dbgT = ri.Milliseconds();
+					ri.Printf( PRINT_DEVELOPER, "^~^~^ HZMWATER fx boat ent %d at %.0f %.0f %.0f speed %.0f heading %.2f %.2f\n", b->ent,
+					           b->p[0], b->p[1], b->p[2], sp, b->v[0] / sp, b->v[1] / sp );
+				}
+			}
+			HZM_V4( s_fxBoatU[nb * 2], b->p[0], b->p[1], b->p[2], sp );
+			HZM_V4( s_fxBoatU[nb * 2 + 1], b->v[0] / sp, b->v[1] / sp, b->beam, 0.0f );
+		}
+		if ( ( dbg & 8 ) && best[0] < 0 ) {
+			// a test boat circling 500 u ahead of the camera at the waterline, 140 u/s
+			const float *o = backEnd.viewParms.or.origin, *f = backEnd.viewParms.or.axis[0];
+			float fl = sqrtf( f[0] * f[0] + f[1] * f[1] ) + 1e-4f, a = (float)fmod( now * 0.25, 6.2831853 );
+			float cx = o[0] + f[0] / fl * 500.0f, cy = o[1] + f[1] / fl * 500.0f;
+			HZM_V4( s_fxBoatU[0], cx + cosf( a ) * 160.0f, cy + sinf( a ) * 160.0f, s_planarZ != 0.0f ? s_planarZ : tr.hzmColdZ, 140.0f );
+			HZM_V4( s_fxBoatU[1], -sinf( a ), cosf( a ), 26.0f, 0.0f );
+		}
+	}
+}
+
+/*
+RB_HZMWaterCaustics - from RB_HZMWaterDepthSnapshot, right after the depth snapshot of a view's first preset water batch and
+before the colour snapshot: one full-target pass of hzmcaustic_fp over the opaque scene. Main views only.
+*/
+static void RB_HZMWaterCaustics( void )
+{
+	shaderProgram_t	*sp = &tr.hzmCausticShader;
+	FBO_t			*fbo = glState.currentFBO;
+	vec4_t			v, k0, k1, k2, k3;
+	const float		*pm = backEnd.viewParms.projectionMatrix;
+	const vec3_t	*ax = (const vec3_t *)backEnd.viewParms.or.axis;
+	float			vw, vh, sun;
+
+	if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 64 ) ) {
+		static int s_t;
+		if ( ri.Milliseconds() - s_t > 2000 ) {
+			s_t = ri.Milliseconds();
+			ri.Printf( PRINT_ALL, "^~^~^ HZMWATER fx caustic cvar %d prog %d mask %d depth %d fbo %d vp %d %d %d %d fbo %d %d fade %.2f\n",
+			           HZM_WaterFxCvar( r_hzmWaterCaustics ), sp->program ? 1 : 0, tr.hzmWaterMaskImage ? 1 : 0, tr.hdrDepthImage ? 1 : 0,
+			           fbo ? 1 : 0, backEnd.viewParms.viewportX, backEnd.viewParms.viewportY, backEnd.viewParms.viewportWidth,
+			           backEnd.viewParms.viewportHeight, fbo ? fbo->width : 0, fbo ? fbo->height : 0, HZM_WaterFade() );
+		}
+	}
+	if ( !HZM_WaterFxCvar( r_hzmWaterCaustics ) || !sp->program || !tr.hzmWaterMaskImage || !tr.hdrDepthImage || !fbo
+	     || backEnd.viewParms.viewportX != 0 || backEnd.viewParms.viewportY != 0
+	     || backEnd.viewParms.viewportWidth != fbo->width || backEnd.viewParms.viewportHeight != fbo->height
+	     || HZM_WaterFade() <= 0.0f ) {
+		return;
+	}
+	vw = (float)MAX( 1, backEnd.viewParms.viewportWidth );
+	vh = (float)MAX( 1, backEnd.viewParms.viewportHeight );
+	GLSL_BindProgram( sp );
+	GLSL_SetUniformVec3( sp, UNIFORM_VIEWORIGIN, backEnd.viewParms.or.origin );
+	HZM_V4( k0, ax[0][0], ax[0][1], ax[0][2], 1.0f / pm[0] );
+	HZM_V4( k1, -ax[1][0], -ax[1][1], -ax[1][2], 1.0f / pm[5] );
+	HZM_V4( k2, ax[2][0], ax[2][1], ax[2][2], 1.0f );
+	HZM_V4( k3, pm[10], pm[14], 1.0f / vw, 1.0f / vh );
+	GLSL_SetUniformVec4( sp, UNIFORM_HZMCONT0, k0 );
+	GLSL_SetUniformVec4( sp, UNIFORM_HZMCONT1, k1 );
+	GLSL_SetUniformVec4( sp, UNIFORM_HZMCONT2, k2 );
+	GLSL_SetUniformVec4( sp, UNIFORM_HZMCONT3, k3 );
+	// strength x the master fade; the sun's share (storm and night take it away), the sheltered share
+	GLSL_SetUniformVec4( sp, UNIFORM_HZMWETSUN, tr.hzmWetSun );
+	R_HZM_StormWetUniforms( sp );
+	sun = tr.hzmWetSun[3];
+	{
+		const hzmStormState_t *hs = R_HZM_Storm();
+		if ( hs->active ) {
+			sun *= 1.0f - hs->sunFade;
+		}
+	}
+	HZM_V4( v, ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 64 ) ) ? 1.0f : 0.0f, 0.0f, 1.2f * HZM_WaterFade() * ( ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 32 ) ) ? 4.0f : 1.0f ), (float)fmod( backEnd.refdef.floatTime, HZM_WATER_TIMEWRAP ) );
+	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX0, v );
+	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, tr.hzmWaterMaskXform );
+	HZM_V4( v, tr.hzmWaterMaskZ[0], tr.hzmWaterMaskZ[1], Com_Clamp( 0.0f, 1.0f, sun ), 0.60f );
+	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX2, v );
+	if ( tr.hzmRainOccImage ) {
+		vec4_t occz = { tr.hzmRainOccZ[0], tr.hzmRainOccZ[1], 0.0f, 0.0f };
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMWETOCC, tr.hzmRainOccXform );
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMWETOCCZ, occz );
+	} else {
+		static const vec4_t zero = { 0.0f, 0.0f, 0.0f, 0.0f };
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMWETOCC, zero );
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMWETOCCZ, zero );
+	}
+	GL_BindToTMU( tr.hzmWaterMaskImage, TB_DELUXEMAP );
+	GL_BindToTMU( tr.hzmRainOccImage ? tr.hzmRainOccImage : tr.whiteImage, TB_HZMRAINOCC );
+	FBO_BlitFromTexture( R_MsaaDepthMinMaxOr( tr.hdrDepthImage ), NULL, NULL, fbo, NULL, sp, NULL,
+	                     GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE | GLS_DEPTHTEST_DISABLE );
+	RB_HZM_RestoreViewport();
+}
+
 static void R_HZMWaterBuildPresets( void )
 {
 	tr.hzmQuayImage = NULL;
 	tr.hzmFloeImage = NULL;
 	tr.hzmIceImage = NULL;
+	tr.hzmWaterMaskImage = NULL;
 	tr.hzmColdWorld = qfalse;
 	tr.hzmPlanarLive = qfalse;
 	if ( !tr.hzmWaterPresetWorld ) {
@@ -994,6 +1479,9 @@ static void R_HZMWaterBuildPresets( void )
 	R_HZMWaterBuildPlanar();      // finds the COLD waterline (tr.hzmColdWorld) and makes the planar target
 	if ( tr.hzmColdWorld && HZM_WaterColdNativeMap( tr.world->baseName ) ) {     // [2026-11-11] the ice plates stay on the maps they were made for
 		R_HZMWaterBuildQuay();    // the quay-distance map is only for the floes of the COLD preset
+	}
+	if ( !s_fxBlocked ) {
+		R_HZMWaterBuildMask();    // water extras: where the caustic pass may light walls and beds
 	}
 }
 
@@ -1016,6 +1504,19 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterPlanarDbg = ri.Cvar_Get( "r_hzmWaterPlanarDbg", "0", 0 );
 	r_hzmWaterLookDbg = ri.Cvar_Get( "r_hzmWaterLookDbg", "0", 0 );
 	r_hzmWaterFar = ri.Cvar_Get( "r_hzmWaterFar", "1", 0 );     // the far water plane (RB_HZMWaterFar); 0 = off, live
+	// water extras (2026-11-13): -1 = AUTO = HZM_WATERFX_AUTO, flags 0 like r_hzmWater (seeded -1 by coop_defaults.cfg)
+	r_hzmWaterShore = ri.Cvar_Get( "r_hzmWaterShore", "-1", 0 );
+	r_hzmWaterRipples = ri.Cvar_Get( "r_hzmWaterRipples", "-1", 0 );
+	r_hzmWaterCaustics = ri.Cvar_Get( "r_hzmWaterCaustics", "-1", 0 );
+	r_hzmWaterFxDbg = ri.Cvar_Get( "r_hzmWaterFxDbg", "0", 0 );
+	r_hzmWaterHits = ri.Cvar_Get( "r_hzmWaterHits", "", 0 );
+	r_hzmRainNow = ri.Cvar_Get( "r_hzmRainNow", "0", 0 );
+	s_fxBlocked = ( !tr.world || HZM_WaterExtrasBlocked( tr.world->baseName ) ) ? qtrue : qfalse;
+	s_fxHitLastId = -1;
+	s_fxHitsMod = -1;
+	s_fxTikiN = 0;
+	Com_Memset( s_fxHit, 0, sizeof( s_fxHit ) );
+	Com_Memset( s_fxBoat, 0, sizeof( s_fxBoat ) );
 
 	tr.hzmWaterReady = qfalse;
 	tr.hzmRippleImage = NULL;
@@ -1159,7 +1660,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	vec4_t			water, occz;
 	float			fade;
 	image_t			*lm = NULL;
-	qboolean		contactOn;
+	qboolean		contactOn, coldFx;
 
 	if ( r_hzmWaterDbg && ( r_hzmWaterDbg->integer & 4 ) ) {
 		return;     // instant retail bypass for before/after captures (no 1.5 s fade)
@@ -1232,8 +1733,14 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		}
 	}
 	// contact foam needs the scene-depth snapshot RB_HZMWaterDepthSnapshot took at the first preset water batch of this view
-	contactOn = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && r_hzmWaterContact && r_hzmWaterContact->integer
+	// [2026-11-13] the snapshot also serves the water extras' shore edge, so it is the snapshot being valid that turns the depth
+	// reads on; the contact foam itself keeps its own switch (u_HzmCold6.w)
+	contactOn = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE
 	              && tr.hdrDepthImage && hzmWaterSnapValid && !s_farDraw ) ? qtrue : qfalse;
+	coldFx = ( tess.shader->hzmWaterPreset == HZM_WPRESET_COLD && !tr.hzmOmahaWorld && !s_fxBlocked ) ? qtrue : qfalse;
+	if ( coldFx ) {
+		HZM_WaterFxFrame();
+	}
 	GLSL_BindProgram( sp );
 
 	GLSL_SetUniformMat4( sp, UNIFORM_MODELVIEWPROJECTIONMATRIX, glState.modelviewProjection );
@@ -1322,7 +1829,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 			GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD5, c5 );
 			{
 				vec4_t c6, c7;
-				HZM_V4( c6, pr->yaw, pr->shore, pr->flow, pr->contact );
+				HZM_V4( c6, pr->yaw, pr->shore, pr->flow, ( r_hzmWaterContact && r_hzmWaterContact->integer ) ? pr->contact : 0.0f );
 				HZM_V4( c7, tr.hzmFlowDir[0], tr.hzmFlowDir[1], 0.0f, 0.0f );
 				GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD6, c6 );
 				GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD7, c7 );
@@ -1344,6 +1851,25 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 				GLSL_SetUniformVec4( sp, UNIFORM_HZMCONT4, k4 );
 				if ( contactOn ) {
 					RB_HZM_BindSceneDepth();
+				}
+				{
+					// water extras: shore (needs this view's colour snapshot), ripples + rain + wakes; zeros switch them off
+					vec4_t		fx0;
+					int			h;
+					qboolean	shoreOn = ( coldFx && contactOn && hzmWaterColorSnapValid && tr.hzmWaterColorImage && HZM_WaterFxCvar( r_hzmWaterShore )
+					                        && !HZM_WaterWritesDepth( tess.shader ) ) ? qtrue : qfalse;
+					qboolean	ripOn = ( coldFx && HZM_WaterFxCvar( r_hzmWaterRipples ) ) ? qtrue : qfalse;
+					static const vec4_t none = { 0.0f, 0.0f, 0.0f, -1.0f };
+					static const vec4_t zero = { 0.0f, 0.0f, 0.0f, 0.0f };
+					HZM_V4( fx0, shoreOn ? 1.0f : 0.0f, ripOn ? 1.0f : 0.0f, 0.0f, ripOn ? s_fxRain : 0.0f );
+					GLSL_SetUniformVec4( sp, UNIFORM_HZMFX0, fx0 );
+					for ( h = 0; h < 8; h++ ) {
+						GLSL_SetUniformVec4( sp, UNIFORM_HZMHIT0 + h, ripOn ? s_fxHitU[h] : none );
+					}
+					for ( h = 0; h < 4; h++ ) {
+						GLSL_SetUniformVec4( sp, UNIFORM_HZMBOAT0 + h, ripOn ? s_fxBoatU[h] : zero );
+					}
+					GL_BindToTMU( shoreOn ? tr.hzmWaterColorImage : tr.whiteImage, TB_NORMALMAP );
 				}
 			}
 		}
@@ -1574,12 +2100,30 @@ void RB_HZMWaterDepthSnapshot( void )
 {
 	mat4_t	projection;
 
-	if ( !r_hzmWaterContact || !r_hzmWaterContact->integer || !tr.hdrDepthFbo || !tr.hdrDepthImage || backEnd.projection2D
+	qboolean	fx = ( !tr.hzmOmahaWorld && !s_fxBlocked && tr.hzmColdWorld ) ? qtrue : qfalse;
+	qboolean	shore = ( fx && HZM_WaterFxCvar( r_hzmWaterShore ) ) ? qtrue : qfalse;
+	qboolean	caus = ( fx && HZM_WaterFxCvar( r_hzmWaterCaustics ) ) ? qtrue : qfalse;
+	FBO_t		*fbo;
+
+	// [2026-11-13] the water extras need it too: the shore edge reads the depth and colour under the water, the caustic pass
+	// the depth
+	if ( !( ( r_hzmWaterContact && r_hzmWaterContact->integer ) || shore || caus ) || !tr.hdrDepthFbo || !tr.hdrDepthImage || backEnd.projection2D
 	     || backEnd.viewParms.targetFbo || ( backEnd.viewParms.flags & ( VPF_DEPTHSHADOW | VPF_SHADOWMAP | VPF_PSHADOW ) )
 	     || ( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) ) {
 		return;
 	}
 	Mat4Copy( glState.projection, projection );
 	hzmWaterSnapValid = RB_HZM_SceneDepthSnapshot();
+	fbo = glState.currentFBO;
+	if ( hzmWaterSnapValid && caus ) {
+		RB_HZMWaterCaustics();     // onto the opaque scene, before the colour copy so the shore edge shows it too
+	}
+	if ( hzmWaterSnapValid && shore && tr.hzmWaterColorFbo && fbo && fbo->width == tr.hzmWaterColorFbo->width
+	     && fbo->height == tr.hzmWaterColorFbo->height ) {
+		FBO_FastBlit( fbo, NULL, tr.hzmWaterColorFbo, NULL, GL_COLOR_BUFFER_BIT, GL_NEAREST );
+		FBO_Bind( fbo );
+		RB_HZM_RestoreViewport();
+		hzmWaterColorSnapValid = qtrue;
+	}
 	GL_SetProjectionMatrix( projection );
 }

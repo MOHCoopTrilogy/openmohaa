@@ -8968,6 +8968,39 @@ float CG_CoopLensSplashLevel(float dt)
 
 /*
 ===============
+CG_HZMWaterHit
+
+HZM coop [2026-11-13] water extras (user-approved item 5): an impact for the gl2 water pass to ring the water with -
+a bullet crossing into water (kind 0, CG_MakeBulletTracerInternal, the instant the engine itself decides it) or any
+explosion (kind 1; the renderer keeps only water within 240 u under it). Published as the latest six in r_hzmWaterHits,
+"id x y z kind;" with a rising id, so the renderer (tr_hzm_water.c HZM_WaterFxFrame) picks up every new one even when
+several land in one frame. Nothing on the Omaha list: the renderer refuses those maps too.
+===============
+*/
+void CG_HZMWaterHit(const vec3_t pos, int kind)
+{
+    static int  s_id;
+    static int  s_n;
+    static char s_ring[6][48];
+    char        out[MAX_STRING_TOKENS];
+    int         i, k;
+
+    if (HZM_WaterWetOmahaMap(cgs.mapname)) {
+        return;
+    }
+    s_id++;
+    Com_sprintf(s_ring[s_n % 6], sizeof(s_ring[0]), "%d %.0f %.0f %.0f %d;", s_id, pos[0], pos[1], pos[2], kind ? 1 : 0);
+    s_n++;
+    out[0] = 0;
+    k      = s_n < 6 ? s_n : 6;
+    for (i = s_n - k; i < s_n; i++) {
+        Q_strcat(out, sizeof(out), s_ring[i % 6]);
+    }
+    cgi.Cvar_Set("r_hzmWaterHits", out);
+}
+
+/*
+===============
 CG_HZMWorldWetness
 
 HZM coop [2026-09-27] RAIN WETNESS publisher (docs/proposals/water_wetness_2026-09-27 plan W1). Publishes
@@ -8988,11 +9021,17 @@ static void CG_HZMWorldWetness(void)
     static char  s_map[MAX_QPATH];
     static float s_w1, s_w2, s_p1, s_p2;
     static float s_pubW = -1.0f, s_pubP = -1.0f;
+    static float s_pubR = -1.0f;
     float        dt, tw = 0.0f, tp = 0.0f;
 
     if (!HZM_WaterWetOmahaMap(cgs.mapname) && CG_CoopPrecipType() == PRECIP_RAIN) {
         tw = HZM_WetFilmTarget(cg.rain.density);
         tp = HZM_WetPuddleTarget(cg.rain.density);
+    }
+    // [2026-11-13] water extras: rain rings follow the rain itself, not the slow film (which dries for minutes after)
+    if (fabs(tw - s_pubR) > 0.01f || (tw == 0.0f && s_pubR != 0.0f)) {
+        s_pubR = tw;
+        cgi.Cvar_Set("r_hzmRainNow", va("%g", tw));
     }
 
     if (s_last == 0 || cg.time < s_last || Q_stricmp(s_map, cgs.mapname)) {

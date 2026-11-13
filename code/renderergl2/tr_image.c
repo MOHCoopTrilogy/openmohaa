@@ -3710,6 +3710,12 @@ void R_CreateBuiltinImages( void ) {
 		if (r_shadowBlur->integer || r_ssao->integer || (r_ppSSAO && r_ppSSAO->integer) || (r_ppDoF && r_ppDoF->integer) || (r_softParticles && r_softParticles->integer))
 			tr.hdrDepthImage = R_CreateImage("*hdrDepth", NULL, width, height, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_R32F);
 
+		// HZM water extras [2026-11-13] (tr_hzm_water.c): the scene colour under the water, copied with the contact-foam
+		// depth snapshot, for the soft shore edge. Only with that depth snapshot; the scene's own format, because a
+		// multisampled scene resolves into it and a resolve blit needs identical formats.
+		if (tr.hdrDepthImage)
+			tr.hzmWaterColorImage = R_CreateImage("*hzmWaterColor", NULL, width, height, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, hdrFormat);
+
 		if (r_drawSunRays->integer)
 			tr.sunRaysImage = R_CreateImage("*sunRays", NULL, width, height, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, rgbFormat);
 

@@ -774,6 +774,11 @@ static void CG_MakeBulletTracerInternal(
                                 VectorCopy(trace.endpos, vTrailStart);
                                 bInWater = qtrue;
 
+                                // HZM coop [2026-11-13] water extras: a ring on the gl2 water where the round went in
+                                if (trace.contents & CONTENTS_FLUID) {
+                                    CG_HZMWaterHit(trace.endpos, 0);
+                                }
+
                                 // HZM coop [user 2026-09-01] rounds cracking into the water beside you
                                 // put spray on the lens. This is the exact instant the engine already
                                 // decided a bullet crossed into fluid, so there is no new trace and no
@@ -1490,6 +1495,9 @@ void CG_MakeExplosionEffect(const vec3_t vPos, int iType)
     vEnd[1] = vPos[1];
     vEnd[2] = vPos[2] - 64.0;
     fRadius = 64.0;
+
+    // HZM coop [2026-11-13] water extras: every explosion; the gl2 water pass rings only water within 240 u under it
+    CG_HZMWaterHit(vPos, 1);
 
     if ((CG_PointContents(vPos, 0)) & MASK_WATER) {
         iBaseEffect = SFX_EXP_GREN_PUDDLE;

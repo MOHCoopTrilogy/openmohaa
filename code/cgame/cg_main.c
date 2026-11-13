@@ -996,6 +996,8 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
             "r_ppHeat", "r_ppSuppress", "r_ppHit", "r_ppRainWet", "coop_dbnoView", "coop_medkitView",
             // [2026-09-27] rain wetness (cg_view.c CG_HZMWorldWetness): the world film + puddle levels
             "r_hzmWetNow", "r_hzmPuddleNow",
+            // [2026-11-13] water extras (cg_view.c CG_HZMWaterHit / CG_HZMWorldWetness): impact rings, rain rings
+            "r_hzmWaterHits", "r_hzmRainNow",
             // [2026-09-03] bug-1202 again, with a member nobody enumerated. r_ppBlood is
             // published from CG_CalcFov exactly like every name above it, and coop_lensBlood is
             // the script-poked input it consumes. Without these, dropping out mid-ramp with 0.85

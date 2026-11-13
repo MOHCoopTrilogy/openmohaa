@@ -1209,6 +1209,25 @@ typedef enum
 	UNIFORM_HZMREFL3,		// (probe brightness, 1 = debug: opposite cube lookup, 0, 0)
 	UNIFORM_HZMREFL4,		// rooms behind the glass: (1 = on for this batch, share of lit rooms, lamp gain, daylight gain)
 
+	// HZM water extras (tr_hzm_water.c, 2026-11-13): shore / ripples / caustics. Appended last, per the rule above.
+	UNIFORM_HZMFX0,			// (shore on, ripples on, caustic strength, rain 0..1)
+	UNIFORM_HZMFX1,			// water-proximity mask world->uv (x0, y0, 1/w, 1/h)
+	UNIFORM_HZMFX2,			// (mask zmin, mask zrange, sun light share, sheltered share)
+	UNIFORM_HZMHIT0,		// eight impacts: (x, y, z, age + 16 * kind), w < 0 = empty
+	UNIFORM_HZMHIT1,
+	UNIFORM_HZMHIT2,
+	UNIFORM_HZMHIT3,
+	UNIFORM_HZMHIT4,
+	UNIFORM_HZMHIT5,
+	UNIFORM_HZMHIT6,
+	UNIFORM_HZMHIT7,
+	UNIFORM_HZMBOAT0,		// boat A (x, y, z, speed), (heading x, y, half beam, 0); boat B the same in 2 / 3
+	UNIFORM_HZMBOAT1,
+	UNIFORM_HZMBOAT2,
+	UNIFORM_HZMBOAT3,
+	UNIFORM_HZMSCENECOLOR,	// sampler, TB_NORMALMAP in the water program: the scene colour snapshot (shore)
+	UNIFORM_HZMWATERMASK,	// sampler, TB_DELUXEMAP: the water-proximity mask (caustics)
+
 	UNIFORM_COUNT
 } uniform_t;
 
@@ -2968,6 +2987,13 @@ typedef struct {
     FBO_t *hzmPlanarFbo;
     qboolean hzmPlanarLive;				// the planar view was rendered THIS frame
     shaderProgram_t hzmWaterShader[2];	// [1] = USE_DEFORM_VERTEXES, the fogShader split
+    // HZM water extras (2026-11-13): the scene colour under the water (shore), the water-proximity mask + caustic pass
+    image_t *hzmWaterColorImage;		// scene colour snapshot, taken with the contact-foam depth snapshot
+    FBO_t *hzmWaterColorFbo;
+    image_t *hzmWaterMaskImage;			// R: 1 on / near preset water (falls to 0 at 96 u), G: its height in the mask range
+    vec4_t hzmWaterMaskXform;			// world -> mask uv (x0, y0, 1/w, 1/h)
+    float hzmWaterMaskZ[2];				// zmin, zrange of the heights in G
+    shaderProgram_t hzmCausticShader;	// screen pass (TRY-built: 0 = caustics off)
     shaderProgram_t hzmReflectShader;	// HZM real reflections: generic + USE_HZM_REFLECT (tr_hzm_reflect.c)
     // HZM coop [2026-09-27] realistic lightning (tr_hzm_lightning.c). In tr so R_Init's memset clears all of it: the
     // program and the bolt image are created on the first lit frame and GLSL_ShutdownGPUShaders / the image shutdown
@@ -4986,6 +5012,7 @@ void RB_HZMWaterDepthSnapshot( void );
 void RB_HZMWaterFar( void );
 extern qboolean hzmWaterFarDone;
 extern qboolean hzmWaterSnapValid;
+extern qboolean hzmWaterColorSnapValid;     // HZM water extras: this view's scene colour snapshot (shore edge)
 
 #ifdef __cplusplus
 }

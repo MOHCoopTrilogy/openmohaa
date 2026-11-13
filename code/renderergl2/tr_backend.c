@@ -1735,6 +1735,7 @@ const void	*RB_DrawSurfs( const void *data ) {
 	backEnd.refdef = cmd->refdef;
 	backEnd.viewParms = cmd->viewParms;
 	hzmWaterSnapValid = qfalse;     // HZM water presets: this view's scene-depth snapshot is not taken yet
+	hzmWaterColorSnapValid = qfalse;
 	hzmWaterFarDone = qfalse;
 
 	// HZM coop [scopes1025] the scope picture-in-picture's view weapon: not drawn here, kept and drawn last on top of the composited scene (tr_hzm_lens.c)
@@ -3051,6 +3052,10 @@ qboolean RB_HZM_SceneDepthSnapshot( void ) {
 RB_HZM_BindSceneDepth - the snapshot on TB_SCREENDEPTH (P2 binds its own depth image here)
 ==================
 */
+void RB_HZM_RestoreViewport( void ) {     // HZM water extras: after a full-target screen pass between batches
+	SetViewportAndScissor();
+}
+
 void RB_HZM_BindSceneDepth( void ) {
 	if (backEnd.softDepthValid && tr.hdrDepthImage) {
 		// HZM gl2 MSAA (plan P2b): the (min, max) image when a shader depth resolve made this snapshot; its r is the

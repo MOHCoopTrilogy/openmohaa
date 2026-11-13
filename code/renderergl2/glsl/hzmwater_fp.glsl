@@ -37,11 +37,106 @@ uniform sampler2D u_HzmQuayMap;     // R: distance to the nearest quay wall / ma
 uniform sampler2D u_HzmFloeMap;     // 256^2 tileable fbm, one field per channel, mean 0.5 sd 0.11
 uniform sampler2D u_HzmIceMap;      // ice colour tile
 uniform sampler2D u_HzmPlanarMap;   // planar reflection of the scene (white = none)
+// [2026-11-13] water extras (tr_hzm_water.c, user-approved items 3 and 5), COLD preset only, never Omaha
+uniform vec4      u_HzmFx0;         // shore on, ripples on, 0, rain 0..1
+uniform vec4      u_HzmHit0;        // impacts: (x, y, z, age + 16 * kind), w < 0 = empty; kind 0 bullet, 1 explosion
+uniform vec4      u_HzmHit1;
+uniform vec4      u_HzmHit2;
+uniform vec4      u_HzmHit3;
+uniform vec4      u_HzmHit4;
+uniform vec4      u_HzmHit5;
+uniform vec4      u_HzmHit6;
+uniform vec4      u_HzmHit7;
+uniform vec4      u_HzmBoat0;       // boat A (x, y, z, speed); speed 0 = none
+uniform vec4      u_HzmBoat1;       // boat A (heading x, y, half beam, 0)
+uniform vec4      u_HzmBoat2;       // boat B
+uniform vec4      u_HzmBoat3;
+uniform sampler2D u_HzmSceneColor;  // the opaque scene under the water (copied with the depth snapshot)
 
 varying vec3      var_Position;
 varying vec2      var_LightTex;
 varying vec2      var_St;
 varying float     var_NormalZ;
+
+// [2026-11-13] one impact's ring packet: xy = surface tilt, z = foam. fpx = world units per pixel here (a ring finer than the
+// pixels is faded out rather than left to sparkle). Bullets ring at the entry point; explosions up to 240 u over the water.
+vec3 HzmHit(vec4 h, vec3 P, float fpx)
+{
+	if (h.w < 0.0)
+	{
+		return vec3(0.0);
+	}
+	float kind = floor(h.w / 16.0);
+	float age  = h.w - kind * 16.0;
+	float big  = step(0.5, kind);
+	float dz   = h.z - P.z;
+	float zok  = (big > 0.5) ? (1.0 - smoothstep(80.0, 240.0, dz)) * (1.0 - smoothstep(20.0, 60.0, -dz)) : 1.0 - smoothstep(10.0, 30.0, abs(dz));
+	vec2  d    = P.xy - h.xy;
+	float r    = length(d);
+	float c    = mix(60.0, 190.0, big);
+	float lam  = mix(8.0, 24.0, big);
+	float life = mix(2.4, 5.0, big);
+	float x    = r - c * age;
+	float w    = lam * (0.8 + 1.2 * age);
+	float env  = exp(-(x * x) / (w * w)) * (1.0 - smoothstep(0.45 * life, life, age)) * zok;
+	env *= 1.0 - smoothstep(lam * 0.2, lam * 0.45, fpx);
+	float amp  = mix(0.22, 0.30, big) * env / (1.0 + r / mix(60.0, 260.0, big));
+	vec2  n    = d / max(r, 0.5) * (amp * cos(6.2831853 * x / lam));
+	float foam = big * zok * (1.0 - smoothstep(0.0, 2.2, age)) * (1.0 - smoothstep(30.0 + 50.0 * age, 60.0 + 90.0 * age, r))
+	           + (1.0 - big) * zok * (1.0 - smoothstep(0.1, 0.5, age)) * (1.0 - smoothstep(2.0, 5.0, r));
+	return vec3(n, foam);
+}
+
+// [2026-11-13] a moving boat: the two Kelvin arms (19.5 deg) with their crests, and a churned, flattened centre line with
+// foam behind the hull. xy = tilt, z = foam, w = how much the chop is calmed (the centre line)
+vec4 HzmWake(vec4 b0, vec4 b1, vec3 P, float fpx)
+{
+	if (b0.w < 12.0 || abs(P.z - b0.z) > 96.0)
+	{
+		return vec4(0.0);
+	}
+	vec2  dir  = b1.xy;
+	vec2  prp  = vec2(-dir.y, dir.x);
+	vec2  rel  = P.xy - b0.xy;
+	float s    = -dot(rel, dir);
+	if (s < -2.0 * b1.z || s > 1600.0)
+	{
+		return vec4(0.0);
+	}
+	float l    = dot(rel, prp);
+	float al   = abs(l);
+	float beam = b1.z;
+	float sp   = clamp(b0.w / 140.0, 0.1, 1.4);
+	float sb   = max(s + beam, 0.0);
+	float arm  = 0.354 * sb + 0.5 * beam;
+	float aw   = 4.0 + 0.10 * sb;
+	float xa   = al - arm;
+	float lam  = 14.0 + 10.0 * sp;
+	float envA = exp(-(xa * xa) / (aw * aw)) * exp(-sb / (380.0 * sp + 80.0)) * sp;
+	envA *= 1.0 - smoothstep(lam * 0.2, lam * 0.45, fpx);
+	vec2  g    = -dir * 0.94 + prp * (l < 0.0 ? -0.34 : 0.34);
+	vec2  n    = g * (0.40 * envA * cos(6.2831853 * dot(rel, g) / lam));
+	float cw   = beam * 0.75 + 0.06 * max(s, 0.0);
+	float cen  = (1.0 - smoothstep(cw * 0.6, cw, al)) * step(0.0, s) * exp(-s / (260.0 * sp + 40.0));
+	float foam = cen * min(1.1 * sp, 1.0) + envA * (1.0 - smoothstep(0.0, 260.0, sb)) * 0.6;
+	return vec4(n, clamp(foam, 0.0, 1.0), cen);
+}
+
+// [2026-11-13] rain rings: one drop per cell of a jittered grid, each on its own clock; the ring never leaves its cell
+vec2 HzmRainRing(vec2 p, float cell, float seed, float t)
+{
+	vec2  id  = floor(p / cell);
+	vec2  f   = p - id * cell;
+	float h1  = fract(sin(dot(id, vec2(12.9898, 78.233)) + seed) * 43758.5453);
+	float h2  = fract(sin(dot(id, vec2(39.3468, 11.135)) + seed * 1.7) * 24634.6345);
+	vec2  c   = (0.3 + 0.4 * vec2(h1, h2)) * cell;
+	float a   = fract(t * (0.8 + 0.5 * h2) + h1 * 7.3);
+	vec2  dd  = f - c;
+	float r   = length(dd);
+	float x   = r - a * 0.27 * cell;
+	float env = exp(-(x * x) / (1.0 + 6.0 * a * a)) * (1.0 - a) * (1.0 - a);
+	return dd / max(r, 0.05) * (env * cos(6.2831853 * x / 2.6));
+}
 
 void main()
 {
@@ -254,7 +349,42 @@ void main()
 			chopv = f1 * 0.6 + f2 * 0.4;
 		}
 		vec2  ch    = chopv * 0.10 * u_HzmCold0.w * fadeC * mm * (1.0 - ((u_HzmCold0.x < 1.5) ? 0.6 : 0.0) * calm);     // oily slicks only in the cold harbour
-		vec3  Nn    = normalize(vec3(sw + ch, 1.0));
+		// [2026-11-13] water extras, item 5: impact rings, boat wakes, rain rings (u_HzmFx0.y = 0 leaves the water as it was)
+		vec2  fxN    = vec2(0.0);
+		float fxFoam = 0.0;
+		float calmW  = 0.0;
+		if (u_HzmFx0.y > 0.5)
+		{
+			float fpx = max(myD, 1.0) / max(u_HzmCont4.x, 1.0);
+			vec3  hr  = HzmHit(u_HzmHit0, P, fpx) + HzmHit(u_HzmHit1, P, fpx) + HzmHit(u_HzmHit2, P, fpx) + HzmHit(u_HzmHit3, P, fpx)
+			          + HzmHit(u_HzmHit4, P, fpx) + HzmHit(u_HzmHit5, P, fpx) + HzmHit(u_HzmHit6, P, fpx) + HzmHit(u_HzmHit7, P, fpx);
+			vec4  wa  = HzmWake(u_HzmBoat0, u_HzmBoat1, P, fpx);
+			vec4  wb  = HzmWake(u_HzmBoat2, u_HzmBoat3, P, fpx);
+			fxN    = hr.xy + wa.xy + wb.xy;
+			calmW  = max(wa.w, wb.w);
+			// foam broken up by two drifting noise layers, never a solid disc or band
+			// two non-commensurate scales, one rotated: a small tile scale repeats visibly as a grid (seen in the first stills)
+			vec2  qF  = vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660);
+			float nFx = texture2D(u_HzmFloeMap, P.xy / 230.0 + vec2(0.013, -0.009) * t).g + texture2D(u_HzmFloeMap, qF / 97.0 + vec2(-0.011, 0.007) * t).b - 0.5;
+			fxFoam = clamp(max(hr.z, max(wa.z, wb.z)), 0.0, 1.0) * smoothstep(0.38, 0.62, nFx) * clamp(1.0 - dist / 3000.0, 0.0, 1.0);
+			if (u_HzmFx0.w > 0.0)
+			{
+				// rain: only where the sky is open over this water (the rain-occlusion map's sharp heights)
+				float shel = 0.0;
+				if (u_HzmWetOccZ.y > 0.0)
+				{
+					float hs = texture2D(u_HzmOccMap, (P.xy - u_HzmWetOcc.xy) * u_HzmWetOcc.zw).r * u_HzmWetOccZ.y + u_HzmWetOccZ.x;
+					shel = smoothstep(24.0, 64.0, hs - P.z);
+				}
+				float rk = u_HzmFx0.w * (1.0 - shel) * (1.0 - smoothstep(250.0, 650.0, dist)) * (1.0 - smoothstep(0.6, 1.3, fpx));
+				if (rk > 0.0)
+				{
+					fxN += (HzmRainRing(P.xy, 23.0, 0.0, t) + HzmRainRing(P.xy + vec2(11.0, 5.0), 37.0, 3.1, t * 0.83)
+					      + HzmRainRing(P.xy + vec2(-7.0, 17.0), 29.0, 7.7, t * 1.13)) * (0.75 * rk);
+				}
+			}
+		}
+		vec3  Nn    = normalize(vec3(sw + ch * (1.0 - 0.6 * calmW) + fxN, 1.0));
 		float ndvC  = max(dot(Nn, E), 0.02);
 		bool  coldP = u_HzmCold0.x < 1.5;
 		float Fc    = min(0.02 + 0.98 * pow(1.0 - ndvC, 5.0), 0.80);
@@ -266,6 +396,28 @@ void main()
 		body *= 0.55 + 0.45 * lmb;           // the baked light: lamp pools lift it, baked shadow keeps it dark
 		body *= mix(1.0, 0.62 + 0.76 * crest, clamp(u_HzmCold0.z, 0.0, 1.0) * ((u_HzmCold0.x < 1.5) ? 0.0 : 1.0));     // the swell shading is for open water; the pens keep their flat dark body     // crests a little lighter than the troughs: the swell reads as rolling
 		body *= 0.92 + 0.16 * (macro - 0.5) * 4.0 * 0.5 + 0.0;
+		// [2026-11-13] water extras, item 3: SOFT SHORE EDGE. Where the bed (or a step, a hull, a quay foot) comes up to the
+		// surface, the water thins over it - by the eye ray's path through the water, so a grazing view does not open a wide
+		// clear strip along a wall - and a broken foam line runs where they meet. shoreA 1 = the water as it was.
+		float shoreA = 1.0;
+		float shoreF = 0.0;
+		// path length through the water, and how fast it changes per pixel: taken outside the branch (derivatives). A bed
+		// that comes up gently changes it slowly; a wall foot changes it by many units a pixel, and there the edge is one or
+		// two pixels of resolved wall / cap colour - a bright sliver along every quay in the first stills - so it stays water.
+		float pathL  = max(min(gapOwn, 1000.0), 0.0) / max(dot(-E, u_HzmCont0.xyz), 0.05);
+		float pathW  = fwidth(pathL);
+		if (u_HzmFx0.x > 0.5 && gapOwn < 1000.0)
+		{
+			float depthV = pathL * max(E.z, 0.0);
+			float fadeS  = (1.0 - smoothstep(1400.0, 2400.0, dist)) * (1.0 - smoothstep(1.5, 4.0, pathW));
+			// only the contact line itself: a pen floor 15-20 u down must stay hidden (the user rejected see-through water)
+			shoreA = mix(1.0, 0.35 + 0.65 * smoothstep(0.0, 8.0, pathL), fadeS);
+			vec3  bed = texelFetch(u_HzmSceneColor, ivec2(gl_FragCoord.xy), 0).rgb;
+			body = mix(bed * vec3(0.60, 0.68, 0.66), body, shoreA);
+			vec2  qS  = vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660);
+			float nSh = texture2D(u_HzmFloeMap, P.xy / 260.0 + vec2(0.012, -0.008) * t).g + texture2D(u_HzmFloeMap, qS / 113.0 + vec2(-0.009, 0.006) * t).b - 0.5;
+			shoreF = (1.0 - smoothstep(0.5, 3.0, depthV)) * (1.0 - smoothstep(6.0, 16.0, pathL)) * smoothstep(0.42, 0.68, nSh) * fadeS;
+		}
 
 		vec3 Rc = reflect(-E, Nn);
 		Rc.z = max(Rc.z, 0.03);
@@ -394,6 +546,7 @@ void main()
 			float cf = smoothstep(0.15, 0.65, acc / 8.0) * smoothstep(0.25, 0.60, nC + 0.35) * smoothstep(10.0, 60.0, gapOwn) * u_HzmCold6.w;
 			wcap = max(wcap, cf * clamp(1.0 - dist / 3500.0, 0.0, 1.0));
 		}
+		wcap = max(wcap, max(shoreF * 0.75, fxFoam * 0.85));     // [2026-11-13] water extras: shore line, impacts, wakes
 		wcol = mix(wcol, vec3(0.74, 0.80, 0.82) * (0.40 + 0.60 * min(lmb * 1.3, 1.2)), wcap * 0.9);
 		vec3  col  = mix(wcol + u_HzmWetSunCol.rgb * gc * 0.6 * (1.0 - wcap), iceCol, iceA);
 		col = mix(col, u_GlobalFogColor.rgb, fC);
@@ -404,6 +557,7 @@ void main()
 			ramp = clamp((u_HzmCold5.z - u_HzmCold5.y) * rc + u_HzmCold5.y, 0.0, 1.0);
 		}
 		float ac2 = farK * u_HzmCold0.y * u_HzmWater.x * ramp * ((u_HzmCold0.x < 1.5) ? 1.0 : shallowK);     // the pens' water is opaque by design; only open water lets things at the surface show through
+		ac2 = mix(farK * u_HzmWater.x, ac2, shoreA);     // [2026-11-13] the shore edge carries the bed itself: cover the retail layer there
 		gl_FragColor = vec4(col * ac2, ac2);
 		return;
 	}
