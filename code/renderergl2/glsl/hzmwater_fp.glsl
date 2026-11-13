@@ -284,7 +284,9 @@ void main()
 			// planar reflection: the scene from the mirrored camera, same screen position as this fragment
 			float pk = clamp(1.0 - dist / 3000.0, 0.2, 1.0);
 			vec2  puv = gl_FragCoord.xy * u_HzmCold4.zw + (sw + ch) * vec2(0.20, 0.45) * pk;
-			reflc = mix(reflc, texture2D(u_HzmPlanarMap, clamp(puv, vec2(0.002), vec2(0.998))).rgb, u_HzmCold2.w);
+			// [2026-11-12] only water on the plane the view was mirrored through (another level would show a shifted picture)
+			float onPlane = (u_HzmFar0.w > 0.5) ? 1.0 - smoothstep(3.0, 6.0, abs(P.z - u_HzmFar0.z)) : 1.0;
+			reflc = mix(reflc, texture2D(u_HzmPlanarMap, clamp(puv, vec2(0.002), vec2(0.998))).rgb, u_HzmCold2.w * onPlane);
 		}
 
 		// glint: the legacy lobe (roughness floor 0.26 + Toksvig + range + haze): a narrower one is sparkle in motion

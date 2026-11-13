@@ -53,6 +53,10 @@ static cvar_t *r_hzmWaterPlanar;     // 1 = render the planar reflection of COLD
 static cvar_t *r_hzmWaterPlanarDbg;  // debug bits: 1 NO oblique clip (it is on by default since 2026-11-11), 4 isMirror off, 8 no axis reflection, 16 render without VPF_NOVIEWMODEL
 qboolean hzmWaterSnapValid;          // the scene-depth snapshot of THIS view was taken at its first preset water batch (reset in RB_DrawSurfs)
 int hzmPlanarNoOblique;              // read by R_SetupProjection (tr_main.c)
+static int s_waterSeenFrame = -100000; // [2026-11-12] tr.frameCount when a main view last drew cold-preset water (the AUTO planar gate)
+static float s_waterSeenZ;            // ... the height of that water nearest below the eye (the plane to mirror next frame)
+static float s_waterSeenD;
+static float s_planarZ;               // the plane the mirrored view of THIS frame was rendered for
 static cvar_t *r_hzmWaterBody;       // tuning: multiplies the preset body colours (default 2.0)
 static cvar_t *r_hzmWaterIce;        // tuning: ICE preset lightmap gain multiplier (default 0.7)
 static cvar_t *r_hzmWaterFloe;       // tuning: multiplies the floe amount (default 1.0)
@@ -819,6 +823,52 @@ static void R_HZMWaterBuildPlanar( void )
 			touch |= ( levels[k].mins[1] <= y0 + 512.0f ) ? 4 : 0;
 			touch |= ( levels[k].maxs[1] >= y1 - 512.0f ) ? 8 : 0;
 		}
+		// [2026-11-12, flfix2 look] a sea bed or an outer ground sheet lying UNDER the waterline widens the map's bounds
+		// past the water's edge (converted Sealed Orders: a seabed at -999 runs to x -15400, the sea stops at -12155), so the
+		// test above never saw the sea reach the edge and the open sea ended in the view. Land is what stands ABOVE the
+		// waterline: a side the water reaches within 512 u of everything visible above it counts as running off the map
+		// too. A canal or a pond inside a town is still ringed by land above its waterline and never qualifies.
+		{
+			vec3_t	lmins, lmaxs;
+			int		si, vi, nAbove = 0;
+			ClearBounds( lmins, lmaxs );
+			for ( si = 0; si < tr.world->numsurfaces; si++ ) {
+				const msurface_t *ls = &tr.world->surfaces[si];
+				const srfBspSurface_t *lsrf;
+				if ( !ls->shader || ls->shader->isSky || ls->shader->hzmWater || ( ls->shader->surfaceFlags & SURF_NODRAW ) || !ls->data ) {
+					continue;
+				}
+				if ( *ls->data != SF_FACE && *ls->data != SF_GRID && *ls->data != SF_TRIANGLES ) {
+					continue;
+				}
+				lsrf = (const srfBspSurface_t *)ls->data;
+				for ( vi = 0; vi < lsrf->numVerts; vi++ ) {
+					if ( lsrf->verts[vi].xyz[2] > levels[k].z + 16.0f ) {
+						AddPointToBounds( lsrf->verts[vi].xyz, lmins, lmaxs );
+						nAbove++;
+					}
+				}
+			}
+			for ( si = 0; si < tr.world->numTerraPatches; si++ ) {     // terrain is land too (MOHAA keeps it out of the surfaces)
+				const cTerraPatchUnpacked_t *tp = &tr.world->terraPatches[si];
+				for ( vi = 0; vi < 81; vi++ ) {
+					vec3_t q;
+					q[0] = tp->x0 + 64.0f * ( vi % 9 );
+					q[1] = tp->y0 + 64.0f * ( vi / 9 );
+					q[2] = tp->z0 + 2.0f * tp->heightmap[vi];
+					if ( q[2] > levels[k].z + 16.0f ) {
+						AddPointToBounds( q, lmins, lmaxs );
+						nAbove++;
+					}
+				}
+			}
+			if ( nAbove ) {
+				touch |= ( levels[k].mins[0] <= lmins[0] + 512.0f ) ? 16 : 0;
+				touch |= ( levels[k].maxs[0] >= lmaxs[0] - 512.0f ) ? 32 : 0;
+				touch |= ( levels[k].mins[1] <= lmins[1] + 512.0f ) ? 64 : 0;
+				touch |= ( levels[k].maxs[1] >= lmaxs[1] - 512.0f ) ? 128 : 0;
+			}
+		}
 		s_farZ = levels[k].z;
 		s_farShader = levels[k].shader;
 		s_farOn = ( touch && !tr.hzmOmahaWorld && s_farShader && dx * dx + dy * dy >= 1500.0f * 1500.0f ) ? qtrue : qfalse;
@@ -916,7 +966,7 @@ void R_HZMWaterBuild( void )
 	r_hzmWater = ri.Cvar_Get( "r_hzmWater", "-1", 0 );
 	r_hzmWaterDbg = ri.Cvar_Get( "r_hzmWaterDbg", "0", 0 );
 	r_hzmWaterPreset = ri.Cvar_Get( "r_hzmWaterPreset", "1", 0 );
-	r_hzmWaterPlanar = ri.Cvar_Get( "r_hzmWaterPlanar", "0", 0 );     // OFF until the planar view is proven (user 2026-10-25)
+	r_hzmWaterPlanar = ri.Cvar_Get( "r_hzmWaterPlanar", "-1", 0 );    // -1 AUTO (2026-11-12): at Real while water is on screen; 0 Real + You only; 1 always
 	r_hzmWaterBody = ri.Cvar_Get( "r_hzmWaterBody", "2.0", 0 );
 	r_hzmWaterFloe = ri.Cvar_Get( "r_hzmWaterFloe", "1.0", 0 );
 	r_hzmWaterContact = ri.Cvar_Get( "r_hzmWaterContact", "1", 0 );
@@ -1106,6 +1156,23 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	if ( !sp->program ) {
 		return;
 	}
+	// real water only: the far plane (s_farDraw) is drawn behind everything once any water shows and must not keep the
+	// mirrored view alive on its own. Counted in frames: backEnd.refdef.time and the frontend's fd->time are not one clock.
+	// [2026-11-12] which water: the batch's own height, not the shader's mean - one water shader can lie at two heights (the
+	// converted Sealed Orders sea at -253 and its canal at -284 are both tehao_indoorwater, so the mean matched neither and no
+	// water got the mirrored view). The plane mirrored next frame is the seen water nearest below the eye.
+	if ( tess.shader->hzmWaterPreset == HZM_WPRESET_COLD && !s_farDraw && !backEnd.viewParms.targetFbo && tess.numVertexes ) {
+		float bz = ( backEnd.currentEntity == &tr.worldEntity ) ? tess.xyz[0][2] : tess.shader->hzmWaterZ;
+		float d  = backEnd.viewParms.or.origin[2] - bz;
+		if ( s_waterSeenFrame != tr.frameCount ) {
+			s_waterSeenD = 1.0e30f;
+		}
+		if ( d > 8.0f && d < s_waterSeenD ) {
+			s_waterSeenD = d;
+			s_waterSeenZ = bz;
+		}
+		s_waterSeenFrame = tr.frameCount;     // the mirrored view is worth rendering next frame
+	}
 	// contact foam needs the scene-depth snapshot RB_HZMWaterDepthSnapshot took at the first preset water batch of this view
 	contactOn = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && r_hzmWaterContact && r_hzmWaterContact->integer
 	              && tr.hdrDepthImage && hzmWaterSnapValid && !s_farDraw ) ? qtrue : qfalse;
@@ -1178,7 +1245,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		float					bg = ( tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && r_hzmWaterBody ) ? r_hzmWaterBody->value : 1.0f;
 		float					fg = r_hzmWaterFloe ? r_hzmWaterFloe->value : 1.0f;
 		HZM_V4( c1, pr->deep[0] * bg, pr->deep[1] * bg, pr->deep[2] * bg, pr->floe * fg * ( tr.hzmQuayImage ? 1.0f : 0.0f ) );
-		HZM_V4( c2, pr->shallow[0] * bg, pr->shallow[1] * bg, pr->shallow[2] * bg, ( on && tr.hzmPlanarLive && tr.hzmPlanarImage && fabs( tess.shader->hzmWaterZ - tr.hzmColdZ ) < 4.0f ) ? pr->planar : 0.0f );     // the mirrored view is for water ON the waterline
+		HZM_V4( c2, pr->shallow[0] * bg, pr->shallow[1] * bg, pr->shallow[2] * bg, ( on && tr.hzmPlanarLive && tr.hzmPlanarImage && !s_farDraw ) ? pr->planar : 0.0f );     // per fragment: only water ON the mirrored plane takes it (u_HzmFar0.zw)     // the mirrored view is for water ON the waterline
 		HZM_V4( c4, tr.hzmQuayMax, pr->drift, pr->lmgain * ( r_hzmWaterIce ? r_hzmWaterIce->value : 1.0f ), 0.0f );
 		if ( tess.shader->hzmWaterPreset == HZM_WPRESET_COLD ) {
 			c4[2] = 1.0f / MAX( 1, backEnd.viewParms.viewportWidth );     // COLD: 1 / main viewport, for the planar lookup
@@ -1236,7 +1303,9 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
 	{
 		vec4_t far0;
-		HZM_V4( far0, s_farDraw ? 1.0f : 0.0f, backEnd.viewParms.zFar, 0.0f, 0.0f );
+		// z, w: the height the mirrored view was rendered for, and 1 = test it per fragment (one water shader can lie at two
+		// heights in one batch, so the test cannot be made per draw)
+		HZM_V4( far0, s_farDraw ? 1.0f : 0.0f, backEnd.viewParms.zFar, s_planarZ, ( backEnd.currentEntity == &tr.worldEntity ) ? 1.0f : 0.0f );
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMFAR0, far0 );
 	}
 	if ( s_farDraw ) {
@@ -1335,7 +1404,18 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 
 	tr.hzmPlanarLive = qfalse;
 	if ( !tr.hzmColdWorld || !tr.hzmPlanarFbo || !tr.hzmPlanarImage || tr.hzmOmahaWorld
-	     || !r_hzmWaterPlanar || ( !r_hzmWaterPlanar->integer && R_HZM_ReflectLevel() < 2 ) || !r_hzmWaterPreset || !r_hzmWaterPreset->integer ) {
+	     || !r_hzmWaterPlanar || !r_hzmWaterPreset || !r_hzmWaterPreset->integer ) {
+		return;
+	}
+	// [2026-11-12, flfix2 look: "the canal water has no real reflections"] r_hzmWaterPlanar -1 = AUTO: the water's
+	// mirrored view also runs at Real (r_hzmReflect 1), but only while waterline water was drawn in the last 30 frames, so a
+	// frame with no water on screen pays nothing. Without it, Real water reflected the two-colour sky only - on every map,
+	// most visibly a town canal, where the walls and bridges a real canal mirrors were missing. 0 = only at Real + You
+	// (the old default), 1 = always.
+	if ( r_hzmWaterPlanar->integer == 0 ? R_HZM_ReflectLevel() < 2
+	     : r_hzmWaterPlanar->integer < 0 ? ( R_HZM_ReflectLevel() < 2
+	                                        && ( R_HZM_ReflectLevel() < 1 || (unsigned)( tr.frameCount - s_waterSeenFrame ) > 30u ) )
+	     : qfalse ) {
 		return;
 	}
 	if ( R_HZM_ReflectPlanarTaken() ) {
@@ -1346,6 +1426,10 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 		return;
 	}
 	zw = tr.hzmColdZ;
+	if ( (unsigned)( tr.frameCount - s_waterSeenFrame ) <= 30u && s_waterSeenD < 1.0e29f ) {
+		zw = s_waterSeenZ;      // the water the player is looking at, which need not be the map's main waterline
+	}
+	s_planarZ = zw;
 	if ( fd->vieworg[2] < zw + 8.0f ) {
 		return;
 	}
