@@ -53,6 +53,7 @@ static cvar_t *r_hzmWaterPlanar;     // 1 = render the planar reflection of COLD
 static cvar_t *r_hzmWaterPlanarDbg;  // debug bits: 1 NO oblique clip (it is on by default since 2026-11-11), 4 isMirror off, 8 no axis reflection, 16 render without VPF_NOVIEWMODEL
 qboolean hzmWaterSnapValid;          // the scene-depth snapshot of THIS view was taken at its first preset water batch (reset in RB_DrawSurfs)
 int hzmPlanarNoOblique;              // read by R_SetupProjection (tr_main.c)
+static cvar_t *r_hzmWaterPlanarRange;
 static int s_waterSeenFrame = -100000; // [2026-11-12] tr.frameCount when a main view last drew cold-preset water (the AUTO planar gate)
 static float s_waterSeenZ;            // ... the height of that water nearest below the eye (the plane to mirror next frame)
 static float s_waterSeenD;
@@ -966,6 +967,7 @@ void R_HZMWaterBuild( void )
 	r_hzmWater = ri.Cvar_Get( "r_hzmWater", "-1", 0 );
 	r_hzmWaterDbg = ri.Cvar_Get( "r_hzmWaterDbg", "0", 0 );
 	r_hzmWaterPreset = ri.Cvar_Get( "r_hzmWaterPreset", "1", 0 );
+	r_hzmWaterPlanarRange = ri.Cvar_Get( "r_hzmWaterPlanarRange", "3000", 0 );   // AUTO: water farther than this (xy) does not keep the mirrored view alive
 	r_hzmWaterPlanar = ri.Cvar_Get( "r_hzmWaterPlanar", "-1", 0 );    // -1 AUTO (2026-11-12): at Real while water is on screen; 0 Real + You only; 1 always
 	r_hzmWaterBody = ri.Cvar_Get( "r_hzmWaterBody", "2.0", 0 );
 	r_hzmWaterFloe = ri.Cvar_Get( "r_hzmWaterFloe", "1.0", 0 );
@@ -1164,14 +1166,32 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	if ( tess.shader->hzmWaterPreset == HZM_WPRESET_COLD && !s_farDraw && !backEnd.viewParms.targetFbo && tess.numVertexes ) {
 		float bz = ( backEnd.currentEntity == &tr.worldEntity ) ? tess.xyz[0][2] : tess.shader->hzmWaterZ;
 		float d  = backEnd.viewParms.or.origin[2] - bz;
-		if ( s_waterSeenFrame != tr.frameCount ) {
-			s_waterSeenD = 1.0e30f;
+		float range = r_hzmWaterPlanarRange ? r_hzmWaterPlanarRange->value : 3000.0f;
+		qboolean nearEye = qtrue;
+		// [2026-11-12] DRAWN is not SEEN: a canal 5000u away behind a street of houses is still submitted (and depth-
+		// rejected), and on Sealed Orders' square that bought a whole second scene for nothing (+11 ms). Only water whose
+		// batch reaches within r_hzmWaterPlanarRange of the eye (horizontal) keeps the mirrored view alive.
+		if ( backEnd.currentEntity == &tr.worldEntity && range > 0.0f ) {
+			float mn[2] = { 1.0e30f, 1.0e30f }, mx[2] = { -1.0e30f, -1.0e30f }, dx, dy;
+			int v;
+			for ( v = 0; v < tess.numVertexes; v++ ) {
+				mn[0] = MIN( mn[0], tess.xyz[v][0] ); mx[0] = MAX( mx[0], tess.xyz[v][0] );
+				mn[1] = MIN( mn[1], tess.xyz[v][1] ); mx[1] = MAX( mx[1], tess.xyz[v][1] );
+			}
+			dx = MAX( 0.0f, MAX( mn[0] - backEnd.viewParms.or.origin[0], backEnd.viewParms.or.origin[0] - mx[0] ) );
+			dy = MAX( 0.0f, MAX( mn[1] - backEnd.viewParms.or.origin[1], backEnd.viewParms.or.origin[1] - mx[1] ) );
+			nearEye = ( dx * dx + dy * dy <= range * range ) ? qtrue : qfalse;
 		}
-		if ( d > 8.0f && d < s_waterSeenD ) {
-			s_waterSeenD = d;
-			s_waterSeenZ = bz;
+		if ( nearEye ) {
+			if ( s_waterSeenFrame != tr.frameCount ) {
+				s_waterSeenD = 1.0e30f;
+			}
+			if ( d > 8.0f && d < s_waterSeenD ) {
+				s_waterSeenD = d;
+				s_waterSeenZ = bz;
+			}
+			s_waterSeenFrame = tr.frameCount;     // the mirrored view is worth rendering next frame
 		}
-		s_waterSeenFrame = tr.frameCount;     // the mirrored view is worth rendering next frame
 	}
 	// contact foam needs the scene-depth snapshot RB_HZMWaterDepthSnapshot took at the first preset water batch of this view
 	contactOn = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && r_hzmWaterContact && r_hzmWaterContact->integer
