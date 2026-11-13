@@ -256,12 +256,12 @@ void main()
 		vec2  ch    = chopv * 0.10 * u_HzmCold0.w * fadeC * mm * (1.0 - ((u_HzmCold0.x < 1.5) ? 0.6 : 0.0) * calm);     // oily slicks only in the cold harbour
 		vec3  Nn    = normalize(vec3(sw + ch, 1.0));
 		float ndvC  = max(dot(Nn, E), 0.02);
-		// [2026-11-12, user] grazing: near-mirror (cap 0.80 -> 0.92) - COLD preset only: Omaha keeps its presets exactly
 		bool  coldP = u_HzmCold0.x < 1.5;
-		float Fc    = min(0.02 + 0.98 * pow(1.0 - ndvC, 5.0), coldP ? 0.92 : 0.80);
+		float Fc    = min(0.02 + 0.98 * pow(1.0 - ndvC, 5.0), 0.80);
 
-		// [2026-11-12, user: straight down = darker, more see-through; grazing = near-mirror] the body colour is the deep
-		// one when looking straight down and the lighter scattering one toward grazing (it was the other way round); COLD only
+		// [2026-11-13, user decision 'rework water'] looking straight down shows the deep body colour, the lighter scattering
+		// one only toward grazing (it was the other way round). COLD preset only: Omaha keeps its presets exactly. The first
+		// pass also made steep views see-through and grazing a near-mirror (cap 0.92); both read lighter, not darker, and are gone.
 		vec3 body = (coldP ? mix(u_HzmCold2.rgb, u_HzmCold1.rgb, pow(ndvC, 0.8)) : mix(u_HzmCold1.rgb, u_HzmCold2.rgb, pow(ndvC, 2.2))) + u_HzmWetSkyZ.rgb * ((u_HzmCold0.x < 1.5) ? 0.010 : 0.025);     // less sky-grey in the pens
 		body *= 0.55 + 0.45 * lmb;           // the baked light: lamp pools lift it, baked shadow keeps it dark
 		body *= mix(1.0, 0.62 + 0.76 * crest, clamp(u_HzmCold0.z, 0.0, 1.0) * ((u_HzmCold0.x < 1.5) ? 0.0 : 1.0));     // the swell shading is for open water; the pens keep their flat dark body     // crests a little lighter than the troughs: the swell reads as rolling
@@ -403,11 +403,7 @@ void main()
 			float rc = (u_HzmCold5.w < 1.5) ? var_St.x : var_St.y;
 			ramp = clamp((u_HzmCold5.z - u_HzmCold5.y) * rc + u_HzmCold5.y, 0.0, 1.0);
 		}
-		float ac2 = farK * u_HzmCold0.y * u_HzmWater.x * ramp * ((u_HzmCold0.x < 1.5) ? 1.0 : shallowK);
-		// [2026-11-12, user] see-through looking down: where the bed or a sunken thing lies close below this pixel (the scene-depth
-		// snapshot), a steep view lets up to 45 % of it show through; deep water and grazing views stay opaque
-		if (coldP)
-			ac2 *= 1.0 - 0.45 * pow(ndvC, 2.0) * (1.0 - smoothstep(40.0, 240.0, gapOwn)) * (1.0 - wcap);     // the pens' water is opaque by design; only open water lets things at the surface show through
+		float ac2 = farK * u_HzmCold0.y * u_HzmWater.x * ramp * ((u_HzmCold0.x < 1.5) ? 1.0 : shallowK);     // the pens' water is opaque by design; only open water lets things at the surface show through
 		gl_FragColor = vec4(col * ac2, ac2);
 		return;
 	}
