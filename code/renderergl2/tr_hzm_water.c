@@ -58,6 +58,46 @@ static int s_waterSeenFrame = -100000; // [2026-11-12] tr.frameCount when a main
 static float s_waterSeenZ;            // ... the height of that water nearest below the eye (the plane to mirror next frame)
 static float s_waterSeenD;
 static float s_planarZ;               // the plane the mirrored view of THIS frame was rendered for
+// [2026-11-12] SEEN, not drawn: each candidate water batch is drawn inside an occlusion query (ANY/SAMPLES_PASSED); the
+// results are read three frames later (no stall) and only water with visible pixels keeps the mirrored view alive.
+#define HZM_WQ_SLOTS 3
+#define HZM_WQ_MAX   64
+static GLuint	s_wq[HZM_WQ_SLOTS][HZM_WQ_MAX];
+static float	s_wqZ[HZM_WQ_SLOTS][HZM_WQ_MAX];
+static int		s_wqN[HZM_WQ_SLOTS], s_wqFrame[HZM_WQ_SLOTS] = { -1, -1, -1 };
+static qboolean	s_wqInit;
+static int		s_wqPending;          // the batch being drawn is a candidate (its height in s_wqPendZ)
+static float	s_wqPendZ;
+
+static void HZM_WaterSeen( float bz, float d )
+{
+	if ( s_waterSeenFrame != tr.frameCount ) {
+		s_waterSeenD = 1.0e30f;
+	}
+	if ( d > 8.0f && d < s_waterSeenD ) {
+		s_waterSeenD = d;
+		s_waterSeenZ = bz;
+	}
+	s_waterSeenFrame = tr.frameCount;
+}
+
+// read the slot this frame reuses (three frames old): any sample passed -> that water was seen
+static void HZM_WaterQueryHarvest( int slot )
+{
+	int i;
+	for ( i = 0; i < s_wqN[slot]; i++ ) {
+		GLuint avail = 0, n = 0;
+		qglGetQueryObjectuiv( s_wq[slot][i], GL_QUERY_RESULT_AVAILABLE, &avail );
+		if ( !avail ) {
+			continue;
+		}
+		qglGetQueryObjectuiv( s_wq[slot][i], GL_QUERY_RESULT, &n );
+		if ( n ) {
+			HZM_WaterSeen( s_wqZ[slot][i], backEnd.viewParms.or.origin[2] - s_wqZ[slot][i] );
+		}
+	}
+	s_wqN[slot] = 0;
+}
 static cvar_t *r_hzmWaterBody;       // tuning: multiplies the preset body colours (default 2.0)
 static cvar_t *r_hzmWaterIce;        // tuning: ICE preset lightmap gain multiplier (default 0.7)
 static cvar_t *r_hzmWaterFloe;       // tuning: multiplies the floe amount (default 1.0)
@@ -1183,14 +1223,12 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 			nearEye = ( dx * dx + dy * dy <= range * range ) ? qtrue : qfalse;
 		}
 		if ( nearEye ) {
-			if ( s_waterSeenFrame != tr.frameCount ) {
-				s_waterSeenD = 1.0e30f;
+			if ( glRefConfig.occlusionQuery ) {
+				s_wqPending = 1;              // decided by the query around this batch's draw (below)
+				s_wqPendZ = bz;
+			} else {
+				HZM_WaterSeen( bz, d );       // no queries on this GL: drawn and near counts
 			}
-			if ( d > 8.0f && d < s_waterSeenD ) {
-				s_waterSeenD = d;
-				s_waterSeenZ = bz;
-			}
-			s_waterSeenFrame = tr.frameCount;     // the mirrored view is worth rendering next frame
 		}
 	}
 	// contact foam needs the scene-depth snapshot RB_HZMWaterDepthSnapshot took at the first preset water batch of this view
@@ -1358,6 +1396,30 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		R_DrawElements( tess.numIndexes, tess.firstIndex );
 		return;
 	}
+	if ( s_wqPending && glRefConfig.occlusionQuery ) {
+		int slot = tr.frameCount % HZM_WQ_SLOTS;
+		s_wqPending = 0;
+		if ( !s_wqInit ) {
+			int k;
+			for ( k = 0; k < HZM_WQ_SLOTS; k++ ) {
+				qglGenQueries( HZM_WQ_MAX, s_wq[k] );
+			}
+			s_wqInit = qtrue;
+		}
+		if ( s_wqFrame[slot] != tr.frameCount ) {
+			HZM_WaterQueryHarvest( slot );
+			s_wqFrame[slot] = tr.frameCount;
+		}
+		if ( s_wqN[slot] < HZM_WQ_MAX ) {
+			int q = s_wqN[slot]++;
+			s_wqZ[slot][q] = s_wqPendZ;
+			qglBeginQuery( glRefConfig.occlusionQueryTarget, s_wq[slot][q] );
+			R_DrawElements( tess.numIndexes, tess.firstIndex );
+			qglEndQuery( glRefConfig.occlusionQueryTarget );
+			return;
+		}
+	}
+	s_wqPending = 0;
 	R_DrawElements( tess.numIndexes, tess.firstIndex );
 }
 
