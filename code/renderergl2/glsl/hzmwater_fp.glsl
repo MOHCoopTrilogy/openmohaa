@@ -259,10 +259,10 @@ void main()
 		bool  coldP = u_HzmCold0.x < 1.5;
 		float Fc    = min(0.02 + 0.98 * pow(1.0 - ndvC, 5.0), 0.80);
 
-		// [2026-11-13, user decision 'rework water'] looking straight down shows the deep body colour, the lighter scattering
-		// one only toward grazing (it was the other way round). COLD preset only: Omaha keeps its presets exactly. The first
+		// [2026-11-13, user decision 'rework water'] looking straight down shows the deep body colour, lifting only 35 % toward the lighter
+		// scattering one at grazing, so the middle distance does not turn grey (it was shallow straight down, deep at grazing). COLD preset only: Omaha keeps its presets exactly. The first
 		// pass also made steep views see-through and grazing a near-mirror (cap 0.92); both read lighter, not darker, and are gone.
-		vec3 body = (coldP ? mix(u_HzmCold2.rgb, u_HzmCold1.rgb, pow(ndvC, 0.8)) : mix(u_HzmCold1.rgb, u_HzmCold2.rgb, pow(ndvC, 2.2))) + u_HzmWetSkyZ.rgb * ((u_HzmCold0.x < 1.5) ? 0.010 : 0.025);     // less sky-grey in the pens
+		vec3 body = (coldP ? mix(u_HzmCold1.rgb, u_HzmCold2.rgb, 0.35 * pow(1.0 - ndvC, 1.5)) : mix(u_HzmCold1.rgb, u_HzmCold2.rgb, pow(ndvC, 2.2))) + u_HzmWetSkyZ.rgb * ((u_HzmCold0.x < 1.5) ? 0.010 : 0.025);     // less sky-grey in the pens
 		body *= 0.55 + 0.45 * lmb;           // the baked light: lamp pools lift it, baked shadow keeps it dark
 		body *= mix(1.0, 0.62 + 0.76 * crest, clamp(u_HzmCold0.z, 0.0, 1.0) * ((u_HzmCold0.x < 1.5) ? 0.0 : 1.0));     // the swell shading is for open water; the pens keep their flat dark body     // crests a little lighter than the troughs: the swell reads as rolling
 		body *= 0.92 + 0.16 * (macro - 0.5) * 4.0 * 0.5 + 0.0;
