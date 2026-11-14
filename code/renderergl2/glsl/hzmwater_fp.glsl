@@ -154,7 +154,7 @@ vec3 HzmSurfTrain(float d, float x, float T, float obl, float amp, float seed, f
 	float dd    = max(d, 0.0) + 30.0;
 	float h     = dd * sl;
 	float c     = sqrt(386.0 * h);
-	float tau   = 2.0 * sqrt(dd / (386.0 * sl)) + x * obl / 400.0;
+	float tau   = 2.0 * sqrt(dd / (386.0 * sl)) + x * obl / 400.0 + 0.9 * sin(x / 1300.0 + seed * 9.0) + 0.5 * sin(x / 570.0 + seed * 23.0);
 	float ph    = (t + tau) / T + seed;
 	float n     = floor(ph);
 	float p     = ph - n;
@@ -458,7 +458,7 @@ void main()
 				vec3  w2  = HzmSurfTrain(sd, P.x, 7.40, -0.07, 13.0, 0.37, t, sl, en2);
 				vec3  w3  = HzmSurfTrain(sd, P.x, 5.30, 0.03, 8.0, 0.71, t, sl, 0.5 * (en1 + en2));
 				float aaS = 1.0 - smoothstep(2.5, 6.0, max(myD, 1.0) / max(u_HzmCont4.x, 1.0));
-				surfN = vec2(0.0, (w1.y + w2.y + w3.y) * 1.6 * aaS);
+				surfN = vec2(0.0, (w1.y + w2.y + w3.y) * 0.9 * aaS * smoothstep(0.06, 0.40, E.z));
 				surfK = 1.0 - smoothstep(1300.0, 2600.0, sd);
 				// white water broken up along and across the shore, never a ruled band
 				vec2  qS  = vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660);

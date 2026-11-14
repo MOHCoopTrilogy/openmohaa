@@ -1059,18 +1059,28 @@ break, and run up as white water. hzmwater_fp HzmSurfTrain draws it; the old pai
 switched off and the coop_surf_bore foam layer is not drawn (it would double the break line), gl2 only.
 */
 static cvar_t	*r_hzmWaterSurf;
+/*
+[2026-11-13, coordinator: 'ship Omaha's water OFF until the user approves proper views'] r_hzmWaterOmaha, flags 0, -1 =
+AUTO = OFF: on the Omaha maps the pass draws exactly as v1.10.79 did (its presets only - no reworked body, no far sea,
+no extras, no surf, the occlusion map not bound). 1 = the new Omaha water. Live: everything it gates is read per draw.
+*/
+static cvar_t	*r_hzmWaterOmaha;
+static qboolean HZM_WaterOmahaOn( void )
+{
+	return ( !tr.hzmOmahaWorld || ( r_hzmWaterOmaha && r_hzmWaterOmaha->integer > 0 ) ) ? qtrue : qfalse;
+}
 static qboolean	s_surfMap;                // this map has the fitted surf zone
 shader_t		*hzmSurfHideShader;         // R_AddDrawSurf (tr_main.c) skips it while the surf zone draws
 qboolean		hzmSurfHideOn;
 
 static qboolean HZM_WaterSurfOn( void )
 {
-	return ( s_surfMap && r_hzmWaterSurf && ( r_hzmWaterSurf->integer < 0 ? 0 : r_hzmWaterSurf->integer ) && HZM_WaterFade() > 0.0f ) ? qtrue : qfalse;
+	return ( s_surfMap && HZM_WaterOmahaOn() && r_hzmWaterSurf && ( r_hzmWaterSurf->integer < 0 ? 0 : r_hzmWaterSurf->integer ) && HZM_WaterFade() > 0.0f ) ? qtrue : qfalse;
 }
 
 static int HZM_WaterFxCvar( const cvar_t *cv )
 {
-	if ( !cv || s_fxBlocked || ( tr.hzmOmahaWorld && cv == r_hzmWaterCaustics ) ) {
+	if ( !cv || s_fxBlocked || !HZM_WaterOmahaOn() || ( tr.hzmOmahaWorld && cv == r_hzmWaterCaustics ) ) {
 		return 0;
 	}
 	return cv->integer < 0 ? ( cv == r_hzmWaterCaustics ? HZM_WATERFX_CAUSTICS_AUTO : HZM_WATERFX_AUTO ) : cv->integer;
@@ -1539,7 +1549,8 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterFxDbg = ri.Cvar_Get( "r_hzmWaterFxDbg", "0", 0 );
 	r_hzmWaterHits = ri.Cvar_Get( "r_hzmWaterHits", "", 0 );
 	r_hzmRainNow = ri.Cvar_Get( "r_hzmRainNow", "0", 0 );
-	r_hzmWaterSurf = ri.Cvar_Get( "r_hzmWaterSurf", "-1", 0 );     // -1 = AUTO = OFF until the user has seen it (2026-11-13)
+	r_hzmWaterSurf = ri.Cvar_Get( "r_hzmWaterSurf", "-1", 0 );
+	r_hzmWaterOmaha = ri.Cvar_Get( "r_hzmWaterOmaha", "-1", 0 );     // -1 = AUTO = OFF (Omaha keeps the v1.10.79 water)     // -1 = AUTO = OFF until the user has seen it (2026-11-13)
 	s_surfMap = ( tr.world && !Q_stricmpn( tr.world->baseName, "m3l1a", 5 ) ) ? qtrue : qfalse;
 	hzmSurfHideShader = NULL;
 	hzmSurfHideOn = qfalse;
@@ -1770,7 +1781,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	contactOn = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE
 	              && tr.hdrDepthImage && hzmWaterSnapValid && !s_farDraw ) ? qtrue : qfalse;
 	// every water preset but ice: all non-Omaha water is COLD, Omaha's sea keeps its own presets (2026-11-13)
-	coldFx = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && !s_fxBlocked ) ? qtrue : qfalse;
+	coldFx = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && !s_fxBlocked && HZM_WaterOmahaOn() ) ? qtrue : qfalse;
 	if ( coldFx ) {
 		HZM_WaterFxFrame();
 	}
@@ -1805,7 +1816,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 
 	// [waterfix 2026-10-05] the SHARP rain-occlusion map; the shader marches the reflected ray through it (the old
 	// Gaussian-blurred height copy raised every bank over the water beside it and killed the reflection along canals)
-	if ( tr.hzmRainOccImage ) {
+	if ( tr.hzmRainOccImage && HZM_WaterOmahaOn() ) {     // Omaha off: no occlusion map, exactly as v1.10.79
 		occz[0] = tr.hzmRainOccZ[0];
 		occz[1] = tr.hzmRainOccZ[1];
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMWETOCC, tr.hzmRainOccXform );
@@ -2010,7 +2021,7 @@ void RB_HZMWaterFar( void )
 	mat4_t			oldMv;
 
 	hzmWaterFarDone = qtrue;
-	if ( !s_farOn || !s_farShader || !r_hzmWaterFar || !r_hzmWaterFar->integer || backEnd.projection2D
+	if ( !s_farOn || !HZM_WaterOmahaOn() || !s_farShader || !r_hzmWaterFar || !r_hzmWaterFar->integer || backEnd.projection2D
 	     || backEnd.viewParms.isPortal || backEnd.viewParms.isPortalSky
 	     || ( backEnd.viewParms.flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW | VPF_HZMPLANAR ) )
 	     || ( tr.renderCubeFbo && backEnd.viewParms.targetFbo == tr.renderCubeFbo )
@@ -2143,7 +2154,7 @@ void RB_HZMWaterDepthSnapshot( void )
 {
 	mat4_t	projection;
 
-	qboolean	fx = ( !s_fxBlocked && tr.hzmColdWorld ) ? qtrue : qfalse;
+	qboolean	fx = ( !s_fxBlocked && tr.hzmColdWorld && HZM_WaterOmahaOn() ) ? qtrue : qfalse;
 	qboolean	shore = ( fx && HZM_WaterFxCvar( r_hzmWaterShore ) ) ? qtrue : qfalse;
 	qboolean	caus = ( fx && HZM_WaterFxCvar( r_hzmWaterCaustics ) ) ? qtrue : qfalse;
 	FBO_t		*fbo;
