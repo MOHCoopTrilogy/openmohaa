@@ -13,6 +13,7 @@ project(omohrenderergl2)
 #      2026-10-25 added tr_hzm_lens.c, glsl/hzmlens_fp.glsl - PiP scope lens (scopes1025);
 #      2026-10-12 added tr_hzm_clouds.c + glsl/vclouds_*.glsl - volumetric clouds r_hzmClouds, docs/proposals/volumetric_clouds_2026-09-26;
 #      2026-11-13 added glsl/hzmcaustic_fp.glsl - water extras caustics (tr_hzm_water.c);
+#      2026-11-13 added tr_hzm_mist.c + glsl/hzmmist_fp.glsl - low mist (hzm_mist worldspawn key);
 #      2026-11-11 added tr_hzm_reflect.c - real reflections r_hzmReflect, docs/proposals/reflections_2026-11-11)
 file(GLOB SOURCES_RENDERER "*.c" "*.cpp" "../renderercommon/tr_*.c")
 # Remove Quake III old model source

@@ -2994,6 +2994,7 @@ typedef struct {
     vec4_t hzmWaterMaskXform;			// world -> mask uv (x0, y0, 1/w, 1/h)
     float hzmWaterMaskZ[2];				// zmin, zrange of the heights in G
     shaderProgram_t hzmCausticShader;	// screen pass (TRY-built: 0 = caustics off)
+    shaderProgram_t hzmMistShader;	// HZM low mist screen pass (tr_hzm_mist.c; TRY-built: 0 = no mist)
     shaderProgram_t hzmReflectShader;	// HZM real reflections: generic + USE_HZM_REFLECT (tr_hzm_reflect.c)
     // HZM coop [2026-09-27] realistic lightning (tr_hzm_lightning.c). In tr so R_Init's memset clears all of it: the
     // program and the bolt image are created on the first lit frame and GLSL_ShutdownGPUShaders / the image shutdown

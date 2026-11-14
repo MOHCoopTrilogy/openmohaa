@@ -1697,6 +1697,14 @@ void R_AddDrawSurf( surfaceType_t *surface, shader_t *shader,
 	if ( ( tr.viewParms.flags & VPF_HZMPLANAR ) && shader->hzmWater ) {
 		return;
 	}
+	// HZM Omaha surf zone (tr_hzm_water.c): the coop surf mesh's foam would double the break line
+	{
+		extern shader_t *hzmSurfHideShader;
+		extern qboolean hzmSurfHideOn;
+		if ( hzmSurfHideOn && shader == hzmSurfHideShader ) {
+			return;
+		}
+	}
 
 	// instead of checking for overflow, we just mask the index
 	// so it wraps around

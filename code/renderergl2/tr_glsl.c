@@ -66,6 +66,7 @@ extern const char *fallbackShader_hitblood_fp;
 extern const char *fallbackShader_hzmscope_fp;   // HZM coop [bug-3462]
 extern const char *fallbackShader_hzmlens_fp;    // HZM coop [scopes1025]
 extern const char *fallbackShader_hzmcaustic_fp;  // HZM water extras: caustics (tr_hzm_water.c)
+extern const char *fallbackShader_hzmmist_fp;     // HZM low mist (tr_hzm_mist.c)
 extern const char *fallbackShader_heathaze_fp;
 extern const char *fallbackShader_dof_fp;
 extern const char *fallbackShader_underwater_fp;
@@ -2112,6 +2113,21 @@ void GLSL_InitGPUShaders(void)
 		ri.Printf(PRINT_WARNING, "hzmcaustic shader failed to build - water caustics disabled\n");
 	}
 
+	// HZM low mist [2026-11-13] (tr_hzm_mist.c RB_HZMMist): a level's hzm_mist box, blended onto the HDR scene. TRY-built.
+	attribs = ATTR_POSITION | ATTR_TEXCOORD;
+	extradefines[0] = 0;
+	if (GLSL_TryInitGPUShader(&tr.hzmMistShader, "hzmmist", attribs, qtrue, extradefines, qtrue, fallbackShader_tonemap_vp, fallbackShader_hzmmist_fp))
+	{
+		GLSL_InitUniforms(&tr.hzmMistShader);
+		GLSL_SetUniformInt(&tr.hzmMistShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);     // the scene-depth snapshot
+		GLSL_SetUniformInt(&tr.hzmMistShader, UNIFORM_HZMOCCMAP,  TB_HZMRAINOCC);
+		GLSL_FinishGPUShader(&tr.hzmMistShader);
+	}
+	else
+	{
+		ri.Printf(PRINT_WARNING, "hzmmist shader failed to build - low mist disabled\n");
+	}
+
 	numEtcShaders++;
 
 	// HZM gl2 POST-FX PORT (bug-1157): depth of field. Two samplers - the blurred colour on
@@ -2586,6 +2602,7 @@ void GLSL_ShutdownGPUShaders(void)
 	GLSL_DeleteGPUShader(&tr.hzmScopeShader);   // HZM coop [bug-3462] (zeroed struct when it never built: no-op)
 	GLSL_DeleteGPUShader(&tr.hzmLensShader);    // HZM coop [scopes1025]
 	GLSL_DeleteGPUShader(&tr.hzmCausticShader); // HZM water extras
+	GLSL_DeleteGPUShader(&tr.hzmMistShader);    // HZM low mist
 	GLSL_DeleteGPUShader(&tr.dofShader);
 	GLSL_DeleteGPUShader(&tr.underwaterShader);
 	if (tr.hzmLtSkyShaderOk) {

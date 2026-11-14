@@ -1051,6 +1051,23 @@ static qboolean HZM_WaterWritesDepth( const shader_t *sh )
 	return qfalse;
 }
 
+/*
+[2026-11-13, user] OMAHA SURF ZONE (r_hzmWaterSurf, -1 = AUTO = OFF until the user approves the look, 1 = on; m3l1a only - it is fitted to that beach). The still-
+water edge is y = -800 and the sand rises ~0.03 toward it (surface -520, sand -576 where the boats ground at y -2655,
+bug-2537): with a ~1 m Channel swell the waves crest from about y -2900, a little seaward of where the boats stop,
+break, and run up as white water. hzmwater_fp HzmSurfTrain draws it; the old painted surf bands of this pass are
+switched off and the coop_surf_bore foam layer is not drawn (it would double the break line), gl2 only.
+*/
+static cvar_t	*r_hzmWaterSurf;
+static qboolean	s_surfMap;                // this map has the fitted surf zone
+shader_t		*hzmSurfHideShader;         // R_AddDrawSurf (tr_main.c) skips it while the surf zone draws
+qboolean		hzmSurfHideOn;
+
+static qboolean HZM_WaterSurfOn( void )
+{
+	return ( s_surfMap && r_hzmWaterSurf && ( r_hzmWaterSurf->integer < 0 ? 0 : r_hzmWaterSurf->integer ) && HZM_WaterFade() > 0.0f ) ? qtrue : qfalse;
+}
+
 static int HZM_WaterFxCvar( const cvar_t *cv )
 {
 	if ( !cv || s_fxBlocked || ( tr.hzmOmahaWorld && cv == r_hzmWaterCaustics ) ) {
@@ -1240,6 +1257,14 @@ static void HZM_WaterFxFrame( void )
 		return;
 	}
 	s_fxFrame = tr.frameCount;
+	// the coop surf mesh's foam layer gives way to the surf zone (looked up until its model has registered it)
+	hzmSurfHideOn = HZM_WaterSurfOn();
+	if ( hzmSurfHideOn && !hzmSurfHideShader && ( tr.frameCount & 63 ) == 0 ) {
+		shader_t *sh = R_FindShaderByName( "coop_surf_bore" );
+		if ( sh && sh != tr.defaultShader ) {
+			hzmSurfHideShader = sh;
+		}
+	}
 
 	// impacts: "id x y z kind;" newest last; a new id is a new hit, timed by this clock from the frame it arrived
 	if ( r_hzmWaterHits && r_hzmWaterHits->modificationCount != s_fxHitsMod ) {
@@ -1514,6 +1539,10 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterFxDbg = ri.Cvar_Get( "r_hzmWaterFxDbg", "0", 0 );
 	r_hzmWaterHits = ri.Cvar_Get( "r_hzmWaterHits", "", 0 );
 	r_hzmRainNow = ri.Cvar_Get( "r_hzmRainNow", "0", 0 );
+	r_hzmWaterSurf = ri.Cvar_Get( "r_hzmWaterSurf", "-1", 0 );     // -1 = AUTO = OFF until the user has seen it (2026-11-13)
+	s_surfMap = ( tr.world && !Q_stricmpn( tr.world->baseName, "m3l1a", 5 ) ) ? qtrue : qfalse;
+	hzmSurfHideShader = NULL;
+	hzmSurfHideOn = qfalse;
 	s_fxBlocked = ( !tr.world || HZM_WaterExtrasBlocked( tr.world->baseName ) ) ? qtrue : qfalse;
 	s_fxHitLastId = -1;
 	s_fxHitsMod = -1;
@@ -1833,7 +1862,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 			GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD5, c5 );
 			{
 				vec4_t c6, c7;
-				HZM_V4( c6, pr->yaw, pr->shore, pr->flow, ( r_hzmWaterContact && r_hzmWaterContact->integer ) ? pr->contact : 0.0f );
+				HZM_V4( c6, pr->yaw, HZM_WaterSurfOn() ? 0.0f : pr->shore, pr->flow, ( r_hzmWaterContact && r_hzmWaterContact->integer ) ? pr->contact : 0.0f );     // the surf zone replaces the painted surf bands
 				HZM_V4( c7, tr.hzmFlowDir[0], tr.hzmFlowDir[1], 0.0f, 0.0f );
 				GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD6, c6 );
 				GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD7, c7 );
@@ -1879,6 +1908,11 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMBOAT0 + h, ripOn ? s_fxBoatU[h] : zero );
 					}
 					GL_BindToTMU( shoreOn ? tr.hzmWaterColorImage : tr.whiteImage, TB_NORMALMAP );
+					{
+						vec4_t fx2;
+						HZM_V4( fx2, ( coldFx && HZM_WaterSurfOn() ) ? 1.0f : 0.0f, -800.0f, 0.030f, 0.0f );
+						GLSL_SetUniformVec4( sp, UNIFORM_HZMFX2, fx2 );
+					}
 				}
 			}
 		}

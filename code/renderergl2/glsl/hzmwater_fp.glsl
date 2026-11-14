@@ -52,6 +52,7 @@ uniform vec4      u_HzmBoat1;       // boat A (heading x, y, half beam, 0)
 uniform vec4      u_HzmBoat2;       // boat B
 uniform vec4      u_HzmBoat3;
 uniform sampler2D u_HzmSceneColor;  // the opaque scene under the water (copied with the depth snapshot)
+uniform vec4      u_HzmFx2;         // [2026-11-13] Omaha surf zone: (on, still-water edge y, beach slope, 0)
 
 varying vec3      var_Position;
 varying vec2      var_LightTex;
@@ -137,6 +138,45 @@ vec4 HzmWake(vec4 b0, vec4 b1, vec3 P, float fpx)
 	n += bq / max(bd, 0.5) * (0.45 * bow * aaA * cos(6.2831853 * (bd - beam * 0.75) / 9.0));
 	float foam = (cen * min(1.1 * spA, 1.0) * 0.85 + envA * (1.0 - smoothstep(0.0, 420.0, sb)) * 0.75 + vee + bow * 0.8) * 1.6;     // [v3] reads on the t1l3 night ride
 	return vec4(n, clamp(foam, 0.0, 1.0), cen);
+}
+
+// [2026-11-13, user: 'take another stab at the shore waves'] ONE SWELL TRAIN ARRIVING AT OMAHA BEACH, analytic and
+// per pixel (the sheets have 64 vertices: nothing can be displaced, so the relief is shading + foam, which this pass
+// can do and the old shader-stage attempts could not - they had no normals and a zenith sun, bug-2524/2525).
+// d = seaward distance from the still-water edge, h = d * slope. Shallow-water travel time tau = 2 sqrt(d / (g s)), so
+// crests slow and bunch up as they come in, and the phase stays continuous from the open sea to the edge. Height
+// shoals by Green's law (h^-1/4) until it reaches 0.78 h, where it breaks and runs on as a bore of ~0.55 h. Before the
+// break the crest steepens and leans shoreward; at the break a spilling lip, after it white water on the front face
+// with a trail behind. Per-wave random height (hash of the wave index) and an along-shore swell envelope keep sets
+// irregular. Returns (height, d height / d d, foam).
+vec3 HzmSurfTrain(float d, float x, float T, float obl, float amp, float seed, float t, float sl, float env)
+{
+	float dd    = max(d, 0.0) + 30.0;
+	float h     = dd * sl;
+	float c     = sqrt(386.0 * h);
+	float tau   = 2.0 * sqrt(dd / (386.0 * sl)) + x * obl / 400.0;
+	float ph    = (t + tau) / T + seed;
+	float n     = floor(ph);
+	float p     = ph - n;
+	float rnd   = fract(sin(n * 12.9898 + seed * 78.233) * 43758.5453);
+	float Hs    = amp * (0.55 + 0.9 * rnd) * env * pow(60.0 / max(h, 3.0), 0.25);
+	float Hb    = 0.78 * h + 1.0;
+	float r     = Hs / Hb;
+	float brk   = smoothstep(0.92, 1.12, r);
+	float H     = mix(Hs, 0.55 * h + 1.0, brk);
+	float stp   = clamp(r, 0.0, 1.1);
+	// crest at p = 0 / 1; p rises seaward, so the shoreward FRONT is p -> 1. Lean the crest forward as it steepens.
+	float q     = p + (0.10 + 0.10 * brk) * stp * sin(6.2831853 * p);
+	float e     = 0.01;
+	float sh    = 1.0 + 3.0 * stp;
+	float f0    = pow(0.5 + 0.5 * cos(6.2831853 * q), sh);
+	float fa    = pow(0.5 + 0.5 * cos(6.2831853 * (q + e)), sh);
+	float fb    = pow(0.5 + 0.5 * cos(6.2831853 * (q - e)), sh);
+	float dfdd  = (fa - fb) / (2.0 * e) / (c * T);
+	float a     = (p > 0.5) ? p - 1.0 : p;     // signed distance from the crest in wave fractions; < 0 = in front of it
+	float lip   = smoothstep(0.80, 1.0, stp) * (1.0 - brk) * exp(-(a + 0.02) * (a + 0.02) / 0.0009);
+	float white = brk * smoothstep(-0.07, -0.015, a) * (1.0 - smoothstep(0.0, 0.10 + 0.12 * rnd, a)) * (0.55 + 0.45 * rnd);
+	return vec3(H * (f0 - 0.35), H * dfdd, max(lip, white) * smoothstep(-30.0, 40.0, d));
 }
 
 // [2026-11-13] rain rings: one drop per cell of a jittered grid, each on its own clock; the ring never leaves its cell
@@ -402,7 +442,31 @@ void main()
 				}
 			}
 		}
-		vec3  Nn    = normalize(vec3(sw + ch * (1.0 - 0.6 * calmW) + fxN, 1.0));
+		// [2026-11-13] Omaha surf zone (u_HzmFx2.x): three overlapping swell trains shoaling and breaking on the beach
+		float surfF = 0.0;
+		float surfK = 0.0;
+		vec2  surfN = vec2(0.0);
+		if (u_HzmFx2.x > 0.5)
+		{
+			float sd = u_HzmFx2.y - P.y;
+			if (sd > -60.0 && sd < 4600.0)
+			{
+				float sl  = u_HzmFx2.z;
+				float en1 = 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 3100.0 + 0.013 * t, 0.31)).r;
+				float en2 = 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 2300.0 - 0.009 * t, 0.67)).g;
+				vec3  w1  = HzmSurfTrain(sd, P.x, 6.25, 0.10, 21.0, 0.00, t, sl, en1);
+				vec3  w2  = HzmSurfTrain(sd, P.x, 7.40, -0.07, 13.0, 0.37, t, sl, en2);
+				vec3  w3  = HzmSurfTrain(sd, P.x, 5.30, 0.03, 8.0, 0.71, t, sl, 0.5 * (en1 + en2));
+				float aaS = 1.0 - smoothstep(2.5, 6.0, max(myD, 1.0) / max(u_HzmCont4.x, 1.0));
+				surfN = vec2(0.0, (w1.y + w2.y + w3.y) * 1.6 * aaS);
+				surfK = 1.0 - smoothstep(1300.0, 2600.0, sd);
+				// white water broken up along and across the shore, never a ruled band
+				vec2  qS  = vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660);
+				float nW  = texture2D(u_HzmFloeMap, P.xy / 310.0 + vec2(0.004, 0.011) * t).b + texture2D(u_HzmFloeMap, qS / 127.0 + vec2(-0.006, 0.009) * t).g - 0.5;
+				surfF = clamp(w1.z + w2.z * 0.7 + w3.z * 0.5, 0.0, 1.0) * smoothstep(0.32, 0.78, nW) * clamp(1.0 - dist / 5000.0, 0.0, 1.0);
+			}
+		}
+		vec3  Nn    = normalize(vec3(sw + ch * (1.0 - 0.6 * calmW) + fxN + surfN, 1.0));
 		float ndvC  = max(dot(Nn, E), 0.02);
 		bool  coldP = u_HzmCold0.x < 1.5;
 		float Fc    = min(0.02 + 0.98 * pow(1.0 - ndvC, 5.0), 0.80);
@@ -415,6 +479,8 @@ void main()
 		body *= 0.55 + 0.45 * lmb;           // the baked light: lamp pools lift it, baked shadow keeps it dark
 		body *= mix(1.0, 0.62 + 0.76 * crest, clamp(u_HzmCold0.z, 0.0, 1.0) * ((u_HzmCold0.x < 1.5) ? 0.0 : 1.0));     // the swell shading is for open water; the pens keep their flat dark body     // crests a little lighter than the troughs: the swell reads as rolling
 		body *= 0.92 + 0.16 * (macro - 0.5) * 4.0 * 0.5 + 0.0;
+		// [2026-11-13] Omaha surf zone: the stirred-up shallows carry sand - greener, browner, a little lighter
+		body = mix(body, vec3(0.062, 0.070, 0.056) * (0.80 + 0.20 * lmb), surfK * 0.45);
 		// [2026-11-13] water extras, item 3: SOFT SHORE EDGE. Where the bed (or a step, a hull, a quay foot) comes up to the
 		// surface, the water thins over it - by the eye ray's path through the water, so a grazing view does not open a wide
 		// clear strip along a wall - and a broken foam line runs where they meet. shoreA 1 = the water as it was.
@@ -567,6 +633,9 @@ void main()
 			wcap = max(wcap, cf * clamp(1.0 - dist / 3500.0, 0.0, 1.0));
 		}
 		wcap = max(wcap, shoreF * 0.75);     // [2026-11-13] water extras: the shore line is foam
+		// [2026-11-13] Omaha surf: white water in the overcast dday2 light - grey-white from the sky it sits under, never
+		// brilliant (bug-2519's bloom budget), lighter where it is fresh
+		wcol = mix(wcol, mix(envc, vec3(0.80, 0.81, 0.80), 0.45) * 0.68, surfF * 0.65);
 		// [v2] impacts and wakes churn the water rather than paint it white: aerated water is the water's own colour lifted
 		// toward what it reflects, lit by the same baked light, so it stays dim at night and grey under an overcast sky
 		vec3 churn = max(wcol * 1.8 + envc * 0.35, envc * 0.75) * (0.55 + 0.45 * min(lmb * 1.2, 1.0));     // never below a share of the sky it mirrors: still reads at night

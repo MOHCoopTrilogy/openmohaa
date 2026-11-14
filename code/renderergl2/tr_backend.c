@@ -2546,6 +2546,12 @@ const void *RB_PostProcess(const void *data)
 	// HDR scene, BEFORE fog / bloom / tone map, so one exposure and one grade treat both (tr_hzm_lens.c)
 	RB_HZMLensComposite(srcFbo, srcBox);
 
+	// HZM low mist [2026-11-13] (tr_hzm_mist.c): a level's hzm_mist box, onto the HDR scene ahead of fog / bloom / tone
+	{
+		void RB_HZMMist(FBO_t *srcFbo, ivec4_t srcBox);
+		RB_HZMMist(srcFbo, srcBox);
+	}
+
 	// HZM gl2 fog parity (2026-07-28, workflow wf_053a935d-2dd): the fog must be applied
 	// BEFORE the tone stage, because gl1 is NOT untonemapped as the old comment here
 	// claimed. gl1 bakes fixed-function fog during rasterisation (renderergl1
