@@ -8974,7 +8974,7 @@ HZM coop [2026-11-13] water extras (user-approved item 5): an impact for the gl2
 a bullet crossing into water (kind 0, CG_MakeBulletTracerInternal, the instant the engine itself decides it) or any
 explosion (kind 1; the renderer keeps only water within 240 u under it). Published as the latest six in r_hzmWaterHits,
 "id x y z kind;" with a rising id, so the renderer (tr_hzm_water.c HZM_WaterFxFrame) picks up every new one even when
-several land in one frame. Nothing on the Omaha list: the renderer refuses those maps too.
+several land in one frame. Omaha included since the user approved its water (2026-11-13).
 ===============
 */
 void CG_HZMWaterHit(const vec3_t pos, int kind)
@@ -8985,10 +8985,7 @@ void CG_HZMWaterHit(const vec3_t pos, int kind)
     char        out[MAX_STRING_TOKENS];
     int         i, k;
 
-    if (HZM_WaterWetOmahaMap(cgs.mapname)) {
-        return;
-    }
-    s_id++;
+    s_id++;     // [2026-11-13] Omaha's water rings too (user-approved); the renderer decides where water is
     Com_sprintf(s_ring[s_n % 6], sizeof(s_ring[0]), "%d %.0f %.0f %.0f %d;", s_id, pos[0], pos[1], pos[2], kind ? 1 : 0);
     s_n++;
     out[0] = 0;

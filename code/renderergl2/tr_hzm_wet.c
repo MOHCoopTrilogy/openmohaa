@@ -677,7 +677,10 @@ void R_HZMWetBuild( dheader_t *header )
 	}
 	if ( tr.hzmOmahaWorld ) {
 		if ( tr.hzmWaterPresetWorld ) {
-			// Omaha water: only the sky colours, the sun and the ripple map are needed; no occlusion map, no wet noise
+			// Omaha water: the sky colours, the sun and the ripple map; no wet noise, no wet film. [2026-11-13, user-approved Omaha
+			// water] the top-down height map too: the far sea plane needs it to know where the sea reaches (R_HZMWaterBuildFarMask),
+			// and the reflected-sky march uses it. tr.hzmWetReady stays off, so nothing on the beach gets wet.
+			R_HZMWetBuildOcclusion( header );
 			R_HZMWetBuildSky();
 			VectorCopy( tr.sunDirection, tr.hzmWetSun );
 			tr.hzmWetSun[3] = s_sun.exists ? 1.0f : 0.0f;

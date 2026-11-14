@@ -82,8 +82,15 @@ vec3 HzmHit(vec4 h, vec3 P, float fpx)
 	env *= 1.0 - smoothstep(lam * 0.2, lam * 0.45, fpx);
 	float amp  = mix(0.22, 0.30, big) * env / (1.0 + r / mix(60.0, 260.0, big));
 	vec2  n    = d / max(r, 0.5) * (amp * cos(6.2831853 * x / lam));
-	float foam = big * zok * (1.0 - smoothstep(0.0, 2.2, age)) * (1.0 - smoothstep(30.0 + 50.0 * age, 60.0 + 90.0 * age, r))
-	           + (1.0 - big) * zok * (1.0 - smoothstep(0.1, 0.5, age)) * (1.0 - smoothstep(2.0, 5.0, r));
+	// [2026-11-13 v2, user: 'blotchy hard-edged white patches'] the explosion churn is a soft RING spreading behind the
+	// wave front (radius 20 + 55 u/s, widening), fading over ~3.5 s, with only a faint early stir in the middle - never a
+	// solid disc. The caller breaks it up with noise and colours it from the water itself (churn, not white foam).
+	float cR   = 20.0 + 55.0 * age;
+	float cW   = 14.0 + 22.0 * age;
+	float cx   = (r - cR) / cW;
+	float foam = big * zok * (exp(-cx * cx) * 0.75 + 0.25 * (1.0 - smoothstep(0.0, cR, r)) * (1.0 - smoothstep(0.0, 1.2, age)))
+	           * (1.0 - smoothstep(0.6, 3.5, age))
+	           + (1.0 - big) * zok * (1.0 - smoothstep(0.1, 0.5, age)) * (1.0 - smoothstep(2.0, 5.0, r)) * 0.6;
 	return vec3(n, foam);
 }
 
@@ -99,7 +106,7 @@ vec4 HzmWake(vec4 b0, vec4 b1, vec3 P, float fpx)
 	vec2  prp  = vec2(-dir.y, dir.x);
 	vec2  rel  = P.xy - b0.xy;
 	float s    = -dot(rel, dir);
-	if (s < -2.0 * b1.z || s > 1600.0)
+	if (s < -3.0 * b1.z || s > 1600.0)
 	{
 		return vec4(0.0);
 	}
@@ -109,16 +116,26 @@ vec4 HzmWake(vec4 b0, vec4 b1, vec3 P, float fpx)
 	float sp   = clamp(b0.w / 140.0, 0.1, 1.4);
 	float sb   = max(s + beam, 0.0);
 	float arm  = 0.354 * sb + 0.5 * beam;
-	float aw   = 4.0 + 0.10 * sb;
+	float aw   = 5.0 + 0.12 * sb;
 	float xa   = al - arm;
 	float lam  = 14.0 + 10.0 * sp;
-	float envA = exp(-(xa * xa) / (aw * aw)) * exp(-sb / (380.0 * sp + 80.0)) * sp;
-	envA *= 1.0 - smoothstep(lam * 0.2, lam * 0.45, fpx);
+	float spA  = max(sp, 0.55);     // [v2] a rowboat at 75 u/s still throws a readable V
+	float envA = exp(-(xa * xa) / (aw * aw)) * exp(-sb / (520.0 * spA + 120.0)) * spA;
+	float aaA  = 1.0 - smoothstep(lam * 0.2, lam * 0.45, fpx);
 	vec2  g    = -dir * 0.94 + prp * (l < 0.0 ? -0.34 : 0.34);
-	vec2  n    = g * (0.40 * envA * cos(6.2831853 * dot(rel, g) / lam));
+	vec2  n    = g * (0.95 * envA * aaA * cos(6.2831853 * dot(rel, g) / lam));
+	// the disturbed water between the arms: strongest on the arms and down the middle, gone toward the open V
+	float inV  = 1.0 - smoothstep(arm * 0.55, arm * 1.05, al);
 	float cw   = beam * 0.75 + 0.06 * max(s, 0.0);
-	float cen  = (1.0 - smoothstep(cw * 0.6, cw, al)) * step(0.0, s) * exp(-s / (260.0 * sp + 40.0));
-	float foam = cen * min(1.1 * sp, 1.0) + envA * (1.0 - smoothstep(0.0, 260.0, sb)) * 0.6;
+	float cen  = (1.0 - smoothstep(cw * 0.6, cw, al)) * step(0.0, s) * exp(-s / (320.0 * spA + 60.0));
+	float vee  = inV * step(0.0, s) * exp(-s / (220.0 * spA + 60.0)) * 0.45;
+	// bow wave: a short arc pushed ahead of the stem and peeling off along both sides
+	vec2  bq   = rel - dir * beam * 1.15;
+	float bd   = length(bq);
+	float bx   = (bd - beam * 0.75) / (6.0 + 4.0 * spA);
+	float bow  = exp(-bx * bx) * smoothstep(-0.3, 0.4, dot(bq, dir) / max(bd, 0.001) + 0.2) * spA;
+	n += bq / max(bd, 0.5) * (0.45 * bow * aaA * cos(6.2831853 * (bd - beam * 0.75) / 9.0));
+	float foam = (cen * min(1.1 * spA, 1.0) * 0.85 + envA * (1.0 - smoothstep(0.0, 420.0, sb)) * 0.75 + vee + bow * 0.8) * 1.6;     // [v3] reads on the t1l3 night ride
 	return vec4(n, clamp(foam, 0.0, 1.0), cen);
 }
 
@@ -203,7 +220,7 @@ void main()
 		if (u_HzmWetOccZ.y > 0.0)
 		{
 			vec2 ouv = (P.xy - u_HzmWetOcc.xy) * u_HzmWetOcc.zw;
-			if (ouv.x > 0.0 && ouv.x < 1.0 && ouv.y > 0.0 && ouv.y < 1.0 && texture2D(u_HzmFarMap, ouv).r < 0.5)
+			if (ouv.x > 0.0 && ouv.x < 1.0 && ouv.y > 0.0 && ouv.y < 1.0 && (u_HzmFar0.w > 1.5 || texture2D(u_HzmFarMap, ouv).r < 0.5))     // w 2 = Omaha: never inside the map
 			{
 				discard;
 			}
@@ -366,7 +383,8 @@ void main()
 			// two non-commensurate scales, one rotated: a small tile scale repeats visibly as a grid (seen in the first stills)
 			vec2  qF  = vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660);
 			float nFx = texture2D(u_HzmFloeMap, P.xy / 230.0 + vec2(0.013, -0.009) * t).g + texture2D(u_HzmFloeMap, qF / 97.0 + vec2(-0.011, 0.007) * t).b - 0.5;
-			fxFoam = clamp(max(hr.z, max(wa.z, wb.z)), 0.0, 1.0) * smoothstep(0.38, 0.62, nFx) * clamp(1.0 - dist / 3000.0, 0.0, 1.0);
+			// [v2] wide, soft breakup: churn comes and goes in patches with soft edges, never a hard-edged blob
+			fxFoam = clamp(max(hr.z, max(wa.z, wb.z)), 0.0, 1.0) * smoothstep(0.25, 0.75, nFx) * clamp(1.0 - dist / 3000.0, 0.0, 1.0);
 			if (u_HzmFx0.w > 0.0)
 			{
 				// rain: only where the sky is open over this water (the rain-occlusion map's sharp heights)
@@ -392,7 +410,8 @@ void main()
 		// [2026-11-13, user decision 'rework water'] looking straight down shows the deep body colour, lifting only 35 % toward the lighter
 		// scattering one at grazing, so the middle distance does not turn grey (it was shallow straight down, deep at grazing). COLD preset only: Omaha keeps its presets exactly. The first
 		// pass also made steep views see-through and grazing a near-mirror (cap 0.92); both read lighter, not darker, and are gone.
-		vec3 body = (coldP ? mix(u_HzmCold1.rgb, u_HzmCold2.rgb, 0.35 * pow(1.0 - ndvC, 1.5)) : mix(u_HzmCold1.rgb, u_HzmCold2.rgb, pow(ndvC, 2.2))) + u_HzmWetSkyZ.rgb * ((u_HzmCold0.x < 1.5) ? 0.010 : 0.025);     // less sky-grey in the pens
+		// [2026-11-13] u_HzmFx0.z: Omaha's sea takes the same reworked body (user-approved), its swell / surf stay its own
+		vec3 body = ((coldP || u_HzmFx0.z > 0.5) ? mix(u_HzmCold1.rgb, u_HzmCold2.rgb, 0.35 * pow(1.0 - ndvC, 1.5)) : mix(u_HzmCold1.rgb, u_HzmCold2.rgb, pow(ndvC, 2.2))) + u_HzmWetSkyZ.rgb * ((u_HzmCold0.x < 1.5) ? 0.010 : 0.025);     // less sky-grey in the pens
 		body *= 0.55 + 0.45 * lmb;           // the baked light: lamp pools lift it, baked shadow keeps it dark
 		body *= mix(1.0, 0.62 + 0.76 * crest, clamp(u_HzmCold0.z, 0.0, 1.0) * ((u_HzmCold0.x < 1.5) ? 0.0 : 1.0));     // the swell shading is for open water; the pens keep their flat dark body     // crests a little lighter than the troughs: the swell reads as rolling
 		body *= 0.92 + 0.16 * (macro - 0.5) * 4.0 * 0.5 + 0.0;
@@ -416,7 +435,8 @@ void main()
 			body = mix(bed * vec3(0.60, 0.68, 0.66), body, shoreA);
 			vec2  qS  = vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660);
 			float nSh = texture2D(u_HzmFloeMap, P.xy / 260.0 + vec2(0.012, -0.008) * t).g + texture2D(u_HzmFloeMap, qS / 113.0 + vec2(-0.009, 0.006) * t).b - 0.5;
-			shoreF = (1.0 - smoothstep(0.5, 3.0, depthV)) * (1.0 - smoothstep(6.0, 16.0, pathL)) * smoothstep(0.42, 0.68, nSh) * fadeS;
+			shoreF = (1.0 - smoothstep(0.5, 3.0, depthV)) * (1.0 - smoothstep(6.0, 16.0, pathL)) * smoothstep(0.42, 0.68, nSh) * fadeS
+			       * ((u_HzmFx0.x > 1.5) ? 0.0 : 1.0);     // 2 = soft edge only (Omaha: the retail surf is the foam)
 		}
 
 		vec3 Rc = reflect(-E, Nn);
@@ -546,7 +566,11 @@ void main()
 			float cf = smoothstep(0.15, 0.65, acc / 8.0) * smoothstep(0.25, 0.60, nC + 0.35) * smoothstep(10.0, 60.0, gapOwn) * u_HzmCold6.w;
 			wcap = max(wcap, cf * clamp(1.0 - dist / 3500.0, 0.0, 1.0));
 		}
-		wcap = max(wcap, max(shoreF * 0.75, fxFoam * 0.85));     // [2026-11-13] water extras: shore line, impacts, wakes
+		wcap = max(wcap, shoreF * 0.75);     // [2026-11-13] water extras: the shore line is foam
+		// [v2] impacts and wakes churn the water rather than paint it white: aerated water is the water's own colour lifted
+		// toward what it reflects, lit by the same baked light, so it stays dim at night and grey under an overcast sky
+		vec3 churn = max(wcol * 1.8 + envc * 0.35, envc * 0.75) * (0.55 + 0.45 * min(lmb * 1.2, 1.0));     // never below a share of the sky it mirrors: still reads at night
+		wcol = mix(wcol, churn, fxFoam * 0.75);
 		wcol = mix(wcol, vec3(0.74, 0.80, 0.82) * (0.40 + 0.60 * min(lmb * 1.3, 1.2)), wcap * 0.9);
 		vec3  col  = mix(wcol + u_HzmWetSunCol.rgb * gc * 0.6 * (1.0 - wcap), iceCol, iceA);
 		col = mix(col, u_GlobalFogColor.rgb, fC);

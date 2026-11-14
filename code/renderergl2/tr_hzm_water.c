@@ -780,7 +780,10 @@ static void R_HZMWaterBuildPlanar( void )
 		vec3_t mins, maxs;
 		float a, zc;
 		int L, s;
-		if ( !surf->shader || surf->shader->hzmWaterPreset != HZM_WPRESET_COLD || !surf->data ) {
+		// [2026-11-13, user-approved Omaha water] on the Omaha maps the sea keeps its own presets (CHANNEL: swell at the
+		// beach, whitecaps, surf bands) but takes the waterline / far sea like every other sea
+		if ( !surf->shader || !surf->data || ( surf->shader->hzmWaterPreset != HZM_WPRESET_COLD
+		     && !( tr.hzmOmahaWorld && surf->shader->hzmWaterPreset && surf->shader->hzmWaterPreset != HZM_WPRESET_ICE ) ) ) {
 			continue;
 		}
 		if ( *surf->data != SF_FACE && *surf->data != SF_GRID && *surf->data != SF_TRIANGLES ) {
@@ -916,7 +919,7 @@ static void R_HZMWaterBuildPlanar( void )
 		}
 		s_farZ = levels[k].z;
 		s_farShader = levels[k].shader;
-		s_farOn = ( touch && !tr.hzmOmahaWorld && s_farShader && dx * dx + dy * dy >= 1500.0f * 1500.0f ) ? qtrue : qfalse;
+		s_farOn = ( touch && s_farShader && dx * dx + dy * dy >= 1500.0f * 1500.0f ) ? qtrue : qfalse;     // [2026-11-13] Omaha too
 		if ( s_farOn ) {
 			R_HZMWaterBuildFarMask( levels[k].z, k, &levels[k].z );
 			if ( !tr.hzmFarMaskImage ) {
@@ -927,8 +930,8 @@ static void R_HZMWaterBuildPlanar( void )
 		           tr.world->baseName, numLevels, levels[k].z, levels[k].area, levels[k].mins[0], levels[k].mins[1], levels[k].maxs[0],
 		           levels[k].maxs[1], x0, y0, x1, y1, touch, s_farOn, s_farShader ? s_farShader->name : "-" );
 	}
-	if ( !glRefConfig.framebufferObject || !tr.renderImage ) {
-		return;
+	if ( !glRefConfig.framebufferObject || !tr.renderImage || tr.hzmOmahaWorld ) {
+		return;     // Omaha never draws the mirrored view (R_HZM_RenderWaterPlanar): no target for it
 	}
 	w = MAX( 256, tr.renderImage->width / 2 );
 	h = MAX( 144, tr.renderImage->height / 2 );
@@ -1050,7 +1053,7 @@ static qboolean HZM_WaterWritesDepth( const shader_t *sh )
 
 static int HZM_WaterFxCvar( const cvar_t *cv )
 {
-	if ( !cv || s_fxBlocked || tr.hzmOmahaWorld ) {
+	if ( !cv || s_fxBlocked || ( tr.hzmOmahaWorld && cv == r_hzmWaterCaustics ) ) {
 		return 0;
 	}
 	return cv->integer < 0 ? ( cv == r_hzmWaterCaustics ? HZM_WATERFX_CAUSTICS_AUTO : HZM_WATERFX_AUTO ) : cv->integer;
@@ -1737,7 +1740,8 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	// reads on; the contact foam itself keeps its own switch (u_HzmCold6.w)
 	contactOn = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE
 	              && tr.hdrDepthImage && hzmWaterSnapValid && !s_farDraw ) ? qtrue : qfalse;
-	coldFx = ( tess.shader->hzmWaterPreset == HZM_WPRESET_COLD && !tr.hzmOmahaWorld && !s_fxBlocked ) ? qtrue : qfalse;
+	// every water preset but ice: all non-Omaha water is COLD, Omaha's sea keeps its own presets (2026-11-13)
+	coldFx = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && !s_fxBlocked ) ? qtrue : qfalse;
 	if ( coldFx ) {
 		HZM_WaterFxFrame();
 	}
@@ -1856,12 +1860,17 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 					// water extras: shore (needs this view's colour snapshot), ripples + rain + wakes; zeros switch them off
 					vec4_t		fx0;
 					int			h;
+					float		rmn, rmx;
+					// a shoreline sheet (its own alpha ramp onto the sand, the retail surf on it) never gets the shore edge;
+					// on Omaha the open sea gets the soft edge but not the foam line - the surf there is the retail surf
 					qboolean	shoreOn = ( coldFx && contactOn && hzmWaterColorSnapValid && tr.hzmWaterColorImage && HZM_WaterFxCvar( r_hzmWaterShore )
-					                        && !HZM_WaterWritesDepth( tess.shader ) ) ? qtrue : qfalse;
+					                        && !HZM_WaterWritesDepth( tess.shader ) && !HZM_WaterRampFor( tess.shader->name, &rmn, &rmx ) ) ? qtrue : qfalse;
 					qboolean	ripOn = ( coldFx && HZM_WaterFxCvar( r_hzmWaterRipples ) ) ? qtrue : qfalse;
 					static const vec4_t none = { 0.0f, 0.0f, 0.0f, -1.0f };
 					static const vec4_t zero = { 0.0f, 0.0f, 0.0f, 0.0f };
-					HZM_V4( fx0, shoreOn ? 1.0f : 0.0f, ripOn ? 1.0f : 0.0f, 0.0f, ripOn ? s_fxRain : 0.0f );
+					// z: 1 = the reworked body colour for a non-COLD preset (Omaha's sea, user-approved 2026-11-13)
+					HZM_V4( fx0, shoreOn ? ( tr.hzmOmahaWorld ? 2.0f : 1.0f ) : 0.0f, ripOn ? 1.0f : 0.0f,
+					        ( coldFx && tr.hzmOmahaWorld ) ? 1.0f : 0.0f, ripOn ? s_fxRain : 0.0f );
 					GLSL_SetUniformVec4( sp, UNIFORM_HZMFX0, fx0 );
 					for ( h = 0; h < 8; h++ ) {
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMHIT0 + h, ripOn ? s_fxHitU[h] : none );
@@ -1889,7 +1898,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		vec4_t far0;
 		// z, w: the height the mirrored view was rendered for, and 1 = test it per fragment (one water shader can lie at two
 		// heights in one batch, so the test cannot be made per draw)
-		HZM_V4( far0, s_farDraw ? 1.0f : 0.0f, backEnd.viewParms.zFar, s_planarZ, ( backEnd.currentEntity == &tr.worldEntity ) ? 1.0f : 0.0f );
+		HZM_V4( far0, s_farDraw ? 1.0f : 0.0f, backEnd.viewParms.zFar, s_planarZ, ( s_farDraw && tr.hzmOmahaWorld ) ? 2.0f : ( backEnd.currentEntity == &tr.worldEntity ) ? 1.0f : 0.0f );     // w 2: Omaha's far sea only beyond the map (never over the beach, the surf or the shoreline ramp)
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMFAR0, far0 );
 	}
 	if ( s_farDraw ) {
@@ -2100,7 +2109,7 @@ void RB_HZMWaterDepthSnapshot( void )
 {
 	mat4_t	projection;
 
-	qboolean	fx = ( !tr.hzmOmahaWorld && !s_fxBlocked && tr.hzmColdWorld ) ? qtrue : qfalse;
+	qboolean	fx = ( !s_fxBlocked && tr.hzmColdWorld ) ? qtrue : qfalse;
 	qboolean	shore = ( fx && HZM_WaterFxCvar( r_hzmWaterShore ) ) ? qtrue : qfalse;
 	qboolean	caus = ( fx && HZM_WaterFxCvar( r_hzmWaterCaustics ) ) ? qtrue : qfalse;
 	FBO_t		*fbo;

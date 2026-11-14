@@ -68,14 +68,13 @@ static ID_INLINE qboolean HZM_WaterWetOmahaMap( const char *mapName ) {
 	return qfalse;
 }
 
-// the maps the water extras (HZM_WATERFX_AUTO) never touch: the Omaha list above, and m3l3* (the brief named m3l3 next to
-// Omaha; it stays off there too rather than guess)
+// the maps the water extras (HZM_WATERFX_AUTO) never touch: m3l3* (the first brief named m3l3 next to Omaha; it has no
+// allowlisted water anyway). [2026-11-13, user: 'I'm okay with you updating Omaha's water too'] the Omaha maps are no
+// longer blocked here: their WATER gets the extras (tr_hzm_water.c keeps caustics, the planar mirror and the shore foam
+// line off there, and never touches the beach, sand, ground or the dday2 sky - those are not water shaders)
 static ID_INLINE qboolean HZM_WaterExtrasBlocked( const char *mapName ) {
 	const char	*base;
 
-	if ( HZM_WaterWetOmahaMap( mapName ) ) {
-		return qtrue;
-	}
 	if ( !mapName ) {
 		return qfalse;
 	}
