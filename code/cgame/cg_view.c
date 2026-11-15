@@ -11098,6 +11098,64 @@ void CG_CoopMapGradeThink(void)
 }
 
 
+// HZM coop [2026-11-15] PER-ZONE BLOOM relay (European Assault BloomTrigger, Dying Breath AUDIT F4). The map script
+// sends each player, when he crosses one of the original's bloom door strips, coop_zoneFx "<tag> <fadeMs> <bloomMul>":
+// the original's own bloom level of that side of the door RELATIVE to its outdoor level (1.0 outdoors, so the map's
+// outdoor look - the player's own bloom levers and the night grade - is exactly what it was). This ramps it into the
+// renderer's non-archived r_ppZoneBloom, which RB_HZMBloom multiplies onto r_ppBloomIntensity. Same contract as
+// CG_CoopMapGradeThink: inert data (sscanf only), clamped [0.25, 3], fade clamped [0, 10000] ms, the player's
+// r_ppMapGradeOn 0 opts out, and cg_main.c resets both cvars at CG_Init / CG_Shutdown so nothing leaks across maps.
+void CG_CoopZoneFxThink(void)
+{
+    static cvar_t *pFx = NULL, *pOn = NULL;
+    static int     s_mod = -1, s_lastOn = -1, s_start = 0, s_fade = 0, s_ramp = 0;
+    static float   s_from = 1.0f, s_cur = 1.0f, s_tgt = 1.0f;
+    char           tag[32];
+    int            fade, on;
+    float          mul, t;
+
+    if (!pFx) {
+        pFx = cgi.Cvar_Get("coop_zoneFx", "", 0);
+        pOn = cgi.Cvar_Get("r_ppMapGradeOn", "1", CVAR_ARCHIVE);
+    }
+    on = (pOn->integer != 0);
+    if (pFx->modificationCount != s_mod || on != s_lastOn) {
+        s_mod    = pFx->modificationCount;
+        s_lastOn = on;
+        mul      = 1.0f;
+        fade     = 0;
+        Q_strncpyz(tag, "default", sizeof(tag));
+        if (on && pFx->string[0] && sscanf(pFx->string, "%31s %d %f", tag, &fade, &mul) != 3) {
+            mul  = 1.0f;
+            fade = 0;
+        }
+        if (!on) {
+            mul = 1.0f;
+        }
+        if (mul < 0.25f) { mul = 0.25f; } else if (mul > 3.0f) { mul = 3.0f; }
+        if (fade < 0) { fade = 0; } else if (fade > 10000) { fade = 10000; }
+        s_from  = s_cur;
+        s_tgt   = mul;
+        s_start = cg.time;
+        s_fade  = fade;
+        s_ramp  = 1;
+        cgi.Printf("^~^~^ ZONEFX set %s fade %d bloom %.3f (from %.3f)\n", tag, fade, s_tgt, s_from);
+    }
+    if (!s_ramp) {
+        return;
+    }
+    t = s_fade > 0 ? (float)(cg.time - s_start) / (float)s_fade : 1.0f;
+    if (t >= 1.0f || t < 0.0f) {
+        t = 1.0f;
+    }
+    s_cur = s_from + (s_tgt - s_from) * t;
+    cgi.Cvar_Set("r_ppZoneBloom", va("%g", s_cur));
+    if (t >= 1.0f) {
+        s_ramp = 0;
+        cgi.Printf("^~^~^ ZONEFX settled bloom %.3f\n", s_cur);
+    }
+}
+
 static void CG_ActionFoleyThink(void)
 {
     int iClass;
@@ -11334,6 +11392,7 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
     CoopGunFoleyThink();    // handling foley: sprint, crouch, ADS, switch, dry fire
     CG_CoopDaylightThink(); // time-of-day grade (see banner) - cheap, early-outs when unchanged
     CG_CoopMapGradeThink(); // per-map colour grade layer (see banner) - cheap, early-outs when unchanged
+    CG_CoopZoneFxThink();   // HZM coop - per-zone bloom (see banner) - cheap, early-outs when settled
     CG_HzmStorm_Frame();    // HZM coop [2026-09-28] storm darkness (cg_hzmstorm.c) - before CG_SetupFog reads it
     CG_CoopHeadshotCueThink(); // shooter-only headshot cue (see banner)
     CG_UpdateScriptedAudioDucks();

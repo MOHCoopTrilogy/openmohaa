@@ -906,6 +906,9 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 {
 	static cvar_t *r_ppBloom = NULL, *r_ppBloomThreshold = NULL, *r_ppBloomIntensity = NULL;
 	static cvar_t *r_ppBloomMode = NULL, *r_ppBloomKnee = NULL;
+	// HZM coop [2026-11-15] per-zone bloom (cgame CG_CoopZoneFxThink): non-archived intensity multiplier, 1 = identity
+	static cvar_t *r_ppZoneBloom = NULL;
+	float   zoneMul;
 	ivec4_t bloomBox;
 	vec2_t  dir;
 	vec4_t  color;
@@ -923,6 +926,10 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 		r_ppBloomMode      = ri.Cvar_Get("r_ppBloomMode",      "0",   CVAR_ARCHIVE);
 		r_ppBloomKnee      = ri.Cvar_Get("r_ppBloomKnee",      "0.1", CVAR_ARCHIVE);
 	}
+
+	if (!r_ppZoneBloom)
+		r_ppZoneBloom = ri.Cvar_Get("r_ppZoneBloom", "1", 0);
+	zoneMul = Com_Clamp(0.25f, 3.0f, r_ppZoneBloom->value);
 
 	if (!r_ppBloom->integer)
 		return;
@@ -955,7 +962,7 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 		// 3) additive composite back over the scene at full res (intensity rides u_Color)
 		color[0] =
 		color[1] =
-		color[2] = r_ppBloomIntensity->value;
+		color[2] = r_ppBloomIntensity->value * zoneMul;
 		color[3] = 1.0f;
 		FBO_Blit(tr.quarterFbo[0], quarterBox, NULL, srcFbo, srcBox, NULL, color,
 			GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE);
@@ -991,7 +998,7 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 	// additive composite back over the HDR scene, bilinear-upsampled from D/2 (intensity rides u_Color)
 	color[0] =
 	color[1] =
-	color[2] = r_ppBloomIntensity->value;
+	color[2] = r_ppBloomIntensity->value * zoneMul;
 	color[3] = 1.0f;
 	FBO_Blit(b0, bloomBox, NULL, srcFbo, srcBox, NULL, color,
 		GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE);
