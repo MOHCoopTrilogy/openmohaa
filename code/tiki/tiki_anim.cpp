@@ -39,7 +39,15 @@ static void *context;
 static int AnimCompareFunc(const void *a, const void *b)
 {
     dloaddef_t *ld = (dloaddef_t *)context;
-    return Q_stricmp(ld->loadanims[*(int *)a]->alias, ld->loadanims[*(int *)b]->alias);
+    int         c  = Q_stricmp(ld->loadanims[*(int *)a]->alias, ld->loadanims[*(int *)b]->alias);
+
+    // HZM coop [2026-11-15] equal aliases keep their parse order (qsort is not stable): a tik that defines an alias
+    // before $include-ing a generic tik that defines it too gets its own definition (TIKI_Anim_NumForName takes the
+    // first). Converted disc characters override the stock locomotion aliases this way.
+    if (c) {
+        return c;
+    }
+    return *(int *)a - *(int *)b;
 }
 
 /*
@@ -112,6 +120,12 @@ int TIKI_Anim_NumForName(dtiki_t *pmdl, const char *name)
 
         if (!iComp) {
             if (!(panimdef->flags & TAF_RANDOM)) {
+                // HZM coop [2026-11-15] a duplicated non-random alias: the first definition parsed (the lowest index
+                // of the run, see AnimCompareFunc), not whichever one the binary search landed on
+                while (iMiddle > 0 && pmdl->a->animdefs[iMiddle - 1]
+                       && !Q_stricmp(pmdl->a->animdefs[iMiddle - 1]->alias, name)) {
+                    iMiddle--;
+                }
                 return iMiddle;
             }
 
