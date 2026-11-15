@@ -370,3 +370,72 @@ void CG_CoopSquadReset(void)
     cgi.Cvar_Set("coop_sqStars", "none");
     cgi.Cvar_Set("coop_sqMark", "none");
 }
+
+/*
+The classic round compass (ui/hud_compass.urc, the exe's UIRadar widget, client/cl_uiradar.cpp) draws cg.radars[]
+indexed by client number. The exe calls CG_UpdateRadar right before it draws, and that ends here: each squadmate
+takes a client slot nobody is connected on (from the top down), with the squad star icon (radarShaders 2-4) and the
+player's own axis so the icon stays upright. Beyond com_radar_range the widget pins him on the rim, like a
+teammate (coop sets the range to 6144, server.scr, so a squad close by sits near the centre). No exe change: the
+widget already reads whatever the slots hold. coop_sqDebug 1 prints the slots (SQRADAR).
+*/
+void CG_CoopSquadRadar(void)
+{
+    static int used[SQ_MAX];
+    static int nUsed;
+    int        i, n, slot, me, st;
+    float      x, y;
+
+    for (i = 0; i < nUsed; i++) {
+        if (!cg.clientinfo[used[i]].name[0]) {
+            cg.radars[used[i]].time = 0;
+        }
+    }
+    nUsed = 0;
+    if (!cg.snap || !cg.radarShaders[2]) {
+        return;
+    }
+    me = cg.snap->ps.clientNum;
+    if (me < 0 || me >= MAX_CLIENTS || !cg.radars[me].time) {
+        return;
+    }
+    n    = CG_CoopSquadStarCount();
+    slot = MAX_CLIENTS - 1;
+    // the widget draws slots in ascending order: the living take the highest slots so they sit over a grey star
+    for (i = 0; i < 2 * n; i++) {
+        radarClient_t *r;
+        if (!CG_CoopSquadStar(i % n, &x, &y, &st)) {
+            break;
+        }
+        if ((i < n) == (st == 0)) {
+            continue; // first pass the living, second pass the dead
+        }
+        while (slot >= 0 && (slot == me || cg.clientinfo[slot].name[0])) {
+            slot--;
+        }
+        if (slot < 0) {
+            break;
+        }
+        r                = &cg.radars[slot];
+        r->time          = cg.time;
+        r->lastSpeakTime = 0;
+        r->teamShader    = (st == 1) ? 2 : ((st == 2) ? 3 : 4);
+        r->origin[0]     = x;
+        r->origin[1]     = y;
+        r->axis[0]       = cg.radars[me].axis[0];
+        r->axis[1]       = cg.radars[me].axis[1];
+        used[nUsed++]    = slot;
+        slot--;
+    }
+    if (cgi.Cvar_Get("coop_sqDebug", "0", 0)->integer) {
+        static int next;
+        if (cg.time >= next || cg.time < next - 3000) {
+            next = cg.time + 2000;
+            for (i = 0; i < nUsed; i++) {
+                radarClient_t *r = &cg.radars[used[i]];
+                cgi.Printf("^~^~^ SQRADAR slot %d shader %d sh=%d at %.0f %.0f me %.0f %.0f t=%d\n", used[i], r->teamShader,
+                    cg.radarShaders[r->teamShader], r->origin[0], r->origin[1], cg.radars[me].origin[0], cg.radars[me].origin[1], r->time);
+            }
+        }
+    }
+}

@@ -29,6 +29,10 @@ void CG_InitRadar()
 
     cg.radarShaders[0] = cgi.R_RegisterShader("textures/hud/radar_allies.tga");
     cg.radarShaders[1] = cgi.R_RegisterShader("textures/hud/radar_axis.tga");
+    // HZM coop [squad commands 2026-11-15] squadmate stars for the classic round compass (cg_coopsquad.c CG_CoopSquadRadar)
+    cg.radarShaders[2] = cgi.R_RegisterShader("textures/hud/coop_sq_star_live.tga");
+    cg.radarShaders[3] = cgi.R_RegisterShader("textures/hud/coop_sq_star_down.tga");
+    cg.radarShaders[4] = cgi.R_RegisterShader("textures/hud/coop_sq_star_dead.tga");
 
     for (i = 0; i < MAX_CLIENTS; i++) {
         cg.radars[i].time          = 0;
@@ -178,6 +182,7 @@ void CG_UpdateRadar()
             }
         }
     }
+    CG_CoopSquadRadar(); // HZM coop [squad commands 2026-11-15] squadmates in unused slots (the exe draws this right after)
 }
 
 void CG_RadarClientSpeaks(int num)

@@ -361,7 +361,7 @@ extern "C" {
         crain_t      rain;
 		clientInfo_t clientinfo[MAX_CLIENTS];
 		radarClient_t radars[MAX_CLIENTS];
-		qhandle_t radarShaders[2];
+		qhandle_t radarShaders[5]; // HZM coop [squad commands] 2-4: squadmate stars (live / down / dead) on the round compass
 		compassMate_t compassMates[MAX_CLIENTS]; // HZM coop - top compass bar: raw radar capture (cg_radar.cpp)
     } cg_t;
 
@@ -700,6 +700,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     int   CG_CoopSquadStarCount(void);
     qboolean CG_CoopSquadStar(int i, float *x, float *y, int *state);
     void  CG_CoopSquadStarShape(float cx, float cy, float rad, float lo, float hi, float grow);
+    void  CG_CoopSquadRadar(void);
     void  CG_CoopBleedPostFx(float *pHealthFrac, float *pSuppress); // HZM coop - bleed-out drives the low-health/tunnel post-FX
     qboolean CG_CoopAimPoint(float *pX, float *pY); // HZM coop - the crosshair's real screen point this frame (cg_drawtools.cpp)
     qboolean CG_MpRealismOffActive(int iBit); // HZM MP - host realism toggle active for this bit (MP only; 0 in coop)
