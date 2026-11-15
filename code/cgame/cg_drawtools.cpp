@@ -3770,6 +3770,47 @@ static void CG_CompassBarProbe(qboolean visible)
     );
 }
 
+// HZM coop [squad commands 2026-11-15] this player's commandable squadmates (cg_coopsquad.c, coop_mod/squadcmd.scr) as
+// stars in the marker row: green, amber while down, grey once dead (the original's compass stars). Like teammates
+// they are hidden outside the arc, never pinned; drawn over the teammate chevrons, under the objective.
+static void CG_CompassBarSquad(const cbGeo_t *g, float camYaw, float markerA)
+{
+    static const vec3_t cLive = {0.45f, 0.90f, 0.40f};
+    static const vec3_t cDown = {1.00f, 0.72f, 0.25f};
+    static const vec3_t cDead = {0.55f, 0.55f, 0.55f};
+    const float        *me;
+    vec4_t              col;
+    int                 i, n, st;
+    float               wx, wy, yaw, deg, x, a, rad;
+
+    n = CG_CoopSquadStarCount();
+    if (!n || !cg.snap || g->matePx < 3 || markerA <= 0.02f) {
+        return;
+    }
+    me  = cg.snap->ps.origin;
+    rad = (float)g->matePx * 0.62f;
+    for (i = 0; i < n; i++) {
+        if (!CG_CoopSquadStar(i, &wx, &wy, &st) || (wx == me[0] && wy == me[1])) {
+            continue;
+        }
+        yaw = (float)(atan2(wy - me[1], wx - me[0]) * (180.0 / M_PI));
+        deg = AngleSubtract(yaw, camYaw);
+        x   = g->cx - deg * g->ppd;
+        if (CB_Abs(x - g->cx) > g->half) {
+            continue;
+        }
+        a      = markerA * CG_CompassBarEdge(g, x) * (st == 0 ? 0.8f : 1.0f);
+        col[0] = col[1] = col[2] = 0.0f;
+        col[3]                   = a * 0.85f;
+        cgi.R_SetColor(col);
+        CG_CoopSquadStarShape(x, g->band - 1.0f - rad * 0.95f, rad, g->cx - g->half, g->cx + g->half, 1.0f);
+        VectorCopy(st == 1 ? cLive : (st == 2 ? cDown : cDead), col);
+        col[3] = a;
+        cgi.R_SetColor(col);
+        CG_CoopSquadStarShape(x, g->band - 1.0f - rad * 0.95f, rad, g->cx - g->half, g->cx + g->half, 0.0f);
+    }
+}
+
 static void CG_DrawCompassBar(void)
 {
     static qhandle_t         hWhite     = 0;
@@ -4028,6 +4069,8 @@ static void CG_DrawCompassBar(void)
             bestMate = i;
         }
     }
+
+    CG_CompassBarSquad(&g, camYaw, markerA); // HZM coop [squad commands 2026-11-15]
 
     // the current objective is drawn over every teammate
     if (objOn) {
@@ -4605,6 +4648,7 @@ void CG_Draw2D(void)
     CG_DrawInstantMessageMenu();
     CG_PadAimAssist(); // [v1.10.47] controller aim friction (publishes cl_padAimTarget)
     CG_DrawWheel(); // [v1.10.46] weapon / ability wheel
+    CG_DrawCoopSquad(!CG_CoopCineHudActive() && !bDemoCam); // HZM coop [squad commands 2026-11-15] hold timer + send marker
     // HZM coop [user 2026-09-03] "ensure crosshair is off during the full intro and cinematic".
     // All three go together: the brace pip and the hit marker are drawn AT the crosshair's aim
     // point and read as part of it. The accessor must be called every frame regardless of the

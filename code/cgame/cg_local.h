@@ -691,6 +691,15 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     void  CG_HdHoldReset(int i);
     void  CG_HdHudElement(int i, float alpha, int fam);
     void  CG_DrawCoopBleed(void); // HZM coop [user 2026-10-05] bleed-out ring + teammate medic icons (cg_coopbleed.c)
+    // HZM coop [squad commands 2026-11-15] cg_coopsquad.c: +coopsquad hold/tap, the send marker, the compass stars
+    void  CG_CoopSquadDown_f(void);
+    void  CG_CoopSquadUp_f(void);
+    void  CG_CoopSquad_f(void);
+    void  CG_DrawCoopSquad(qboolean draw);
+    void  CG_CoopSquadReset(void);
+    int   CG_CoopSquadStarCount(void);
+    qboolean CG_CoopSquadStar(int i, float *x, float *y, int *state);
+    void  CG_CoopSquadStarShape(float cx, float cy, float rad, float lo, float hi, float grow);
     void  CG_CoopBleedPostFx(float *pHealthFrac, float *pSuppress); // HZM coop - bleed-out drives the low-health/tunnel post-FX
     qboolean CG_CoopAimPoint(float *pX, float *pY); // HZM coop - the crosshair's real screen point this frame (cg_drawtools.cpp)
     qboolean CG_MpRealismOffActive(int iBit); // HZM MP - host realism toggle active for this bit (MP only; 0 in coop)

@@ -1151,6 +1151,7 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
 
     CG_RegisterCvars();
     CG_CompassBarInit(); // HZM coop [user 2026-09-13] top compass bar: prefs registered, session flag + band reset to 0
+    CG_CoopSquadReset(); // HZM coop [squad commands 2026-11-15] no stars / send marker carried over from the last map
 
     L_InitEvents();
 

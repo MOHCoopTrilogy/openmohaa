@@ -963,6 +963,9 @@ static consoleCommand_t commands[] = {
     {"lcamsave",               &CG_LcamSave_f              },
     {"+coopsidearm",           &CG_CoopSidearmDown_f       }, // HZM coop - relay, see T22/bug-2460
     {"-coopsidearm",           &CG_CoopSidearmUp_f         }, // HZM coop - both halves or host-only
+    {"+coopsquad",             &CG_CoopSquadDown_f         }, // HZM coop [squad commands 2026-11-15] hold = send, tap = recall (cg_coopsquad.c)
+    {"-coopsquad",             &CG_CoopSquadUp_f           },
+    {"coopsquad",              &CG_CoopSquad_f             }, // "coopsquad s|r|t" - the Tab wheel's Squad slice
     {"hzm_armory",             &CG_HzmArmory_f             }, // HZM MP armories E2
 };
 
@@ -1084,6 +1087,8 @@ static const wheelSlice_t s_wheelAbilities[] = {
     {"Medkit", "append name ,8mk", "textures/hud/loot/coop_act_heal"},
     {"Airstrike", "use models/items/binoculars.tik", "textures/hud/loot/coop_act_binoc"},
     {"Paradrop", "use models/weapons/coop_smoke_grenade.tik", "textures/hud/coop_paradrop_icon"},
+    // [squad commands 2026-11-15] the pad's way in (+coopsquad is N on the keyboard): send when no order stands, else recall
+    {"Squad", "coopsquad t", "textures/hud/coop_cover_icon"},
 };
 // [emotes 2026-11-03] pages 2.., EMOTES I / II / III (WHEEL_EMOTE_PER slots each) - coop sessions only (coop_isCoopSession),
 // so MP keeps its two pages. user: "Build into the tab menu as a third option. Everyone starts with salute, but the rest should have lock icons and be tied to our
@@ -1216,8 +1221,14 @@ static qboolean CG_WheelOwned(int i)
 // "-" / empty = not published (lobby, briefing) - shown blank and left usable, the server has the final say.
 static const char *s_wheelAbilCvar[5] = {"coop_hudAmmo", "coop_hudCov", "coop_hudMed", "coop_hudBinoc", "coop_hudSmoke"};
 
+int CG_CoopSquadWheelCount(void); // cg_coopsquad.c: live squadmates (0 outside coop / with no squad)
+qboolean CG_CoopSquadOrdered(void);
+
 static int CG_WheelAbilCount(int i)
 {
+    if (i == 5) {
+        return CG_CoopSquadWheelCount(); // [squad commands] not a cvar-fed count
+    }
     const char *v = cgi.Cvar_Get(s_wheelAbilCvar[i], "", 0)->string;
     // airstrike / paradrop are officer rewards: "-" means you hold none, paradrop publishes "y" while armed (officer.scr)
     if (i >= 3) {
@@ -1695,7 +1706,9 @@ void CG_DrawWheel(void)
             } else {
                 int cnt = CG_WheelAbilCount(sel);
                 big     = CG_WheelSlice(1, sel)->label;
-                if (cnt == 0) {
+                if (sel == 5) {
+                    small = (cnt == 0) ? "No squad to command" : (CG_CoopSquadOrdered() ? "Recall your squad" : "Send them where you aim");
+                } else if (cnt == 0) {
                     small = sel >= 3 ? "Earn it from an officer" : "None left";
                 } else if (cnt > 0) {
                     Com_sprintf(ammo, sizeof(ammo), "%d left", cnt);
