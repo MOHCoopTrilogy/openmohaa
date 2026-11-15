@@ -226,6 +226,7 @@ static void   S_OPENAL_reverb(int iChannel, int iReverbType, float fReverbLevel)
 static float  S_HZM_LocalPanAmount(const openal_channel *pChannel);   // HZM coop - pannable local sound
 static int    S_HZM_CueTier(const char *name);      // HZM coop - defined below; needed by the muffle
 static bool   S_HZM_DuckExempt(const char *name);   // HZM coop - defined below; needed by the muffle
+static void   S_HZM_ZoneMixUpdate(void);            // HZM coop - per-category zone mix (defined by set_gain)
 
 // How far off-centre a fully-panned local sound sits. Small on purpose: the listener is AT the
 // origin, so this reads as an angle rather than a distance, and 64 units is already hard over.
@@ -3746,6 +3747,8 @@ void S_OPENAL_Update()
         }
     }
 
+    S_HZM_ZoneMixUpdate(); // HZM coop - per-category zone mix: parse coop_zoneMix, ramp, re-gain
+
     if (s_show_num_active_sounds->integer == 1) {
         int num = 0;
 
@@ -4086,6 +4089,169 @@ void openal_channel::set_position(float v0, float v1, float v2)
 openal_channel::set_gain
 ==============
 */
+// HZM coop [2026-11-15] PER-CATEGORY ZONE MIX (European Assault "mixer snapshots", Dying Breath AUDIT F9).
+//
+// The original switches a mixer snapshot when the player enters / leaves an interior: each snapshot is a level in dB
+// per bus (Music, Speech, Vehicle, ...). MOHAA has no runtime bus mixer and ubersound volumes are static per alias,
+// so this is the hook: ONE client cvar, coop_zoneMix, set per player by the map script (stufftext: a coop_ name
+// passes the server filter) and read here:
+//     "<tag> <fadeMs> <music> <speech> <vehicle> <weapons> <ambience> <effects>"   levels in dB
+// Empty (every stock map, and the reset at every cgame init / shutdown) = identity: nothing changes. Levels are
+// clamped to [-60, +6] dB and the fade to [0, 10000] ms, so a hostile server cannot do more than a volume knob.
+// Wall muffling is NOT done here - s_occlusion already filters sounds behind geometry.
+//
+// Category of a channel (S_HZM_MixCategory): music = song / triggered / mp3 channels; speech = dialogue + voice
+// channels and sound/dialogue/; vehicle = sound/vehicle/ and tank / track / halftrack samples; weapons = weapon
+// channels and sound/weapons/; ambience = any other looping sound, sound/amb*/ and the converted disc loops
+// (sound/ea/<level>/amb*); effects = everything else.
+// Applied as the LAST factor of openal_channel::set_gain, so it composes with every slider, duck and cue tier.
+enum {
+    HZM_MIX_MUSIC,
+    HZM_MIX_SPEECH,
+    HZM_MIX_VEHICLE,
+    HZM_MIX_WEAPONS,
+    HZM_MIX_AMBIENCE,
+    HZM_MIX_EFFECTS,
+    HZM_MIX_COUNT
+};
+static const char *s_hzmMixName[HZM_MIX_COUNT] = {"music", "speech", "vehicle", "weapons", "ambience", "effects"};
+static float       s_hzmMixCur[HZM_MIX_COUNT]  = {1, 1, 1, 1, 1, 1};   // linear gain now
+static float       s_hzmMixFrom[HZM_MIX_COUNT] = {1, 1, 1, 1, 1, 1};
+static float       s_hzmMixTgt[HZM_MIX_COUNT]  = {1, 1, 1, 1, 1, 1};
+static int         s_hzmMixStart               = 0;   // cls.realtime of the switch
+static int         s_hzmMixFade                = 0;   // ms
+static int         s_hzmMixRamping             = 0;
+static int         s_hzmMixMod                 = -1;
+static cvar_t     *s_coopZoneMix               = NULL;
+static cvar_t     *s_mixDebug                  = NULL;
+
+static bool S_HZM_PathHas(const char *name, const char *needle)
+{
+    return Q_stristr(name, needle) != NULL;
+}
+
+static int S_HZM_MixCategory(const openal_channel *ch, qboolean bMusic, qboolean bLoop)
+{
+    const char *n = (ch->pSfx && ch->pSfx->name[0]) ? ch->pSfx->name : "";
+
+    if (bMusic) {
+        return HZM_MIX_MUSIC;
+    }
+    if (ch->iEntChannel == CHAN_DIALOG || ch->iEntChannel == CHAN_DIALOG_SECONDARY || ch->iEntChannel == CHAN_VOICE
+        || S_HZM_PathHas(n, "sound/dialogue/")) {
+        return HZM_MIX_SPEECH;
+    }
+    if (S_HZM_PathHas(n, "sound/vehicle/") || S_HZM_PathHas(n, "tank") || S_HZM_PathHas(n, "_track_")
+        || S_HZM_PathHas(n, "halftrack")) {
+        return HZM_MIX_VEHICLE;
+    }
+    if (ch->iEntChannel == CHAN_WEAPON || ch->iEntChannel == CHAN_WEAPONIDLE || S_HZM_PathHas(n, "sound/weapons/")) {
+        return HZM_MIX_WEAPONS;
+    }
+    if (bLoop || S_HZM_PathHas(n, "sound/amb") || S_HZM_PathHas(n, "/amb") || S_HZM_PathHas(n, "sound/coop_amb")) {
+        return HZM_MIX_AMBIENCE;
+    }
+    return HZM_MIX_EFFECTS;
+}
+
+// per frame (S_OPENAL_Update): parse on change, ramp, and push the new level into channels that would not re-gain
+// on their own (3D one-shots; music re-gains through music_volume_changed)
+static void S_HZM_ZoneMixUpdate(void)
+{
+    int   i, k;
+    float t;
+
+    if (!s_coopZoneMix) {
+        s_coopZoneMix = Cvar_Get("coop_zoneMix", "", 0);   // NOT archived: a zone state never outlives the session
+        s_mixDebug    = Cvar_Get("s_mixDebug", "0", 0);
+    }
+    if (s_coopZoneMix->modificationCount != s_hzmMixMod) {
+        char  tag[32];
+        float db[HZM_MIX_COUNT];
+        int   fade = 0;
+
+        s_hzmMixMod = s_coopZoneMix->modificationCount;
+        Q_strncpyz(tag, "default", sizeof(tag));
+        for (k = 0; k < HZM_MIX_COUNT; k++) {
+            db[k] = 0.0f;
+        }
+        if (s_coopZoneMix->string[0]
+            && sscanf(s_coopZoneMix->string, "%31s %d %f %f %f %f %f %f", tag, &fade, &db[0], &db[1], &db[2], &db[3], &db[4], &db[5])
+                   != 8) {
+            Com_Printf("^~^~^ SNDMIX malformed coop_zoneMix '%s' - identity\n", s_coopZoneMix->string);
+            Q_strncpyz(tag, "default", sizeof(tag));
+            fade = 0;
+            for (k = 0; k < HZM_MIX_COUNT; k++) {
+                db[k] = 0.0f;
+            }
+        }
+        if (fade < 0) {
+            fade = 0;
+        } else if (fade > 10000) {
+            fade = 10000;
+        }
+        for (k = 0; k < HZM_MIX_COUNT; k++) {
+            float d = db[k] < -60.0f ? -60.0f : (db[k] > 6.0f ? 6.0f : db[k]);
+            s_hzmMixFrom[k] = s_hzmMixCur[k];
+            s_hzmMixTgt[k]  = (d <= -60.0f) ? 0.0f : powf(10.0f, d / 20.0f);
+        }
+        s_hzmMixStart   = cls.realtime;
+        s_hzmMixFade    = fade;
+        s_hzmMixRamping = 1;
+        Com_Printf(
+            "^~^~^ SNDMIX set %s fade %d music %.3f speech %.3f vehicle %.3f weapons %.3f ambience %.3f effects %.3f\n",
+            tag,
+            fade,
+            s_hzmMixTgt[0],
+            s_hzmMixTgt[1],
+            s_hzmMixTgt[2],
+            s_hzmMixTgt[3],
+            s_hzmMixTgt[4],
+            s_hzmMixTgt[5]
+        );
+    }
+    if (!s_hzmMixRamping) {
+        return;
+    }
+    t = s_hzmMixFade > 0 ? (float)(cls.realtime - s_hzmMixStart) / (float)s_hzmMixFade : 1.0f;
+    if (t >= 1.0f || t < 0.0f) {
+        t = 1.0f;
+    }
+    for (k = 0; k < HZM_MIX_COUNT; k++) {
+        s_hzmMixCur[k] = s_hzmMixFrom[k] + (s_hzmMixTgt[k] - s_hzmMixFrom[k]) * t;
+    }
+    music_volume_changed = true;   // songs and triggered music re-gain (S_OPENAL_UpdateMusicVolume)
+    for (i = 0; i < MAX_SOUNDSYSTEM_CHANNELS_3D; i++) {
+        openal_channel *pChannel = openal.channel[i];
+        if (pChannel && pChannel->is_playing() && !(pChannel->iFlags & CHANNEL_FLAG_LOOPING)) {
+            pChannel->set_gain(pChannel->fVolume);   // loops and 2D channels re-gain every frame already
+        }
+    }
+    if (t >= 1.0f) {
+        s_hzmMixRamping = 0;
+        Com_Printf("^~^~^ SNDMIX settled music %.3f speech %.3f vehicle %.3f weapons %.3f ambience %.3f effects %.3f\n",
+            s_hzmMixCur[0], s_hzmMixCur[1], s_hzmMixCur[2], s_hzmMixCur[3], s_hzmMixCur[4], s_hzmMixCur[5]);
+    }
+}
+
+static float S_HZM_ZoneMixGain(const openal_channel *ch, qboolean bMusic, qboolean bLoop)
+{
+    int k;
+
+    if (s_hzmMixMod < 0) {
+        return 1.0f;   // never configured (before the first update)
+    }
+    k = S_HZM_MixCategory(ch, bMusic, bLoop);
+    if (s_mixDebug && s_mixDebug->integer && s_hzmMixCur[k] != 1.0f) {
+        static int s_lastLog = 0;
+        if (cls.realtime - s_lastLog > 250) {   // one sample line per quarter second, not one per channel per frame
+            s_lastLog = cls.realtime;
+            Com_Printf("^~^~^ SNDMIXCH %s x%.3f %s\n", s_hzmMixName[k], s_hzmMixCur[k], ch->pSfx ? ch->pSfx->name : "?");
+        }
+    }
+    return s_hzmMixCur[k];
+}
+
 extern cvar_t *s_dialogscale;
 
 // HZM coop [user 2026-08-07] - CUE SIDECHAIN.
@@ -4516,6 +4682,7 @@ void openal_channel::set_gain(float gain)
         }
     }
 
+    gain *= S_HZM_ZoneMixGain(this, bMusic, bLoop);   // HZM coop - per-category zone mix (identity unless coop_zoneMix)
     qalSourcef(source, AL_GAIN, gain);
     alDieIfError();
 }
