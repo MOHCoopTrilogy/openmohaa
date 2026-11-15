@@ -160,6 +160,13 @@ void Actor::ThinkHoldGun_TurretGun(void)
     } else {
         heightDiff = 71.8f;
     }
+    // HZM coop [2026-11-15] turretseat: the actor's own seat, as a shift from the stock one (62.4 back / 71.8 down
+    // standing) so the stock crouch and reload terms below still apply. Unset = exactly the stock seat.
+    if (m_bHzmGunSeat) {
+        VectorScale2D(m_pTurret->orientation[0], 62.4f - m_fHzmGunSeatBack, offset);
+        VectorAdd2D(newOrigin, offset, newOrigin);
+        heightDiff += m_fHzmGunSeatDown - 71.8f;
+    }
 
     newOrigin[2] -= heightDiff;
     machine_gunner_hands_up_stand = origin[2] - newOrigin[2];

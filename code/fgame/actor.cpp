@@ -2320,6 +2320,19 @@ Event EV_Actor_BreakSpecial
     "tell ai to break special attack",
     EV_NORMAL
 );
+// HZM coop [2026-11-15] per-actor machine-gunner seat (converted European Assault crews stand closer to their guns
+// than MOHAA's fixed seat; behind a trailer wall or a window sill the stock seat hid the gunner)
+Event EV_Actor_SetTurretSeat
+(
+    "turretseat",
+    EV_DEFAULT,
+    "FF",
+    "back down",
+    "Where this actor stands at a turret: back = units behind the gun (stock 62.4 standing), down = units below its\n"
+    "origin (stock 71.8). The crouch / reload adjustments of the stock seat still apply on top. With no arguments, or\n"
+    "a negative back, the stock seat is used again.",
+    EV_NORMAL
+);
 Event EV_Actor_SetBalconyHeight
 (
     "balconyheight",
@@ -2827,6 +2840,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_SetReloadCover,                &Actor::EventSetReloadCover               },
     {&EV_Actor_BreakSpecial,                  &Actor::EventBreakSpecial                 },
     {&EV_Actor_SetBalconyHeight,              &Actor::EventSetBalconyHeight             },
+    {&EV_Actor_SetTurretSeat,                 &Actor::EventSetTurretSeat                },
     {&EV_Actor_SetBalconyHeight2,             &Actor::EventSetBalconyHeight             },
     {&EV_Actor_GetBalconyHeight,              &Actor::EventGetBalconyHeight             },
     // Removed in 2.0
@@ -3186,6 +3200,9 @@ Actor::Actor()
     m_fTurnDoneError      = 0;
 
     m_fBalconyHeight     = 128;
+    m_bHzmGunSeat        = false;
+    m_fHzmGunSeatBack    = 62.4f;
+    m_fHzmGunSeatDown    = 71.8f;
     m_bNoPlayerCollision = false;
     for (int i = 0; i < MAX_ORIGIN_HISTORY; i++) {
         VectorClear2D(m_vOriginHistory[i]);
@@ -13999,6 +14016,24 @@ Actor::EventSetBalconyHeight
 void Actor::EventSetBalconyHeight(Event *ev)
 {
     m_fBalconyHeight = ev->GetFloat(1);
+}
+
+/*
+===============
+Actor::EventSetTurretSeat - HZM coop [2026-11-15]
+===============
+*/
+void Actor::EventSetTurretSeat(Event *ev)
+{
+    if (ev->NumArgs() < 1 || ev->GetFloat(1) < 0.0f) {
+        m_bHzmGunSeat     = false;
+        m_fHzmGunSeatBack = 62.4f;
+        m_fHzmGunSeatDown = 71.8f;
+        return;
+    }
+    m_bHzmGunSeat     = true;
+    m_fHzmGunSeatBack = ev->GetFloat(1);
+    m_fHzmGunSeatDown = ev->NumArgs() >= 2 ? ev->GetFloat(2) : 71.8f;
 }
 
 /*

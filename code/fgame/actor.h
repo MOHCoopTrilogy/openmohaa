@@ -895,6 +895,12 @@ public:
     FallPath *m_pFallPath;
     /* minimum height a balcony guy must fall to do special balcony death */
     float m_fBalconyHeight;
+    // HZM coop [2026-11-15] turretseat: an opt-in machine-gunner seat (back = distance behind the gun, down = below
+    // its origin, in the stock seat's own terms: 62.4 / 71.8 standing). m_bHzmGunSeat false = the stock seat. Not
+    // archived: the level script sets it again at load.
+    bool  m_bHzmGunSeat;
+    float m_fHzmGunSeatBack;
+    float m_fHzmGunSeatDown;
     /* actor should not collide with player */
     bool m_bNoPlayerCollision;
     /* multiplier in time to notice an enemy */
@@ -1653,6 +1659,7 @@ public:
     void             SetVoiceType(Event *ev);
     void             ResolveVoiceType(void);
     void             EventSetBalconyHeight(Event *ev);
+    void             EventSetTurretSeat(Event *ev);
     void             EventGetBalconyHeight(Event *ev);
     // Added in 2.0
     //====
