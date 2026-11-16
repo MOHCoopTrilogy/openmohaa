@@ -289,9 +289,11 @@ void UIWindowManager::UpdateViews(void)
             uii.Rend_DrawBox(0, 0, (float)uid.vidWidth, (float)uid.vidHeight);
         }
         // [HZM menuload] the 3D menu's rooms are registering behind the veil: a thin progress bar, so the screen is never a frozen frame
-        extern float UI_SceneLoadProgress(void);
+        extern float    UI_SceneLoadProgress(void);
+        extern qboolean UI_OwnLoadMedalShown(void);
         const float prog = UI_SceneLoadProgress();
-        if (prog >= 0.0f) {
+        // [bug-11286] not over the launch memorial or the map loading screen: each draws its own medal (one medal on screen)
+        if (prog >= 0.0f && !UI_OwnLoadMedalShown()) {
             // [user 2026-11-11] no load bar: the launch memorial's turning medal, centred, while the rooms load
             // (the memorial was skipped or is off, or the menu comes back after a game). An older pak without it: the bar.
             static UIReggedMaterial *medal = NULL;

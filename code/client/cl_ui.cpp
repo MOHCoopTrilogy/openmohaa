@@ -5558,6 +5558,15 @@ qboolean CL_FinishedIntro(void)
     return cls.startStage == 0;
 }
 
+// [user 2026-11-16, bug-11286] "intro screen and loading screen have two of the spinning icons. We just need one."
+// The launch memorial (UI_MemorialDraw) and the map loading screen (ui/loadingbar.txt hzm_loadmedal) each draw their
+// own turning medal; the menu-load veil (uiwinman.cpp UpdateViews) drew a second, centred one whenever the 3D menu's
+// rooms were registering behind them. The veil's medal is only for a menu load nothing else covers.
+qboolean UI_OwnLoadMedalShown(void)
+{
+    return cls.startStage >= HZM_MEMORIAL_STAGE_IN || cls.loading == SS_LOADING || cls.loading == SS_LOADING2;
+}
+
 /*
 ====================
 CL_FinishedStartStage
