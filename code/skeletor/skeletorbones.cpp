@@ -324,6 +324,52 @@ SkelQuat skelAnimStoreFrameList_c::GetSlerpValue(int globalChannelNum) const
         movementQuat.w = movementQuat.w * t;
     } else {
         movementQuat.w = 1.0;
+
+        // no movement frame carries this channel but the action frames do: their value at full weight, whatever the
+        // actionWeight (the client's actionWeight fades and lerps between snapshots, so the jaw blinked shut at partial
+        // weights against the identity movement value - disc-character agent, constant 13 deg clip, 2026-11-15)
+        if (channelActionWeight >= 0.001) {
+            return actionQuat;
+        }
+
+        // [HZM 2026-11-15] a channel that NO movement frame carries (the disc characters' 'Bip01 Jaw', driven only by a
+        // jaw clip in the ANIM_NOACTION say slot) took the rest pose whenever actionWeight was ~0, i.e. almost always:
+        // such a channel now takes its action frames' value at full weight. Stock body clips carry every bone, so a
+        // movement frame always has the channel and nothing stock changes.
+        if (channelActionWeight < 0.001) {
+            SkelQuat onlyQuat;
+            float    onlyWeight = 0.0;
+            int      nOnly      = 0;
+
+            onlyQuat.Set(0, 0, 0, 0);
+            for (i = 0; i < numActionFrames; i++) {
+                pFrame          = &m_blendInfo[i + MAX_SKEL_BLEND_MOVEMENT_FRAMES];
+                localChannelNum = pFrame->pAnimationData->channelList.GetLocalFromGlobal(globalChannelNum);
+                if (localChannelNum < 0 || pFrame->weight == 0.0) {
+                    continue;
+                }
+                pIncomingQuat =
+                    (SkelQuat *)DecodeRLERotValue(&pFrame->pAnimationData->ary_channels[localChannelNum], pFrame->frame);
+                incomingWeight = pFrame->weight;
+                if (DotProduct4(*pIncomingQuat, onlyQuat) < 0.0) {
+                    incomingWeight = -incomingWeight;
+                }
+                onlyQuat.x += pIncomingQuat->x * incomingWeight;
+                onlyQuat.y += pIncomingQuat->y * incomingWeight;
+                onlyQuat.z += pIncomingQuat->z * incomingWeight;
+                onlyQuat.w += pIncomingQuat->w * incomingWeight;
+                onlyWeight += pFrame->weight;
+                nOnly++;
+            }
+            if (nOnly && onlyQuat.Length() > 0.0001) {
+                t = 1.0 / onlyQuat.Length();
+                outQuat.x = onlyQuat.x * t;
+                outQuat.y = onlyQuat.y * t;
+                outQuat.z = onlyQuat.z * t;
+                outQuat.w = onlyQuat.w * t;
+                return outQuat;
+            }
+        }
     }
 
     if (channelActionWeight < 0.001) {
@@ -430,6 +476,24 @@ void skelAnimStoreFrameList_c::GetLerpValue3(int globalChannelNum, SkelVec3 *out
         outVec->x = outVec->x * channelActionWeight + result[0] * t;
         outVec->y = outVec->y * channelActionWeight + result[1] * t;
         outVec->z = outVec->z * channelActionWeight + result[2] * t;
+    } else if (channelActionWeight < 0.001) {
+        // [HZM 2026-11-15] as GetSlerpValue: a channel no movement frame carries takes its action frames' value
+        VectorClear(result);
+        for (i = 0; i < numActionFrames; i++) {
+            pFrame          = &m_blendInfo[i + MAX_SKEL_BLEND_MOVEMENT_FRAMES];
+            localChannelNum = pFrame->pAnimationData->channelList.GetLocalFromGlobal(globalChannelNum);
+            if (localChannelNum < 0 || pFrame->weight == 0.0) {
+                continue;
+            }
+            incomingVec = DecodeRLEPosValue(&pFrame->pAnimationData->ary_channels[localChannelNum], pFrame->frame);
+            totalWeight += pFrame->weight;
+            result[0] += incomingVec[0] * pFrame->weight;
+            result[1] += incomingVec[1] * pFrame->weight;
+            result[2] += incomingVec[2] * pFrame->weight;
+        }
+        if (totalWeight != 0.0) {
+            VectorScale(result, 1.0 / totalWeight, *outVec);
+        }
     }
 }
 
