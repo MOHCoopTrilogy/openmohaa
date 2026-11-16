@@ -2119,7 +2119,17 @@ void UIScene3D::LookResolve(sceneModel_t *m, bool force)
     }
     m->lookHelm = 0;
     if (helm[0]) {
-        m->lookHelm = re.RegisterModel(helm);
+        m->lookHelm  = re.RegisterModel(helm);
+        dtiki_t *ht = m->lookHelm ? re.R_Model_GetHandle(m->lookHelm) : NULL;
+        if (!ht) {
+            m->lookHelm = 0;
+        } else if (TIKI_Tag_NameToNum(ht, "Bip01") >= 0) {
+            // a piece rigged on a FULL character skeleton (brit/german beret, Soviet seaman hat - bug-2085, open) is attached by its
+            // rig's root, so it hangs in mid-air a head-height off the bone (it floated beside the locker); every working helmet is a
+            // one-bone Box01 prop. Bare head rather than a hat in the air.
+            Com_Printf("^~^~^ SCENELOOK %s: helmet %s is a full-skeleton piece (bug-2085) - not drawn\n", m->name.c_str(), helm);
+            m->lookHelm = 0;
+        }
     }
 
     const int g  = LookToken("coop_loAGlove", ",gn");
