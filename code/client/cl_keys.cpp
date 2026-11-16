@@ -1014,6 +1014,125 @@ void Key_Bind_f(void)
 
 /*
 ===================
+Key_SafeKeynum
+
+HZM coop [bug-11315] Key_StringToKeynum returns a lone character as-is, so "N" would name a different
+keynum than the "n" every saved config uses. A default bind names a letter key in either case.
+===================
+*/
+static int Key_SafeKeynum(const char *str)
+{
+    if (str && str[0] && !str[1] && str[0] >= 'A' && str[0] <= 'Z') {
+        return str[0] - 'A' + 'a';
+    }
+    return Key_StringToKeynum(str);
+}
+
+static qboolean Key_IsUnbound(int b)
+{
+    return (!keys[b].binding || !keys[b].binding[0]) ? qtrue : qfalse;
+}
+
+/*
+===================
+Key_BindIfUnbound_f
+
+HZM coop [bug-11315] (user: "you overwrote my noclip hotkey with squad control so im stuck")
+bindifunbound <key> "<command>" ["<replaceable>" ...]
+
+A one-time DEFAULT bind that never takes a key the player has bound. Binds <key> only when it is unbound,
+or when its current binding is one of the listed <replaceable> values - the stock or earlier-mod default
+the new default is meant to replace (TAB "+scores" on a fresh profile). Anything else is the player's
+own bind and is kept. With no <replaceable> args, the rest of the line is the command (like bind).
+===================
+*/
+void Key_BindIfUnbound_f(void)
+{
+    int         i, c, b;
+    char        cmd[1024];
+    const char *cur;
+
+    c = Cmd_Argc();
+    if (c < 3) {
+        Com_Printf("bindifunbound <key> \"<command>\" [\"<replaceable binding>\" ...] : bind a key only if the player has not bound it\n");
+        return;
+    }
+    b = Key_SafeKeynum(Cmd_Argv(1));
+    if (b < 0 || b >= MAX_KEYS) {
+        Com_Printf("\"%s\" isn't a valid key\n", Cmd_Argv(1));
+        return;
+    }
+
+    Q_strncpyz(cmd, Cmd_Argv(2), sizeof(cmd));
+    cur = keys[b].binding;
+
+    if (!Key_IsUnbound(b) && Q_stricmp(cur, cmd)) {
+        for (i = 3; i < c; i++) {
+            if (!Q_stricmp(cur, Cmd_Argv(i))) {
+                break;
+            }
+        }
+        if (i >= c) {
+            Com_Printf("bindifunbound: kept %s = \"%s\" (yours); \"%s\" not bound\n", Key_KeynumToString(b), cur, cmd);
+            return;
+        }
+    }
+
+    Key_SetBinding(b, cmd);
+    CL_CoopObjKey_f();
+}
+
+/*
+===================
+Key_BindFirstFree_f
+
+HZM coop [bug-11315] bindfirstfree "<command>" <key1> [<key2> ...]
+Binds <command> to the first listed key that is unbound and echoes which one. If the command is already
+on some key it does nothing (re-running is harmless). If every listed key is taken it binds nothing.
+Sets cvar cl_bindFirstFreeKey to the key used ("" if none) so a cfg or menu can name it.
+===================
+*/
+void Key_BindFirstFree_f(void)
+{
+    int         i, c, b;
+    const char *cmd;
+
+    c = Cmd_Argc();
+    if (c < 3) {
+        Com_Printf("bindfirstfree \"<command>\" <key1> [<key2> ...] : bind a command to the first unbound key\n");
+        return;
+    }
+    cmd = Cmd_Argv(1);
+
+    for (b = 0; b < MAX_KEYS; b++) {
+        if (keys[b].binding && !Q_stricmp(keys[b].binding, cmd)) {
+            Com_Printf("bindfirstfree: \"%s\" already on %s\n", cmd, Key_KeynumToString(b));
+            Cvar_Set("cl_bindFirstFreeKey", Key_KeynumToString(b));
+            return;
+        }
+    }
+
+    for (i = 2; i < c; i++) {
+        b = Key_SafeKeynum(Cmd_Argv(i));
+        if (b < 0 || b >= MAX_KEYS) {
+            Com_Printf("bindfirstfree: \"%s\" isn't a valid key\n", Cmd_Argv(i));
+            continue;
+        }
+        if (Key_IsUnbound(b)) {
+            Key_SetBinding(b, cmd);
+            Com_Printf("bindfirstfree: \"%s\" bound to %s\n", cmd, Key_KeynumToString(b));
+            Cvar_Set("cl_bindFirstFreeKey", Key_KeynumToString(b));
+            CL_CoopObjKey_f();
+            return;
+        }
+    }
+
+    Com_Printf("bindfirstfree: every listed key is taken; \"%s\" not bound - set it in Options > Controls\n", cmd);
+    Cvar_Set("cl_bindFirstFreeKey", "");
+}
+
+/*
+===================
 Key_AltBind_f
 ===================
 */
@@ -1287,6 +1406,8 @@ void CL_InitKeyCommands(void)
     Cvar_Get("coop_hideObjCards", "0", CVAR_USERINFO | CVAR_ARCHIVE);
     Cmd_AddCommand("coop_objkey", CL_CoopObjKey_f);
     Cmd_AddCommand("bind", Key_Bind_f);
+    Cmd_AddCommand("bindifunbound", Key_BindIfUnbound_f);   // [bug-11315] one-time defaults never take a player's key
+    Cmd_AddCommand("bindfirstfree", Key_BindFirstFree_f);
     Cmd_AddCommand("ui_padbinds", CL_PadBinds_f);      // [v1.10.46] controller layout page
     Cmd_AddCommand("padbind_cycle", CL_PadBindCycle_f);
     Cmd_AddCommand("unbind", Key_Unbind_f);
