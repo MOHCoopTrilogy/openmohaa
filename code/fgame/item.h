@@ -178,3 +178,5 @@ public:
 
 const char *GetItemName(const char *prefix, qboolean *mohprefix = NULL);
 const char *GetItemPrefix(const char *name, qboolean *mohprefix = NULL);
+// [bug-11306] "<Base Gun> (<Variant>)" -> "<Base Gun>" (alias rows of scripts/hzm_adssights_*.txt first); name itself if none
+const char *CoopWeaponBaseName(const char *name, char *out, size_t outSize);

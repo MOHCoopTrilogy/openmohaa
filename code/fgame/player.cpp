@@ -8440,6 +8440,7 @@ void Player::DamageFeedback(void)
         } else {
             Weapon     *pWeap;
             const char *itemName;
+            char        painBase[64]; // [bug-11306] a variant hurts like its base gun
             // try to find an animation
 
             pWeap = GetActiveWeapon(WEAPON_MAIN);
@@ -8453,7 +8454,7 @@ void Player::DamageFeedback(void)
                     painAnim = "rifle_";
                 } else if (weapon_class & WEAPON_CLASS_SMG) {
                     // get the animation name from the item name
-                    itemName = pWeap->GetItemName();
+                    itemName = CoopWeaponBaseName(pWeap->GetItemName(), painBase, sizeof(painBase));
 
                     if (!Q_stricmp(itemName, "MP40")) {
                         painAnim = "mp40_";
@@ -8463,7 +8464,7 @@ void Player::DamageFeedback(void)
                         painAnim = "smg_";
                     }
                 } else if (weapon_class & WEAPON_CLASS_MG) {
-                    itemName = pWeap->GetItemName();
+                    itemName = CoopWeaponBaseName(pWeap->GetItemName(), painBase, sizeof(painBase));
 
                     if (!Q_stricmp(itemName, "StG 44")) {
                         painAnim = "mp44_";
@@ -8471,7 +8472,7 @@ void Player::DamageFeedback(void)
                         painAnim = "mg_";
                     }
                 } else if (weapon_class & WEAPON_CLASS_GRENADE) {
-                    itemName = pWeap->GetItemName();
+                    itemName = CoopWeaponBaseName(pWeap->GetItemName(), painBase, sizeof(painBase));
 
                     // 2.30: use landmine animations
                     if (!Q_stricmp(itemName, "Minedetector")) {
@@ -8486,7 +8487,7 @@ void Player::DamageFeedback(void)
                         painAnim = "grenade_";
                     }
                 } else if (weapon_class & WEAPON_CLASS_HEAVY) {
-                    itemName = pWeap->GetItemName();
+                    itemName = CoopWeaponBaseName(pWeap->GetItemName(), painBase, sizeof(painBase));
 
                     if (!Q_stricmp(itemName, "Shotgun")) {
                         painAnim = "shotgun_";
@@ -8495,7 +8496,7 @@ void Player::DamageFeedback(void)
                         painAnim = "bazooka_";
                     }
                 } else {
-                    itemName = pWeap->GetItemName();
+                    itemName = CoopWeaponBaseName(pWeap->GetItemName(), painBase, sizeof(painBase));
 
                     if (!Q_stricmp(itemName, "Packed MG42 Turret")) {
                         painAnim = "mg42_";
@@ -8593,6 +8594,10 @@ void Player::DamageFeedback(void)
         } else {
             NewAnim(animnum, EV_Player_AnimLoop_Pain, ANIMSLOT_PAIN);
             RestartAnimSlot(ANIMSLOT_PAIN);
+            if (g_showplayeranim && g_showplayeranim->integer) {
+                Weapon *pPainWeap = GetActiveWeapon(WEAPON_MAIN);
+                gi.Printf("^~^~^ PAINANIM '%s' -> %s\n", pPainWeap ? pPainWeap->getName().c_str() : "-", painAnim.c_str());
+            }
             m_sPainAnim   = painAnim;
             m_fPainBlend  = 1.f;
             animdone_Pain = false;
@@ -14761,6 +14766,10 @@ qboolean Player::ViewModelAnim(str anim, qboolean force_restart, qboolean bFullA
         m_sVMAcurrent = GetItemPrefix(weapon->getName()) + str("_") + anim;
     } else {
         m_sVMAcurrent = "unarmed_" + anim;
+    }
+    if (g_showplayeranim && g_showplayeranim->integer && anim != m_sVMcurrent) {
+        // [bug-11306] the view-model prefix the server resolved (variants: their base gun's, not "unarmed")
+        gi.Printf("^~^~^ VMPREFIX '%s' -> %s\n", weapon ? weapon->getName().c_str() : "-", m_sVMAcurrent.c_str());
     }
 
     m_sVMcurrent = anim;

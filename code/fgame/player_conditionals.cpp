@@ -170,9 +170,17 @@ qboolean Player::CondUseWeapon(Conditional& condition)
 
     if ((weap != NULL) && (GetNewActiveWeaponHand() == hand) && (!Q_stricmp(weap->item_name, weaponName))) {
         return true;
-    } else {
-        return false;
     }
+    // [bug-11306] a finish skin / disc-gun variant raises like its base gun (exact compare above stays first)
+    if ((weap != NULL) && (GetNewActiveWeaponHand() == hand)) {
+        char        baseBuf[64];
+        const char *base = CoopWeaponBaseName(weap->item_name.c_str(), baseBuf, sizeof(baseBuf));
+
+        if (base != weap->item_name.c_str() && !Q_stricmp(base, weaponName)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 qboolean Player::CondUseWeaponClass(Conditional& condition)

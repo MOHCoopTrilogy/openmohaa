@@ -126,8 +126,144 @@ const char *GetItemName(const char *prefix, qboolean *mohprefix)
     return "Unarmed";
 }
 
+/*
+=================================================================================================
+HZM coop [bug-11306] the BASE GUN of a weapon name, for the server's name-keyed tables (third-person raise rows, pain set,
+view-model prefix). A finish skin or a disc-gun variant is "<Base Gun> (<Variant>)" (TRAPS: variant suffixes), and those tables
+compared the whole string, so every variant fell through to the class default (a variant Shotgun hurt with the bazooka pain set,
+a variant MP40 raised with the generic SMG row, and the view-model prefix fell to "unarmed").
+
+  1. an `alias` row of scripts/hzm_adssights_*.txt (the same file the cgame byo loader reads: `alias <tiki> <base tiki> "<name>"
+     "<base name>"`) - the only way a variant whose own name is not "<base> (...)" reaches its base (Sten Mk II(S) -> Sten Mark II);
+     a `sight` row's twin (the base gun the converted mesh was fitted to) counts the same
+  2. else the name cut at the first " ("
+  3. else the name itself
+Callers keep the EXACT compare first, so a variant-specific row stays possible and no existing match can change.
+=================================================================================================
+*/
+#define COOP_BYO_ALIAS_MAX 192
+typedef struct {
+    char name[64];
+    char base[64];
+} coopByoAlias_t;
+static coopByoAlias_t s_coopByoAlias[COOP_BYO_ALIAS_MAX];
+static int            s_coopByoAliasN      = 0;
+static bool           s_coopByoAliasLoaded = false;
+
+static void CoopByoAliasAdd(const char *name, const char *base)
+{
+    if (!name[0] || !base[0] || !Q_stricmp(name, base) || s_coopByoAliasN >= COOP_BYO_ALIAS_MAX) {
+        return;
+    }
+    Q_strncpyz(s_coopByoAlias[s_coopByoAliasN].name, name, sizeof(s_coopByoAlias[0].name));
+    Q_strncpyz(s_coopByoAlias[s_coopByoAliasN].base, base, sizeof(s_coopByoAlias[0].base));
+    s_coopByoAliasN++;
+}
+
+static void CoopByoAliasParse(char *text)
+{
+    char       *p = text;
+    const char *tok;
+    char        name[64];
+    char        base[64];
+
+    for (;;) {
+        tok = COM_ParseExt(&p, qtrue);
+        if (!tok || !tok[0]) {
+            return;
+        }
+        if (!Q_stricmp(tok, "alias")) {
+            COM_ParseExt(&p, qfalse); // tiki
+            COM_ParseExt(&p, qfalse); // base tiki
+            Q_strncpyz(name, COM_ParseExt(&p, qfalse), sizeof(name));
+            Q_strncpyz(base, COM_ParseExt(&p, qfalse), sizeof(base));
+            CoopByoAliasAdd(name, base);
+        } else if (!Q_stricmp(tok, "sight")) {
+            COM_ParseExt(&p, qfalse); // tiki
+            Q_strncpyz(name, COM_ParseExt(&p, qfalse), sizeof(name));
+            for (int i = 0; i < 12; i++) {
+                COM_ParseExt(&p, qfalse); // F R delta U relief, iron|scope
+            }
+            Q_strncpyz(base, COM_ParseExt(&p, qfalse), sizeof(base));
+            CoopByoAliasAdd(name, base);
+        } else {
+            return; // the cgame loader refuses the rest of the file the same way
+        }
+        // skip anything left on the line
+        while (*p && *p != '\n') {
+            p++;
+        }
+    }
+}
+
+static void CoopByoAliasLoad(void)
+{
+    char **list;
+    int    n = 0;
+
+    if (s_coopByoAliasLoaded) {
+        return;
+    }
+    s_coopByoAliasLoaded = true;
+
+    list = gi.FS_ListFiles("scripts", ".txt", qfalse, &n);
+    for (int i = 0; list && i < n; i++) {
+        char  path[MAX_QPATH];
+        void *buf = NULL;
+        long  len;
+
+        if (Q_stricmpn(list[i], "hzm_adssights_", 14)) {
+            continue;
+        }
+        Com_sprintf(path, sizeof(path), "scripts/%s", list[i]);
+        len = gi.FS_ReadFile(path, &buf, qtrue);
+        if (len > 0 && buf) {
+            char *text = (char *)gi.Malloc(len + 1);
+            memcpy(text, buf, len);
+            text[len] = 0;
+            CoopByoAliasParse(text);
+            gi.Free(text);
+        }
+        if (buf) {
+            gi.FS_FreeFile(buf);
+        }
+    }
+    if (list) {
+        gi.FS_FreeFileList(list);
+    }
+    if (s_coopByoAliasN) {
+        gi.Printf("^~^~^ COOPBASENAME %d alias row(s)\n", s_coopByoAliasN);
+    }
+}
+
+const char *CoopWeaponBaseName(const char *name, char *out, size_t outSize)
+{
+    const char *cut;
+
+    if (!name || !name[0] || !out || outSize < 2) {
+        return name;
+    }
+    CoopByoAliasLoad();
+    for (int i = 0; i < s_coopByoAliasN; i++) {
+        if (!Q_stricmp(name, s_coopByoAlias[i].name)) {
+            Q_strncpyz(out, s_coopByoAlias[i].base, outSize);
+            return out;
+        }
+    }
+    cut = strstr(name, " (");
+    if (cut && cut > name && (size_t)(cut - name) < outSize) {
+        memcpy(out, name, cut - name);
+        out[cut - name] = 0;
+        return out;
+    }
+    return name;
+}
+
 const char *GetItemPrefix(const char *name, qboolean *mohprefix)
 {
+    char        baseBuf[64];
+    const char *base;
+
     for (int i = 0; i < sizeof(r_prefixlist) / sizeof(r_prefixlist[0]); i++) {
         if (r_prefixlist[i].name == name) {
             if (mohprefix) {
@@ -135,6 +271,20 @@ const char *GetItemPrefix(const char *name, qboolean *mohprefix)
             }
 
             return r_prefixlist[i].prefix;
+        }
+    }
+
+    // [bug-11306] a variant takes its base gun's prefix (exact pass first, above)
+    base = CoopWeaponBaseName(name, baseBuf, sizeof(baseBuf));
+    if (base != name) {
+        for (int i = 0; i < sizeof(r_prefixlist) / sizeof(r_prefixlist[0]); i++) {
+            if (r_prefixlist[i].name == base) {
+                if (mohprefix) {
+                    *mohprefix = r_prefixlist[i].mohprefix;
+                }
+
+                return r_prefixlist[i].prefix;
+            }
         }
     }
 
