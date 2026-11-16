@@ -1977,11 +1977,11 @@ qboolean CG_LootArtLookup(const char *name, const char **tex, const char **short
     for (pass = 0; pass < 2; pass++) {
         Q_strncpyz(base, name ? name : "", sizeof(base));
         if (pass) {
-            p = strstr(base, " (");
-            if (!p) {
+            // [discguns] the same base-name rule as every other table (byo alias rows, then the " (" cut)
+            if (!CoopStripSkinSuffix(name ? name : "", base, sizeof(base))) {
                 break;
             }
-            *p = 0;
+            p = base;
         }
         for (i = 0; i < LOOT_ART_N; i++) {
             if (!Q_stricmp(base, s_lootArt[i].name)) {

@@ -1623,10 +1623,18 @@ qtrue only when something was actually stripped.
 qboolean CoopStripSkinSuffix(const char *in, char *out, int outSize)
 {
     const char *paren;
+    const char *byo;
     int         len;
 
     if (!in || !*in || !out || outSize <= 0) {
         return qfalse;
+    }
+    // [discguns] a disc-gun weapon with a byo alias / sight row resolves to the base gun that row names (Sten Mk II(S)
+    // (European Assault) -> Sten Mark II: the " (" cut alone gives "Sten Mk II(S)", which no table knows)
+    byo = CG_AdsByoBaseName(in);
+    if (byo && (int)strlen(byo) < outSize) {
+        Q_strncpyz(out, byo, outSize);
+        return qtrue;
     }
     paren = strstr(in, " (");
     if (!paren) {
@@ -2171,6 +2179,29 @@ qboolean CG_AdsByoTwin(const char *a, const char *b)
         r = CG_AdsByoRow(NULL, a, 1);
     }
     return (r && r->twin[0] && !Q_stricmp(r->twin, b)) ? qtrue : qfalse;
+}
+
+// [discguns, coordinator 2026-11-16 decision 3] the base gun NAME of a byo weapon name: its alias row's base name, else its
+// sight row's twin, else NULL. The way a variant whose own name is not "<base> (...)" (Sten Mk II(S) (European Assault) ->
+// Sten Mark II) reaches every name-keyed table through CoopStripSkinSuffix. fgame CoopWeaponBaseName reads the same rows.
+const char *CG_AdsByoBaseName(const char *name)
+{
+    const adsByoRow_t *r;
+
+    if (!name || !name[0]) {
+        return NULL;
+    }
+    r = CG_AdsByoRow(NULL, name, 2);
+    if (!r) {
+        r = CG_AdsByoRow(NULL, name, 0);
+    }
+    if (!r) {
+        r = CG_AdsByoRow(NULL, name, 1);
+    }
+    if (!r || !r->twin[0] || !Q_stricmp(r->twin, name)) {
+        return NULL;
+    }
+    return r->twin;
 }
 
 // HZM coop [bug-10724] a finish SKIN with no row of its own aims as its base gun (cg_adssights_alias.h, docs/tools/gen_sight_alias.py:

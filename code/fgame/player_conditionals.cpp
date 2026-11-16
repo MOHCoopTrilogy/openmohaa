@@ -254,18 +254,13 @@ qboolean Player::CondWeaponActive(Conditional& condition)
     // shotguns lost their shell-by-shell torso animation while the first-person hands still
     // played the right one. cgame has stripped this suffix since 2026-08-17 in both
     // CG_GetVMAnimPrefixIndex and CG_FindAdsTune; the server half was never done.
+    // [discguns] the same base-name rule as the raise / pain / prefix tables (bug-11306): a byo alias row first, so the
+    // Sten Mk II(S) (whose " (" cut is "Sten Mk II(S)") takes the Sten's rows - and the Sten's magazine in its hand
     {
-        const char *paren = strstr(weapon->item_name.c_str(), " (");
-        if (paren) {
-            int len = (int)(paren - weapon->item_name.c_str());
-            if (len > 0 && len < 64) {
-                char base[64];
-                memcpy(base, weapon->item_name.c_str(), len);
-                base[len] = 0;
-                if (!Q_stricmp(weaponName, base)) {
-                    return true;
-                }
-            }
+        char        baseBuf[64];
+        const char *base = CoopWeaponBaseName(weapon->item_name.c_str(), baseBuf, sizeof(baseBuf));
+        if (base != weapon->item_name.c_str() && !Q_stricmp(weaponName, base)) {
+            return true;
         }
     }
     return false;
