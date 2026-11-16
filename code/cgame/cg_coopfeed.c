@@ -989,13 +989,17 @@ typedef struct {
 // entries of this row now: coop_hudBinoc = bombing-run strikes left (the binoculars; selected with the pistol
 // key), coop_hudSmoke = "y" while the signal smoke is carried (no amount; thrown from the grenade key). Only the
 // carrier's client is sent a value, so the entry is absent for everyone else. Art: docs/tools/gen_reward_icons.py.
-#define COOPITEM_N 5
+// [squad commands 2026-11-16] coop_hudSquad: the squad's state ("<men><f|h|m>", squadcmd.scr) - its icon follows the
+// state (CG_CoopSquadStateIcon), the amount is the live men, the key is +coopsquad's
+#define COOPITEM_N 6
+#define COOPITEM_SQUAD 5
 static coopItem_t s_coopItems[COOPITEM_N] = {
     {"coop_hudMed",   "append name ,8mk",       "textures/hud/coop_medkit_icon",     NULL, 0, ""},
     {"coop_hudCov",   "append name ,9cv",       "textures/hud/coop_cover_icon",      NULL, 0, ""},
     {"coop_hudAmmo",  "append name ,abx",       "textures/hud/coop_ammobox_icon",    NULL, 0, ""},
     {"coop_hudBinoc", "useweaponclass pistol",  "textures/hud/coop_reward_strike",   NULL, 0, ""},
     {"coop_hudSmoke", "useweaponclass grenade", "textures/hud/coop_reward_paradrop", NULL, 0, ""},
+    {"coop_hudSquad", "+coopsquad",             "textures/hud/coop_sq_follow",       NULL, 0, ""},
 };
 
 // [gamepad-next] Which of a command's (up to) two bindings to print on a key cap. The engine keeps in_padActive
@@ -1344,7 +1348,8 @@ static void CG_DrawCoopItems(void)
         c[0] = c[1] = c[2] = 1.0f;
         c[3]                = 0.92f * fade;
         cgi.R_SetColor(c);
-        cgi.R_DrawStretchPic(xPx, topPx, iconPx, iconPx, 0.0f, 0.0f, 1.0f, 1.0f, it->hShader);
+        cgi.R_DrawStretchPic(xPx, topPx, iconPx, iconPx, 0.0f, 0.0f, 1.0f, 1.0f,
+                             (i == COOPITEM_SQUAD && CG_CoopSquadStateIcon()) ? CG_CoopSquadStateIcon() : it->hShader);
 
         // amount: a subscript - starts at the icon's right edge, sits half a line below its bottom edge
         Q_strncpyz(num, v, sizeof(num));

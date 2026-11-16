@@ -26,10 +26,12 @@ server-writable. Lossy, so the server re-sends every few seconds; the parse belo
 
 #include "cg_local.h"
 
-#define SQ_HOLD_MS 350 // a press held this long is a SEND; shorter is a RECALL
-#define SQ_MAX     16
+#define SQ_HOLD_MS  250    // a press held this long starts the placement marker; shorter is the follow / hold toggle
+#define SQ_MAX      16
+#define SQ_RANGE    2400.0f // the farthest a move order reaches (and the placement trace)
+#define SQ_CANCEL_R 110.0f  // the marker on one of my squadmates = cancel
 
-static int       s_sqDown, s_sqT0, s_sqSent;
+static int       s_sqDown, s_sqT0, s_sqCancelled;
 static int       s_sqStarMod = -1, s_sqMarkMod = -1;
 static int       s_sqN;
 static int       s_sqEnt[SQ_MAX], s_sqSt[SQ_MAX];
@@ -37,8 +39,16 @@ static float     s_sqPos[SQ_MAX][2];
 static qboolean  s_sqMarkOn;
 static vec3_t    s_sqMark;
 static int       s_sqMarkT;
-static cvar_t   *s_cvStars, *s_cvMark, *s_cvSess;
+static cvar_t   *s_cvStars, *s_cvMark, *s_cvSess, *s_cvHud;
 static qhandle_t s_hWhite;
+
+// the placement marker (only while the key is held past SQ_HOLD_MS)
+enum { PM_INVALID, PM_OPEN, PM_COVER, PM_CANCEL };
+static qboolean    s_pmOn;
+static int         s_pmState, s_pmT0;
+static vec3_t      s_pm, s_pmFace, s_pmFwd;
+static const char *s_pmWhy = "";
+static int         s_sqSeq;
 
 static void CG_SquadParse(void);
 
@@ -48,18 +58,41 @@ static void CG_SquadCvars(void)
         s_cvStars = cgi.Cvar_Get("coop_sqStars", "none", 0);
         s_cvMark  = cgi.Cvar_Get("coop_sqMark", "none", 0);
         s_cvSess  = cgi.Cvar_Get("coop_isCoopSession", "0", 0);
+        s_cvHud   = cgi.Cvar_Get("coop_hudSquad", "", 0);
+        // the order channel: USERINFO keys, so a whole order (verb + point) arrives in one userinfo update for the host
+        // and every joiner alike (coop_mod/squadcmd.scr::input reads them; TRAPS T8 - never the 32-char name bus)
+        cgi.Cvar_Get("sq_n", "0", CVAR_USERINFO);
+        cgi.Cvar_Get("sq_v", "", CVAR_USERINFO);
+        cgi.Cvar_Get("sq_x", "0", CVAR_USERINFO);
+        cgi.Cvar_Get("sq_y", "0", CVAR_USERINFO);
+        cgi.Cvar_Get("sq_z", "0", CVAR_USERINFO);
     }
 }
 
-static void CG_SquadSend(char c)
+static qboolean CG_SquadHave(void)
+{
+    CG_SquadCvars();
+    return s_cvSess->integer && s_cvHud->string[0] && s_cvHud->string[0] != '-';
+}
+
+// verb t = follow / hold toggle; m = move to (x y z), c = the marker sat on cover (1) or open ground (0)
+static void CG_SquadOrder(char verb, const vec3_t p, int cover)
 {
     CG_SquadCvars();
     if (!s_cvSess->integer) {
         return;
     }
-    cgi.Cmd_Execute(EXEC_APPEND, va("append name ,sq%c\n", c));
+    s_sqSeq = (s_sqSeq + 1) % 1000;
+    if (p) {
+        cgi.Cvar_Set("sq_x", va("%i", (int)p[0]));
+        cgi.Cvar_Set("sq_y", va("%i", (int)p[1]));
+        cgi.Cvar_Set("sq_z", va("%i", (int)p[2]));
+    }
+    cgi.Cvar_Set("sq_v", va("%c%i", verb, cover));
+    cgi.Cvar_Set("sq_n", va("%i", s_sqSeq + 1));
     if (cgi.Cvar_Get("coop_sqDebug", "0", 0)->integer) {
-        cgi.Printf("^~^~^ SQCL %s t=%d held=%d\n", c == 's' ? "send" : "recall", cg.time, cg.time - s_sqT0);
+        cgi.Printf("^~^~^ SQCL %c%i seq %i at %s t=%d held=%d\n", verb, cover, s_sqSeq + 1, p ? va("%i %i %i", (int)p[0], (int)p[1], (int)p[2]) : "-", cg.time,
+                   cg.time - s_sqT0);
     }
 }
 
@@ -68,9 +101,10 @@ void CG_CoopSquadDown_f(void)
     if (s_sqDown) {
         return; // a second key bound to the same command
     }
-    s_sqDown = 1;
-    s_sqT0   = cg.time;
-    s_sqSent = 0;
+    s_sqDown      = 1;
+    s_sqT0        = cg.time;
+    s_sqCancelled = 0;
+    s_pmOn        = qfalse;
 }
 
 void CG_CoopSquadUp_f(void)
@@ -79,25 +113,368 @@ void CG_CoopSquadUp_f(void)
         return;
     }
     s_sqDown = 0;
-    if (s_sqSent) {
+    if (s_sqCancelled) {
+        s_pmOn = qfalse;
         return;
     }
-    // released before any frame saw the threshold (a low frame rate): judge by the time held
-    CG_SquadSend((cg.time - s_sqT0 >= SQ_HOLD_MS) ? 's' : 'r');
+    if (!s_pmOn) {
+        if (cg.time - s_sqT0 < SQ_HOLD_MS) {
+            CG_SquadOrder('t', NULL, 0); // a tap: follow <-> hold
+        }
+        return;
+    }
+    s_pmOn = qfalse;
+    if (s_pmState == PM_OPEN || s_pmState == PM_COVER) {
+        CG_SquadOrder('m', s_pm, s_pmState == PM_COVER);
+        cgi.S_StartLocalSound("sound/menu/apply.wav", qfalse);
+    } else if (s_pmState == PM_INVALID) {
+        cgi.S_StartLocalSound("sound/menu/scroll.wav", qfalse);
+    }
 }
 
-// "coopsquad s" / "coopsquad r" - the wheel's slices
+// "coopsquad t" (the Tab / Y wheel's Squad slice: the follow / hold toggle); "coopsquad r|s" kept for old binds
 void CG_CoopSquad_f(void)
 {
     const char *a = cgi.Argv(1);
 
-    if (a[0] == 't') {
-        CG_SquadParse();
-        a = s_sqMarkOn ? "r" : "s"; // the wheel's one slice: recall a standing order, else send
-    }
-    if (a[0] == 's' || a[0] == 'r') {
+    if (a[0] == 't' || a[0] == 'r' || a[0] == 's') {
         s_sqT0 = cg.time;
-        CG_SquadSend(a[0]);
+        CG_SquadOrder('t', NULL, 0);
+    }
+}
+
+/*
+=====================================================================================================================
+THE PLACEMENT MARKER (user 2026-11-16: "hold n brings up a placement marker and they'll move to that area", in the
+spirit of Brothers in Arms: Hell's Highway's move order - our own look). While the key is held: a ring on the ground
+where you aim, updated every frame:
+  OPEN    cream ring              open ground: they spread round it and find what cover there is
+  COVER   green ring + a bar      snapped to the nearest spot with something low to fire over (or a wall) facing the
+                                  way you look, within 144u of the aim; the bar lies along the cover
+  INVALID red ring + a cross      too far (SQ_RANGE), water, no ground / the void, a wall or a slope - release does nothing
+  CANCEL  grey ring               the marker is on one of your own squadmates - release does nothing
+Firing while the marker is up cancels it too. Reachability is the server's call (squadcmd.scr refuses a place the
+path graph cannot reach and says so in the feed).
+=====================================================================================================================
+*/
+static void CG_SqTrace(trace_t *tr, const vec3_t a, const vec3_t b, int mask)
+{
+    vec3_t z = {0, 0, 0};
+    CG_Trace(tr, a, z, z, b, cg.snap ? cg.snap->ps.clientNum : ENTITYNUM_NONE, mask, qfalse, qfalse, "sqmark");
+}
+
+#define SQ_MASK (CONTENTS_SOLID | CONTENTS_PLAYERCLIP | MASK_WATER)
+
+// the floor under p (from 48u above it, 160u down); qfalse = none, or water
+static qboolean CG_SqGround(const vec3_t p, vec3_t out)
+{
+    trace_t t;
+    vec3_t  a, b;
+
+    VectorCopy(p, a);
+    a[2] += 48.0f;
+    VectorCopy(p, b);
+    b[2] -= 112.0f;
+    CG_SqTrace(&t, a, b, SQ_MASK);
+    if (t.startsolid || t.allsolid || t.fraction >= 1.0f || t.plane.normal[2] < 0.7f) {
+        return qfalse;
+    }
+    if (t.contents & MASK_WATER) {
+        return qfalse;
+    }
+    VectorCopy(t.endpos, out);
+    return qtrue;
+}
+
+// 2 = low cover (blocked at the waist within 64u along f, clear at the eye), 1 = a wall (blocked at the chest), 0 = none
+static int CG_SqCover(const vec3_t g, const vec3_t f, vec3_t face)
+{
+    trace_t t;
+    vec3_t  a, b;
+
+    VectorCopy(g, a);
+    a[2] += 30.0f;
+    VectorMA(a, 64.0f, f, b);
+    CG_SqTrace(&t, a, b, CONTENTS_SOLID);
+    if (t.startsolid || t.fraction >= 1.0f) {
+        return 0;
+    }
+    VectorCopy(t.endpos, face);
+    face[2] = g[2];
+    a[2]    = g[2] + 64.0f;
+    VectorMA(a, 72.0f, f, b);
+    CG_SqTrace(&t, a, b, CONTENTS_SOLID);
+    return (t.fraction >= 1.0f && !t.startsolid) ? 2 : 1;
+}
+
+// is there room for a man standing at g (a box, not a point)
+static qboolean CG_SqRoom(const vec3_t g)
+{
+    trace_t t;
+    vec3_t  mn = {-14, -14, 4}, mx = {14, 14, 56};
+
+    CG_Trace(&t, g, mn, mx, g, cg.snap->ps.clientNum, CONTENTS_SOLID | CONTENTS_PLAYERCLIP, qfalse, qfalse, "sqroom");
+    return !t.startsolid && !t.allsolid;
+}
+
+static void CG_SqPlaceUpdate(void)
+{
+    trace_t t;
+    vec3_t  a, b, g, best, face, bestFace;
+    float   bestScore = 1.0e9f, dist;
+    int     ring, j, i, kind;
+
+    VectorCopy(cg.refdef.vieworg, a);
+    VectorMA(a, SQ_RANGE, cg.refdef.viewaxis[0], b);
+    CG_SqTrace(&t, a, b, SQ_MASK);
+    s_pmFwd[0] = cg.refdef.viewaxis[0][0];
+    s_pmFwd[1] = cg.refdef.viewaxis[0][1];
+    s_pmFwd[2] = 0.0f;
+    VectorNormalize(s_pmFwd);
+    s_pmState = PM_INVALID;
+    s_pmWhy   = "";
+    if (t.fraction >= 1.0f) {
+        // nothing in reach: show where the reach ends, on whatever floor is under it
+        VectorCopy(b, s_pm);
+        s_pmWhy = "TOO FAR";
+        if (CG_SqGround(b, g)) {
+            VectorCopy(g, s_pm);
+        }
+        return;
+    }
+    VectorCopy(t.endpos, s_pm);
+    if (t.contents & MASK_WATER) {
+        s_pmWhy = "WATER";
+        return;
+    }
+    // a wall or a slope: step back off it and look for the floor
+    VectorMA(t.endpos, -20.0f, cg.refdef.viewaxis[0], g);
+    if (!CG_SqGround(g, g)) {
+        s_pmWhy = (t.plane.normal[2] < 0.7f) ? "NO FOOTING" : "NO GROUND";
+        return;
+    }
+    VectorCopy(g, s_pm);
+    if (cgi.CM_PointContents(g, 0) & MASK_WATER) {
+        s_pmWhy = "WATER";
+        return;
+    }
+    dist = Distance(cg.refdef.vieworg, g);
+    if (dist > SQ_RANGE) {
+        s_pmWhy = "TOO FAR";
+        return;
+    }
+    // on one of my own men: cancel
+    for (i = 0; i < s_sqN; i++) {
+        float x, y;
+        int   st;
+        extern qboolean CG_CoopSquadStar(int i, float *x, float *y, int *state);
+        if (!CG_CoopSquadStar(i, &x, &y, &st) || st == 0) {
+            continue;
+        }
+        if ((x - g[0]) * (x - g[0]) + (y - g[1]) * (y - g[1]) < SQ_CANCEL_R * SQ_CANCEL_R) {
+            s_pmState = PM_CANCEL;
+            s_pmWhy   = "CANCEL";
+            return;
+        }
+    }
+    s_pmState = PM_OPEN;
+    s_pmWhy   = "MOVE";
+    // the nearest cover round the aim, facing the way the player looks
+    for (ring = 0; ring <= 3; ring++) {
+        int n = ring ? 12 : 1;
+        for (j = 0; j < n; j++) {
+            vec3_t c, cg_;
+            float  ang = (float)j * (2.0f * (float)M_PI / (float)n), score;
+
+            c[0] = g[0] + (float)(ring * 48) * (float)cos(ang);
+            c[1] = g[1] + (float)(ring * 48) * (float)sin(ang);
+            c[2] = g[2];
+            if (!CG_SqGround(c, cg_) || fabs(cg_[2] - g[2]) > 64.0f || !CG_SqRoom(cg_)) {
+                continue;
+            }
+            kind = CG_SqCover(cg_, s_pmFwd, face);
+            if (!kind) {
+                continue;
+            }
+            score = (float)(ring * 48) + (kind == 1 ? 40.0f : 0.0f);
+            if (score < bestScore) {
+                bestScore = score;
+                VectorCopy(cg_, best);
+                VectorCopy(face, bestFace);
+            }
+        }
+        if (bestScore < 1.0e8f && ring >= 1) {
+            break;
+        }
+    }
+    if (bestScore < 1.0e8f) {
+        VectorCopy(best, s_pm);
+        VectorCopy(bestFace, s_pmFace);
+        s_pmState = PM_COVER;
+        s_pmWhy   = "COVER";
+    }
+}
+
+// one flat quad (4 corners, already on the ground) as a poly in the world, vertex-coloured
+static void CG_SqQuad(qhandle_t sh, const vec3_t p0, const vec3_t p1, const vec3_t p2, const vec3_t p3, const vec4_t c)
+{
+    polyVert_t v[4];
+    const float *pp[4] = {p0, p1, p2, p3};
+    int          k;
+
+    for (k = 0; k < 4; k++) {
+        VectorCopy(pp[k], v[k].xyz);
+        v[k].xyz[2] += 2.0f;
+        v[k].st[0]       = (k == 1 || k == 2) ? 1.0f : 0.0f;
+        v[k].st[1]       = (k >= 2) ? 1.0f : 0.0f;
+        v[k].modulate[0] = (byte)(c[0] * 255.0f);
+        v[k].modulate[1] = (byte)(c[1] * 255.0f);
+        v[k].modulate[2] = (byte)(c[2] * 255.0f);
+        v[k].modulate[3] = (byte)(c[3] * 255.0f);
+    }
+    cgi.R_AddPolyToScene(sh, 4, v, 0);
+}
+
+// a ring of 32 ground-following quads round c (radius r0..r1)
+static void CG_SqRing(qhandle_t sh, const vec3_t c, float r0, float r1, const vec4_t col)
+{
+    vec3_t in[33], out[33], g;
+    int    k;
+
+    for (k = 0; k <= 32; k++) {
+        float  a = (float)(k % 32) * (2.0f * (float)M_PI / 32.0f);
+        vec3_t p;
+
+        p[0] = c[0] + r1 * (float)cos(a);
+        p[1] = c[1] + r1 * (float)sin(a);
+        p[2] = c[2];
+        if (CG_SqGround(p, g) && fabs(g[2] - c[2]) < 40.0f) {
+            p[2] = g[2];
+        }
+        VectorCopy(p, out[k]);
+        in[k][0] = c[0] + r0 * (float)cos(a);
+        in[k][1] = c[1] + r0 * (float)sin(a);
+        in[k][2] = c[2] + (p[2] - c[2]) * (r0 / r1);
+    }
+    for (k = 0; k < 32; k++) {
+        CG_SqQuad(sh, in[k], out[k], out[k + 1], in[k + 1], col);
+    }
+}
+
+// a ground bar from a to b, w wide
+static void CG_SqBar(qhandle_t sh, const vec3_t a, const vec3_t b, float w, const vec4_t col)
+{
+    vec3_t d, s, p0, p1, p2, p3;
+
+    VectorSubtract(b, a, d);
+    d[2] = 0.0f;
+    if (VectorNormalize(d) < 0.01f) {
+        return;
+    }
+    s[0] = -d[1] * w * 0.5f;
+    s[1] = d[0] * w * 0.5f;
+    s[2] = 0.0f;
+    VectorAdd(a, s, p0);
+    VectorSubtract(a, s, p1);
+    VectorSubtract(b, s, p2);
+    VectorAdd(b, s, p3);
+    CG_SqQuad(sh, p0, p1, p2, p3, col);
+}
+
+// CG_DrawActiveFrame's scene phase (cg_view.c, beside the footprints): the marker's world geometry
+void CG_CoopSquadAddScene(void)
+{
+    static qhandle_t sh;
+    vec4_t           col, rim;
+    float            pulse;
+
+    if (!s_pmOn || !cg.snap) {
+        return;
+    }
+    if (!sh) {
+        sh = cgi.R_RegisterShader("coop_sq_marker");
+    }
+    pulse = 0.85f + 0.15f * (float)sin((double)(cg.time - s_pmT0) * 0.008);
+    switch (s_pmState) {
+    case PM_COVER:
+        col[0] = 0.45f; col[1] = 0.92f; col[2] = 0.40f;
+        break;
+    case PM_OPEN:
+        col[0] = 0.95f; col[1] = 0.92f; col[2] = 0.78f;
+        break;
+    case PM_CANCEL:
+        col[0] = col[1] = col[2] = 0.62f;
+        break;
+    default:
+        col[0] = 0.95f; col[1] = 0.26f; col[2] = 0.18f;
+        break;
+    }
+    col[3] = 0.85f * pulse;
+    rim[0] = rim[1] = rim[2] = 0.0f;
+    rim[3] = 0.45f;
+    CG_SqRing(sh, s_pm, 26.0f, 42.0f, rim);   // the dark rim under it reads on snow and on sand
+    CG_SqRing(sh, s_pm, 29.0f, 39.0f, col);
+    if (s_pmState == PM_OPEN || s_pmState == PM_COVER) {
+        vec4_t in = {col[0], col[1], col[2], 0.16f};
+        CG_SqRing(sh, s_pm, 0.0f, 29.0f, in);  // a faint disc: the area they spread across
+    }
+    if (s_pmState == PM_COVER) {
+        // the bar along the cover, across the way the player looks
+        vec3_t sd, a, b;
+        sd[0] = -s_pmFwd[1] * 36.0f;
+        sd[1] = s_pmFwd[0] * 36.0f;
+        sd[2] = 0.0f;
+        VectorAdd(s_pmFace, sd, a);
+        VectorSubtract(s_pmFace, sd, b);
+        a[2] = b[2] = s_pm[2];
+        CG_SqBar(sh, a, b, 12.0f, rim);
+        CG_SqBar(sh, a, b, 7.0f, col);
+    } else if (s_pmState == PM_INVALID) {
+        vec3_t a, b;
+        a[0] = s_pm[0] - 20.0f; a[1] = s_pm[1] - 20.0f; a[2] = s_pm[2];
+        b[0] = s_pm[0] + 20.0f; b[1] = s_pm[1] + 20.0f; b[2] = s_pm[2];
+        CG_SqBar(sh, a, b, 7.0f, col);
+        a[0] = s_pm[0] - 20.0f; a[1] = s_pm[1] + 20.0f;
+        b[0] = s_pm[0] + 20.0f; b[1] = s_pm[1] - 20.0f;
+        CG_SqBar(sh, a, b, 7.0f, col);
+    }
+}
+
+// the frame half of the key: start the marker after SQ_HOLD_MS, keep it on the aim, cancel on fire
+static void CG_SqKeyTick(void)
+{
+    if (cg.time < s_sqT0) {
+        s_sqT0 = cg.time; // cg.time restarts with a map
+    }
+    if (!s_sqDown || s_sqCancelled) {
+        return;
+    }
+    if (!s_pmOn && cg.time - s_sqT0 >= SQ_HOLD_MS) {
+        if (!CG_SquadHave()) {
+            s_sqCancelled = 1; // nobody to place
+            return;
+        }
+        s_pmOn = qtrue;
+        s_pmT0 = cg.time;
+    }
+    if (!s_pmOn) {
+        return;
+    }
+    {
+        usercmd_t uc;
+        if (cgi.GetUserCmd(cgi.GetCurrentCmdNumber(), &uc) && (uc.buttons & BUTTON_ATTACKLEFT)) {
+            s_sqCancelled = 1; // firing cancels the order
+            s_pmOn        = qfalse;
+            return;
+        }
+    }
+    CG_SqPlaceUpdate();
+    if (cgi.Cvar_Get("coop_sqDebug", "0", 0)->integer) {
+        static int next;
+        if (cg.time >= next || cg.time < next - 1000) {
+            next = cg.time + 500;
+            cgi.Printf("^~^~^ SQPM state %i %s at %i %i %i\n", s_pmState, s_pmWhy, (int)s_pm[0], (int)s_pm[1], (int)s_pm[2]);
+        }
     }
 }
 
@@ -107,7 +484,7 @@ int CG_CoopSquadWheelCount(void)
     int i, n = 0;
 
     CG_SquadParse();
-    if (!s_cvSess->integer) {
+    if (!CG_SquadHave()) {
         return 0;
     }
     for (i = 0; i < s_sqN; i++) {
@@ -298,14 +675,35 @@ void CG_DrawCoopSquad(qboolean draw)
     vec4_t col;
     float  sx, sy, H, rad, dist, a, pop;
 
-    if (s_sqDown && !s_sqSent && cg.time - s_sqT0 >= SQ_HOLD_MS) {
-        s_sqSent = 1;
-        CG_SquadSend('s');
-    }
-    if (cg.time < s_sqT0) {
-        s_sqT0 = cg.time; // cg.time restarts with a map
-    }
     CG_SquadParse();
+    CG_SqKeyTick();
+    if (draw && s_pmOn && cg.snap) {
+        // the placement marker's word under it: MOVE / COVER / why not / CANCEL, and the range
+        vec3_t q;
+        float  lx, ly;
+        VectorCopy(s_pm, q);
+        q[2] += 8.0f;
+        if (CG_SquadProject(q, &lx, &ly)) {
+            vec4_t lc;
+            char   txt[32];
+            float  H = (float)cgs.glconfig.vidHeight;
+            int    m = (int)(Distance(cg.refdef.vieworg, s_pm) * 0.0254f + 0.5f);
+            lc[0] = s_pmState == PM_COVER ? 0.55f : (s_pmState == PM_INVALID ? 1.0f : 0.95f);
+            lc[1] = s_pmState == PM_COVER ? 0.95f : (s_pmState == PM_INVALID ? 0.45f : 0.92f);
+            lc[2] = s_pmState == PM_COVER ? 0.50f : (s_pmState == PM_INVALID ? 0.38f : 0.80f);
+            if (s_pmState == PM_CANCEL) {
+                lc[0] = lc[1] = lc[2] = 0.75f;
+            }
+            lc[3] = 0.95f;
+            if (s_pmState == PM_OPEN || s_pmState == PM_COVER) {
+                Com_sprintf(txt, sizeof(txt), "%s  %i m", s_pmWhy, m);
+            } else {
+                Com_sprintf(txt, sizeof(txt), "%s", s_pmWhy);
+            }
+            CG_SquadText(txt, lx, ly + H * 0.012f, H * 0.017f, lc);
+            cgi.R_SetColor(NULL);
+        }
+    }
     if (!draw || !s_sqMarkOn || !cg.snap || !cg_hud->integer || !s_cvSess->integer) {
         return;
     }
@@ -362,13 +760,15 @@ void CG_DrawCoopSquad(qboolean draw)
 // a new map: nothing carries over (the server re-publishes)
 void CG_CoopSquadReset(void)
 {
-    s_sqDown = s_sqSent = 0;
+    s_sqDown = s_sqCancelled = 0;
+    s_pmOn   = qfalse;
     s_sqN      = 0;
     s_sqMarkOn = qfalse;
     s_sqStarMod = s_sqMarkMod = -1;
     CG_SquadCvars();
     cgi.Cvar_Set("coop_sqStars", "none");
     cgi.Cvar_Set("coop_sqMark", "none");
+    cgi.Cvar_Set("coop_hudSquad", ""); // no squad icon until this map's squadcmd.scr publishes one
 }
 
 /*
@@ -438,4 +838,45 @@ void CG_CoopSquadRadar(void)
             }
         }
     }
+}
+
+/*
+The squad's state as one icon (user 2026-11-16: "just one icon that shows what the squad is doing"), for the item row
+above the health (cg_coopfeed.c, with the key under it) and the wheel's Squad slice. coop_hudSquad is published by
+coop_mod/squadcmd.scr: the number of live men then f (following), h (holding), m (moving to a place; holding once
+there). Art: docs/tools/gen_squad_icons.py.
+*/
+qhandle_t CG_CoopSquadStateIcon(void)
+{
+    static qhandle_t h[3];
+    const char      *v;
+    int              k;
+
+    CG_SquadCvars();
+    v = s_cvHud->string;
+    if (!v[0] || v[0] == '-') {
+        return 0;
+    }
+    while (*v >= '0' && *v <= '9') {
+        v++;
+    }
+    k = (*v == 'h') ? 1 : ((*v == 'm') ? 2 : 0);
+    if (!h[k]) {
+        static const char *nm[3] = {"textures/hud/coop_sq_follow", "textures/hud/coop_sq_hold", "textures/hud/coop_sq_move"};
+        h[k] = cgi.R_RegisterShaderNoMip(nm[k]);
+    }
+    return h[k];
+}
+
+// the wheel's Squad slice, its line under the name: what selecting it does now
+const char *CG_CoopSquadWheelHint(void)
+{
+    const char *v;
+
+    CG_SquadCvars();
+    v = s_cvHud->string;
+    while (*v >= '0' && *v <= '9') {
+        v++;
+    }
+    return (*v == 'f') ? "Following - select to hold here" : "Holding - select to follow you";
 }

@@ -1088,7 +1088,7 @@ static const wheelSlice_t s_wheelAbilities[] = {
     {"Airstrike", "use models/items/binoculars.tik", "textures/hud/loot/coop_act_binoc"},
     {"Paradrop", "use models/weapons/coop_smoke_grenade.tik", "textures/hud/coop_paradrop_icon"},
     // [squad commands 2026-11-15] the pad's way in (+coopsquad is N on the keyboard): send when no order stands, else recall
-    {"Squad", "coopsquad t", "textures/hud/coop_cover_icon"},
+    {"Squad", "coopsquad t", "textures/hud/coop_sq_follow"}, // the icon follows the squad state (CG_CoopSquadStateIcon)
 };
 // [emotes 2026-11-03] pages 2.., EMOTES I / II / III (WHEEL_EMOTE_PER slots each) - coop sessions only (coop_isCoopSession),
 // so MP keeps its two pages. user: "Build into the tab menu as a third option. Everyone starts with salute, but the rest should have lock icons and be tied to our
@@ -1223,6 +1223,7 @@ static const char *s_wheelAbilCvar[5] = {"coop_hudAmmo", "coop_hudCov", "coop_hu
 
 int CG_CoopSquadWheelCount(void); // cg_coopsquad.c: live squadmates (0 outside coop / with no squad)
 qboolean CG_CoopSquadOrdered(void);
+const char *CG_CoopSquadWheelHint(void);
 
 static int CG_WheelAbilCount(int i)
 {
@@ -1609,6 +1610,9 @@ void CG_DrawWheel(void)
         qboolean     ok   = CG_WheelUsable(pg, i);
         qboolean     hot  = (i == sel && ok);
         qhandle_t    ic   = icons[pg][i];
+        if (pg == 1 && i == 5 && CG_CoopSquadStateIcon()) {
+            ic = CG_CoopSquadStateIcon(); // [squad commands 2026-11-16] the squad's state, live (same art as the item row)
+        }
         const char  *nm   = CG_WheelSlice(pg, i)->label;
         const float *col  = !ok ? grey : (hot ? ink : white);
         float        iw, ih;
@@ -1707,7 +1711,7 @@ void CG_DrawWheel(void)
                 int cnt = CG_WheelAbilCount(sel);
                 big     = CG_WheelSlice(1, sel)->label;
                 if (sel == 5) {
-                    small = (cnt == 0) ? "No squad to command" : (CG_CoopSquadOrdered() ? "Recall your squad" : "Send them where you aim");
+                    small = (cnt == 0) ? "No squad to command" : CG_CoopSquadWheelHint();
                 } else if (cnt == 0) {
                     small = sel >= 3 ? "Earn it from an officer" : "None left";
                 } else if (cnt > 0) {

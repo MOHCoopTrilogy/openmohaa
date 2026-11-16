@@ -706,6 +706,8 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     qboolean CG_CoopSquadStar(int i, float *x, float *y, int *state);
     void  CG_CoopSquadStarShape(float cx, float cy, float rad, float lo, float hi, float grow);
     void  CG_CoopSquadRadar(void);
+    void  CG_CoopSquadAddScene(void); // the placement marker's ground ring (scene phase, cg_view.c)
+    qhandle_t CG_CoopSquadStateIcon(void); // the squad's state icon for the item row and the wheel (0 = no squad)
     void  CG_CoopBleedPostFx(float *pHealthFrac, float *pSuppress); // HZM coop - bleed-out drives the low-health/tunnel post-FX
     qboolean CG_CoopAimPoint(float *pX, float *pY); // HZM coop - the crosshair's real screen point this frame (cg_drawtools.cpp)
     qboolean CG_MpRealismOffActive(int iBit); // HZM MP - host realism toggle active for this bit (MP only; 0 in coop)

@@ -11583,6 +11583,7 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         CG_AddPacketEntities(); // after calcViewValues, so predicted player state is correct
         CG_AddMarks();
         CG_AddFootprints(); // HZM coop footprints (own pool, own toggle)
+        CG_CoopSquadAddScene(); // HZM coop [squad commands 2026-11-16] the placement marker on the ground
     }
 
     // finish up the rest of the refdef
