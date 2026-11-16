@@ -1190,6 +1190,14 @@ class UIScene3D : public UIWidget
         str       gateVal;
         int       wxRole;    // [v1.10.67] scenewx: 0 none, 1 sky, 2 cloud, 3 tint, 4 lights, 5 rain, 6 flash, 7 plane, 8 fog [rain73]
         int       wxKey;
+        // [joincards 2026-11-16] scenemodellook: the model is drawn as the player's WORN coop character (uniform, helmet, gloves) -
+        // lookFmt is a printf pattern taking the uniform's base name (models/human/hzm_menu/cards/%s.tik: the card player's anims
+        // on that uniform's body); the urc model is the fallback whenever the derived one does not load
+        str       lookFmt;
+        str       lookKey;          // the cvar values the look below was resolved from ('' = not resolved yet)
+        qhandle_t lookHandle;       // 0 = not registered yet, -1 = failed (the urc model draws)
+        qhandle_t lookHelm;         // 0 = none
+        int       lookGlove;        // hand-surface skin index (0 = bare hands)
     };
     struct sceneHot_t {
         str    name;
@@ -1332,6 +1340,8 @@ public:
     void SceneModelAnim(Event *ev);
     void SceneModelHide(Event *ev);
     void SceneModelCvar(Event *ev);
+    void SceneModelLook(Event *ev);
+    void LookResolve(sceneModel_t *m, bool force);
     void SceneWx(Event *ev);
     bool m_hasWx;
     bool ModelMatches(int i, const sceneModel_t *m, const str& key) const;
@@ -1545,6 +1555,17 @@ Event EV_Scene_ModelCvar
     "scenemodelanim. The attic gramophone: one 3D sleeve / record per track, gated on ui_mmSleeve."
 );
 
+Event EV_Scene_ModelLook
+(
+    "scenemodellook",
+    EV_DEFAULT,
+    "ss",
+    "model pattern",
+    "Scene3D: draw scene model(s) as the player's worn coop character - `pattern` with %s = the uniform (coop_loSkin, default "
+    "american_army) is the body, plus the helmet (coop_loAHelm) and gloves (coop_loAGlove) the armory equipped; the urc model "
+    "draws when that body does not load. The MP room's card player."
+);
+
 Event EV_Scene_ModelHide
 (
     "scenemodelhide",
@@ -1558,6 +1579,7 @@ CLASS_DECLARATION(UIWidget, UIScene3D, NULL) {
     {&EV_Scene_ModelAnim, &UIScene3D::SceneModelAnim},
     {&EV_Scene_ModelHide, &UIScene3D::SceneModelHide},
     {&EV_Scene_ModelCvar, &UIScene3D::SceneModelCvar},
+    {&EV_Scene_ModelLook, &UIScene3D::SceneModelLook},
     {&EV_Scene_Wx,     &UIScene3D::SceneWx},
     {&EV_Scene_Model,  &UIScene3D::SceneModel},
     {&EV_Scene_Cam,    &UIScene3D::SceneCam  },
@@ -1651,6 +1673,9 @@ void UIScene3D::CheckEpoch()
     for (int i = 1; i <= m_models.NumObjects(); i++) {
         sceneModel_t *mm = m_models.ObjectAt(i);
         mm->handle = 0;
+        mm->lookKey    = "";     // scenemodellook: re-register the worn look on the new renderer
+        mm->lookHandle = 0;
+        mm->lookHelm   = 0;
         if (mm->stage) {
             for (int k = 1; k <= mm->stage->props.NumObjects(); k++) {
                 mm->stage->props.ObjectAt(k)->handle = 0;
@@ -1682,6 +1707,17 @@ int UIScene3D::RegisterPending(int deadline, int *done)
                 if (Cvar_VariableIntegerValue("ui_scene_debug")) {
                     Com_Printf("^~^~^ SCENE3D load %s %d ms\n", m->name.c_str(), Sys_Milliseconds() - t0);
                 }
+            }
+        }
+        if (m->lookFmt.length() && !m->lookHandle) {
+            // scenemodellook: the worn look is part of the room - registered behind the veil like the rest, so it never pops in
+            if (*done && Sys_Milliseconds() >= deadline) {
+                left++;
+            } else {
+                const int t0 = Sys_Milliseconds();
+                LookResolve(m, true);
+                s_loadRegMs += Sys_Milliseconds() - t0;
+                (*done)++;
             }
         }
         if (m->stage) {
@@ -1849,6 +1885,9 @@ void UIScene3D::SceneModel(Event *ev)
     m->ovStart      = 0;
     m->wxRole       = 0;
     m->wxKey        = 2;
+    m->lookHandle   = 0;
+    m->lookHelm     = 0;
+    m->lookGlove    = 0;
     m_models.AddObject(m);
 }
 
@@ -1945,6 +1984,147 @@ void UIScene3D::SceneModelCvar(Event *ev)
     if (!hits) {
         Com_Printf("scenemodelcvar: no scene model '%s'\n", key.c_str());
     }
+}
+
+void UIScene3D::SceneModelLook(Event *ev)
+{
+    const str key  = ev->GetString(1);
+    int       hits = 0;
+    for (int i = 1; i <= m_models.NumObjects(); i++) {
+        sceneModel_t *m = m_models.ObjectAt(i);
+        if (ModelMatches(i, m, key)) {
+            m->lookFmt    = ev->GetString(2);
+            m->lookKey    = "";
+            m->lookHandle = 0;
+            m->lookHelm   = 0;
+            m->lookGlove  = 0;
+            hits++;
+        }
+    }
+    if (!hits) {
+        Com_Printf("scenemodellook: no scene model '%s'\n", key.c_str());
+    }
+}
+
+// [joincards] the quoted value of the first `set <cvar> "` in a generated armory page cfg (ui/loadout/...); false = no such file / line
+static bool LookCfgValue(const char *cfg, const char *needle, char *out, int outSize)
+{
+    void *buf = NULL;
+    out[0]    = 0;
+    const long len = FS_ReadFile(cfg, &buf);
+    if (len <= 0 || !buf) {
+        return false;
+    }
+    const char *p  = strstr((const char *)buf, needle);
+    bool        ok = false;
+    if (p) {
+        p += strlen(needle);
+        int n = 0;
+        while (p[n] && p[n] != '"' && p[n] != '\r' && p[n] != '\n' && n < outSize - 1) {
+            out[n] = p[n];
+            n++;
+        }
+        out[n] = 0;
+        ok     = true;
+    }
+    FS_FreeFile(buf);
+    return ok;
+}
+
+// the digits after `tag` in an archived armory token ("append name ,hn03" -> 3); -1 = no token
+static int LookToken(const char *cvar, const char *tag)
+{
+    const char *v = Cvar_VariableString(cvar);
+    const char *p = v ? strstr(v, tag) : NULL;
+    if (!p || !isdigit((unsigned char)p[strlen(tag)])) {
+        return -1;
+    }
+    return atoi(p + strlen(tag));
+}
+
+// [joincards 2026-11-16] the coop character the player WEARS, read from the same archived cvars the server replays on join:
+//   uniform  coop_loSkin    base name the server confirmed (helmet.scr::armory_skin_applyIdx); unset = american_army, the free default
+//   helmet   coop_loAHelm   ",hnNN" -> ui/loadout/helm/hNN.cfg's coop_loHelm; page 1 / no token = Standard Issue = that uniform's
+//                           own piece (its skin page's coop_loStdH); a page with no helmet and no Standard Issue ref = bare head
+//   gloves   coop_loAGlove  ",gnN" -> the hand surface's skin index N (gen_gloves.py order)
+// The armory preview (coop_loChar / coop_loHelm / coop_loGlove) is NOT used: it holds the last PREVIEWED item, locked ones included.
+void UIScene3D::LookResolve(sceneModel_t *m, bool force)
+{
+    const char *skinCv = Cvar_VariableString("coop_loSkin");
+    const str   key    = str(skinCv) + "|" + Cvar_VariableString("coop_loAHelm") + "|" + Cvar_VariableString("coop_loAGlove");
+    if (!force && m->lookHandle && !str::cmp(key, m->lookKey)) {
+        return;
+    }
+    m->lookKey = key;
+
+    char skin[64];
+    int  n = 0;
+    for (const char *p = skinCv; *p && n < (int)sizeof(skin) - 1; p++) {
+        if (!isalnum((unsigned char)*p) && *p != '_') {
+            n = 0;          // anything but a plain base name is not a uniform
+            break;
+        }
+        skin[n++] = *p;
+    }
+    skin[n] = 0;
+    if (!skin[0]) {
+        Q_strncpyz(skin, "american_army", sizeof(skin));
+    }
+
+    char path[MAX_QPATH];
+    Com_sprintf(path, sizeof(path), m->lookFmt.c_str(), skin);
+    m->lookHandle = re.RegisterModel(path);
+    if (!m->lookHandle || !re.R_Model_GetHandle(m->lookHandle)) {
+        Com_Printf("^~^~^ SCENELOOK %s: no body %s - the urc model draws\n", m->name.c_str(), path);
+        m->lookHandle = -1;
+        m->lookHelm   = 0;
+        m->lookGlove  = 0;
+        return;
+    }
+
+    char helm[MAX_QPATH];
+    helm[0]    = 0;
+    int  hpage = LookToken("coop_loAHelm", ",hn");
+    bool std   = hpage <= 1;
+    if (!std) {
+        char cfg[MAX_QPATH], ref[64];
+        Com_sprintf(cfg, sizeof(cfg), "ui/loadout/helm/h%02d.cfg", hpage);
+        if (!LookCfgValue(cfg, "set coop_loHelm \"", helm, sizeof(helm))) {
+            std = true;     // an unknown page: the uniform's own piece, as the armory opens
+        } else if (!helm[0]) {
+            std = LookCfgValue(cfg, "set coop_loHelmStdRef \"", ref, sizeof(ref)) && ref[0];
+        }
+    }
+    if (std) {
+        // the uniform's skin page carries its Standard Issue piece: find the page by the body it previews
+        char want[MAX_QPATH];
+        Com_sprintf(want, sizeof(want), "set coop_loChar \"models/player/%s_nohat.tik\"", skin);
+        helm[0] = 0;
+        for (int s = 1; s <= 400; s++) {
+            char cfg[MAX_QPATH], body[MAX_QPATH];
+            Com_sprintf(cfg, sizeof(cfg), "ui/loadout/skin/s%02d.cfg", s);
+            void      *buf = NULL;
+            const long len = FS_ReadFile(cfg, &buf);
+            if (len <= 0 || !buf) {
+                break;      // the pages are numbered without gaps
+            }
+            const bool mine = strstr((const char *)buf, want) != NULL;
+            FS_FreeFile(buf);
+            if (mine) {
+                LookCfgValue(cfg, "set coop_loStdH \"set coop_loHelm ", body, sizeof(body));
+                Q_strncpyz(helm, body, sizeof(helm));
+                break;
+            }
+        }
+    }
+    m->lookHelm = 0;
+    if (helm[0]) {
+        m->lookHelm = re.RegisterModel(helm);
+    }
+
+    const int g  = LookToken("coop_loAGlove", ",gn");
+    m->lookGlove = g > 0 && g <= 7 ? g : 0;
+    Com_Printf("^~^~^ SCENELOOK %s: body %s helmet %s gloves %d\n", m->name.c_str(), path, helm[0] ? helm : "(none)", m->lookGlove);
 }
 
 void UIScene3D::SceneWx(Event *ev)
@@ -3007,6 +3187,25 @@ void UIScene3D::Draw(void)
         if (!ent.tiki) {
             continue;
         }
+        if (m->lookFmt.length()) {
+            // scenemodellook: the player's worn coop character takes the urc model's place (same spot, anims, props)
+            LookResolve(m, false);
+            dtiki_t *lt = m->lookHandle > 0 ? re.R_Model_GetHandle(m->lookHandle) : NULL;
+            if (lt) {
+                ent.hModel = m->lookHandle;
+                ent.tiki   = lt;
+                if (m->lookGlove > 0) {
+                    // the armory's glove recipe (cl_invrender.cpp): a skin index on the hand surface, MDL_SURFACE_SKININDEX bit layout
+                    const int bits = (m->lookGlove & 3) | ((m->lookGlove & 4) << 4);
+                    for (int s = 0; s < lt->num_surfaces && s < MAX_MODEL_SURFACES; s++) {
+                        if (!Q_stricmp(lt->surfaces[s].name, "hand")) {
+                            ent.surfaces[s] = (byte)((ent.surfaces[s] & ~0x43) | bits);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         VectorCopy(m->origin, ent.origin);
         vec3_t a = {0, m->yaw, 0};
         const int clockKind = SceneClockKind(m->anim);
@@ -3157,6 +3356,10 @@ void UIScene3D::Draw(void)
         }
         if (dbg && m->anim.length()) Com_Printf("^~^~^ SCENE3D actor add idx tiki=%p surfs=%d\n", (void *)ent.tiki, ent.tiki->num_surfaces);
         re.AddRefEntityToScene(&ent, ENTITYNUM_NONE);
+        if (m->lookFmt.length() && ent.hModel == m->lookHandle && m->lookHelm > 0) {
+            // the worn helmet on the head, seated as the armory preview seats it (identity transform on the bone)
+            CL_CompositeAttachOnTagXf(ent, m->lookHelm, "Bip01 Head", NULL);
+        }
         if (m->stage && lifeOn) {
             stage_t *st = m->stage;
             for (int k = 1; k <= st->props.NumObjects(); k++) {
