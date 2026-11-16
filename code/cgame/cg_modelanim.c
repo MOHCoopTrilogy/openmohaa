@@ -1989,12 +1989,201 @@ reproduces the shipped picture and reports its error). cg_adsSightDebug 1 prints
 #include "cg_adssights_scope.h" // [scopes1025]
 #include "cg_adssights_alias.h" // [bug-10724]
 
+/*
+=================================================================================================
+HZM coop [discguns 2026-11-16] DATA-DRIVEN sight rows for the bring-your-own-disc gun variants (H:\hzm_work\discguns\PLAN.md
+section 3b). A disc gun's sight geometry is measured from the player's OWN disc by the converter on the player's PC, so it can
+never be compiled in here: the converter writes it into the player's own pak, and this reads every scripts/hzm_adssights_*.txt
+in the search path once (the mod ships hzm_adssights_stub.txt: the stubs' aliases; a converted gun pak adds its sight rows).
+
+  sight <tiki> "<weapon name>" Fx Fy Fz Rx Ry Rz delta Ux Uy Uz relief <iron|scope> "<twin base weapon name>"
+  alias <tiki> <base tiki> "<weapon name>" "<base weapon name>"
+
+A sight row beats every compiled row for its tiki / name (the converted mesh is not the base mesh). `twin` names the base gun
+whose hand-keyed aimed clips fit this mesh (the converter fitted it to that gun's grip): CG_AdsSightSameMesh treats the two
+as one mesh. An alias (a stub = the base gun under another name, its look unchanged) sends the lookup to the base row, exactly
+like cg_adssights_alias.h. Only tikis under models/weapons/byo/ are ever looked up here, so every other gun is untouched.
+=================================================================================================
+*/
+#define ADSBYO_MAX 192
+typedef struct {
+    char       tiki[MAX_QPATH];
+    char       name[64];
+    char       twin[64];     // sight rows: the base gun whose aimed clips fit; aliases: the base weapon name
+    char       baseTiki[MAX_QPATH];
+    int        kind;         // 0 iron sight row, 1 scope sight row, 2 alias
+    adsSight_t s;
+} adsByoRow_t;
+static adsByoRow_t s_adsByo[ADSBYO_MAX];
+static int         s_adsByoN      = 0;
+static qboolean    s_adsByoLoaded = qfalse;
+
+static void CG_AdsByoParse(const char *file, char *text)
+{
+    char       *p = text;
+    const char *tok;
+
+    for (;;) {
+        adsByoRow_t r;
+        int         i;
+        float       v[11];
+
+        tok = COM_ParseExt(&p, qtrue);
+        if (!tok || !tok[0]) {
+            return;
+        }
+        memset(&r, 0, sizeof(r));
+        if (!Q_stricmp(tok, "alias")) {
+            Q_strncpyz(r.tiki, COM_ParseExt(&p, qfalse), sizeof(r.tiki));
+            Q_strncpyz(r.baseTiki, COM_ParseExt(&p, qfalse), sizeof(r.baseTiki));
+            Q_strncpyz(r.name, COM_ParseExt(&p, qfalse), sizeof(r.name));
+            Q_strncpyz(r.twin, COM_ParseExt(&p, qfalse), sizeof(r.twin));
+            r.kind = 2;
+        } else if (!Q_stricmp(tok, "sight")) {
+            Q_strncpyz(r.tiki, COM_ParseExt(&p, qfalse), sizeof(r.tiki));
+            Q_strncpyz(r.name, COM_ParseExt(&p, qfalse), sizeof(r.name));
+            for (i = 0; i < 11; i++) {
+                tok  = COM_ParseExt(&p, qfalse);
+                v[i] = (float)atof(tok);
+            }
+            tok    = COM_ParseExt(&p, qfalse);
+            r.kind = !Q_stricmp(tok, "scope") ? 1 : 0;
+            Q_strncpyz(r.twin, COM_ParseExt(&p, qfalse), sizeof(r.twin));
+            VectorCopy(v + 0, r.s.F);
+            VectorCopy(v + 3, r.s.R);
+            r.s.delta = v[6];
+            VectorCopy(v + 7, r.s.U);
+            r.s.relief = v[10];
+        } else {
+            cgi.Printf("^~^~^ ADSBYO %s: unknown keyword '%s' - rest of the file skipped\n", file, tok);
+            return;
+        }
+        if (Q_stricmpn(r.tiki, "models/weapons/byo/", 19) || !r.name[0]) {
+            cgi.Printf("^~^~^ ADSBYO %s: row for '%s' refused (only models/weapons/byo/ tikis)\n", file, r.tiki);
+            continue;
+        }
+        if (s_adsByoN >= ADSBYO_MAX) {
+            cgi.Printf("^~^~^ ADSBYO %s: table full (%d)\n", file, ADSBYO_MAX);
+            return;
+        }
+        r.s.tiki          = s_adsByo[s_adsByoN].tiki;   // point the adsSight_t strings at this slot's own storage
+        r.s.name          = s_adsByo[s_adsByoN].name;
+        s_adsByo[s_adsByoN++] = r;
+    }
+}
+
+static void CG_AdsByoLoad(void)
+{
+    char **list;
+    int    n = 0, i, files = 0;
+
+    if (s_adsByoLoaded) {
+        return;
+    }
+    s_adsByoLoaded = qtrue;
+    list           = cgi.FS_ListFilteredFiles("scripts", "txt", NULL, qfalse, &n, qtrue);
+    for (i = 0; list && i < n; i++) {
+        char  path[MAX_QPATH];
+        void *buf = NULL;
+        long  len;
+
+        if (Q_stricmpn(list[i], "hzm_adssights_", 14)) {
+            continue;
+        }
+        Com_sprintf(path, sizeof(path), "scripts/%s", list[i]);
+        len = cgi.FS_ReadFile(path, &buf, qtrue);
+        if (len > 0 && buf) {
+            char *text = (char *)cgi.Malloc(len + 1);
+            memcpy(text, buf, len);
+            text[len] = 0;
+            CG_AdsByoParse(path, text);
+            cgi.Free(text);
+            files++;
+        }
+        if (buf) {
+            cgi.FS_FreeFile(buf);
+        }
+    }
+    if (list) {
+        cgi.FS_FreeFileList(list);
+    }
+    if (files) {
+        cgi.Printf("^~^~^ ADSBYO loaded %d rows from %d file(s)\n", s_adsByoN, files);
+    }
+}
+
+static const adsByoRow_t *CG_AdsByoRow(const char *tiki, const char *name, int kind)
+{
+    int i;
+
+    CG_AdsByoLoad();
+    for (i = 0; i < s_adsByoN; i++) {
+        if (s_adsByo[i].kind != kind) {
+            continue;
+        }
+        if ((tiki && !Q_stricmp(tiki, s_adsByo[i].tiki)) || (name && !Q_stricmp(name, s_adsByo[i].name))) {
+            return &s_adsByo[i];
+        }
+    }
+    return NULL;
+}
+
+// a byo sight row for this tiki or weapon name: the scope row while a PiP scope is held, else the iron row, else the other
+const void *CG_AdsByoSight(const char *tiki, const char *name, qboolean scopeHeld)
+{
+    const adsByoRow_t *r;
+
+    if (tiki && Q_stricmpn(tiki, "models/weapons/byo/", 19)) {
+        return NULL;
+    }
+    r = CG_AdsByoRow(tiki, name, scopeHeld ? 1 : 0);
+    if (!r) {
+        r = CG_AdsByoRow(tiki, name, scopeHeld ? 0 : 1);
+    }
+    return r ? &r->s : NULL;
+}
+
+// a stub's alias: its base tiki (tiki given) or base weapon name (name given), else NULL
+const char *CG_AdsByoAlias(const char *tiki, const char *name)
+{
+    const adsByoRow_t *r;
+
+    if (tiki && Q_stricmpn(tiki, "models/weapons/byo/", 19)) {
+        return NULL;
+    }
+    r = CG_AdsByoRow(tiki, name, 2);
+    if (!r) {
+        return NULL;
+    }
+    return tiki ? r->baseTiki : r->twin;
+}
+
+// weapon a carries a converted mesh fitted to weapon b's hands (sight row twin == b)
+qboolean CG_AdsByoTwin(const char *a, const char *b)
+{
+    const adsByoRow_t *r;
+
+    if (!a || !b) {
+        return qfalse;
+    }
+    r = CG_AdsByoRow(NULL, a, 0);
+    if (!r) {
+        r = CG_AdsByoRow(NULL, a, 1);
+    }
+    return (r && r->twin[0] && !Q_stricmp(r->twin, b)) ? qtrue : qfalse;
+}
+
 // HZM coop [bug-10724] a finish SKIN with no row of its own aims as its base gun (cg_adssights_alias.h, docs/tools/gen_sight_alias.py:
 // an alias exists only when the variant tik is proven to be the base gun with other shaders). One hop, exact strings - never a
 // suffix strip, which would hand a model variant (another mesh) the wrong sights. An exact iron row always wins.
 static const char *CG_AdsSightAliasTiki(const char *tikiName)
 {
     int i;
+    const char *byoBase = CG_AdsByoAlias(tikiName, NULL);   // [discguns] a stub aims as its base gun
+
+    if (byoBase) {
+        return byoBase;
+    }
 
     for (i = 0; i < (int)(sizeof(s_adsSights) / sizeof(s_adsSights[0])); i++) {
         if (!Q_stricmp(tikiName, s_adsSights[i].tiki)) {
@@ -2036,6 +2225,12 @@ static const adsSight_t *CG_FindAdsSight(const char *tikiName)
 
     if (!tikiName || !*tikiName) {
         return NULL;
+    }
+    {   // [discguns] a converted disc gun: its own measured sight row (only models/weapons/byo/ tikis)
+        const adsSight_t *byo = (const adsSight_t *)CG_AdsByoSight(tikiName, NULL, CG_HzmScopeHeld());
+        if (byo) {
+            return CoopAdsSightTweak(byo);
+        }
     }
     tikiName = CG_AdsSightAliasTiki(tikiName); // [bug-10724]
     if (CG_HzmScopeHeld()) {   // [scopes1025] a held scoped rifle (SVT 40, Silenced M1 Garand also have iron rows): the SCOPE row is the sight in use

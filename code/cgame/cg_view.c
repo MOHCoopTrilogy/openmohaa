@@ -3022,6 +3022,11 @@ CG_OffsetFirstPersonView
 static const char *CG_AdsSightAliasName(const char *wpn)
 {
     int i;
+    const char *byoBase = CG_AdsByoAlias(NULL, wpn);   // [discguns] a stub aims as its base gun
+
+    if (byoBase) {
+        return byoBase;
+    }
 
     for (i = 0; i < (int)(sizeof(s_adsSights) / sizeof(s_adsSights[0])); i++) {
         if (s_adsSights[i].name && !Q_stricmp(wpn, s_adsSights[i].name)) {
@@ -3105,6 +3110,12 @@ static const adsSight_t *CG_FindAdsSightByName(const char *wpn)
     if (!wpn || !*wpn) {
         return NULL;
     }
+    {   // [discguns] a converted disc gun: its own measured sight row, by its exact weapon name
+        const adsSight_t *byo = (const adsSight_t *)CG_AdsByoSight(NULL, wpn, CG_HzmScopeHeld());
+        if (byo) {
+            return CoopAdsSightTweak(byo);
+        }
+    }
     wpn = CG_AdsSightAliasName(wpn); // [bug-10724]
     // [scopes1025] a scoped rifle whose name ALSO has an iron-sight row (SVT 40, Silenced M1 Garand) must use the SCOPE row: the iron row aligns a sight that is not
     // the one in use (the eye ended up far from the ocular: tiny dark glass, rifle held out)
@@ -3137,6 +3148,10 @@ qboolean CG_AdsSightSameMesh(const char *a, const char *b)
 {
     const adsSight_t *sa = CG_FindAdsSightByName(a), *sb = CG_FindAdsSightByName(b);
     int               i;
+
+    if (CG_AdsByoTwin(a, b) || CG_AdsByoTwin(b, a)) {   // [discguns] a disc mesh fitted to that gun's hands: its aimed clips fit
+        return qtrue;
+    }
 
     if (!sa || !sb) {
         return qfalse;
