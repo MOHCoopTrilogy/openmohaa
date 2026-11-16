@@ -1755,16 +1755,32 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		// [2026-11-12] DRAWN is not SEEN: a canal 5000u away behind a street of houses is still submitted (and depth-
 		// rejected), and on Sealed Orders' square that bought a whole second scene for nothing (+11 ms). Only water whose
 		// batch reaches within r_hzmWaterPlanarRange of the eye (horizontal) keeps the mirrored view alive.
-		if ( backEnd.currentEntity == &tr.worldEntity && range > 0.0f ) {
-			float mn[2] = { 1.0e30f, 1.0e30f }, mx[2] = { -1.0e30f, -1.0e30f }, dx, dy;
+		// [2026-11-16, SO bridge: "only the right side of bridge shows the new water ... left side only in ADS"] the batch's
+		// height is the height of its vertex nearest the eye (horizontally), not of its first vertex. Surfaces of one shader
+		// are merged into one batch, and the Sealed Orders sea (-253, x < -3398) and canal (-284) share tehao_indoorwater:
+		// looking west from the bridge the sea's surfaces pass the frustum and lead the batch, so the whole batch - canal
+		// included - reported -253, the sea's plane was mirrored and every canal fragment failed the shader's 6u on-plane
+		// test (no reflection: the old look). Looking east, or zoomed in (ADS), the sea is culled and the canal leads.
+		// Omaha is unaffected: R_HZM_RenderWaterPlanar returns early on tr.hzmOmahaWorld, so this height is never used there.
+		if ( backEnd.currentEntity == &tr.worldEntity ) {
+			float mn[2] = { 1.0e30f, 1.0e30f }, mx[2] = { -1.0e30f, -1.0e30f }, dx, dy, best = 1.0e30f;
 			int v;
 			for ( v = 0; v < tess.numVertexes; v++ ) {
 				mn[0] = MIN( mn[0], tess.xyz[v][0] ); mx[0] = MAX( mx[0], tess.xyz[v][0] );
 				mn[1] = MIN( mn[1], tess.xyz[v][1] ); mx[1] = MAX( mx[1], tess.xyz[v][1] );
+				dx = tess.xyz[v][0] - backEnd.viewParms.or.origin[0];
+				dy = tess.xyz[v][1] - backEnd.viewParms.or.origin[1];
+				if ( dx * dx + dy * dy < best && tess.xyz[v][2] < backEnd.viewParms.or.origin[2] - 8.0f ) {
+					best = dx * dx + dy * dy;
+					bz = tess.xyz[v][2];
+				}
 			}
-			dx = MAX( 0.0f, MAX( mn[0] - backEnd.viewParms.or.origin[0], backEnd.viewParms.or.origin[0] - mx[0] ) );
-			dy = MAX( 0.0f, MAX( mn[1] - backEnd.viewParms.or.origin[1], backEnd.viewParms.or.origin[1] - mx[1] ) );
-			nearEye = ( dx * dx + dy * dy <= range * range ) ? qtrue : qfalse;
+			d = backEnd.viewParms.or.origin[2] - bz;
+			if ( range > 0.0f ) {
+				dx = MAX( 0.0f, MAX( mn[0] - backEnd.viewParms.or.origin[0], backEnd.viewParms.or.origin[0] - mx[0] ) );
+				dy = MAX( 0.0f, MAX( mn[1] - backEnd.viewParms.or.origin[1], backEnd.viewParms.or.origin[1] - mx[1] ) );
+				nearEye = ( dx * dx + dy * dy <= range * range ) ? qtrue : qfalse;
+			}
 		}
 		if ( nearEye ) {
 			if ( glRefConfig.occlusionQuery ) {
@@ -2092,6 +2108,13 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 		zw = s_waterSeenZ;      // the water the player is looking at, which need not be the map's main waterline
 	}
 	s_planarZ = zw;
+	if ( r_hzmWaterPlanarDbg && ( r_hzmWaterPlanarDbg->integer & 32 ) ) {
+		static float s_dbgZ = 1.0e30f;      // debug bit 32: print the mirrored plane each time it changes
+		if ( zw != s_dbgZ ) {
+			s_dbgZ = zw;
+			ri.Printf( PRINT_ALL, "^~^~^ HZMPLANAR plane %.1f eye %.0f %.0f %.0f\n", zw, fd->vieworg[0], fd->vieworg[1], fd->vieworg[2] );
+		}
+	}
 	if ( fd->vieworg[2] < zw + 8.0f ) {
 		return;
 	}
