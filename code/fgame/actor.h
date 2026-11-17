@@ -958,6 +958,12 @@ public:
     bool align3;
     /* max head turn speed */
     float m_fHeadMaxTurnSpeed;
+    // HZM coop: per-actor head-look reach (script `headlooklimit`). 60 = stock. With m_bHeadLookNoTorso the torso
+    // controller (TORSO_TAG = Bip01, the whole skeleton on an actor) never turns for a look: the body holds its pose and
+    // only the head turns (disc ICS scenes: the original turns the head over the shoulder, the body stays put).
+    // Not archived: a load restores the stock values (no save-format change).
+    float m_fHeadLookYawLimit;
+    bool  m_bHeadLookNoTorso;
     /* desired head angles */
     vec3_t m_vHeadDesiredAngles;
     /* up arm turn speed */
@@ -1414,6 +1420,7 @@ public:
     void           SetDesiredLookDir(vec3_t dir);
     void           SetDesiredLookAnglesRelative(vec3_t ang);
     void           EventLookAt(Event *ev);
+    void           EventHeadLookLimit(Event *ev);
     void           EventEyesLookAt(Event *ev);
     void           NoPoint(void);
     void           IdlePoint(void);
