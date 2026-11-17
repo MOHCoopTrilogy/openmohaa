@@ -644,13 +644,15 @@ empty or whose top lies under the waterline. What the fill reaches is sea; a pit
 reach (a dry dock, a cellar street behind a quay wall) is not. One R8 texture on the grid's own transform.
 ================
 */
+static int s_farTouch;     // the sides of the map the far body runs off (R_HZMWaterBuildPlanar's touch bits, 1|16 = -x ...)
 static void R_HZMWaterBuildFarMask( float zw, int dominantLevel, const float *levelZ )
 {
 	image_t			*occ = tr.hzmRainOccImage;
 	unsigned short	*raw;
 	byte			*mask;
 	int				*stack;
-	int				w, h, i, k, sp = 0, n = 0;
+	int				w, h, i, k, sp = 0, n = 0, floorRaw = 0;
+	int				sbx0 = 1 << 30, sby0 = 1 << 30, sbx1 = -1, sby1 = -1;     // the seed water's box, in cells
 	float			x0 = tr.hzmRainOccXform[0], y0 = tr.hzmRainOccXform[1], sx, sy;
 
 	tr.hzmFarMaskImage = NULL;
@@ -674,6 +676,22 @@ static void R_HZMWaterBuildFarMask( float zw, int dominantLevel, const float *le
 	qglGetTexImage( GL_TEXTURE_2D, 0, GL_RG, GL_UNSIGNED_SHORT, raw );
 	GL_BindNullTextures();
 	Com_Memset( mask, 0, w * h );
+	{
+		// the map's bottom floor: the lowest height present, counted as open when it covers a quarter of the grid or more
+		int lo = 65535, cnt = 0;
+		for ( i = 0; i < w * h; i++ ) {
+			if ( raw[i * 2] && raw[i * 2] < lo ) {
+				lo = raw[i * 2];
+			}
+		}
+		for ( i = 0; i < w * h; i++ ) {
+			if ( raw[i * 2] && raw[i * 2] <= lo + 2 ) {
+				cnt++;
+			}
+		}
+		floorRaw = ( lo < 65535 && cnt >= w * h / 4 && lo * ( 1.0f / 65535.0f ) * tr.hzmRainOccZ[1] + tr.hzmRainOccZ[0] < zw - 256.0f ) ? lo + 2 : 0;     // a sheet far under the water, not a seabed
+		ri.Printf( PRINT_ALL, "^~^~^ HZMWATERFAR floor %s (%d cells at the lowest height)\n", floorRaw ? "open" : "none", cnt );
+	}
 	// seeds: the cells under the flat water surfaces of the waterline level
 	for ( i = 0; i < tr.world->numsurfaces; i++ ) {
 		msurface_t *surf = &tr.world->surfaces[i];
@@ -699,15 +717,47 @@ static void R_HZMWaterBuildFarMask( float zw, int dominantLevel, const float *le
 				if ( !mask[cy * w + cx] ) {
 					mask[cy * w + cx] = 255;
 					stack[sp++] = cy * w + cx;
+					sbx0 = MIN( sbx0, cx ); sbx1 = MAX( sbx1, cx ); sby0 = MIN( sby0, cy ); sby1 = MAX( sby1, cy );
 				}
 			}
 		}
 	}
 	// the border of the grid is open sea too when the body runs off the map there (every border cell that is open)
+	// [2026-11-16, Sealed Orders: "I can see the ocean through some textures ... or whatever this body of water is"] OPEN
+	// cells (nothing drawn, or only the map's bottom floor - the converted disc maps lay one sheet far under everything)
+	// carry the sea out to the horizon, but they never flood INTO ground: a forest floor that dips under the waterline at
+	// the map's edge was reached across the open floor and drew the far sea over it (a pale band through the trunks, a
+	// 'pond'). Ground below the waterline still floods when it touches the real water or other flooded ground (a seabed
+	// running on past the end of its brush). On such a map the open floor is sea only toward the sides the body runs off
+	// (the slab beyond its box on those sides, the whole length of the map) and HFAR_REACH units in from that, thinning
+	// out over HFAR_FADE (the mask's G channel; the shader scales the plane by it, so the sea has no end line): the disc
+	// maps are islands of play in an open floor, and the far sea filled every gap between them - from the forest hill a
+	// lake stood between the woods and the town, and the woods' far edge stood in it.
+#define HFAR_REACH 4096.0f
+#define HFAR_FADE  2048.0f
+	{
+		float	reach2 = ( HFAR_REACH + HFAR_FADE ) * ( HFAR_REACH + HFAR_FADE );
+		if ( s_farTouch & ( 1 | 16 ) )  sbx0 = -( 1 << 30 );
+		if ( s_farTouch & ( 2 | 32 ) )  sbx1 = 1 << 30;
+		if ( s_farTouch & ( 4 | 64 ) )  sby0 = -( 1 << 30 );
+		if ( s_farTouch & ( 8 | 128 ) ) sby1 = 1 << 30;
+		if ( s_farTouch & ( 1 | 2 | 16 | 32 ) ) {     // a body off a side of x is sea along that whole side
+			sby0 = -( 1 << 30 ); sby1 = 1 << 30;
+		}
+		if ( s_farTouch & ( 4 | 8 | 64 | 128 ) ) {
+			sbx0 = -( 1 << 30 ); sbx1 = 1 << 30;
+		}
 	while ( sp > 0 ) {
 		static const int dxy[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 		int c = stack[--sp], cx = c % w, cy = c / w;
+		qboolean cOpen = ( floorRaw && raw[c * 2] <= floorRaw ) ? qtrue : qfalse;     // maps without a bottom floor flood as before
 		n++;
+		if ( floorRaw ) {
+			float ex = (float)MAX( 0, MAX( sbx0 - cx, cx - sbx1 ) ) / sx, ey = (float)MAX( 0, MAX( sby0 - cy, cy - sby1 ) ) / sy;
+			if ( ex * ex + ey * ey > reach2 ) {
+				continue;
+			}
+		}
 		for ( k = 0; k < 4; k++ ) {
 			int nx = cx + dxy[k][0], ny = cy + dxy[k][1], q;
 			float top;
@@ -719,10 +769,37 @@ static void R_HZMWaterBuildFarMask( float zw, int dominantLevel, const float *le
 				continue;
 			}
 			top = raw[q * 2] * ( 1.0f / 65535.0f ) * tr.hzmRainOccZ[1] + tr.hzmRainOccZ[0];
-			if ( raw[q * 2] == 0 || top < zw - 8.0f ) {
+			if ( raw[q * 2] <= floorRaw || ( top < zw - 8.0f && !cOpen ) ) {
 				mask[q] = 255;
+				if ( floorRaw ) {
+					float ex = (float)MAX( 0, MAX( sbx0 - nx, nx - sbx1 ) ) / sx, ey = (float)MAX( 0, MAX( sby0 - ny, ny - sby1 ) ) / sy;
+					float e = sqrtf( ex * ex + ey * ey ) - HFAR_REACH;
+					if ( e > 0.0f ) {
+						mask[q] = (byte)MAX( 1.0f, 255.0f * ( 1.0f - e / HFAR_FADE ) );
+					}
+				}
 				stack[sp++] = q;
 			}
+		}
+	}
+	}
+	if ( r_hzmWaterDbg && ( r_hzmWaterDbg->integer & 64 ) ) {
+		// debug bit 64: hzm_farmask.tga, R = far sea, G = land at/above the waterline, B = geometry below it (bottom-up rows)
+		int		sz = w * h * 3 + 18;
+		byte	*t = malloc( sz );
+		if ( t ) {
+			Com_Memset( t, 0, 18 );
+			t[2] = 2;
+			t[12] = w & 255; t[13] = w >> 8; t[14] = h & 255; t[15] = h >> 8; t[16] = 24;
+			for ( i = 0; i < w * h; i++ ) {
+				float tz = raw[i * 2] * ( 1.0f / 65535.0f ) * tr.hzmRainOccZ[1] + tr.hzmRainOccZ[0];
+				t[18 + i * 3 + 2] = mask[i];
+				t[18 + i * 3 + 1] = ( raw[i * 2] && tz >= zw - 8.0f ) ? 255 : 0;
+				t[18 + i * 3 + 0] = ( raw[i * 2] && tz < zw - 8.0f ) ? 255 : 0;
+			}
+			ri.FS_WriteFile( "hzm_farmask.tga", t, sz );
+			free( t );
+			ri.Printf( PRINT_ALL, "^~^~^ HZMWATERFAR dump hzm_farmask.tga origin %.0f %.0f cell %.2f %.2f zw %.1f\n", x0, y0, 1.0f / sx, 1.0f / sy, zw );
 		}
 	}
 	{
@@ -730,7 +807,8 @@ static void R_HZMWaterBuildFarMask( float zw, int dominantLevel, const float *le
 		byte *rgba = malloc( (size_t)w * h * 4 );
 		if ( rgba ) {
 			for ( i = 0; i < w * h; i++ ) {
-				rgba[i * 4 + 0] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = mask[i];
+				rgba[i * 4 + 0] = rgba[i * 4 + 2] = mask[i] ? 255 : 0;     // R: sea or not
+				rgba[i * 4 + 1] = mask[i] ? mask[i] : ( floorRaw ? 0 : 255 );     // G: how much (255 but at a disc map's reach)
 				rgba[i * 4 + 3] = 255;
 			}
 			tr.hzmFarMaskImage = R_CreateImage( "*hzmFarMask", rgba, w, h, IMGTYPE_COLORALPHA,
@@ -921,6 +999,7 @@ static void R_HZMWaterBuildPlanar( void )
 		s_farShader = levels[k].shader;
 		s_farOn = ( touch && s_farShader && dx * dx + dy * dy >= 1500.0f * 1500.0f ) ? qtrue : qfalse;     // [2026-11-13] Omaha too
 		if ( s_farOn ) {
+			s_farTouch = touch;
 			R_HZMWaterBuildFarMask( levels[k].z, k, &levels[k].z );
 			if ( !tr.hzmFarMaskImage ) {
 				s_farOn = qfalse;

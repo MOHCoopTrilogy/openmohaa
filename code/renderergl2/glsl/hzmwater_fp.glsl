@@ -266,6 +266,15 @@ void main()
 			}
 		}
 		farK = clamp((u_HzmFar0.y * 0.97 - dist) / (u_HzmFar0.y * 0.12), 0.0, 1.0);
+		// G: the sea thinning out at a disc map's reach (1 everywhere else)
+		if (u_HzmWetOccZ.y > 0.0 && u_HzmFar0.w < 1.5)
+		{
+			vec2 guv = (P.xy - u_HzmWetOcc.xy) * u_HzmWetOcc.zw;
+			if (guv.x > 0.0 && guv.x < 1.0 && guv.y > 0.0 && guv.y < 1.0)
+			{
+				farK *= texture2D(u_HzmFarMap, guv).g;
+			}
+		}
 	}
 
 
