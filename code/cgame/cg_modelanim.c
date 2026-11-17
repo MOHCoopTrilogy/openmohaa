@@ -2151,6 +2151,21 @@ const void *CG_AdsByoSight(const char *tiki, const char *name, qboolean scopeHel
     return r ? &r->s : NULL;
 }
 
+// [discguns 2026-11-17, bug-11369] is s the adsSight_t of a converted SCOPE row (kind 1)? cg_view.c tested scope rows by pointer
+// range against the compiled s_adsSightsScope table only, so a disc scoped rifle got the iron-sight eye move (clamped to +-4 u:
+// the Mosin PU eye stopped at 4.8 u instead of its 2.35 u relief, a half-size picture), no coop_scopeScale and no ocular tracking
+qboolean CG_AdsByoIsScope(const void *s)
+{
+    const char *p = (const char *)s, *b = (const char *)s_adsByo;
+    int         i;
+
+    if (!s || p < b || p >= b + sizeof(s_adsByo)) {
+        return qfalse;
+    }
+    i = (int)((p - b) / sizeof(s_adsByo[0]));
+    return (i < s_adsByoN && (const void *)&s_adsByo[i].s == s && s_adsByo[i].kind == 1) ? qtrue : qfalse;
+}
+
 // a stub's alias: its base tiki (tiki given) or base weapon name (name given), else NULL
 const char *CG_AdsByoAlias(const char *tiki, const char *name)
 {

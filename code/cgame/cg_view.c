@@ -3297,6 +3297,12 @@ static float CG_ScopeReloadFloor(float g)
 float CG_AdsAnimGate(void) { return s_rigGateRaw; }
 float CG_AdsRigWeight(void) { return s_rigW; }
 
+// [discguns 2026-11-17] a scope sight row: the compiled scoped table, or a converted disc rifle's scope row (data-driven, cg_modelanim.c)
+static qboolean CG_AdsSightIsScope(const adsSight_t *s)
+{
+    return ((s >= s_adsSightsScope && s < s_adsSightsScope + sizeof(s_adsSightsScope) / sizeof(s_adsSightsScope[0])) || CG_AdsByoIsScope(s)) ? qtrue : qfalse;
+}
+
 static const adsSight_t *s_ocRow = NULL;   // [scopes1025] the held scope's sight row / gun tag, remembered by CG_ScopeOcular
 static int               s_ocTag = -1, s_ocTime = 0;
 
@@ -3308,7 +3314,7 @@ static void CG_ScopeOcular(refEntity_t *pREnt, const adsSight_t *s, vec3_t cam[3
     float         dep, tanY;
     int           q;
 
-    if (!CG_HzmScopeHeld() || !(s >= s_adsSightsScope && s < s_adsSightsScope + sizeof(s_adsSightsScope) / sizeof(s_adsSightsScope[0]))) {
+    if (!CG_HzmScopeHeld() || !CG_AdsSightIsScope(s)) {
         return;
     }
     s_ocRow = s; s_ocTag = iTag; s_ocTime = cg.time;   // for the late, final-transform re-projection at the end of CG_OffsetFirstPersonView
@@ -3587,7 +3593,7 @@ static void CG_AdsRigSolve(refEntity_t *pREnt)
                 // DP-28) need ~21.6 deg in lean RIGHT (camera roll ~13.5 + their own pose roll); the old 0.35 rad (20.05)
                 // clamp left them 1.55-1.62 deg canted (sweepB/B2)
                 {   // [scopes1025] a side-mounted scope (Garand M1C: the scope sits ~50 deg off the bore's up) needs the rifle rolled so the receiver sits UNDER the lens: wider clamp for scope rows
-                    const float cl = (s >= s_adsSightsScope && s < s_adsSightsScope + sizeof(s_adsSightsScope) / sizeof(s_adsSightsScope[0]) && strstr(s->tiki, "garand")) ? 0.50f : 0.50f;
+                    const float cl = (CG_AdsSightIsScope(s) && strstr(s->tiki, "garand")) ? 0.50f : 0.50f;
                     if (s_rigTgt[6] > cl) { s_rigTgt[6] = cl; } else if (s_rigTgt[6] < -cl) { s_rigTgt[6] = -cl; }
                 }
             }
@@ -3606,7 +3612,7 @@ static void CG_AdsRigSolve(refEntity_t *pREnt)
                 }
                 VectorAdd(R2, Tw, R2);
                 rR2         = DotProduct(R2, cam[0]);
-                s_rigTgt[7] = ((s >= s_adsSightsScope && s < s_adsSightsScope + sizeof(s_adsSightsScope) / sizeof(s_adsSightsScope[0])) ? s->relief / CG_HzmScopeScale() : s->relief) - rR2;
+                s_rigTgt[7] = (CG_AdsSightIsScope(s) ? s->relief / CG_HzmScopeScale() : s->relief) - rR2;
             }
             // cg_adsRigReliefBias: a live offset on top (units, + = eye further back from the rear sight) - used by the
             // harness to measure the sight-window clutter at several eye reliefs in-engine, hands included
@@ -3614,7 +3620,7 @@ static void CG_AdsRigSolve(refEntity_t *pREnt)
             {
                 // [scopes1025] a scoped rifle's ocular has to come right up to the eye (tens of units back along the view), far past the +-4 u an
                 // iron sight needs; the near plane is the weapon one (r_weaponznear)
-                const float lim = (s >= s_adsSightsScope && s < s_adsSightsScope + sizeof(s_adsSightsScope) / sizeof(s_adsSightsScope[0])) ? 40.0f : 4.0f;
+                const float lim = CG_AdsSightIsScope(s) ? 40.0f : 4.0f;
                 if (s_rigTgt[7] > lim) { s_rigTgt[7] = lim; } else if (s_rigTgt[7] < -lim) { s_rigTgt[7] = -lim; }
             }
             // [scopehold 2026-11-01] ...and ANY first target that arrives while the correction already has visible weight: the target is taken only

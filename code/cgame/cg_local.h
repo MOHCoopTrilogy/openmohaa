@@ -571,6 +571,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     const void  *CG_AdsByoSight(const char *tiki, const char *name, qboolean scopeHeld);
     const char  *CG_AdsByoAlias(const char *tiki, const char *name);
     qboolean     CG_AdsByoTwin(const char *a, const char *b);
+    qboolean     CG_AdsByoIsScope(const void *s);
     const char  *CG_AdsByoBaseName(const char *name);
     extern cvar_t *cg_adsUp;      // HZM coop - ADS weapon raise (units)
     extern cvar_t *cg_adsForward; // HZM coop - ADS weapon forward/back (units)
