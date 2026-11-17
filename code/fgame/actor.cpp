@@ -462,6 +462,16 @@ Event EV_Entity_Start
     "Initialize a Actor.",
     EV_NORMAL
 );
+Event EV_Actor_HeadLookLimit
+(
+    "headlooklimit",
+    EV_DEFAULT,
+    "fI",
+    "yaw_limit notorso",
+    "HZM coop: how far the head turns for a look (degrees either way, 60 = stock, max 170); notorso 1 keeps the body "
+    "(torso controller) out of the look, so only the head turns.",
+    EV_NORMAL
+);
 Event EV_Actor_LookAt
 (
     "lookat",
@@ -2611,6 +2621,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_GetWeaponType,                 &SimpleActor::EventGetWeaponType          },
     {&EV_Actor_GetWeaponGroup,                &SimpleActor::EventGetWeaponGroup         },
     {&EV_Actor_LookAt,                        &Actor::EventLookAt                       },
+    {&EV_Actor_HeadLookLimit,                 &Actor::EventHeadLookLimit                },
     {&EV_Actor_EyesLookAt,                    &Actor::EventEyesLookAt                   },
     {&EV_Actor_PointAt,                       &Actor::EventPointAt                      },
     {&EV_Actor_TurnTo,                        &Actor::EventTurnTo                       },
@@ -3010,6 +3021,8 @@ Actor::Actor()
 
     m_fAngleYawSpeed      = 360;
     m_fHeadMaxTurnSpeed   = 520;
+    m_fHeadLookYawLimit   = 60;
+    m_bHeadLookNoTorso    = false;
     m_bHeadAnglesAchieved = true;
     VectorClear(m_vHeadDesiredAngles);
 
@@ -3940,17 +3953,19 @@ void Actor::UpdateBoneControllers(void)
         torsoYawError += 360;
     }
 
+    // HZM coop: the wrap window follows the head's reach (stock 120 for the stock 60)
+    float fWrap = m_fHeadLookYawLimit > 60 ? m_fHeadLookYawLimit + 60 : 120;
     if (torsoYawError >= 0) {
-        if (yawError < -120) {
+        if (yawError < -fWrap) {
             yawError += 360;
         }
     } else {
-        if (yawError > 120) {
+        if (yawError > fWrap) {
             yawError -= 360;
         }
     }
 
-    if (!(m_iLookFlags & 1)) {
+    if (!(m_iLookFlags & 1) && !m_bHeadLookNoTorso) {
         if (yawError > 25) {
             max_change = (yawError - 25) * 0.2f;
         } else if (yawError < -25) {
@@ -4012,8 +4027,8 @@ void Actor::UpdateBoneControllers(void)
         Q_clamp_float(max_change, level.frametime * -m_fHeadMaxTurnSpeed, level.frametime * m_fHeadMaxTurnSpeed);
 
     headAngles[1] += max_change;
-    // clamp head yaw to 60 degrees
-    headAngles[1] = Q_clamp_float(headAngles[1], -60, 60);
+    // clamp head yaw to 60 degrees (HZM coop: m_fHeadLookYawLimit, stock 60)
+    headAngles[1] = Q_clamp_float(headAngles[1], -m_fHeadLookYawLimit, m_fHeadLookYawLimit);
 
     error = 15.f;
 
@@ -5194,6 +5209,23 @@ Actor::EventLookAt
 Look at event.
 ===============
 */
+void Actor::EventHeadLookLimit(Event *ev)
+{
+    float f = ev->GetFloat(1);
+    if (f < 1) {
+        f = 60;
+    }
+    if (f > 170) {
+        f = 170;
+    }
+    m_fHeadLookYawLimit = f;
+    m_bHeadLookNoTorso  = ev->NumArgs() > 1 && ev->GetInteger(2) != 0;
+    if (m_bHeadLookNoTorso) {
+        SetControllerAngles(TORSO_TAG, vec_zero);
+        m_fTorsoCurrentTurnSpeed = 0;
+    }
+}
+
 void Actor::EventLookAt(Event *ev)
 {
     if (ev->IsVectorAt(1)) {
