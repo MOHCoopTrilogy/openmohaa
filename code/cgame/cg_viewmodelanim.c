@@ -838,6 +838,35 @@ static void CoopPerWeaponReloadAnim(dtiki_t *pTiki, const char *suffix, char *an
     }
 }
 
+// HZM coop [discguns 2026-11-16, bug-11349] a SCOPED per-weapon row `coopr_<weapon key>_<sfx>`: the held gun's exact key first, then
+// its base gun's key ("(Finish)" / disc-variant name stripped, the byo alias rows) when the held gun is the SAME MESH as that base
+// (CG_AdsSightSameMesh: a finish skin, a converted disc gun whose sight row names the base as its twin). The exact-key-only lookup
+// left every finish skin and disc variant of a scoped rifle on the hip bolt / hip shot. -> qtrue + the row name in out.
+static qboolean CoopScopedRowName(dtiki_t *pTiki, const char *sfx, char *out, int outSize)
+{
+    char        key[MAX_QPATH], base[64];
+    const char *wpn;
+
+    if (!pTiki || !cg.snap || cg.snap->ps.activeItems[1] < 0) {
+        return qfalse;
+    }
+    wpn = CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]);
+    CoopWeaponKey(wpn, key, sizeof(key));
+    Com_sprintf(out, outSize, "coopr_%s_%s", key, sfx);
+    if (cgi.Anim_NumForName(pTiki, out) != -1) {
+        return qtrue;
+    }
+    if (CoopStripSkinSuffix(wpn, base, sizeof(base)) && CG_AdsSightSameMesh(wpn, base)) {
+        CoopWeaponKey(base, key, sizeof(key));
+        Com_sprintf(out, outSize, "coopr_%s_%s", key, sfx);
+        if (cgi.Anim_NumForName(pTiki, out) != -1) {
+            return qtrue;
+        }
+    }
+    Com_sprintf(out, outSize, "coopr_%s_%s", key, sfx);   // the name a caller logs; not in the tiki
+    return qfalse;
+}
+
 // HZM coop [heavy lane 2026-10-13, shotgun pump] the aimed per-shot cycle of ONE gun: `coopr_<weapon key>_<suffix>_ads`
 // (suffix "cycle" / "cyclelast"). Found by the exact weapon name, or by its "(Finish)"-stripped base when the held gun
 // is the same mesh as that base gun (a different gun whose name merely ends in "(...)" does not borrow the row).
@@ -1333,9 +1362,9 @@ void CG_ViewModelAnimation(refEntity_t *pModel)
                                                                         : NULL;
                     if (pszSfx && cg.snap && cg.snap->ps.activeItems[1] >= 0 && CG_HzmScopeRaiseOwns()
                         && cgi.Cvar_Get("coop_scopeBoltAds", "1", CVAR_ARCHIVE)->integer) {
-                        char szKey[MAX_QPATH], szPer[MAX_QPATH];
-                        CoopWeaponKey(CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]), szKey, sizeof(szKey));
-                        Com_sprintf(szPer, sizeof(szPer), "coopr_%s_%s_ads", szKey, pszSfx);
+                        char szSfxAds[64], szPer[MAX_QPATH];
+                        Com_sprintf(szSfxAds, sizeof(szSfxAds), "%s_ads", pszSfx);
+                        CoopScopedRowName(pTiki, szSfxAds, szPer, sizeof(szPer));     // [discguns] exact key, then the same-mesh base
                         // [scopehold 2026-11-01] the Springfield's baked scoped RELOAD rows hold the scope off to the left, far too close, with the fingers
                         // sweeping across it, and end with the rifle flipped upright for ~3 frames (runs b4 / b13): by default a scoped reload takes the held
                         // aim pose instead (coop_scopeAuthoredRows 1 = the baked reload rows again). Its baked BOLT row is clean now that the lens follows the
@@ -1373,10 +1402,8 @@ void CG_ViewModelAnimation(refEntity_t *pModel)
         if ((cgi.anim->g_iLastVMAnim == VM_ANIM_FIRE || cgi.anim->g_iLastVMAnim == VM_ANIM_FIRE_SECONDARY) && !bWeaponChanged && !s_coopAdsClip
             && cg.snap && cg.snap->ps.activeItems[1] >= 0 && CG_HzmScopeRaiseOwns() && CG_AimingDownSights()
             && cgi.Cvar_Get("coop_scopeFireHold", "1", CVAR_ARCHIVE)->integer) {
-            char szKey[MAX_QPATH], szTry[MAX_QPATH];
-            CoopWeaponKey(CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]), szKey, sizeof(szKey));
-            Com_sprintf(szTry, sizeof(szTry), "coopr_%s_fire_ads", szKey);
-            if (cgi.Anim_NumForName(pTiki, szTry) == -1) {
+            char szTry[MAX_QPATH];
+            if (!CoopScopedRowName(pTiki, "fire_ads", szTry, sizeof(szTry))) {     // [discguns] exact key, then the same-mesh base
                 // the scoped ADS pose is the server's IDLE clip + the rig correction (not `charge`, which is a different pose: the lens jumped 0.15 of the screen the first frame)
                 Com_sprintf(szTry, sizeof(szTry), "%s_idle", AnimPrefixList[iAnimPrefixIndex]);
                 CoopPerWeaponReloadAnim(pTiki, "idle", szTry, sizeof(szTry));
