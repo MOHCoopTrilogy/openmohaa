@@ -210,6 +210,13 @@ movement on the server game.
     // publishes it as serverinfo sv_stepSize; the game (G_HzmStepSize, per Pmove) and cgame (CG_ParseServerinfo)
     // both set it, so prediction and the server always agree. 0 / absent = stock.
     extern float pm_hzmStepSize;
+    // HZM [flpolish] capsule step for THIS map (worldspawn "hzm_capsulestep" -> serverinfo sv_capsuleStep; 0 = stock).
+    // The originals (Frontline, European Assault) have no step-up routine: their players are capsules that ride over
+    // lips on the rounded bottom, under any ceiling the body fits, whatever the lip's face angle. PM_StepSlideMove
+    // then (1) takes the highest step that fits when the full step's box is solid (a 10u sill under a 110u ceiling
+    // was a wall) and (2) keeps a step that lands on a steep face. Set by game (Player::ClientMove) and cgame
+    // (CG_ParseServerinfo) from the same serverinfo, so prediction matches.
+    extern int pm_hzmCapsuleStep;
 
     static const float OVERCLIP = 1.001f;
 

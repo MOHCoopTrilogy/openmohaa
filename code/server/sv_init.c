@@ -797,6 +797,10 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 			k = es ? strstr( es, "\"hzm_stepsize\"" ) : NULL;
 			Cvar_Get( "sv_stepSize", "0", CVAR_SERVERINFO | CVAR_ROM );
 			Cvar_Set( "sv_stepSize", ( k && firstClose && k < firstClose ) ? va( "%i", atoi( k + 14 + strspn( k + 14, " \t\"" ) ) ) : "0" );
+			// ...and the capsule step rule, "hzm_capsulestep" (fgame bg_public.h pm_hzmCapsuleStep; 0 = stock)
+			k = es ? strstr( es, "\"hzm_capsulestep\"" ) : NULL;
+			Cvar_Get( "sv_capsuleStep", "0", CVAR_SERVERINFO | CVAR_ROM );
+			Cvar_Set( "sv_capsuleStep", ( k && firstClose && k < firstClose && atoi( k + 17 + strspn( k + 17, " \t\"" ) ) ) ? "1" : "0" );
 		}
 
 		// set checksum

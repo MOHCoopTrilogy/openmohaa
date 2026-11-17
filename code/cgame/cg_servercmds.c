@@ -182,6 +182,8 @@ void CG_ParseServerinfo(void)
     {
         float step = (float)atof(Info_ValueForKey(info, "sv_stepSize"));
         pm_hzmStepSize = step > 0 ? step : STEPSIZE;
+        // ...and its capsule step rule (bg_public.h pm_hzmCapsuleStep; serverinfo sv_capsuleStep)
+        pm_hzmCapsuleStep = atoi(Info_ValueForKey(info, "sv_capsuleStep")) ? 1 : 0;
     }
 
     version = Info_ValueForKey(info, "version");
