@@ -49,6 +49,7 @@ static int         s_pmState, s_pmT0;
 static vec3_t      s_pm, s_pmFace, s_pmFwd;
 static const char *s_pmWhy = "";
 static int         s_sqSeq;
+static float       s_sqLift = 2.0f; // how far the ring polys float over the ground (grows with range, CG_CoopSquadAddScene)
 
 static void CG_SquadParse(void);
 
@@ -350,7 +351,7 @@ static void CG_SqQuad(qhandle_t sh, const vec3_t p0, const vec3_t p1, const vec3
 
     for (k = 0; k < 4; k++) {
         VectorCopy(pp[k], v[k].xyz);
-        v[k].xyz[2] += 2.0f;
+        v[k].xyz[2] += s_sqLift;
         v[k].st[0]       = (k == 1 || k == 2) ? 1.0f : 0.0f;
         v[k].st[1]       = (k >= 2) ? 1.0f : 0.0f;
         v[k].modulate[0] = (byte)(c[0] * 255.0f);
@@ -446,6 +447,7 @@ void CG_CoopSquadAddScene(void)
     if (k > 3.0f) {
         k = 3.0f;
     }
+    s_sqLift = 2.0f + 4.0f * (k - 1.0f);
     CG_SqRing(sh, s_pm, 26.0f * k, 42.0f * k, rim);   // the dark rim under it reads on snow and on sand
     CG_SqRing(sh, s_pm, 29.0f * k, 39.0f * k, col);
     if (s_pmState == PM_OPEN || s_pmState == PM_COVER) {
@@ -712,6 +714,51 @@ void CG_DrawCoopSquad(qboolean draw)
     CG_SquadParse();
     CG_SqKeyTick();
     if (draw && s_pmOn && cg.snap) {
+        // [bug-11337] the ring's outline in 2D as well, over everything: the ground polys can sink under terrain the
+        // client cannot trace, or hide behind the very wall the cover spot hugs; this outline cannot
+        {
+            static qhandle_t wh;
+            vec4_t           oc;
+            float            k2 = Distance(cg.refdef.vieworg, s_pm) / 500.0f, r2, H2 = (float)cgs.glconfig.vidHeight;
+            int              j;
+            if (!wh) {
+                wh = cgi.R_RegisterShaderNoMip("*white");
+            }
+            if (k2 < 1.0f) {
+                k2 = 1.0f;
+            }
+            if (k2 > 3.0f) {
+                k2 = 3.0f;
+            }
+            r2 = 34.0f * k2;
+            oc[0] = s_pmState == PM_COVER ? 0.45f : (s_pmState == PM_INVALID ? 0.95f : (s_pmState == PM_CANCEL ? 0.62f : 0.95f));
+            oc[1] = s_pmState == PM_COVER ? 0.92f : (s_pmState == PM_INVALID ? 0.26f : (s_pmState == PM_CANCEL ? 0.62f : 0.92f));
+            oc[2] = s_pmState == PM_COVER ? 0.40f : (s_pmState == PM_INVALID ? 0.18f : (s_pmState == PM_CANCEL ? 0.62f : 0.78f));
+            for (j = 0; j < 40; j++) {
+                vec3_t pp;
+                float  a = (float)j * (2.0f * (float)M_PI / 40.0f), px, py, ds = H2 * 0.0028f;
+                if (ds < 2.0f) {
+                    ds = 2.0f;
+                }
+                pp[0] = s_pm[0] + r2 * (float)cos(a);
+                pp[1] = s_pm[1] + r2 * (float)sin(a);
+                pp[2] = s_pm[2] + 4.0f;
+                if (!CG_SquadProject(pp, &px, &py)) {
+                    continue;
+                }
+                oc[3] = 0.55f;
+                cgi.R_SetColor(NULL);
+                {
+                    vec4_t dk = {0.0f, 0.0f, 0.0f, 0.5f};
+                    cgi.R_SetColor(dk);
+                    cgi.R_DrawStretchPic(px - ds * 0.5f - 1.0f, py - ds * 0.5f - 1.0f, ds + 2.0f, ds + 2.0f, 0, 0, 1, 1, wh);
+                }
+                oc[3] = 0.9f;
+                cgi.R_SetColor(oc);
+                cgi.R_DrawStretchPic(px - ds * 0.5f, py - ds * 0.5f, ds, ds, 0, 0, 1, 1, wh);
+            }
+            cgi.R_SetColor(NULL);
+        }
         // the placement marker's word under it: MOVE / COVER / why not / CANCEL, and the range
         vec3_t q;
         float  lx, ly;
