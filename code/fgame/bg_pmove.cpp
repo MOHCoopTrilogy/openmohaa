@@ -2082,6 +2082,7 @@ static void PM_CoopCoverMove(coopCoverState_t *cs)
 }
 
 float pm_hzmStepSize = STEPSIZE; // HZM [flpolish] bg_public.h
+int   pm_hzmCapsuleStep = 0;      // HZM [flpolish] bg_public.h
 
 void PmoveSingle(pmove_t *pmove)
 {

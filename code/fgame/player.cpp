@@ -5449,6 +5449,8 @@ void Player::ClientMove(usercmd_t *ucmd)
             // HZM [flpolish] this map's step height (bg_public.h pm_hzmStepSize; engine serverinfo sv_stepSize)
             static cvar_t *sv_stepSize = gi.Cvar_Get("sv_stepSize", "0", 0);
             pm_hzmStepSize = sv_stepSize->value > 0 ? sv_stepSize->value : STEPSIZE;
+            static cvar_t *sv_capsuleStep = gi.Cvar_Get("sv_capsuleStep", "0", 0);
+            pm_hzmCapsuleStep = sv_capsuleStep->integer ? 1 : 0;
         }
         Pmove(&pm);
         GetMoveInfo(&pm);

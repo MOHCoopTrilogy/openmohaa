@@ -144,6 +144,15 @@ Event EV_World_HzmStepSize
     "Engine key (server reads it): the player/actor step height for this map",
     EV_NORMAL
 );
+Event EV_World_HzmCapsuleStep
+(
+    "hzm_capsulestep",
+    EV_DEFAULT,
+    "i",
+    "on",
+    "Engine key (server reads it): the capsule step rule for this map (bg_public.h pm_hzmCapsuleStep)",
+    EV_NORMAL
+);
 Event EV_World_SetFarPlane_Color
 (
     "farplane_color",
@@ -541,6 +550,7 @@ CLASS_DECLARATION(Entity, World, "worldspawn") {
     {&EV_World_SetFarPlane_Color,        &World::SetFarPlane_Color       },
     {&EV_World_HzmWideCoords,            &World::HzmEngineKey            },
     {&EV_World_HzmStepSize,              &World::HzmEngineKey            },
+    {&EV_World_HzmCapsuleStep,             &World::HzmEngineKey            },
     {&EV_World_SetFarPlane_Color2,       &World::SetFarPlane_Color       },
     {&EV_World_SetFarPlane_Cull,         &World::SetFarPlane_Cull        },
     {&EV_World_GetFarPlane,              &World::GetFarPlane             },

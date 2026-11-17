@@ -272,7 +272,17 @@ void PM_StepSlideMove(qboolean gravity)
         up[2] -= 9.0f;
         pm->trace(&trace, up, pm->mins, pm->maxs, up, pm->ps->clientNum, pm->tracemask, qtrue, qfalse);
         if (trace.allsolid) {
-            return;
+            if (!pm_hzmCapsuleStep) {
+                return;
+            }
+            // HZM [flpolish] capsule step (bg_public.h): the highest step that still fits, down to 2u
+            do {
+                up[2] -= 4.0f;
+                if (up[2] <= start_o[2] + 2.0f) {
+                    return;
+                }
+                pm->trace(&trace, up, pm->mins, pm->maxs, up, pm->ps->clientNum, pm->tracemask, qtrue, qfalse);
+            } while (trace.allsolid);
         }
     }
 
@@ -291,7 +301,8 @@ void PM_StepSlideMove(qboolean gravity)
 
     pm->trace(&trace, pm->ps->origin, pm->mins, pm->maxs, down, pm->ps->clientNum, pm->tracemask, qtrue, qfalse);
     if (!trace.allsolid) {
-        if (bWasOnGoodGround && trace.fraction < 1.0 && trace.plane.normal[2] < MIN_WALK_NORMAL) {
+        // HZM [flpolish] capsule step (bg_public.h): a step that lands on a steep face is kept, not undone
+        if (!pm_hzmCapsuleStep && bWasOnGoodGround && trace.fraction < 1.0 && trace.plane.normal[2] < MIN_WALK_NORMAL) {
             VectorCopy(nostep_o, pm->ps->origin);
             VectorCopy(nostep_v, pm->ps->velocity);
             return;
