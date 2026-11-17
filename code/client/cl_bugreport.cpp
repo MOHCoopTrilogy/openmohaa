@@ -3863,11 +3863,25 @@ void CL_ByoInit( void )
     // Com_ByoTokens), read by the server's all-clients rule (SV_Map_f, coop_byoAll) and its join check (SV_DirectConnect).
     // Paks only change across a restart, so once at init. ROM: neither a server nor a cfg can fake it.
     {
-        char have[256];
+        char have[256], guns[32];
         Com_ByoTokens( have, sizeof( have ) );
+        // [discguns 2026-11-16] + the own-disc GUN tokens ("guns_fl guns_ea"): the server's loadout gate reads them per
+        // player (loadoutpick.scr loadout_discOwned); the map rules ignore them (they match maps by name)
+        Com_ByoGunTokens( guns, sizeof( guns ) );
+        if ( guns[0] && (int)( strlen( have ) + strlen( guns ) + 2 ) < (int)sizeof( have ) ) {
+            Q_strcat( have, sizeof( have ), have[0] ? " " : "" );
+            Q_strcat( have, sizeof( have ), guns );
+        }
         Cvar_Get( "byo", "", CVAR_USERINFO | CVAR_ROM );
         Cvar_Set2( "byo", have, qtrue );
         Com_Printf( "coop byo: own-disc maps here: %s\n", have[0] ? have : "(none)" );
+        // the menus' gates (Armory / loadout disc variants: enabledcvar). ROM: a cfg or a server stufftext cannot set
+        // them; they only say what this PC converted.
+        Cvar_Get( "coop_byoGunsFl", "0", CVAR_ROM );
+        Cvar_Get( "coop_byoGunsEa", "0", CVAR_ROM );
+        Cvar_Set2( "coop_byoGunsFl", strstr( guns, "guns_fl" ) ? "1" : "0", qtrue );
+        Cvar_Set2( "coop_byoGunsEa", strstr( guns, "guns_ea" ) ? "1" : "0", qtrue );
+        Com_Printf( "^~^~^ BYOGUNS fl=%d ea=%d\n", strstr( guns, "guns_fl" ) ? 1 : 0, strstr( guns, "guns_ea" ) ? 1 : 0 );
     }
     cl_byoBusy   = Cvar_Get( "coop_byoBusy", "0", 0 );
     cl_byoStatus = Cvar_Get( "coop_byoStatus", "", 0 );

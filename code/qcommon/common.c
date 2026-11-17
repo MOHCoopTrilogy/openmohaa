@@ -1079,6 +1079,32 @@ void Com_ByoTokens( char *out, int size ) {
 }
 
 /*
+==================
+HZM coop [discguns 2026-11-16] own-disc GUN tokens: "guns_fl" / "guns_ea" when this PC converted that disc's guns. The
+marker is the converted guns pak's sight-row file scripts/hzm_adssights_byo_<g>.txt, which exists only inside
+zzzzzzzzzzzzzzzzzzzz_byo_guns_<g>.pk3 (flguns.py / the EA twin) - and it must come from a PAK (a loose file is not a
+conversion). Kept apart from Com_ByoTokens on purpose: those are MAP tokens the server intersects for its campaign
+routing (coop_byoAll) and its join check; gun tokens only travel in the client's own userinfo "byo", where the server
+script (loadoutpick.scr loadout_discOwned) reads them per player.
+==================
+*/
+void Com_ByoGunTokens( char *out, int size ) {
+	static const char *games[] = { "fl", "ea" };
+	out[0] = 0;
+	for ( int g = 0; g < 2; g++ ) {
+		char path[MAX_QPATH];
+		Com_sprintf( path, sizeof( path ), "scripts/hzm_adssights_byo_%s.txt", games[g] );
+		if ( FS_FileIsInPAK( path, NULL ) == -1 ) {
+			continue;
+		}
+		if ( (int)( strlen( out ) + 10 ) < size ) {
+			Q_strcat( out, size, out[0] ? " guns_" : "guns_" );
+			Q_strcat( out, size, games[g] );
+		}
+	}
+}
+
+/*
 =================
 Com_InitJournaling
 =================

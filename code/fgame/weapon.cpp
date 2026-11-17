@@ -2788,7 +2788,9 @@ typedef struct coopRecoil_s {
 // mod's own weapons - the old 128 cap would have silently dropped three quarters of them, which
 // is the same class of failure as the variant-suffix miss: a feature that works on whatever you
 // happen to test with and is absent everywhere else.
-#define COOP_RECOIL_MAX 512
+// [discguns 2026-11-16] 1024: the table stood at 502 of 512 rows before the European Assault disc variants that need
+// rows of their own (most variants share their base gun's rows by tik stem; new guns and renamed bases do not).
+#define COOP_RECOIL_MAX 1024
 static coopRecoil_t s_coopRecoil[COOP_RECOIL_MAX];
 static int          s_coopRecoilCount = -1;
 
