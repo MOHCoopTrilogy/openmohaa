@@ -160,7 +160,8 @@ path graph cannot reach and says so in the feed).
 static void CG_SqTrace(trace_t *tr, const vec3_t a, const vec3_t b, int mask)
 {
     vec3_t z = {0, 0, 0};
-    CG_Trace(tr, a, z, z, b, cg.snap ? cg.snap->ps.clientNum : ENTITYNUM_NONE, mask, qfalse, qfalse, "sqmark");
+    // cliptoentities: a converted disc map keeps much of its ground in brush entities, not in the world model
+    CG_Trace(tr, a, z, z, b, cg.snap ? cg.snap->ps.clientNum : ENTITYNUM_NONE, mask, qfalse, qtrue, "sqmark");
 }
 
 #define SQ_MASK (CONTENTS_SOLID | CONTENTS_PLAYERCLIP | MASK_WATER)
@@ -213,7 +214,7 @@ static qboolean CG_SqRoom(const vec3_t g)
     trace_t t;
     vec3_t  mn = {-14, -14, 4}, mx = {14, 14, 56};
 
-    CG_Trace(&t, g, mn, mx, g, cg.snap->ps.clientNum, CONTENTS_SOLID | CONTENTS_PLAYERCLIP, qfalse, qfalse, "sqroom");
+    CG_Trace(&t, g, mn, mx, g, cg.snap->ps.clientNum, CONTENTS_SOLID | CONTENTS_PLAYERCLIP, qfalse, qtrue, "sqroom");
     return !t.startsolid && !t.allsolid;
 }
 
@@ -234,7 +235,19 @@ static void CG_SqPlaceUpdate(void)
     s_pmState = PM_INVALID;
     s_pmWhy   = "";
     if (t.fraction >= 1.0f) {
-        // nothing in reach: show where the reach ends, on whatever floor is under it
+        // nothing the client can see in reach. Looking down, the ground may simply be geometry the client has no
+        // collision for (a disc map's terrain props): put the marker where the aim meets the player's own floor height
+        // and let the server's find_ground decide on release
+        float dz = cg.refdef.viewaxis[0][2];
+        if (dz < -0.03f) {
+            float tt = (cg.predicted_player_state.origin[2] - a[2]) / dz;
+            if (tt > 0.0f && tt <= SQ_RANGE) {
+                VectorMA(a, tt, cg.refdef.viewaxis[0], s_pm);
+                s_pmState = PM_OPEN;
+                s_pmWhy   = "MOVE";
+                return;
+            }
+        }
         VectorCopy(b, s_pm);
         s_pmWhy = "TOO FAR";
         if (CG_SqGround(b, g)) {
@@ -262,6 +275,13 @@ static void CG_SqPlaceUpdate(void)
     if (dist > SQ_RANGE) {
         s_pmWhy = "TOO FAR";
         return;
+    }
+    {
+        float fx = g[0] - cg.predicted_player_state.origin[0], fy = g[1] - cg.predicted_player_state.origin[1];
+        if (fx * fx + fy * fy < 120.0f * 120.0f) {
+            s_pmWhy = "TOO CLOSE"; // at your own feet: nothing to order
+            return;
+        }
     }
     // on one of my own men: cancel
     for (i = 0; i < s_sqN; i++) {
@@ -291,6 +311,12 @@ static void CG_SqPlaceUpdate(void)
             c[2] = g[2];
             if (!CG_SqGround(c, cg_) || fabs(cg_[2] - g[2]) > 64.0f || !CG_SqRoom(cg_)) {
                 continue;
+            }
+            {
+                float fx = cg_[0] - cg.predicted_player_state.origin[0], fy = cg_[1] - cg.predicted_player_state.origin[1];
+                if (fx * fx + fy * fy < 120.0f * 120.0f) {
+                    continue; // never snap back onto the player's own spot
+                }
             }
             kind = CG_SqCover(cg_, s_pmFwd, face);
             if (!kind) {
@@ -386,7 +412,7 @@ void CG_CoopSquadAddScene(void)
 {
     static qhandle_t sh;
     vec4_t           col, rim;
-    float            pulse;
+    float            pulse, k;
 
     if (!s_pmOn || !cg.snap) {
         return;
@@ -412,11 +438,19 @@ void CG_CoopSquadAddScene(void)
     col[3] = 0.85f * pulse;
     rim[0] = rim[1] = rim[2] = 0.0f;
     rim[3] = 0.45f;
-    CG_SqRing(sh, s_pm, 26.0f, 42.0f, rim);   // the dark rim under it reads on snow and on sand
-    CG_SqRing(sh, s_pm, 29.0f, 39.0f, col);
+    // the ring grows with range so it stays readable (about the same size on screen from 10 to 40 m)
+    k = Distance(cg.refdef.vieworg, s_pm) / 500.0f;
+    if (k < 1.0f) {
+        k = 1.0f;
+    }
+    if (k > 3.0f) {
+        k = 3.0f;
+    }
+    CG_SqRing(sh, s_pm, 26.0f * k, 42.0f * k, rim);   // the dark rim under it reads on snow and on sand
+    CG_SqRing(sh, s_pm, 29.0f * k, 39.0f * k, col);
     if (s_pmState == PM_OPEN || s_pmState == PM_COVER) {
         vec4_t in = {col[0], col[1], col[2], 0.16f};
-        CG_SqRing(sh, s_pm, 0.0f, 29.0f, in);  // a faint disc: the area they spread across
+        CG_SqRing(sh, s_pm, 0.0f, 29.0f * k, in);  // a faint disc: the area they spread across
     }
     if (s_pmState == PM_COVER) {
         // the bar along the cover, across the way the player looks
@@ -766,6 +800,7 @@ void CG_CoopSquadReset(void)
     s_sqMarkOn = qfalse;
     s_sqStarMod = s_sqMarkMod = -1;
     CG_SquadCvars();
+    cgi.Cvar_Set("sq_n", "0"); // userinfo: no order carried over (squadcmd.scr records the first value it sees as seen)
     cgi.Cvar_Set("coop_sqStars", "none");
     cgi.Cvar_Set("coop_sqMark", "none");
     cgi.Cvar_Set("coop_hudSquad", ""); // no squad icon until this map's squadcmd.scr publishes one
