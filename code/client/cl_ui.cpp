@@ -5562,9 +5562,15 @@ qboolean CL_FinishedIntro(void)
 // The launch memorial (UI_MemorialDraw) and the map loading screen (ui/loadingbar.txt hzm_loadmedal) each draw their
 // own turning medal; the menu-load veil (uiwinman.cpp UpdateViews) drew a second, centred one whenever the 3D menu's
 // rooms were registering behind them. The veil's medal is only for a menu load nothing else covers.
+// [jcinstant 2026-11-22] user: the medal "should only be there for loading screens." A client launched straight into a
+// server (+connect, a joiner) leaves the 3D menu's boot load unfinished: its rooms stop pumping once the game takes the
+// screen, UI_SceneLoadProgress stays >= 0, and the veil's medal sat centred over the join card and the game (8+ s,
+// until the menu came back). Connected to a server (connecting .. active) the screen is the loading screen - which draws
+// its own medal - or the game, so the veil's medal never draws there.
 qboolean UI_OwnLoadMedalShown(void)
 {
-    return cls.startStage >= HZM_MEMORIAL_STAGE_IN || cls.loading == SS_LOADING || cls.loading == SS_LOADING2;
+    return cls.startStage >= HZM_MEMORIAL_STAGE_IN || cls.loading == SS_LOADING || cls.loading == SS_LOADING2
+        || (clc.state >= CA_CONNECTING && clc.state <= CA_ACTIVE);
 }
 
 /*
