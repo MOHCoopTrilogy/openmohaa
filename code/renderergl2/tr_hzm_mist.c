@@ -31,6 +31,17 @@ static qboolean	s_mistOn;
 static vec4_t	s_mistBoxes[HZM_MIST_MAX];     // x0 y0 x1 y1
 static vec4_t	s_mistZs[HZM_MIST_MAX];        // zcore ztop density edge
 static vec4_t	s_mistCols[HZM_MIST_MAX];      // r g b, debug
+// HZM coop [dawn 2026-11-22] optional worldspawn "hzm_mist_dawn" "r g b densityMul": every box's colour and density move
+// toward these by the dawn progress p = 1 - the world's sky alpha ($world skyalpha, CS_SKYINFO; coop_mod/eadawn.scr).
+// Without the key (every map but a converted one that asks for it) nothing changes, whatever the sky alpha.
+static qboolean	s_mistDawnOn;
+// HZM coop [dawn 2026-11-22] optional worldspawn "hzm_skystorm" "<far>": a nofog sky (the converted EA skies) is fogged by
+// the share the fog has closed in from the map's own distance toward <far> (a blizzard / dust storm writes $world farplane
+// down to 1250): at the map's distance the sky stays fog-free exactly as before, at <far> it takes the full sky fog. Without
+// the key nothing changes. R_HZM_SkyStormFrac (tr_shade.c RB_SetGlobalFogUniforms) reads it.
+static float	s_skyStormFar;
+static float	s_skyStormBase;
+static vec4_t	s_mistDawn;
 
 static void R_HZMMistParse( void )
 {
@@ -42,6 +53,9 @@ static void R_HZMMistParse( void )
 	s_mistWorld = tr.world;
 	s_mistOn = qfalse;
 	s_mistN = 0;
+	s_mistDawnOn = qfalse;
+	s_skyStormFar = 0.0f;
+	s_skyStormBase = 0.0f;
 	if ( !tr.world || !tr.world->entityString ) {
 		return;
 	}
@@ -60,6 +74,19 @@ static void R_HZMMistParse( void )
 		if ( !*token || *token == '}' ) {
 			break;
 		}
+		if ( !Q_stricmp( key, "hzm_skystorm" ) ) {
+			s_skyStormFar = (float)atof( token );
+			ri.Printf( PRINT_ALL, "^~^~^ HZMSKYSTORM sky fogged as the fog closes toward %.0f\n", s_skyStormFar );
+			continue;
+		}
+		if ( !Q_stricmp( key, "hzm_mist_dawn" ) ) {
+			if ( sscanf( token, "%f %f %f %f", &v[0], &v[1], &v[2], &v[3] ) == 4 && v[3] >= 0.0f ) {
+				VectorSet4( s_mistDawn, v[0], v[1], v[2], v[3] );
+				s_mistDawnOn = qtrue;
+				ri.Printf( PRINT_ALL, "^~^~^ HZMMIST dawn %.3f %.3f %.3f density x%.2f\n", v[0], v[1], v[2], v[3] );
+			}
+			continue;
+		}
 		if ( !Q_stricmp( key, "hzm_mist" ) || ( !Q_stricmpn( key, "hzm_mist", 8 ) && key[8] >= '2' && key[8] <= '0' + HZM_MIST_MAX && !key[9] ) ) {
 			if ( s_mistN < HZM_MIST_MAX
 			     && sscanf( token, "%f %f %f %f %f %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
@@ -76,6 +103,27 @@ static void R_HZMMistParse( void )
 			}
 		}
 	}
+}
+
+float R_HZM_SkyStormFrac( float fogEnd )
+{
+	float f;
+
+	if ( tr.world != s_mistWorld ) {
+		R_HZMMistParse();
+	}
+	if ( s_skyStormFar <= 0.0f || fogEnd <= 0.0f ) {
+		return 0.0f;
+	}
+	if ( s_skyStormBase <= 0.0f ) {
+		s_skyStormBase = fogEnd;	// the first fog distance this world draws with = the map's own
+	}
+	if ( s_skyStormBase <= s_skyStormFar + 1.0f ) {
+		return 0.0f;
+	}
+	f = ( s_skyStormBase - fogEnd ) / ( s_skyStormBase - s_skyStormFar );
+	if ( f < 0.0f ) { f = 0.0f; } else if ( f > 1.0f ) { f = 1.0f; }
+	return f;
 }
 
 /*
@@ -112,7 +160,19 @@ void RB_HZMMist( FBO_t *srcFbo, ivec4_t srcBox )
 	VectorSet4( k2, ax[2][0], ax[2][1], ax[2][2], MIN( backEnd.viewParms.zFar, 8000.0f ) );
 	VectorSet4( k3, pm[10], pm[14], 0.0f, 0.0f );
 	for ( b = 0; b < s_mistN; b++ ) {
+		vec4_t zs;
+
 		Vector4Copy( s_mistCols[b], col );
+		Vector4Copy( s_mistZs[b], zs );
+		if ( s_mistDawnOn ) {
+			float dp = 1.0f - backEnd.refdef.sky_alpha;
+
+			if ( dp < 0.0f ) { dp = 0.0f; } else if ( dp > 1.0f ) { dp = 1.0f; }
+			col[0] += ( s_mistDawn[0] - col[0] ) * dp;
+			col[1] += ( s_mistDawn[1] - col[1] ) * dp;
+			col[2] += ( s_mistDawn[2] - col[2] ) * dp;
+			zs[2] *= 1.0f + ( s_mistDawn[3] - 1.0f ) * dp;
+		}
 		col[3] = ( r_hzmMist->integer == 2 ) ? 1.0f : 0.0f;
 
 		GLSL_BindProgram( sp );
@@ -122,7 +182,7 @@ void RB_HZMMist( FBO_t *srcFbo, ivec4_t srcBox )
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMCONT2, k2 );
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMCONT3, k3 );
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX0, s_mistBoxes[b] );
-		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, s_mistZs[b] );
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, zs );
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX2, col );
 		if ( tr.hzmRainOccImage ) {
 			VectorSet4( occz, tr.hzmRainOccZ[0], tr.hzmRainOccZ[1], 0.0f, 0.0f );

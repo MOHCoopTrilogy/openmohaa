@@ -839,6 +839,30 @@ static void ComputeShaderColors( shaderStage_t *pStage, vec4_t baseColor, vec4_t
 			}
 			break;
 
+		// HZM coop [dawn 2026-11-22] MOHAA 'alphaGen skyAlpha' / 'oneMinusSkyAlpha' (gl1 parity, tr_shade.c there):
+		// the stage alpha is the world's sky alpha ($world skyalpha, CS_SKYINFO; 1 by default). Optional window
+		// 'alphaGen oneMinusSkyAlpha <lo> <hi>' (HZM, parsed into alphaMin / alphaMax, default 0 1): the value is
+		// remapped clamp((a - lo) / (hi - lo)), so ONE server scalar can stage several sky layers in turn - the
+		// converted Dying Breath night-to-dawn sky (coop_mod/eadawn.scr). No stock shader uses either keyword in gl2
+		// (they used to fall into the default below and draw at their rgbGen's alpha).
+		case AGEN_SKYALPHA:
+		case AGEN_ONE_MINUS_SKYALPHA:
+			{
+				float a = backEnd.refdef.sky_alpha;
+
+				if ( a < 0.0f ) { a = 0.0f; } else if ( a > 1.0f ) { a = 1.0f; }
+				if ( pStage->alphaGen == AGEN_ONE_MINUS_SKYALPHA ) {
+					a = 1.0f - a;
+				}
+				if ( pStage->alphaMax > pStage->alphaMin + 1e-4f ) {
+					a = ( a - pStage->alphaMin ) / ( pStage->alphaMax - pStage->alphaMin );
+					if ( a < 0.0f ) { a = 0.0f; } else if ( a > 1.0f ) { a = 1.0f; }
+				}
+				baseColor[3] = a;
+				vertColor[3] = 0.0f;
+			}
+			break;
+
 		// HZM gl2 (bug-1300): never let an unimplemented alphaGen silently render opaque
 		// again. Behaviour is UNCHANGED - fall out carrying whatever the rgbGen switch
 		// above left in baseColor[3]/vertColor[3]. Do NOT assign here: CGEN_VERTEX,
@@ -847,8 +871,7 @@ static void ComputeShaderColors( shaderStage_t *pStage, vec4_t baseColor, vec4_t
 		// CGEN_FOG / CGEN_ENTITY / CGEN_ONE_MINUS_ENTITY a constant. Forcing opaque would
 		// change 9 shipped stages - alphaGen dot + rgbGen lightingSpherical (trees.shader)
 		// and + lightingGrid (coop_1936_imports.shader, alphaFunc GE128 foliage).
-		// Still unimplemented in gl2: AGEN_NOISE, AGEN_SKYALPHA, AGEN_ONE_MINUS_SKYALPHA,
-		// AGEN_HEIGHT_FADE. (AGEN_DOT / AGEN_ONE_MINUS_DOT: ported, bug-2508, case above default.)
+		// Still unimplemented in gl2: AGEN_NOISE, AGEN_HEIGHT_FADE (AGEN_SKYALPHA / ONE_MINUS: case above, dawn 2026-11-22). (AGEN_DOT / AGEN_ONE_MINUS_DOT: ported, bug-2508, case above default.)
 		// Cost of adding a default at all: -Wswitch no longer flags a newly added
 		// alphaGen_t value as unhandled; this runtime warning replaces that net.
 
@@ -1550,8 +1573,11 @@ void RB_HZM_SkyFogUniforms( shaderProgram_t *sp, qboolean isSky )
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMSKYTAN, v );
 }
 
+float R_HZM_SkyStormFrac( float fogEnd );	// tr_hzm_mist.c
+
 void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAsSky )
 {
+	float	skyStorm = -1.0f;
 	vec4_t	fogColor;
 	vec4_t	fogParams;
 	int		blendSrcBits, blendDstBits;
@@ -1591,7 +1617,14 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 	   the flare raises tess.no_global_fog and then issues ordinary surface draws inside that
 	   window, so an assignment in RB_BeginSurface would clobber the flare's flag back off. */
 	if ( tess.no_global_fog || ( tess.shader && tess.shader->noGlobalFog ) ) {
-		goto upload;
+		// [dawn 2026-11-22] a nofog sky on a map with hzm_skystorm: fogged by the share the fog has closed in (a blizzard)
+		if ( tess.no_global_fog || !fogAsSky || !tess.shader || !tess.shader->isSky || portalSky ) {
+			goto upload;
+		}
+		skyStorm = R_HZM_SkyStormFrac( rb_globalFog.end );
+		if ( skyStorm <= 0.0f ) {
+			goto upload;
+		}
 	}
 	if ( tr.renderCubeFbo && glState.currentFBO == tr.renderCubeFbo ) {
 		goto upload;
@@ -1615,6 +1648,9 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 	fogEnd   = portalSky ? rb_hzmSkyFogLatch.end   : rb_globalFog.end;
 	VectorCopy( fogRgb, fogColor );
 	fogColor[3] = r_globalFogScale ? r_globalFogScale->value : 1.0f;
+	if ( skyStorm > 0.0f ) {
+		fogColor[3] *= skyStorm;
+	}
 
 	blendSrcBits = stateBits & GLS_SRCBLEND_BITS;
 	blendDstBits = stateBits & GLS_DSTBLEND_BITS;
@@ -1899,6 +1935,20 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 		if ( !pStage )
 		{
 			break;
+		}
+
+		// HZM coop [dawn 2026-11-22] a blended stage on the sky alpha that is at 0 draws nothing: skip its pass (the
+		// converted Dying Breath sky carries its dawn layers all night; gl1 skips the same way, tr_shade.c there)
+		if ( ( pStage->alphaGen == AGEN_SKYALPHA || pStage->alphaGen == AGEN_ONE_MINUS_SKYALPHA )
+		     && ( pStage->stateBits & GLS_SRCBLEND_BITS ) == GLS_SRCBLEND_SRC_ALPHA )
+		{
+			vec4_t bc, vc;
+
+			ComputeShaderColors( pStage, bc, vc, pStage->stateBits );
+			if ( bc[3] < 0.002f )
+			{
+				continue;
+			}
 		}
 
 		if ( hzmWaterMid && stage > 0 && !hzmWaterMidDone && ( pStage->stateBits & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE )

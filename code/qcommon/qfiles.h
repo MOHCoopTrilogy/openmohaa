@@ -37,7 +37,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #endif
 
 // surface geometry should not exceed these limits
-#define	SHADER_MAX_VERTEXES		2048 // 1000 su44: I've increased it a bit...
+// HZM coop [dawn 2026-11-22, user: "Just increase the limit"] 2048 -> 8192 (indexes and triangles follow): one batch
+// holds a many-stage cloud-height sky (the converted Dying Breath dawn sky: 8 stages x 5 sides x 81 vertexes = 3240 was
+// an ERR_DROP in FillCloudySkySide). Only the renderers use it; the tess arrays grow ~0.7 MB (gl2) / ~0.9 MB (gl1). The
+// gl2 tess ring and mapped store keep their old byte budgets (tr_vbo.c HZM_TESS_BATCH_BUDGET), not 4x.
+#define	SHADER_MAX_VERTEXES		8192 // 1000 su44: I've increased it a bit... (2048 before dawn)
 #define	SHADER_MAX_INDEXES		(6*SHADER_MAX_VERTEXES)
 #define	SHADER_MAX_TRIANGLES	(2*SHADER_MAX_VERTEXES)
 

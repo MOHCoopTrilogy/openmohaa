@@ -471,6 +471,10 @@ No buffer storage / sync objects / VAOs / base-vertex draws: the mapped VAO is n
 */
 #define HZM_TESS_MAP_SEGS_MAX	256
 #define HZM_TESS_MAP_SEGBATCH	8
+// HZM coop [dawn 2026-11-22] the ring and the mapped store were sized in full batches of SHADER_MAX_VERTEXES; that limit
+// went 2048 -> 8192 (qfiles.h), which would have made both 4x larger (the mapped store ~77 MB -> ~300 MB). They are sized
+// on the OLD batch instead - the same bytes as before - and still hold at least one whole new batch.
+#define HZM_TESS_BATCH_BUDGET	2048
 #define HZM_TESS_MAP_FENCES		8
 #define HZM_TESS_SEG_FREE		0		// never written, or its fence is known to have signalled
 #define HZM_TESS_SEG_PENDING	-1		// written this frame: the next frame's fence will cover it
@@ -549,8 +553,14 @@ static void R_TessMapCreate(void)
 		return;
 	}
 
-	s_tessMapSegVerts = SHADER_MAX_VERTEXES * HZM_TESS_MAP_SEGBATCH;
-	s_tessMapSegIndexes = SHADER_MAX_INDEXES * HZM_TESS_MAP_SEGBATCH;
+	s_tessMapSegVerts = HZM_TESS_BATCH_BUDGET * HZM_TESS_MAP_SEGBATCH;
+	s_tessMapSegIndexes = 6 * HZM_TESS_BATCH_BUDGET * HZM_TESS_MAP_SEGBATCH;
+	if (s_tessMapSegVerts < SHADER_MAX_VERTEXES) {
+		s_tessMapSegVerts = SHADER_MAX_VERTEXES;
+	}
+	if (s_tessMapSegIndexes < SHADER_MAX_INDEXES) {
+		s_tessMapSegIndexes = SHADER_MAX_INDEXES;
+	}
 	s_tessMapSegs = ri.Cvar_Get("r_hzmTessMapSegs", "64", CVAR_LATCH)->integer;
 	if (s_tessMapSegs < 16) {
 		s_tessMapSegs = 16;
@@ -751,8 +761,9 @@ void R_InitVaos(void)
 	s_tessStreamVerts = SHADER_MAX_VERTEXES;
 	s_tessStreamIndexes = SHADER_MAX_INDEXES;
 	if (qglDrawElementsBaseVertex) {
-		s_tessStreamVerts *= HZM_TESS_STREAM_MUL;
-		s_tessStreamIndexes *= HZM_TESS_STREAM_MUL;
+		// [dawn 2026-11-22] the old byte budget (HZM_TESS_BATCH_BUDGET), not HZM_TESS_STREAM_MUL x the new 8192 batch
+		s_tessStreamVerts = HZM_TESS_BATCH_BUDGET * HZM_TESS_STREAM_MUL;
+		s_tessStreamIndexes = 6 * HZM_TESS_BATCH_BUDGET * HZM_TESS_STREAM_MUL;
 	}
 	s_tessCursorV = s_tessCursorI = 0;
 	s_tessDrawBaseV = s_tessDrawFirstI = 0;
