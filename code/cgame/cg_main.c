@@ -1063,7 +1063,7 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
     cgi.Cvar_Set("r_ppMapTemp",       "0");
     cgi.Cvar_Set("coop_mapGrade",     "");
     cgi.Cvar_Set("coop_zoneFx",       "");   // HZM coop - per-zone bloom (CG_CoopZoneFxThink) and sound mix
-    cgi.Cvar_Set("r_ppZoneBloom",     "1");
+    cgi.Cvar_Set("r_ppZoneBloom",     "1"); cgi.Cvar_Set("r_ppZoneMix", "0");
     cgi.Cvar_Set("coop_zoneMix",      "");   // (snd_openal_new.cpp S_HZM_ZoneMixUpdate) never outlive the level
     cgi.Cvar_Get("r_ppMapGradeOn",    "1", CVAR_ARCHIVE);
     // HZM coop [bug-3048] register the grade-keep switch and its park slot (see CG_HZM_GradeKeepOn). Cvar_Get only:
@@ -1247,7 +1247,7 @@ void CG_Shutdown(void)
     cgi.Cvar_Set("r_ppMapTemp",       "0");
     cgi.Cvar_Set("coop_mapGrade",     "");
     cgi.Cvar_Set("coop_zoneFx",       "");   // HZM coop - per-zone bloom (CG_CoopZoneFxThink) and sound mix
-    cgi.Cvar_Set("r_ppZoneBloom",     "1");
+    cgi.Cvar_Set("r_ppZoneBloom",     "1"); cgi.Cvar_Set("r_ppZoneMix", "0");
     cgi.Cvar_Set("coop_zoneMix",      "");   // (snd_openal_new.cpp S_HZM_ZoneMixUpdate) never outlive the level
 
     // HZM coop [user 2026-09-13] top compass bar: the coop session flag and the published band never outlive

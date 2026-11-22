@@ -11131,9 +11131,13 @@ void CG_CoopZoneFxThink(void)
     static cvar_t *pFx = NULL, *pOn = NULL;
     static int     s_mod = -1, s_lastOn = -1, s_start = 0, s_fade = 0, s_ramp = 0;
     static float   s_from = 1.0f, s_cur = 1.0f, s_tgt = 1.0f;
+    // HZM coop [2026-11-22] optional 4th field: the original's bloom MIX weight (European Assault bloom.cpp: the frame
+    // blended toward its blurred copy by the zone's dest-alpha weight, BloomTrigger "Bloom"/255; code decode F4).
+    // 0 / absent = off: r_ppZoneMix stays 0 and the renderer pass is skipped (stock maps unchanged)
+    static float   s_mfrom = 0.0f, s_mcur = 0.0f, s_mtgt = 0.0f;
     char           tag[32];
-    int            fade, on;
-    float          mul, t;
+    int            fade, on, n;
+    float          mul, mix, t;
 
     if (!pFx) {
         pFx = cgi.Cvar_Get("coop_zoneFx", "", 0);
@@ -11144,23 +11148,34 @@ void CG_CoopZoneFxThink(void)
         s_mod    = pFx->modificationCount;
         s_lastOn = on;
         mul      = 1.0f;
+        mix      = 0.0f;
         fade     = 0;
         Q_strncpyz(tag, "default", sizeof(tag));
-        if (on && pFx->string[0] && sscanf(pFx->string, "%31s %d %f", tag, &fade, &mul) != 3) {
-            mul  = 1.0f;
-            fade = 0;
+        if (on && pFx->string[0]) {
+            n = sscanf(pFx->string, "%31s %d %f %f", tag, &fade, &mul, &mix);
+            if (n < 3) {
+                mul  = 1.0f;
+                fade = 0;
+            }
+            if (n < 4) {
+                mix = 0.0f;
+            }
         }
         if (!on) {
             mul = 1.0f;
+            mix = 0.0f;
         }
+        if (mix < 0.0f) { mix = 0.0f; } else if (mix > 1.0f) { mix = 1.0f; }
         if (mul < 0.25f) { mul = 0.25f; } else if (mul > 3.0f) { mul = 3.0f; }
         if (fade < 0) { fade = 0; } else if (fade > 10000) { fade = 10000; }
         s_from  = s_cur;
         s_tgt   = mul;
+        s_mfrom = s_mcur;
+        s_mtgt  = mix;
         s_start = cg.time;
         s_fade  = fade;
         s_ramp  = 1;
-        cgi.Printf("^~^~^ ZONEFX set %s fade %d bloom %.3f (from %.3f)\n", tag, fade, s_tgt, s_from);
+        cgi.Printf("^~^~^ ZONEFX set %s fade %d bloom %.3f (from %.3f) mix %.3f\n", tag, fade, s_tgt, s_from, s_mtgt);
     }
     if (!s_ramp) {
         return;
@@ -11169,11 +11184,13 @@ void CG_CoopZoneFxThink(void)
     if (t >= 1.0f || t < 0.0f) {
         t = 1.0f;
     }
-    s_cur = s_from + (s_tgt - s_from) * t;
+    s_cur  = s_from + (s_tgt - s_from) * t;
+    s_mcur = s_mfrom + (s_mtgt - s_mfrom) * t;
     cgi.Cvar_Set("r_ppZoneBloom", va("%g", s_cur));
+    cgi.Cvar_Set("r_ppZoneMix", va("%g", s_mcur));
     if (t >= 1.0f) {
         s_ramp = 0;
-        cgi.Printf("^~^~^ ZONEFX settled bloom %.3f\n", s_cur);
+        cgi.Printf("^~^~^ ZONEFX settled bloom %.3f mix %.3f\n", s_cur, s_mcur);
     }
 }
 
