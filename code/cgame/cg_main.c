@@ -1164,6 +1164,7 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
     CG_InitializeCommandManager();
 
     CG_GameStateReceived();
+    CG_CoopJoinCardPreHide(); // HZM coop [jcinstant 2026-11-22] UI chrome off before the first frame on a join-card map
 
     // HZM coop [bug-3048] a vid_restart keeps the level: hand back the grade CG_Shutdown parked (needs the parsed
     // gamestate for its key, hence after CG_GameStateReceived). CG_CoopMapGradeThink applies it on the first frame.

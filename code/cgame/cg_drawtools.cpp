@@ -53,6 +53,7 @@ extern "C" void CG_DrawCoopIcons(void);
 // magazines drawing earlier in the file multiplies the same alpha)
 static int   s_hudTouchTime = -100000; // cg.time of the last HUD-relevant activity
 static float s_hudFadeAlpha = 1.0f; // the fade CLOCK (linear 0..1, one start time, one duration)
+static int   s_hudRepublish = 0;    // [jcinstant] ui_hudAlpha was written outside CG_UpdateHudFade: publish afresh
 // [bug-3950] the fade CURVE: ONE shaped value every consumer draws with. It was linear for the URC panels, the
 // huddraw layers, the team logo and the ammo text, but squared in the stamina arc and the compass bar, so at
 // the same instant a panel stood at 0.5 while the arc stood at 0.25 and the strip at 0.25: the arc and compass
@@ -2959,6 +2960,10 @@ static void CG_UpdateHudFade(void)
     static cvar_t *pOn = NULL, *pHold = NULL;
     static int     lastHealth = -99999, lastWeap = -99999, lastAmmoSig = -99999, lastOwned = -99999;
     static float   lastPub = -2.0f;
+    if (s_hudRepublish) {
+        lastPub        = -2.0f; // [jcinstant] CG_CoopJoinCardPreHide wrote the cvar: the next value goes out whatever it is
+        s_hudRepublish = 0;
+    }
     usercmd_t      ucmd;
     int            h, maxh, weap, ammoSig, owned;
     float          target, step;
@@ -3348,6 +3353,22 @@ void CG_CoopJoinCardHudEarly(void)
     }
     CG_CompassBarCvars();
     CG_CompassBarPublishLive();
+}
+
+// [jcinstant 2026-11-22] the UI applies ui_hudAlpha / the compass hide BEFORE the cgame draws, i.e. one frame late, so
+// the first frame after a load showed the health cross and the ring compass over the join card (PrintWindow capture,
+// coop_fl_1_1). At CG_Init on a map whose serverinfo says the card runs, both go off before the first frame; the first
+// CG_UpdateHudFade / CG_CompassBarPublishLive then publish the real values (a player who is not a free spectator gets
+// his HUD back one frame later).
+void CG_CoopJoinCardPreHide(void)
+{
+    if (atoi(Info_ValueForKey(CG_ConfigString(CS_SERVERINFO), "coop_specHold")) != 1) {
+        return;
+    }
+    cgi.Cvar_Set("ui_hudAlpha", "0");
+    s_hudRepublish = 1;
+    CG_CompassBarCvars();
+    cgi.Cvar_Set("coop_compassBarLive", "1");
 }
 
 static qboolean CG_CompassBarVisible(void)
