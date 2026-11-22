@@ -1259,8 +1259,10 @@ int SV_WriteDownloadToClient(client_t *cl, msg_t *msg)
 		{
 			const char *bn = strrchr( cl->downloadName, '/' );
 			bn = bn ? bn + 1 : cl->downloadName;
+			// [discguns] and the converted guns pak, zzzzzzzzzzzzzzzzzzzz_byo_guns_<fl|ea>.pk3 (flguns.py / eaguns.py): a host that owns
+			// the disc loads its stub tiks FROM that pak, so the server references it and would otherwise offer it for download
 			if ( !Q_stricmpn( bn, "zzzz_coop_fl_", 13 ) || !Q_stricmpn( bn, "zzzz_coop_ea_", 13 ) ||
-				 !Q_stricmpn( bn, "zzzz_fl_", 8 ) || !Q_stricmpn( bn, "zzzz_ea_", 8 ) ) {
+				 !Q_stricmpn( bn, "zzzz_fl_", 8 ) || !Q_stricmpn( bn, "zzzz_ea_", 8 ) || Q_stristr( bn, "_byo_guns_" ) ) {
 				Com_Printf( "clientDownload: %d : \"%s\" is a bring-your-own-disc pak and is never served\n", (int) (cl - svs.clients), cl->downloadName );
 				Com_sprintf( errorMessage, sizeof( errorMessage ),
 					"This mission needs your own copy of the game's disc.\n\n"
