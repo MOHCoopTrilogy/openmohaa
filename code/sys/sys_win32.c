@@ -763,6 +763,21 @@ dialogResult_t Sys_Dialog( dialogType_t type, const char *message, const char *t
 {
 	UINT uType;
 
+	// HZM coop [dawn 2026-11-22] test harnesses: HZM_NO_DIALOGS=1 in the environment never raises a modal box (an automated
+	// client crashed on the user's own screen with a 'recursive error ... Copy console log to clipboard?' box). The text
+	// still goes to the console / qconsole.log; the answer is the safe one (No / OK / Cancel), so the process just exits.
+	{
+		const char *nd = getenv( "HZM_NO_DIALOGS" );
+		if ( nd && nd[0] == '1' ) {
+			Sys_Print( va( "^~^~^ HZM_NO_DIALOGS %s: %s\n", title ? title : "", message ? message : "" ) );
+			switch ( type ) {
+				case DT_YES_NO:    return DR_NO;
+				case DT_OK_CANCEL: return DR_CANCEL;
+				default:           return DR_OK;
+			}
+		}
+	}
+
 	switch( type )
 	{
 		default:

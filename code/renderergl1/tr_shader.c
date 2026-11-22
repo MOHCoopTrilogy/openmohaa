@@ -1511,13 +1511,20 @@ static qboolean ParseStage(shaderStage_t* stage, char** text, qboolean picmip)
 				stage->colorConst[3] = 255 * atof(token);
 				stage->alphaGen = AGEN_CONSTANT;
 			}
-			else if (!Q_stricmp(token, "skyAlpha"))
+			else if (!Q_stricmp(token, "skyAlpha") || !Q_stricmp(token, "oneMinusSkyAlpha"))
 			{
-				stage->alphaGen = AGEN_SKYALPHA;
-			}
-			else if (!Q_stricmp(token, "oneMinusSkyAlpha"))
-			{
-				stage->alphaGen = AGEN_ONE_MINUS_SKYALPHA;
+				// HZM coop [dawn 2026-11-22]: optional window <lo> <hi> on the same line (tr_shade.c RB_HZMSkyAlpha)
+				stage->alphaGen = !Q_stricmp(token, "skyAlpha") ? AGEN_SKYALPHA : AGEN_ONE_MINUS_SKYALPHA;
+				stage->alphaMin = 0.0f;
+				stage->alphaMax = 1.0f;
+				token = COM_ParseExt(text, qfalse);
+				if (token[0] != 0) {
+					stage->alphaMin = atof(token);
+					token = COM_ParseExt(text, qfalse);
+					if (token[0] != 0) {
+						stage->alphaMax = atof(token);
+					}
+				}
 			}
 			else if (!Q_stricmp(token, "sCoord") || !Q_stricmp(token, "tCoord"))
 			{

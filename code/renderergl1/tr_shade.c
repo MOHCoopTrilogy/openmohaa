@@ -799,6 +799,25 @@ static qboolean RB_TikiEntityVertexColorFallback( void )
 ComputeColors
 ===============
 */
+/*
+HZM coop [dawn 2026-11-22] alphaGen skyAlpha / oneMinusSkyAlpha with the optional HZM window <lo> <hi> (alphaMin /
+alphaMax, 0 1 = the stock value): clamp((a - lo) / (hi - lo)). Same rule as gl2 ComputeShaderColors.
+*/
+static float RB_HZMSkyAlpha(const shaderStage_t* pStage)
+{
+	float a = tr.refdef.sky_alpha;
+
+	if (a < 0.0f) { a = 0.0f; } else if (a > 1.0f) { a = 1.0f; }
+	if (pStage->alphaGen == AGEN_ONE_MINUS_SKYALPHA) {
+		a = 1.0f - a;
+	}
+	if (pStage->alphaMax > pStage->alphaMin + 1e-4f) {
+		a = (a - pStage->alphaMin) / (pStage->alphaMax - pStage->alphaMin);
+		if (a < 0.0f) { a = 0.0f; } else if (a > 1.0f) { a = 1.0f; }
+	}
+	return a;
+}
+
 static void ComputeColors( shaderStage_t *pStage )
 {
 	int		i;
@@ -1135,10 +1154,8 @@ static void ComputeColors( shaderStage_t *pStage )
 		RB_CalcAlphaFromConstant((unsigned char*)tess.svars.colors, backEnd.color2D[3]);
 		break;
 	case AGEN_SKYALPHA:
-		RB_CalcAlphaFromConstant((unsigned char*)tess.svars.colors, tr.refdef.sky_alpha * 255.0);
-		break;
 	case AGEN_ONE_MINUS_SKYALPHA:
-		RB_CalcAlphaFromConstant((unsigned char*)tess.svars.colors, (1.0 - tr.refdef.sky_alpha) * 255.0);
+		RB_CalcAlphaFromConstant((unsigned char*)tess.svars.colors, RB_HZMSkyAlpha(pStage) * 255.0);
 		break;
 	case AGEN_SCOORD:
 		RB_CalcAlphaFromTexCoords(
@@ -1514,10 +1531,7 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 			break;
 		}
 
-		if (pStage->alphaGen == AGEN_SKYALPHA && tr.refdef.sky_alpha < 0.01) {
-			continue;
-		}
-		else if (pStage->alphaGen == AGEN_ONE_MINUS_SKYALPHA && tr.refdef.sky_alpha > 0.99) {
+		if ((pStage->alphaGen == AGEN_SKYALPHA || pStage->alphaGen == AGEN_ONE_MINUS_SKYALPHA) && RB_HZMSkyAlpha(pStage) < 0.01) {
 			continue;
 		}
 

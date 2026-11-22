@@ -590,6 +590,19 @@ static void FillCloudySkySide( const int mins[2], const int maxs[2], qboolean ad
 
 	tHeight = maxs[1] - mins[1] + 1;
 	sWidth = maxs[0] - mins[0] + 1;
+	// HZM coop [dawn 2026-11-22] never an ERR_DROP here: a side whose grid would pass the vertex buffer is skipped (warned
+	// once). A sky shader with many cloud-height stages used to fill one copy of the dome per stage and crashed the
+	// client with a modal 'recursive error' (8 stages x 5 sides x 81 vertexes > SHADER_MAX_VERTEXES 2048).
+	if ( tess.numVertexes + tHeight * sWidth >= SHADER_MAX_VERTEXES
+	     || ( addIndexes && tess.numIndexes + ( tHeight - 1 ) * ( sWidth - 1 ) * 6 >= SHADER_MAX_INDEXES ) ) {
+		static qboolean s_warned = qfalse;
+		if ( !s_warned ) {
+			s_warned = qtrue;
+			ri.Printf( PRINT_WARNING, "HZM sky: cloud layer vertexes over SHADER_MAX_VERTEXES, side skipped (%s)\n",
+			           tess.shader ? tess.shader->name : "?" );
+		}
+		return;
+	}
 
 	for ( t = mins[1]+HALF_SKY_SUBDIVISIONS; t <= maxs[1]+HALF_SKY_SUBDIVISIONS; t++ )
 	{
@@ -601,10 +614,6 @@ static void FillCloudySkySide( const int mins[2], const int maxs[2], qboolean ad
 
 			tess.numVertexes++;
 
-			if ( tess.numVertexes >= SHADER_MAX_VERTEXES )
-			{
-				ri.Error( ERR_DROP, "SHADER_MAX_VERTEXES hit in FillCloudySkySide()" );
-			}
 		}
 	}
 
@@ -754,7 +763,12 @@ void R_BuildCloudData( shaderCommands_t *input )
 			if ( !tess.xstages[i] ) {
 				break;
 			}
-			FillCloudBox( shader, i );
+			// HZM coop [dawn 2026-11-22] the dome is the same for every stage (shared vertexes and texcoords; each stage's
+			// tcMods run per stage at draw time) and only stage 0 ever added indexes: fill it ONCE, not one unused
+			// copy per stage - a many-stage sky no longer runs out of vertexes
+			if ( i == 0 ) {
+				FillCloudBox( shader, 0 );
+			}
 		}
 	}
 }
