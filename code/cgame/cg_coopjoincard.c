@@ -24,6 +24,18 @@ WIRE: one per-player script print (reliable server command, the feed's colour-by
 Capability in the userinfo: cg_hzmJoinCard 1 (an older cgame is never sent the tags).
 Drawn in pixels scaled by the screen HEIGHT (u = vidHeight / 1080) and centred, so 4:3, 16:9 and 21:9 match.
 Client cvars: coop_joinCardDebug 1 (one ^~^~^ JC line per message / show / hide). Console: jc_test [0|1] (QA, local).
+
+[jcinstant 2026-11-22] user: "When you start any mission there is a few seconds where you still see spectate mode before
+it fades into the mission title card etc. needs to be instant." The card waited for its first ~jC (the script's first
+send came 2 s after map start), then JC_SETTLE, then a 350 ms fade from 0. Now the server's coop_specHold is a
+SERVERINFO cvar (fgame/gamecvars.cpp; joincard.scr sets it inside the load's settle frames, so it is in the gamestate):
+on such a map a free-roam spectator gets the black cover at full alpha from the FIRST rendered frame, before any card
+text, for at most JC_PEND_MAX ms; the text fills in when it arrives and the reveal starts then. Off that flag (MP,
+lobby, briefing, coop_joinCard 0, an older server) nothing changed.
+[jcinstant 2026-11-22] user: "it only types once per line instead of playing the typing sound for each letter." Each
+typed character now strikes one short key (coop_type_key1-6, random, slight pitch spread), none for a space, at most
+one per frame on the local player's CHAN_MENU (a new key cuts the last one, so they never stack). The lines type one
+after another at a person's pace (JC_CHAR_MS +- jitter) instead of all at once at 28 ms a character.
 ===========================================================================
 */
 
@@ -35,13 +47,13 @@ Client cvars: coop_joinCardDebug 1 (one ^~^~^ JC line per message / show / hide)
 // the reveal, one line at a time (ms from the card coming up): title, rule, soldier, unit, place, date, footer
 #define JC_T_TITLE 0
 #define JC_T_RULE  650
-#define JC_T_WHO   900
-#define JC_T_UNIT  1600
-#define JC_T_PLACE 2300
-#define JC_T_DATE  3000
+#define JC_T_WHO   900  // the first typed line; each next one starts JC_LINE_GAP after the last one is typed
 #define JC_T_FOOT  3800
-#define JC_T_DONE  4500
-#define JC_CHAR_MS 28 // typewriter reveal speed
+#define JC_T_DONE  4500 // at least; the reveal is done when the last line is typed
+#define JC_CHAR_MS  46  // [jcinstant] typewriter: mean ms per character (+- JC_CHAR_JIT), one key strike each
+#define JC_CHAR_JIT 14
+#define JC_LINE_GAP 260 // ms between one typed line ending and the next starting (the carriage moving)
+#define JC_PEND_MAX 8000 // [jcinstant] ms the load cover waits for the first card text before it lets go
 
 static struct {
     char kicker[64], mission[64], level[96], title[64], sub[160], speaker[48], rank[48], name[48], place[64], date[64], unit[64];
@@ -53,7 +65,10 @@ static struct {
     int  hideT;    // cg.time the card last went fully away
     int  test;     // jc_test: draw whatever the state
     int  played;   // the reveal has played on this map
-    int  ticks;    // typed lines whose key tick has sounded (bits)
+    int  typed[4]; // [jcinstant] characters already struck per typed line (who, place, date, unit)
+    int  clickT;   // cg.time of the last key strike
+    int  pend;     // [jcinstant] the gamestate says this map runs the card (serverinfo coop_specHold 1)
+    int  pendT;    // cg.time the load cover first went up (0 = not yet)
     float alpha;
     int  shown;    // debug edge
 } jc;
@@ -219,15 +234,18 @@ static void JC_Text(fontheader_t *f, const char *s, float x, float y, float px, 
     }
 }
 
-// one soft typewriter key per typed line (the debrief's coop_type_key aliases; their file if this map does not cache them)
+// one short typewriter key for one typed character (the debrief's coop_type_key1-6 aliases; their file if this map does
+// not cache them). Local only: cgame-side, on this client's own entity; CHAN_MENU, so a new key cuts the last one.
 static void JC_Tick(void)
 {
-    static const char *keys[] = {"coop_type_key1", "coop_type_key3", "coop_type_key5"};
+    static const char *keys[] = {"coop_type_key1", "coop_type_key2", "coop_type_key3",
+                                 "coop_type_key4", "coop_type_key5", "coop_type_key6"};
     AliasListNode_t   *node   = NULL;
-    const char        *alias  = keys[rand() % 3];
+    const char        *alias  = keys[rand() % 6];
     const char        *name;
     sfxHandle_t        h;
     char               path[MAX_QPATH];
+    float              pitch = 0.95f + 0.10f * (float)(rand() % 1001) / 1000.0f;
 
     if (!cg.snap) {
         return;
@@ -235,12 +253,44 @@ static void JC_Tick(void)
     name = cgi.Alias_FindRandom(alias, &node);
     if (name && node) {
         h = cgi.S_RegisterSound(name, node->streamed);
-        cgi.S_StartSound(NULL, cg.snap->ps.clientNum, CHAN_MENU, h, node->volume * 0.4f, -1.0f, 1.0f, -1.0f, node->streamed);
+        cgi.S_StartSound(NULL, cg.snap->ps.clientNum, CHAN_MENU, h, node->volume * 0.3f, -1.0f, pitch, -1.0f, node->streamed);
         return;
     }
     Com_sprintf(path, sizeof(path), "sound/items/%s.wav", alias);
     h = cgi.S_RegisterSound(path, qfalse);
-    cgi.S_StartSound(NULL, cg.snap->ps.clientNum, CHAN_MENU, h, 0.7f, -1.0f, 1.0f, -1.0f, qfalse);
+    cgi.S_StartSound(NULL, cg.snap->ps.clientNum, CHAN_MENU, h, 0.55f, -1.0f, pitch, -1.0f, qfalse);
+}
+
+// [jcinstant] a person's pace: character i takes JC_CHAR_MS +- JC_CHAR_JIT ms (fixed per index, so a line always types
+// the same way). JC_CharsAt = characters struck el ms into the line; JC_LineMs = the whole line.
+static int JC_CharMs(int i)
+{
+    unsigned h = (unsigned)(i + 1) * 2654435761u;
+    return JC_CHAR_MS - JC_CHAR_JIT + (int)((h >> 16) % (unsigned)(2 * JC_CHAR_JIT + 1));
+}
+
+static int JC_LineMs(const char *s)
+{
+    int i, ms = 0, len = s ? (int)strlen(s) : 0;
+    for (i = 0; i < len; i++) {
+        ms += JC_CharMs(i);
+    }
+    return ms;
+}
+
+static int JC_CharsAt(const char *s, int el)
+{
+    int i, len = s ? (int)strlen(s) : 0;
+    if (el < 0) {
+        return 0;
+    }
+    for (i = 0; i < len; i++) {
+        el -= JC_CharMs(i);
+        if (el < 0) {
+            return i + 1; // character i is struck at the START of its slot
+        }
+    }
+    return len;
 }
 
 static float JC_Ramp(int t, int start, int dur)
@@ -256,19 +306,25 @@ static float JC_Ramp(int t, int start, int dur)
     return 1.0f - (1.0f - k) * (1.0f - k);
 }
 
-// a typed line: short fade, characters revealed left to right (laid out on the full string), one key tick when it starts
-static void JC_Typed(fontheader_t *f, const char *s, float x, float y, float px, const float *rgb, float a, int t, int start, int bit)
+// a typed line: short fade, characters revealed left to right (laid out on the full string). Returns 1 when a new
+// non-space character was struck this frame (the caller sounds at most one key per frame).
+static int JC_Typed(fontheader_t *f, const char *s, float x, float y, float px, const float *rgb, float a, int t, int start, int line)
 {
-    int n;
+    int n, i, key = 0;
     if (!s || !s[0] || t < start) {
-        return;
+        return 0;
     }
-    if (!(jc.ticks & bit)) {
-        jc.ticks |= bit;
-        JC_Tick();
+    n = JC_CharsAt(s, t - start);
+    if (n > jc.typed[line]) {
+        for (i = jc.typed[line]; i < n; i++) {
+            if (s[i] != ' ') {
+                key = 1;
+            }
+        }
+        jc.typed[line] = n;
     }
-    n = (t - start) / JC_CHAR_MS + 1;
     JC_Text(f, s, x, y, px, 1, rgb[0], rgb[1], rgb[2], a * JC_Ramp(t, start, 250), n);
+    return key;
 }
 
 // 1 while this map's server keeps sending the card text (coop mission map with coop_specHold): the engine's "Press Use
@@ -276,6 +332,29 @@ static void JC_Typed(fontheader_t *f, const char *s, float x, float y, float px,
 int CG_CoopJoinCardMap(void)
 {
     return jc.have && cg.time - jc.haveT <= JC_STALE && cg.time >= jc.haveT;
+}
+
+// [jcinstant] the load cover: the gamestate says this map runs the card, no card text yet, this client is a free-roam
+// spectator, and the cover has not waited JC_PEND_MAX ms. Read from the serverinfo every frame until the text arrives
+// (a server that set the flag after the gamestate went out sends it as a configstring update).
+static qboolean JC_Pending(void)
+{
+    int fl;
+    if (jc.have || jc.test || !cg.snap) {
+        return qfalse;
+    }
+    jc.pend = atoi(Info_ValueForKey(CG_ConfigString(CS_SERVERINFO), "coop_specHold")) == 1;
+    if (!jc.pend) {
+        return qfalse;
+    }
+    fl = cg.predicted_player_state.pm_flags;
+    if (!(fl & PMF_SPECTATING) || (fl & PMF_CAMERA_VIEW)) {
+        return qfalse;
+    }
+    if (!jc.pendT) {
+        jc.pendT = cg.time;
+    }
+    return cg.time - jc.pendT < JC_PEND_MAX && cg.time >= jc.pendT;
 }
 
 static qboolean JC_Condition(void)
@@ -294,29 +373,71 @@ static qboolean JC_Condition(void)
     return (fl & PMF_SPECTATING) && !(fl & PMF_CAMERA_VIEW);
 }
 
+// [jcinstant] 0..1: how much of the screen the card (or its load cover) hides this frame. CG_UpdateHudFade runs before
+// the card is drawn, so the load cover is tested here too - the UI chrome is gone on the first frame as well.
+static float JC_CoverNow(void)
+{
+    if (JC_Pending()) {
+        return 1.0f;
+    }
+    if (!jc.played && !jc.hideT && !jc.test && JC_Condition()) {
+        return 1.0f; // the first showing goes up at once in CG_DrawCoopJoinCard, which runs after the HUD fade
+    }
+    return jc.alpha < 0.0f ? 0.0f : (jc.alpha > 1.0f ? 1.0f : jc.alpha);
+}
+
+float CG_CoopJoinCardCover(void)
+{
+    static float last = -1.0f;
+    float        c;
+    if (!s_jcDebug) {
+        CG_CoopJoinCardInit();
+    }
+    c = JC_CoverNow();
+    if (s_jcDebug->integer && (c != last) && (c == 0.0f || c == 1.0f || last < 0.0f)) {
+        cgi.Printf("^~^~^ JC cover %.2f t=%d have=%d snap=%d pmf=%d\n", c, cg.time, jc.have, cg.snap != NULL,
+                   cg.predicted_player_state.pm_flags);
+    }
+    last = c;
+    return c;
+}
+
 void CG_DrawCoopJoinCard(void)
 {
     float    a, cx, y, px, rowY, k;
-    int      t, onTeam;
+    int      t, onTeam, pend, key, tUnit, tPlace, tDate, tDone;
     const float CREAM[3] = {0.95f, 0.92f, 0.83f}, BRASS[3] = {0.86f, 0.71f, 0.40f}, GREY[3] = {0.62f, 0.59f, 0.53f};
 
     if (!s_jcDebug) {
         CG_CoopJoinCardInit();
     }
     // show / hide with a settle delay and short fades (never a one-frame flash at a map load)
-    if (JC_Condition()) {
+    pend = JC_Pending();
+    if (pend) {
+        // [jcinstant] the load cover: opaque from the very first frame, no settle, no fade in
+        k        = 1.0f;
+        jc.alpha = 1.0f;
         if (!jc.condT) {
             jc.condT = cg.time;
         }
-        k = (cg.time - jc.condT >= JC_SETTLE || jc.test) ? 1.0f : 0.0f;
+    } else if (JC_Condition()) {
+        if (!jc.condT) {
+            jc.condT = cg.time;
+        }
+        if (!jc.played && !jc.hideT && !jc.test) {
+            // [jcinstant] the FIRST showing on this map (the text came with the load): up at once, no settle, no fade
+            // in - the settle only guards a re-show (a follow lost mid-map) against a one-frame flash
+            k        = 1.0f;
+            jc.alpha = 1.0f;
+        } else {
+            k = (cg.time - jc.condT >= JC_SETTLE || jc.test || jc.alpha > 0.0f) ? 1.0f : 0.0f;
+        }
     } else {
         jc.condT = 0;
         k        = 0.0f;
     }
-    if (k > 0 && jc.alpha <= 0.0f) {
-        // the line-by-line reveal plays ONCE per map; a re-shown card (lost the follow again) is up at once
-        jc.showT = jc.played ? cg.time - 60000 : cg.time;
-        jc.ticks = jc.played ? 15 : 0;
+    if (jc.alpha <= 0.0f) {
+        jc.showT = 0; // the reveal starts when the card is up AND its text is here (below)
     }
     if (k > jc.alpha) {
         jc.alpha += cg.frametime / 350.0f;
@@ -346,11 +467,7 @@ void CG_DrawCoopJoinCard(void)
     s_jH = (float)cgs.glconfig.vidHeight;
     s_ju = s_jH / 1080.0f;
     a    = jc.alpha;
-    t    = cg.time - jc.showT;
     cx   = s_jW * 0.5f;
-    if (t > JC_T_DONE) {
-        jc.played = 1;
-    }
 
     // the black screen: opaque once faded in, so nothing of the map shows
     JC_Box(0, 0, s_jW, s_jH, 0.015f, 0.014f, 0.012f, a);
@@ -358,6 +475,22 @@ void CG_DrawCoopJoinCard(void)
         JC_Col(1, 1, 1, 0.5f * a);
         cgi.R_DrawStretchPic(0, 0, s_jW, s_jH, 0, 0, 1, 1, s_jcVig);
     }
+    if (!jc.have && !jc.test) {
+        cgi.R_SetColor(NULL); // [jcinstant] the load cover alone, until the text arrives
+        return;
+    }
+    if (!jc.showT) {
+        // the line-by-line reveal plays ONCE per map; a re-shown card (lost the follow again) is up at once, silent
+        int i;
+        jc.showT = jc.played ? cg.time - 60000 : cg.time;
+        for (i = 0; i < 4; i++) {
+            jc.typed[i] = jc.played ? 999 : 0;
+        }
+        if (s_jcDebug->integer) {
+            cgi.Printf("^~^~^ JC reveal t=%d pendT=%d played=%d\n", cg.time, jc.pendT, jc.played);
+        }
+    }
+    t = cg.time - jc.showT;
 
     // 1. the title (the line under it - jc.sub / jc.speaker - is still sent, but the user dropped it from the card)
     y  = s_jH * 0.5f - 180 * s_ju;
@@ -378,22 +511,39 @@ void CG_DrawCoopJoinCard(void)
         } else {
             Q_strncpyz(who, jc.name, sizeof(who));
         }
+        // [jcinstant] one line after another, each typed key by key
+        tUnit  = JC_T_WHO + (who[0] ? JC_LineMs(who) + JC_LINE_GAP : 0);
+        tPlace = tUnit + (jc.unit[0] ? JC_LineMs(jc.unit) + JC_LINE_GAP : 0);
+        tDate  = tPlace + (jc.place[0] ? JC_LineMs(jc.place) + JC_LINE_GAP : 0);
+        tDone  = tDate + JC_LineMs(jc.date);
+        if (t > tDone && t > JC_T_DONE) {
+            jc.played = 1;
+        }
+        key = 0;
         rowY += 30 * s_ju;
         px = JC_Fit(s_jcHead, who, 30 * s_ju, s_jW * 0.86f);
-        JC_Typed(s_jcHead, who, cx, rowY, px, CREAM, a, t, JC_T_WHO, 1);
+        key |= JC_Typed(s_jcHead, who, cx, rowY, px, CREAM, a, t, JC_T_WHO, 0);
         rowY += px + 22 * s_ju;
         if (jc.unit[0]) {
             px = JC_Fit(s_jcType, jc.unit, 16 * s_ju, s_jW * 0.86f);
-            JC_Typed(s_jcType, jc.unit, cx, rowY, px, GREY, a, t, JC_T_UNIT, 8);
+            key |= JC_Typed(s_jcType, jc.unit, cx, rowY, px, GREY, a, t, tUnit, 3);
             rowY += 46 * s_ju;
         } else {
             rowY += 4 * s_ju;
         }
         px = JC_Fit(s_jcType, jc.place, 19 * s_ju, s_jW * 0.86f);
-        JC_Typed(s_jcType, jc.place, cx, rowY, px, CREAM, a, t, JC_T_PLACE, 2);
+        key |= JC_Typed(s_jcType, jc.place, cx, rowY, px, CREAM, a, t, tPlace, 1);
         rowY += 40 * s_ju;
         px = JC_Fit(s_jcType, jc.date, 19 * s_ju, s_jW * 0.86f);
-        JC_Typed(s_jcType, jc.date, cx, rowY, px, BRASS, a, t, JC_T_DATE, 4);
+        key |= JC_Typed(s_jcType, jc.date, cx, rowY, px, BRASS, a, t, tDate, 2);
+        // one key per frame at most, never two inside 20 ms, and none once the card is fading away
+        if (key && k > 0.0f && (cg.time - jc.clickT >= 20 || cg.time < jc.clickT)) {
+            jc.clickT = cg.time;
+            JC_Tick();
+            if (s_jcDebug->integer >= 2) {
+                cgi.Printf("^~^~^ JC key t=%d typed=%d,%d,%d,%d\n", t, jc.typed[0], jc.typed[1], jc.typed[2], jc.typed[3]);
+            }
+        }
     }
 
     // 6. what happens next
@@ -435,4 +585,5 @@ void CG_CoopJoinCardTest_f(void)
     jc.showT = 0;
     jc.alpha = 0;
     jc.played = 0; // replay the reveal
+    memset(jc.typed, 0, sizeof(jc.typed));
 }

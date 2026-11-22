@@ -892,6 +892,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     void CG_InitializeObjectives();
     void CG_DrawObjectives();
     void CG_Draw2D(void);
+    void CG_CoopJoinCardHudEarly(void); // HZM coop [jcinstant 2026-11-22] cg_drawtools.cpp
     void CG_CompassBarInit(void);             // HZM coop - top compass bar: register prefs, zero the session flag + band
     void CG_CompassBarShutdown(void);         // HZM coop - top compass bar: zero the session flag + band
     void CG_CompassBarObjectiveChanged(void); // HZM coop - top compass bar: CS_CURRENT_OBJECTIVE changed (HUD fade wake)

@@ -2403,6 +2403,7 @@ rebuilding the client for each nudge is a bad loop. Defaults are the computed va
 extern "C" void CG_DrawCoopFeed(qboolean cineHide); // HZM coop [user 2026-10-05] event feed (cg_coopfeed.c)
 extern "C" void CG_DrawCoopLoot(void);             // HZM coop [user 2026-10-05] use-to-loot prompt (cg_coopfeed.c)
 extern "C" void CG_DrawLobbyKeys(void);            // HZM coop [user 2026-10-21] lobby button keys / pad glyphs (cg_coopfeed.c)
+extern "C" float CG_CoopJoinCardCover(void); // HZM coop [jcinstant 2026-11-22] 0..1, how much of the screen the card covers
 extern "C" void CG_DrawCoopJoinCard(void);         // HZM coop [joincard 2026-11-08] join card (cg_coopjoincard.c)
 extern "C" void CG_DrawCoopDebrief(void);          // HZM coop [user 2026-11-03] end-of-mission debrief (cg_coopdebrief.c)
 extern "C" void CG_DrawCoopAct(void);              // HZM coop [user 2026-10-18] icon action prompts (cg_coopfeed.c)
@@ -3130,10 +3131,14 @@ static void CG_UpdateHudFade(void)
     }
 
     // publish for the client UI layer - on change only (no per-frame cvar churn at rest)
-    if (s_hudFadeShown < lastPub - 0.002f || s_hudFadeShown > lastPub + 0.002f
-        || (s_hudFadeShown != lastPub && (s_hudFadeShown == 0.0f || s_hudFadeShown == 1.0f))) {
-        cgi.Cvar_Set("ui_hudAlpha", va("%.3f", s_hudFadeShown));
-        lastPub = s_hudFadeShown;
+    {
+        // [jcinstant 2026-11-22] the join card / its load cover hides the UI chrome (health cluster, ammo, weapon bar)
+        // it would otherwise sit over; only the published value, so the fade clock itself is untouched
+        float pub = s_hudFadeShown * (1.0f - CG_CoopJoinCardCover());
+        if (pub < lastPub - 0.002f || pub > lastPub + 0.002f || (pub != lastPub && (pub == 0.0f || pub == 1.0f))) {
+            cgi.Cvar_Set("ui_hudAlpha", va("%.3f", pub));
+            lastPub = pub;
+        }
     }
 }
 
@@ -3317,9 +3322,32 @@ static void CG_CompassBarPublishLive(void)
         && cgs.glconfig.vidHeight > 0) {
         live = CG_CompassBarBandPx();
     }
+    if (!live && CG_CoopJoinCardCover() >= 0.999f) {
+        live = 1; // [jcinstant 2026-11-22] the UI's ring compass (exempt from the HUD fade) is hidden under the join card
+    }
     if (live != s_cbLive->integer) {
         cgi.Cvar_Set("coop_compassBarLive", va("%i", live));
     }
+}
+
+// [jcinstant 2026-11-22] called from CG_DrawActiveFrame, BEFORE this frame's UI layer draws the health / ammo / weapon
+// chrome and the ring compass: while the join card (or its load cover) is fully up, both are hidden from the very first
+// frame. CG_UpdateHudFade / CG_CompassBarPublishLive (CG_Draw2D) keep publishing as before; they compare against what
+// is published, so the two never fight.
+void CG_CoopJoinCardHudEarly(void)
+{
+    static cvar_t *pHudA = NULL;
+    if (!cg.snap || CG_CoopJoinCardCover() < 0.999f) {
+        return;
+    }
+    if (!pHudA) {
+        pHudA = cgi.Cvar_Get("ui_hudAlpha", "1", 0);
+    }
+    if (pHudA->value != 0.0f) {
+        cgi.Cvar_Set("ui_hudAlpha", "0");
+    }
+    CG_CompassBarCvars();
+    CG_CompassBarPublishLive();
 }
 
 static qboolean CG_CompassBarVisible(void)

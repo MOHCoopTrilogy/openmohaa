@@ -11762,6 +11762,8 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         CG_AddLightShow();
     }
 
+    CG_CoopJoinCardHudEarly(); // HZM coop [jcinstant 2026-11-22] hide the UI chrome under the join card before the UI draws
+
     // actually issue the rendering calls
     CG_DrawActive(stereoView);
 

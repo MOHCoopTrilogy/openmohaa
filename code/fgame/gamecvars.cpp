@@ -644,7 +644,7 @@ void CVAR_Init(void)
 
     g_lastsave                 = gi.Cvar_Get("g_lastsave", "", CVAR_ARCHIVE);
     g_forceteamspectate        = gi.Cvar_Get("g_forceteamspectate", "1", 0);
-    coop_specHold              = gi.Cvar_Get("coop_specHold", "0", 0); // HZM coop [joincard] set per map by coop_mod/joincard.scr
+    coop_specHold              = gi.Cvar_Get("coop_specHold", "0", CVAR_SERVERINFO); // HZM coop [joincard] set per map by coop_mod/joincard.scr; SERVERINFO [jcinstant 2026-11-22]: in the gamestate, so a client covers the map from its first frame (cg_coopjoincard.c)
     g_spectatefollow_forward   = gi.Cvar_Get("g_spectatefollow_forward", "-56", 0);
     g_spectatefollow_right     = gi.Cvar_Get("g_spectatefollow_right", "0", 0);
     g_spectatefollow_up        = gi.Cvar_Get("g_spectatefollow_up", "24", 0);
