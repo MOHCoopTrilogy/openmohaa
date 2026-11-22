@@ -373,6 +373,35 @@ static qboolean JC_Condition(void)
     return (fl & PMF_SPECTATING) && !(fl & PMF_CAMERA_VIEW);
 }
 
+// [jcinstant] 0..1: how much of the screen the card (or its load cover) hides this frame. CG_UpdateHudFade runs before
+// the card is drawn, so the load cover is tested here too - the UI chrome is gone on the first frame as well.
+static float JC_CoverNow(void)
+{
+    if (JC_Pending()) {
+        return 1.0f;
+    }
+    if (!jc.played && !jc.hideT && !jc.test && JC_Condition()) {
+        return 1.0f; // the first showing goes up at once in CG_DrawCoopJoinCard, which runs after the HUD fade
+    }
+    return jc.alpha < 0.0f ? 0.0f : (jc.alpha > 1.0f ? 1.0f : jc.alpha);
+}
+
+float CG_CoopJoinCardCover(void)
+{
+    static float last = -1.0f;
+    float        c;
+    if (!s_jcDebug) {
+        CG_CoopJoinCardInit();
+    }
+    c = JC_CoverNow();
+    if (s_jcDebug->integer && (c != last) && (c == 0.0f || c == 1.0f || last < 0.0f)) {
+        cgi.Printf("^~^~^ JC cover %.2f t=%d have=%d snap=%d pmf=%d\n", c, cg.time, jc.have, cg.snap != NULL,
+                   cg.predicted_player_state.pm_flags);
+    }
+    last = c;
+    return c;
+}
+
 void CG_DrawCoopJoinCard(void)
 {
     float    a, cx, y, px, rowY, k;
@@ -395,7 +424,14 @@ void CG_DrawCoopJoinCard(void)
         if (!jc.condT) {
             jc.condT = cg.time;
         }
-        k = (cg.time - jc.condT >= JC_SETTLE || jc.test || jc.alpha > 0.0f) ? 1.0f : 0.0f;
+        if (!jc.played && !jc.hideT && !jc.test) {
+            // [jcinstant] the FIRST showing on this map (the text came with the load): up at once, no settle, no fade
+            // in - the settle only guards a re-show (a follow lost mid-map) against a one-frame flash
+            k        = 1.0f;
+            jc.alpha = 1.0f;
+        } else {
+            k = (cg.time - jc.condT >= JC_SETTLE || jc.test || jc.alpha > 0.0f) ? 1.0f : 0.0f;
+        }
     } else {
         jc.condT = 0;
         k        = 0.0f;
@@ -504,6 +540,9 @@ void CG_DrawCoopJoinCard(void)
         if (key && k > 0.0f && (cg.time - jc.clickT >= 20 || cg.time < jc.clickT)) {
             jc.clickT = cg.time;
             JC_Tick();
+            if (s_jcDebug->integer >= 2) {
+                cgi.Printf("^~^~^ JC key t=%d typed=%d,%d,%d,%d\n", t, jc.typed[0], jc.typed[1], jc.typed[2], jc.typed[3]);
+            }
         }
     }
 
