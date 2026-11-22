@@ -2648,6 +2648,7 @@ const void *RB_PostProcess(const void *data)
 		// stage has produced a display-referred image. Same r_pp* levers as gl1.
 		if (srcFbo)
 		{
+			RB_HZMZoneMix(srcFbo, srcBox);   // HZM coop [2026-11-22] the original's per-zone bloom mix (0 = off)
 			RB_HZMScreenFx(srcFbo, srcBox);
 			// HZM gl2 NEW POST-FX (bug-1158): underwater/frost/chromatic-aberration/film-grain.
 			// No gl1 equivalent to stay parity-ordered against, so these simply run last - on top

@@ -32,6 +32,7 @@ qboolean RB_HZMNightGradeActive(void);   // HZM: is the non-archived coop night 
 void RB_GlobalFog(FBO_t *srcFbo, ivec4_t srcBox, FBO_t *dstFbo, ivec4_t dstBox);
 void RB_HZMSsao(FBO_t *srcFbo, ivec4_t srcBox);    // HZM gl1-parity SSAO GENERATION (r_ppSSAO); head of the post chain, before the AO composite
 void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox);   // HZM gl1-parity bloom (r_ppBloom), runs before the tone stage
+void RB_HZMZoneMix(FBO_t *srcFbo, ivec4_t srcBox);   // HZM coop: the original's per-zone bloom mix (r_ppZoneMix, 0 = off)
 void RB_HZMDof(FBO_t *srcFbo, ivec4_t srcBox);     // HZM gl1-parity depth of field (r_ppDoF), runs before bloom
 void RB_HZMScreenFx(FBO_t *srcFbo, ivec4_t srcBox); // HZM gl1-parity FXAA + sharpen + rain-on-lens, after the tone stage
 void RB_HZMExtraFx(FBO_t *srcFbo, ivec4_t srcBox);  // HZM NEW: underwater, frost, chromatic aberration, film grain - after RB_HZMScreenFx

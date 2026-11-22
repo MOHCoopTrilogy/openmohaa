@@ -1006,6 +1006,60 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 
 /*
 =============
+RB_HZMZoneMix
+
+HZM coop [2026-11-22] the European Assault bloom as the original composites it (code decode F4: bloom.cpp
+0xa7460 writes the zone's "Bloom" level into the frame's destination alpha, 0xa7a50 draws the blurred frame back
+over it): the DISPLAY-referred frame blended toward a blurred copy of itself, out = mix(scene, blur, w), with no
+threshold. It lifts the dark parts of a room toward their neighbourhood (the original's interior haze) and leaves
+average-bright surfaces where they are - unlike the additive r_ppBloom, which brightens walls first.
+
+w = r_ppZoneMix (non-archived, set only by cgame CG_CoopZoneFxThink from the map's coop_zoneFx zones: BloomTrigger
+"Bloom" / 255). 0 = off: the pass returns before touching anything, so stock maps and the player's r_pp* sliders are
+unchanged. r_ppZoneMixBlur (cheat) scales the blur reach; the original blurs in a 256 >> Level target (Level 1 on
+1_11), ours in the 256x256 scratch pair with a widened 9-tap kernel.
+=============
+*/
+void RB_HZMZoneMix(FBO_t *srcFbo, ivec4_t srcBox)
+{
+	static cvar_t *r_ppZoneMix = NULL, *r_ppZoneMixBlur = NULL;
+	float   w, reach;
+	ivec4_t qBox, sBox;
+	vec4_t  color;
+
+	if (!r_ppZoneMix) {
+		r_ppZoneMix     = ri.Cvar_Get("r_ppZoneMix",     "0", 0);
+		r_ppZoneMixBlur = ri.Cvar_Get("r_ppZoneMixBlur", "2", CVAR_CHEAT);
+	}
+	w = Com_Clamp(0.0f, 1.0f, r_ppZoneMix->value);
+	if (w <= 0.0f || !srcFbo || !tr.quarterFbo[0] || !tr.textureScratchFbo[0] || !tr.textureScratchFbo[1])
+		return;
+	reach = Com_Clamp(0.25f, 8.0f, r_ppZoneMixBlur->value);
+
+	VectorSet4(qBox, 0, 0, tr.quarterFbo[0]->width, tr.quarterFbo[0]->height);
+	VectorSet4(sBox, 0, 0, tr.textureScratchFbo[0]->width, tr.textureScratchFbo[0]->height);
+
+	// downsample the frame: scene -> half -> 256x256
+	FBO_FastBlit(srcFbo, srcBox, tr.quarterFbo[0], qBox, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+	FBO_FastBlit(tr.quarterFbo[0], qBox, tr.textureScratchFbo[0], sBox, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+
+	// opaque alpha, so the composite weight is exactly w (RB_GaussianBlur's recipe)
+	VectorSet4(color, 1, 1, 1, 1);
+	qglColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+	FBO_BlitFromTexture(tr.whiteImage, NULL, NULL, tr.textureScratchFbo[0], NULL, NULL, color, GLS_DEPTHTEST_DISABLE);
+	qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+	RB_HBlur(tr.textureScratchFbo[0], tr.textureScratchFbo[1], reach);
+	RB_VBlur(tr.textureScratchFbo[1], tr.textureScratchFbo[0], reach);
+
+	// mix back: out = blur * w + scene * (1 - w)
+	color[3] = w;
+	FBO_Blit(tr.textureScratchFbo[0], sBox, NULL, srcFbo, srcBox, NULL, color,
+		GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA);
+}
+
+/*
+=============
 RB_RenderScaleResample
 
 HZM render-scale supersampling + AMD FSR 1 (r_renderScale). ONE stage at the very end of the post
