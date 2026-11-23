@@ -38,6 +38,9 @@ game_export_t	*ge = NULL;
 
 cvar_t	*sv_fps;				// time rate for running non-clients
 cvar_t	*sv_netProbe;
+cvar_t	*sv_tpsLog;
+cvar_t	*sv_tpsTestSleep;
+cvar_t	*sv_tpsLogInterval;
 cvar_t	*sv_lagProbe;			// HZM [user 2026-08-10]: 1 = report server frame overruns, which are
 								// what light the blinking "slow server" icon on every client
 cvar_t	*sv_timeout;			// seconds without any message
@@ -1430,9 +1433,110 @@ Player movement occurs as a result of packet events, which
 happen before SV_Frame is called
 ==================
 */
+/*
+==================
+SV_TpsLog_Frame
+
+HZM [bug-11486] the server's tick rate, for hosts ("is my server keeping up?"). The simulation runs in exact
+1000/sv_fps ticks out of sv.timeResidual, so a server that is late does not slow the game down at first - it runs
+the missed ticks back to back on its next frame (catch-up). Two things are reported, both machine-parseable:
+  ^~^~^ SVBEHIND behind=<ms> ticks=<n> frame=<ms> events=<k>
+      a frame arrived at least one whole tick late: <behind> ms late (worst in the window), <n> catch-up ticks run
+      to make it up (summed), <frame> the longest gap between server frames. At most one line per 5 s.
+  ^~^~^ SVTPS target=<tps> actual=<tps> avg=<ms> max=<ms> gap=<ms> late=<k> dropped=<n> players=<p> secs=<s>
+      every sv_tpsLogInterval s (60; the MOH Coop Server app sets 10 for its live graph): ticks the game really ran per second of wall time, the server's own work per game tick (avg / max ms,
+      the CPU cost - the budget is 1000/sv_fps), the longest frame gap, how many late frames, and ticks LOST for
+      good (wall time the game never simulated: hitches over the engine's 5 s clamp, or a server so slow that its
+      catch-up could not keep up).
+The stock "Hitch warning: N msec frame time" (Com_ModifyMsec, dedicated, > 500 ms) still prints as before.
+A map load is not lag: the window restarts on a new map, and that first frame is not counted.
+==================
+*/
+static void SV_TpsLog_Frame( int msec, int frameMsec, int ticks, unsigned long long workUs ) {
+	static int                winStart = -1, lastServerId = -1, lastBehindPrint = 0, settleUntil = 0;
+	static int                frames, ticksRun, gapMax, late, behindWorst, behindTicks, behindGap, behindEvents;
+	static unsigned long long workSum, workMax;
+	int                       now = Sys_Milliseconds();
+
+	if ( !sv_tpsLog || !sv_tpsLog->integer ) {
+		winStart = -1;
+		return;
+	}
+	if ( winStart < 0 || sv.serverId != lastServerId ) {
+		// a new map: its load and the catch-up right after it are not lag - start counting 3 s later
+		lastServerId = sv.serverId;
+		settleUntil = now + 3000;
+		winStart = now;
+		frames = ticksRun = gapMax = late = 0;
+		behindWorst = behindTicks = behindGap = behindEvents = 0;
+		workSum = workMax = 0;
+		return;
+	}
+	if ( settleUntil ) {
+		if ( now < settleUntil ) {
+			return;
+		}
+		settleUntil = 0;
+		winStart = now;
+		frames = ticksRun = gapMax = late = 0;
+		behindWorst = behindTicks = behindGap = behindEvents = 0;
+		workSum = workMax = 0;
+		return;
+	}
+	// the work figures are PER TICK: one late frame runs many catch-up ticks back to back, and a per-frame figure
+	// would report their sum as one enormous "frame"
+	frames += ticks;
+	ticksRun += ticks;
+	workSum += workUs;
+	if ( ticks > 0 && workUs / ticks > workMax ) {
+		workMax = workUs / ticks;
+	}
+	if ( msec > gapMax ) {
+		gapMax = msec;
+	}
+	if ( msec >= 2 * frameMsec ) {
+		late++;
+		behindEvents++;
+		if ( msec - frameMsec > behindWorst ) {
+			behindWorst = msec - frameMsec;
+		}
+		if ( msec > behindGap ) {
+			behindGap = msec;
+		}
+		behindTicks += ticks > 1 ? ticks - 1 : 0;
+	}
+	if ( behindEvents && now - lastBehindPrint >= 5000 ) {
+		Com_Printf( "^~^~^ SVBEHIND behind=%d ticks=%d frame=%d events=%d\n", behindWorst, behindTicks, behindGap,
+			behindEvents );
+		lastBehindPrint = now;
+		behindWorst = behindTicks = behindGap = behindEvents = 0;
+	}
+	if ( now - winStart >= 1000 * Com_Clamp( 5, 3600, sv_tpsLogInterval ? sv_tpsLogInterval->integer : 60 ) ) {
+		double secs = ( now - winStart ) / 1000.0;
+		double target = 1000.0 / frameMsec;
+		double expected = secs * target;
+		int    dropped = expected > ticksRun ? (int)( expected - ticksRun + 0.5 ) : 0;
+		int    players = 0, i;
+
+		for ( i = 0; i < sv_maxclients->integer; i++ ) {
+			if ( svs.clients[i].state == CS_ACTIVE && svs.clients[i].netchan.remoteAddress.type != NA_BOT ) {
+				players++;
+			}
+		}
+		Com_Printf( "^~^~^ SVTPS target=%.1f actual=%.1f avg=%.2f max=%.1f gap=%d late=%d dropped=%d players=%d secs=%.0f\n",
+			target, ticksRun / secs, frames ? ( workSum / (double)frames ) / 1000.0 : 0.0, workMax / 1000.0, gapMax,
+			late, dropped, players, secs );
+		winStart = now;
+		frames = ticksRun = gapMax = late = 0;
+		workSum = workMax = 0;
+	}
+}
+
 void SV_Frame( int msec ) {
 	int		frameMsec;
 	int		startTime;
+	int		tpsTicks = 0;					// HZM [bug-11486]
+	unsigned long long	tpsT0 = HzmDiag_Micros();
 
 	// the menu kills the server with this cvar
 	if ( sv_killserver->integer ) {
@@ -1608,6 +1712,13 @@ void SV_Frame( int msec ) {
 	while ( sv.timeResidual >= frameMsec ) {
 		sv.timeResidual -= frameMsec;
 		svs.time += frameMsec;
+		tpsTicks++;
+		if ( sv_tpsTestSleep && sv_tpsTestSleep->integer > 0 ) {
+			// TEST ONLY (bug-11486): a tick that costs this many ms, to check the SVTPS / SVBEHIND numbers
+			unsigned long long until = HzmDiag_Micros() + (unsigned long long)sv_tpsTestSleep->integer * 1000;
+			while ( HzmDiag_Micros() < until ) {
+			}
+		}
 
 		if( sv.state == SS_GAME )
 		{
@@ -1653,6 +1764,8 @@ void SV_Frame( int msec ) {
 	// Added in OPM
 	//  Handle non-pvs sounds
 	SV_HandleNonPVSSound();
+
+	SV_TpsLog_Frame( msec, frameMsec, tpsTicks, HzmDiag_Micros() - tpsT0 ); // HZM [bug-11486]
 
 	svs.lastTime = svs.time;
 }

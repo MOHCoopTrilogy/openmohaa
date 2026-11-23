@@ -1198,6 +1198,11 @@ void SV_Init (void)
 	sv_fps = Cvar_Get ("sv_fps", "20", CVAR_SAVEGAME | CVAR_SERVERINFO | CVAR_NORESTART );
 	sv_netProbe = Cvar_Get ("sv_netProbe", "0", 0);	// HZM [joinflood]: per-client net probe
 	sv_lagProbe = Cvar_Get ("sv_lagProbe", "0", 0);	// HZM: report server frame overruns
+	// HZM [bug-11486] tick-rate log: on for a dedicated server, quiet for a listen host (its frame time is the whole
+	// game loop, rendering included - see the SUSTAINED-OVERRUN note in SV_Frame)
+	sv_tpsLog = Cvar_Get ("sv_tpsLog", com_dedicated->integer ? "1" : "0", 0);
+	sv_tpsTestSleep = Cvar_Get ("sv_tpsTestSleep", "0", CVAR_TEMP);
+	sv_tpsLogInterval = Cvar_Get ("sv_tpsLogInterval", "60", 0);
 	SVR_Init(); // HZM coop [server recorder] sv_record, sv_autoRecord
 	sv_timeout = Cvar_Get ("sv_timeout", "120", CVAR_TEMP );
 	sv_cmdPark = Cvar_Get ("sv_cmdPark", "1", 0);

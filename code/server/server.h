@@ -350,6 +350,9 @@ extern	cvar_t	*sv_netProbe;	// HZM [joinflood 2026-10-14]: per-client reliable/s
 void SV_NetProbe_Snap( client_t *cl, int bytes );
 void SV_NetProbe_Skip( client_t *cl, int why );
 void SV_NetProbe_Userinfo( client_t *cl );
+extern	cvar_t	*sv_tpsLog;		// HZM [bug-11486] server tick-rate log (SVTPS / SVBEHIND)
+extern	cvar_t	*sv_tpsTestSleep;
+extern	cvar_t	*sv_tpsLogInterval;	// HZM [bug-11486] seconds between SVTPS summaries (5..3600, default 60)	// HZM [bug-11486] TEST ONLY: busy-wait this many ms in every game tick
 extern	cvar_t	*sv_lagProbe;	// HZM [user 2026-08-10]: server frame-overrun probe
 extern	cvar_t	*sv_timeout;
 extern	cvar_t	*sv_cmdPark;
