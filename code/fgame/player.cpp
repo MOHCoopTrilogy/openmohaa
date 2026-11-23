@@ -5498,6 +5498,74 @@ void Player::ClientMove(usercmd_t *ucmd)
                 }
             }
         }
+
+        // HZM coop [user 2026-11-23] SLOPE PROBE (coop_slopeDebug 1), the measuring side of the slope
+        // grip fix in PM_WalkMove. Prints origin, velocity, the stance cap and the ground normal every
+        // 250 ms so a harness can read drift while still and uphill speed while climbing.
+        // coop_slopeFind "lo hi" (ground normal z range) searches a 48u grid up to 3072u around the
+        // player for a walkable stretch whose normal stays in range 96u up and down the fall line, and
+        // prints it with the uphill yaw; the harness then teles there. Both ship OFF.
+        {
+            static cvar_t *pSDbg = NULL, *pSFind = NULL;
+            static int     s_sLast = 0;
+
+            if (!pSDbg)  { pSDbg  = gi.Cvar_Get("coop_slopeDebug", "0", 0); }
+            if (!pSFind) { pSFind = gi.Cvar_Get("coop_slopeFind", "", 0); }
+            if (pSDbg->integer && level.inttime - s_sLast >= 250) {
+                s_sLast = level.inttime;
+                gi.Printf("^~^~^ SLOPE t=%d org=%.2f %.2f %.2f vel=%.1f %.1f %.1f spd=%d nz=%.3f walk=%d hull=%.0f prone=%d fm=%d\n",
+                          level.inttime, origin[0], origin[1], origin[2], velocity[0], velocity[1], velocity[2],
+                          (int)client->ps.speed, pm.coopDbgGroundNormalZ, (int)client->ps.walking, maxs.z,
+                          (int)m_bCoopProne, (int)ucmd->forwardmove);
+            }
+            if (pSFind->string[0]) {
+                float lo = 0, hi = 0;
+                bool  bFound = false;
+
+                if (sscanf(pSFind->string, "%f %f", &lo, &hi) == 2) {
+                    Vector vMins(-15, -15, 0), vMaxs(15, 15, 94);
+
+                    for (int ring = 0; ring <= 64 && !bFound; ring++) {
+                        for (int gx = -ring; gx <= ring && !bFound; gx++) {
+                            for (int gy = -ring; gy <= ring && !bFound; gy++) {
+                                if (abs(gx) != ring && abs(gy) != ring) {
+                                    continue;
+                                }
+                                Vector  vTop(origin[0] + gx * 48.0f, origin[1] + gy * 48.0f, origin[2] + 512.0f);
+                                trace_t t = G_Trace(vTop, vMins, vMaxs, vTop - Vector(0, 0, 1536), this,
+                                                    MASK_PLAYERSOLID, qfalse, "coop_slopeFind");
+                                if (t.startsolid || t.allsolid || t.fraction >= 1.0f
+                                    || t.plane.normal[2] < lo || t.plane.normal[2] > hi) {
+                                    continue;
+                                }
+                                Vector vN(t.plane.normal[0], t.plane.normal[1], 0);
+                                vN.normalize();
+                                bool bOk = true;
+                                for (int s = -1; s <= 1 && bOk; s += 2) {
+                                    Vector  vP = Vector(t.endpos) - vN * (96.0f * s) + Vector(0, 0, 256);
+                                    trace_t t2 = G_Trace(vP, vMins, vMaxs, vP - Vector(0, 0, 768), this,
+                                                         MASK_PLAYERSOLID, qfalse, "coop_slopeFind2");
+                                    if (t2.startsolid || t2.fraction >= 1.0f || t2.plane.normal[2] < lo - 0.03f
+                                        || t2.plane.normal[2] > hi + 0.03f) {
+                                        bOk = false;
+                                    }
+                                }
+                                if (bOk) {
+                                    bFound = true;
+                                    gi.Printf("^~^~^ SLOPEFIND ok pos=%.1f %.1f %.1f nz=%.3f upyaw=%.1f\n",
+                                              t.endpos[0], t.endpos[1], t.endpos[2] + 1.0f, t.plane.normal[2],
+                                              RAD2DEG(atan2(-t.plane.normal[1], -t.plane.normal[0])));
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!bFound) {
+                    gi.Printf("^~^~^ SLOPEFIND none range=%s\n", pSFind->string);
+                }
+                gi.cvar_set("coop_slopeFind", "");
+            }
+        }
         if (client->ps.walking && moveresult >= MOVERESULT_BLOCKED) {
             setOrigin(oldpos);
             VectorCopy(origin, client->ps.origin);
