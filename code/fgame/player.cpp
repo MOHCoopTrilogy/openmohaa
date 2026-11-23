@@ -5511,7 +5511,7 @@ void Player::ClientMove(usercmd_t *ucmd)
 
             if (!pSDbg)  { pSDbg  = gi.Cvar_Get("coop_slopeDebug", "0", 0); }
             if (!pSFind) { pSFind = gi.Cvar_Get("coop_slopeFind", "", 0); }
-            if (pSDbg->integer && level.inttime - s_sLast >= 250) {
+            if (pSDbg->integer && level.inttime - s_sLast >= 100) {
                 s_sLast = level.inttime;
                 gi.Printf("^~^~^ SLOPE t=%d org=%.2f %.2f %.2f vel=%.1f %.1f %.1f spd=%d nz=%.3f walk=%d hull=%.0f prone=%d fm=%d ms=%d\n",
                           level.inttime, origin[0], origin[1], origin[2], velocity[0], velocity[1], velocity[2],
@@ -5558,7 +5558,7 @@ void Player::ClientMove(usercmd_t *ucmd)
                                     || t.plane.normal[2] < lo || t.plane.normal[2] > hi) {
                                     continue;
                                 }
-                                // runway: 128u down and 256u up the fall line (any of 8 headings when flat), every 32u on
+                                // runway: 256u down and 256u up the fall line (any of 8 headings when flat), every 32u on
                                 // world ground in the band, no step over 32u, and the box sliding along it unblocked
                                 float fH  = sqrt(t.plane.normal[0] * t.plane.normal[0] + t.plane.normal[1] * t.plane.normal[1]);
                                 int   nHd = (fH < 0.02f) ? 8 : 1;
@@ -5573,7 +5573,7 @@ void Player::ClientMove(usercmd_t *ucmd)
                                     Vector vPrv = t.endpos;
                                     for (int dirSign = 1; dirSign >= -1 && bOk; dirSign -= 2) {
                                         vPrv = t.endpos;
-                                        for (int k = 1; k <= (dirSign > 0 ? 8 : 4) && bOk; k++) {
+                                        for (int k = 1; k <= 8 && bOk; k++) {
                                             Vector  vC = Vector(t.endpos) + vDir * (32.0f * k * dirSign);
                                             Vector  vS(vC[0], vC[1], vPrv[2] + 64.0f);
                                             trace_t t2 = G_Trace(vS, vMins, vMaxs, vS - Vector(0, 0, 192), this,
