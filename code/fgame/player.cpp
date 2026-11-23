@@ -5504,7 +5504,7 @@ void Player::ClientMove(usercmd_t *ucmd)
         // 250 ms so a harness can read drift while still and uphill speed while climbing.
         // coop_slopeFind "lo hi" (ground normal z range) searches a 48u grid up to 3072u around the
         // player for a walkable stretch whose normal stays in range 96u up and down the fall line, and
-        // prints it with the uphill yaw; the harness then teles there. Both ship OFF.
+        // prints it with the uphill yaw; coop_slopeTele "x y z yaw" puts the player there. All ship OFF.
         {
             static cvar_t *pSDbg = NULL, *pSFind = NULL;
             static int     s_sLast = 0;
@@ -5515,8 +5515,26 @@ void Player::ClientMove(usercmd_t *ucmd)
                 s_sLast = level.inttime;
                 gi.Printf("^~^~^ SLOPE t=%d org=%.2f %.2f %.2f vel=%.1f %.1f %.1f spd=%d nz=%.3f walk=%d hull=%.0f prone=%d fm=%d\n",
                           level.inttime, origin[0], origin[1], origin[2], velocity[0], velocity[1], velocity[2],
-                          (int)client->ps.speed, pm.coopDbgGroundNormalZ, (int)client->ps.walking, maxs.z,
+                          (int)client->ps.speed, client->ps.groundTrace.plane.normal[2], (int)client->ps.walking, maxs.z,
                           (int)m_bCoopProne, (int)ucmd->forwardmove);
+            }
+            // coop_slopeTele "x y z yaw": the harness's teleport (tele/face are cheats, off on a coop host)
+            {
+                static cvar_t *pSTele = NULL;
+                float          tx, ty, tz, tyaw;
+
+                if (!pSTele) { pSTele = gi.Cvar_Get("coop_slopeTele", "", 0); }
+                if (pSTele->string[0]) {
+                    if (sscanf(pSTele->string, "%f %f %f %f", &tx, &ty, &tz, &tyaw) == 4) {
+                        setOrigin(Vector(tx, ty, tz));
+                        VectorCopy(origin, client->ps.origin);
+                        velocity = vec_zero;
+                        VectorClear(client->ps.velocity);
+                        SetViewAngles(Vector(0, tyaw, 0));
+                        gi.Printf("^~^~^ SLOPETELE %.1f %.1f %.1f yaw %.1f\n", tx, ty, tz, tyaw);
+                    }
+                    gi.cvar_set("coop_slopeTele", "");
+                }
             }
             if (pSFind->string[0]) {
                 float lo = 0, hi = 0;
