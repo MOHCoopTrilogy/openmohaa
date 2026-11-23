@@ -5513,10 +5513,10 @@ void Player::ClientMove(usercmd_t *ucmd)
             if (!pSFind) { pSFind = gi.Cvar_Get("coop_slopeFind", "", 0); }
             if (pSDbg->integer && level.inttime - s_sLast >= 250) {
                 s_sLast = level.inttime;
-                gi.Printf("^~^~^ SLOPE t=%d org=%.2f %.2f %.2f vel=%.1f %.1f %.1f spd=%d nz=%.3f walk=%d hull=%.0f prone=%d fm=%d\n",
+                gi.Printf("^~^~^ SLOPE t=%d org=%.2f %.2f %.2f vel=%.1f %.1f %.1f spd=%d nz=%.3f walk=%d hull=%.0f prone=%d fm=%d ms=%d\n",
                           level.inttime, origin[0], origin[1], origin[2], velocity[0], velocity[1], velocity[2],
                           (int)client->ps.speed, client->ps.groundTrace.plane.normal[2], (int)client->ps.walking, maxs.z,
-                          (int)m_bCoopProne, (int)ucmd->forwardmove);
+                          (int)m_bCoopProne, (int)ucmd->forwardmove, (int)ucmd->msec);
             }
             // coop_slopeTele "x y z yaw": the harness's teleport (tele/face are cheats, off on a coop host)
             {
