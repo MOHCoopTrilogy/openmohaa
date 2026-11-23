@@ -286,6 +286,8 @@ void G_InitGame(int levelTime, int randomSeed)
     G_Printf("==== InitGame ====\n");
     G_Printf("gamename: %s\n", GAMEVERSION);
     G_Printf("gamedate: %s\n", __DATE__);
+    // HZM coop [EA decode 2026-11-23] scripts may event_subscribe "projectile_exploded" (weaputils.cpp)
+    gi.Cvar_Get("g_hzmProjDelegate", "1", CVAR_ROM);
 
     // HZM 2026-08-05 - deploy-truth fingerprint (sweep detector rank 4): one line proving which
     // build and which protocol constants THIS module carries. The sweep harness asserts every

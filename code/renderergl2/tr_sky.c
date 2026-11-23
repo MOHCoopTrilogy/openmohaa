@@ -1010,7 +1010,36 @@ void RB_StageIteratorSky( void ) {
 			}
 		}
 
-		RB_StageIteratorGeneric();
+		// HZM coop [EA decode 2026-11-23] a sky with 'tcMod hzmSkyFade' stages: each stage is drawn on its own, so each
+		// cloud layer gets ITS elevation table through the one vertex-alpha channel (tr_shade.c RB_FillSkyFadeAlpha takes
+		// the first table in tess.xstages). The dome is a few hundred vertexes; one upload per stage.
+		{
+			qboolean hzmFade = qfalse;
+
+			for ( hzmI = 0; hzmI < MAX_SHADER_STAGES && tess.xstages[hzmI]; hzmI++ ) {
+				if ( tess.xstages[hzmI]->hzmSkyFadeN > 0 ) {
+					hzmFade = qtrue;
+				}
+			}
+			if ( hzmFade ) {
+				shaderStage_t	**hzmAll = tess.xstages;
+				shaderStage_t	*hzmOne[MAX_SHADER_STAGES];
+
+				for ( hzmI = 0; hzmI < MAX_SHADER_STAGES && hzmAll[hzmI]; hzmI++ ) {
+					int hzmJ;
+
+					hzmOne[0] = hzmAll[hzmI];
+					for ( hzmJ = 1; hzmJ < MAX_SHADER_STAGES; hzmJ++ ) {
+						hzmOne[hzmJ] = NULL;
+					}
+					tess.xstages = hzmOne;
+					RB_StageIteratorGeneric();
+				}
+				tess.xstages = hzmAll;
+			} else {
+				RB_StageIteratorGeneric();
+			}
+		}
 
 		for ( hzmI = 0; hzmI < MAX_SHADER_STAGES; hzmI++ ) {
 			if ( !tess.xstages[hzmI] ) {

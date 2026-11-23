@@ -639,6 +639,14 @@ typedef struct {
 	float			alphaMin;
 	float			alphaMax;
 	vec3_t			specOrigin;
+	// HZM coop [EA decode 2026-11-23] 'tcMod hzmSkyFade <deg> <alpha> ...' on a sky (cloud dome) stage: a piecewise-
+	// linear alpha multiplier by the vertex's ELEVATION above the eye (deg). Dying Breath's cloud layers fade toward
+	// the horizon on the disc (vertex alpha 0 at the horizon); a scrolling sky stage had no elevation term. Parsed
+	// as a tcMod so an older engine only warns (unknown tcMod = TMOD_NONE, inert when last) instead of dropping
+	// the stage. 0 entries = off.
+	int				hzmSkyFadeN;
+	float			hzmSkyFadeDeg[8];
+	float			hzmSkyFadeA[8];
 
     byte			colorConst[4];			// for CGEN_CONST and AGEN_CONST
 	byte			alphaConst;
@@ -661,6 +669,8 @@ typedef struct {
 	// HD mode the twin simply replaces bundle[0].image[0] (tr_shader.c R_HZM_SkyHDLayers).
 	image_t			*hzmSkyHDAlt;
 } shaderStage_t;
+
+float	R_HzmSkyFadeAt( const shaderStage_t *pStage, float elevDeg );	// HZM coop [EA decode 2026-11-23]
 
 struct shaderCommands_s;
 

@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "g_local.h"
 #include "animate.h"
 #include "beam.h"
+class ScriptDelegate; // HZM coop [EA decode 2026-11-23] (scriptdelegate.h has no include guard; player.h brings it)
 
 #define P_BOUNCE_TOUCH		0x00000001
 #define P_CHARGE_LIFE		0x00000002
@@ -45,6 +46,11 @@ class Projectile : public Animate
 {
 public:
 	CLASS_PROTOTYPE( Projectile );
+
+	// HZM coop [EA decode 2026-11-23] "projectile_exploded": a projectile (grenade, rocket, shell) goes off.
+	// self = the projectile; args: origin, explosion model, owner. A handler that sets self.coop_hideStockFx = 1 before
+	// its first wait keeps the damage and hides the stock explosion's client visuals (its own effect replaces them).
+	static ScriptDelegate scriptDelegate_explode;
 
 	int owner;
 	float speed;

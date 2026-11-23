@@ -868,6 +868,15 @@ void Projectile::SetImpactMarkOrientation(Event *ev)
     impactmarkorientation = ev->GetString(1);
 }
 
+ScriptDelegate Projectile::scriptDelegate_explode(
+    "projectile_exploded",
+    "HZM: a projectile went off; self = the projectile, args: origin, explosion model, owner"
+);
+
+// HZM coop [EA decode 2026-11-23] set for the one ExplosionAttack call of a projectile whose delegate handler asked to
+// hide the stock explosion (self.coop_hideStockFx): the Explosion entity is not sent to clients, its damage is unchanged
+static bool g_bHzmHideStockExplosion = false;
+
 void Projectile::Explode(Event *ev)
 {
     Entity *owner;
@@ -929,9 +938,23 @@ void Projectile::Explode(Event *ev)
             owner->Vars()->SetVariable("coop_kickBoomT", level.time);
         }
         // HZM coop [bug-3416] a carried script gun's round spares its carrier (ExplosionAttack -> RadiusDamage is synchronous)
+        // HZM coop [EA decode 2026-11-23] the "projectile_exploded" script delegate (map effect packages at the blast:
+        // Their Dying Breath plays the original's grenade / rocket / shell impact packages here)
+        {
+            Event hzmEv(EV_Listener_ExecuteScript, 3);
+            ScriptVariable *hide;
+
+            hzmEv.AddVector(v);
+            hzmEv.AddString(explosionmodel);
+            hzmEv.AddEntity(owner);
+            scriptDelegate_explode.Trigger(this, hzmEv);
+            hide                     = Vars()->GetVariable("coop_hideStockFx");
+            g_bHzmHideStockExplosion = hide && hide->booleanNumericValue();
+        }
         g_pHzmSpareSplash = (m_bHzmSpareOwner && owner != world) ? owner : NULL;
         ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly);
         g_pHzmSpareSplash = NULL;
+        g_bHzmHideStockExplosion = false;
     }
     g_iBotNadeDetId = 0;
 
@@ -3654,6 +3677,10 @@ void ExplosionAttack(
             explosion->setOrigin(pos);
             explosion->origin.copyTo(explosion->edict->s.origin2);
             explosion->hurtOwnerOnly = hurtOwnerOnly;
+            if (g_bHzmHideStockExplosion) {
+                // HZM coop [EA decode 2026-11-23] the map plays its own effect for this blast
+                explosion->edict->r.svFlags |= SVF_NOCLIENT;
+            }
 
             if (explosion->dlight_radius) {
                 G_SetConstantLight(

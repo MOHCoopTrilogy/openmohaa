@@ -1377,6 +1377,22 @@ static void ComputeColors( shaderStage_t *pStage )
 	default:
 		break;
 	}
+
+	// HZM coop [EA decode 2026-11-23] tcMod hzmSkyFade on a sky stage (gl2 parity, RB_FillSkyFadeAlpha there): the
+	// stage's alpha scaled by the dome vertex's elevation above the eye (tess.xyz = sky direction + view origin)
+	if ( pStage->hzmSkyFadeN > 0 && tess.shader->isSky )
+	{
+		for ( i = 0; i < tess.numVertexes; i++ )
+		{
+			vec3_t d;
+			float  h, a;
+
+			VectorSubtract( tess.xyz[i], backEnd.viewParms.ori.origin, d );
+			h = sqrt( d[0] * d[0] + d[1] * d[1] );
+			a = R_HzmSkyFadeAt( pStage, RAD2DEG( atan2( d[2], h ) ) );
+			tess.svars.colors[i][3] = (byte)( tess.svars.colors[i][3] * a );
+		}
+	}
 }
 
 /*

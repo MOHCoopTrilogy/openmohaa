@@ -418,6 +418,32 @@ static void ParseWaveForm( char **text, waveForm_t *wave )
 
 
 /*
+===============
+R_HzmSkyFadeAt - HZM coop [EA decode 2026-11-23] the stage's 'tcMod hzmSkyFade' table at an elevation (deg),
+piecewise linear, held flat past both ends; 1 when the stage has no table
+===============
+*/
+float R_HzmSkyFadeAt( const shaderStage_t *pStage, float elevDeg )
+{
+	int i, n = pStage->hzmSkyFadeN;
+
+	if ( n <= 0 ) {
+		return 1.0f;
+	}
+	if ( elevDeg <= pStage->hzmSkyFadeDeg[0] ) {
+		return pStage->hzmSkyFadeA[0];
+	}
+	for ( i = 1; i < n; i++ ) {
+		if ( elevDeg <= pStage->hzmSkyFadeDeg[i] ) {
+			float d = pStage->hzmSkyFadeDeg[i] - pStage->hzmSkyFadeDeg[i - 1];
+			float f = d > 1e-4f ? ( elevDeg - pStage->hzmSkyFadeDeg[i - 1] ) / d : 1.0f;
+			return pStage->hzmSkyFadeA[i - 1] + f * ( pStage->hzmSkyFadeA[i] - pStage->hzmSkyFadeA[i - 1] );
+		}
+	}
+	return pStage->hzmSkyFadeA[n - 1];
+}
+
+/*
 ===================
 ParseTexMod
 ===================
@@ -437,6 +463,40 @@ static void ParseTexMod( char *_text, shaderStage_t *stage, int cntBundle ) // H
 	stage->bundle[cntBundle].numTexMods++;
 
 	token = COM_ParseExt( text, qfalse );
+
+	//
+	// HZM coop [EA decode 2026-11-23] hzmSkyFade <deg> <alpha> [<deg> <alpha> ...]: not a texture-coordinate modifier -
+	// an elevation alpha table for a sky (cloud dome) stage, see R_HzmSkyFadeAt. It takes no tcMod slot. Spelled as a
+	// tcMod because an engine without it skips an unknown tcMod with a warning instead of rejecting the stage.
+	//
+	if ( !Q_stricmp( token, "hzmSkyFade" ) )
+	{
+		stage->bundle[cntBundle].numTexMods--;
+		stage->hzmSkyFadeN = 0;
+		while ( stage->hzmSkyFadeN < 8 )
+		{
+			float deg, a;
+
+			token = COM_ParseExt( text, qfalse );
+			if ( !token[0] ) {
+				break;
+			}
+			deg = atof( token );
+			token = COM_ParseExt( text, qfalse );
+			if ( !token[0] ) {
+				break;
+			}
+			a = atof( token );
+			if ( stage->hzmSkyFadeN > 0 && deg < stage->hzmSkyFadeDeg[stage->hzmSkyFadeN - 1] ) {
+				ri.Printf( PRINT_WARNING, "WARNING: hzmSkyFade elevations must rise in shader '%s'\n", shader.name );
+				break;
+			}
+			stage->hzmSkyFadeDeg[stage->hzmSkyFadeN] = deg;
+			stage->hzmSkyFadeA[stage->hzmSkyFadeN] = a < 0.0f ? 0.0f : ( a > 1.0f ? 1.0f : a );
+			stage->hzmSkyFadeN++;
+		}
+		return;
+	}
 
 	//
 	// turb
@@ -3157,6 +3217,12 @@ static void ComputeVertexAttribs(void)
 
 			default:
 				break;
+		}
+
+		// HZM coop [EA decode 2026-11-23] tcMod hzmSkyFade: the elevation alpha rides tess.color's alpha
+		if (pStage->hzmSkyFadeN > 0)
+		{
+			shader.vertexAttribs |= ATTR_COLOR;
 		}
 
 		switch(pStage->alphaGen)

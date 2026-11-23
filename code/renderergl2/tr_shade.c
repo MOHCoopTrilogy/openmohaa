@@ -898,6 +898,14 @@ static void ComputeShaderColors( shaderStage_t *pStage, vec4_t baseColor, vec4_t
 			break;
 	}
 
+	// HZM coop [EA decode 2026-11-23] tcMod hzmSkyFade on a sky stage: RB_FillSkyFadeAlpha put the elevation alpha in
+	// the vertex colour; the stage's own (uniform) alpha scales it. A stage whose alpha already comes per-vertex keeps it.
+	if ( pStage->hzmSkyFadeN > 0 && tess.shader->isSky && vertColor[3] == 0.0f )
+	{
+		vertColor[3] = baseColor[3];
+		baseColor[3] = 0.0f;
+	}
+
 	// FIXME: find some way to implement this.
 #if 0
 	// if in greyscale rendering mode turn all color values into greyscale.
@@ -2995,6 +3003,47 @@ static void RB_FillModelLightingColors( void )
 
 /*
 ===============
+RB_FillSkyFadeAlpha - HZM coop [EA decode 2026-11-23] a sky shader whose cloud stage carries 'tcMod hzmSkyFade': each
+dome vertex's elevation above the eye (tess.xyz = sky direction + view origin, tr_sky.c FillCloudySkySide) through the
+first such stage's table into tess.color's alpha, before the attribute upload; ComputeColors then routes that stage's
+alpha through the vertex term. One table per batch (every cloud stage of the sky shares it); RGB is set white so no
+other stage can read a stale colour.
+===============
+*/
+static void RB_FillSkyFadeAlpha( void )
+{
+	const shaderStage_t *pStage = NULL;
+	int                  i;
+
+	if ( !tess.shader || !tess.shader->isSky ) {
+		return;
+	}
+	for ( i = 0; i < MAX_SHADER_STAGES; i++ ) {
+		if ( !tess.xstages[i] ) {
+			break;
+		}
+		if ( tess.xstages[i]->hzmSkyFadeN > 0 ) {
+			pStage = tess.xstages[i];
+			break;
+		}
+	}
+	if ( !pStage ) {
+		return;
+	}
+	for ( i = 0; i < tess.numVertexes; i++ ) {
+		vec3_t d;
+		float  h, a;
+
+		VectorSubtract( tess.xyz[i], backEnd.viewParms.or.origin, d );
+		h = sqrt( d[0] * d[0] + d[1] * d[1] );
+		a = R_HzmSkyFadeAt( pStage, RAD2DEG( atan2( d[2], h ) ) );
+		tess.color[i][0] = tess.color[i][1] = tess.color[i][2] = 65535;
+		tess.color[i][3] = (uint16_t)( a * 65535.0f );
+	}
+}
+
+/*
+===============
 RB_FillDistFadeAlpha
 
 HZM gl2 parity (bug-1300): alphaGen distFade / oneMinusDistFade, the two PER-VERTEX
@@ -3315,6 +3364,7 @@ void RB_StageIteratorGeneric( void )
 	// so it must run after the model-lighting fill (which owns RGB) and, like it, before
 	// the attribute upload below. Self-gating on shader->needsDistFade.
 	RB_FillDistFadeAlpha();
+	RB_FillSkyFadeAlpha();	// HZM coop [EA decode 2026-11-23]
 
 	// ^~^~^ SKELFLOOD (bug-1131): r_skeldiag >= 7 floods every char model's CPU lighting
 	// colors MAGENTA right before the attribute upload - a drawn-but-dark actor turns
