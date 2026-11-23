@@ -399,6 +399,10 @@ const char *SV_ByoMissionText( const char *map ) {
 	if ( !Q_stricmpn( b, "coop_fl_1_1", 11 ) ) {
 		return "SEALED ORDERS, a mission from your own Medal of Honor: Frontline disc";
 	}
+	// HZM coop [v1.10.91, bug-11523] the second Frontline level (converter 1.10.91.2): named, not the generic Frontline line
+	if ( !Q_stricmpn( b, "coop_fl_1_3", 11 ) ) {
+		return "ANCHOR & ANVIL, a mission from your own Medal of Honor: Frontline disc";
+	}
 	if ( !Q_stricmpn( b, "coop_ea_1_11", 12 ) ) {
 		return "THEIR DYING BREATH, a mission from your own Medal of Honor: European Assault disc";
 	}
