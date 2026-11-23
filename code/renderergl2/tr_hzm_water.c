@@ -2107,13 +2107,13 @@ Draws the far water plane: one sheet at the waterline, as wide as the view reach
 the far plane. r_hzmWaterFar 0 switches it off.
 ================
 */
-void RB_HZMWaterFar( void )
+void RB_HZMWaterFar( qboolean depthHacked )
 {
 	static const vec5_t	noDeform = { 0, 0, 0, 0, 0 };
 	trRefEntity_t	*oldEntity = backEnd.currentEntity;
 	orientationr_t	oldOr = backEnd.or;
 	shader_t		*oldShader = tess.shader;
-	mat4_t			oldMv;
+	mat4_t			oldMv, oldProj;
 
 	hzmWaterFarDone = qtrue;
 	if ( !s_farOn || !HZM_WaterOmahaOn() || !s_farShader || !r_hzmWaterFar || !r_hzmWaterFar->integer || backEnd.projection2D
@@ -2124,6 +2124,17 @@ void RB_HZMWaterFar( void )
 		return;
 	}
 	Mat4Copy( glState.modelview, oldMv );
+	// [bug-11468] Sealed Orders dock, user: "still have some visual water glitches towards the end": the far sea drew OVER
+	// the crates, the wire and the fence at eye height. This runs from RB_RenderDrawSurfList at the shader change, BEFORE
+	// that loop's entity-change block puts the world's depth range and projection back - so when the batch before the
+	// first water batch was a RF_DEPTHHACK entity (the view weapon: qglDepthRange 0..0.3, its own projection) the sheet
+	// took those, landed in front of every world surface and passed the depth test wherever its mask says sea. The plane
+	// is world geometry: world depth range and the view's projection for its draw, the caller's put back after.
+	Mat4Copy( glState.projection, oldProj );
+	if ( depthHacked ) {
+		qglDepthRange( 0, 1 );
+	}
+	GL_SetProjectionMatrix( backEnd.viewParms.projectionMatrix );
 	backEnd.currentEntity = &tr.worldEntity;
 	backEnd.or = backEnd.viewParms.world;
 	GL_SetModelviewMatrix( backEnd.or.modelMatrix );
@@ -2140,6 +2151,10 @@ void RB_HZMWaterFar( void )
 	tess.shader = oldShader;
 	backEnd.currentEntity = oldEntity;
 	backEnd.or = oldOr;
+	if ( depthHacked ) {
+		qglDepthRange( 0, 0.3 );       // as tr_backend.c's entity-change block set it
+	}
+	GL_SetProjectionMatrix( oldProj );
 	GL_SetModelviewMatrix( oldMv );
 }
 

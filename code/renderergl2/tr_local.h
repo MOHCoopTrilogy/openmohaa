@@ -5011,7 +5011,7 @@ void RB_HZMWaterDbg( const char *why );
 void R_HZMWaterLazyTag( shader_t *sh );
 void RB_HZMWaterPass( int deformGen, const vec5_t deformParams );
 void RB_HZMWaterDepthSnapshot( void );
-void RB_HZMWaterFar( void );
+void RB_HZMWaterFar( qboolean depthHacked );
 extern qboolean hzmWaterFarDone;
 extern qboolean hzmWaterSnapValid;
 extern qboolean hzmWaterColorSnapValid;     // HZM water extras: this view's scene colour snapshot (shore edge)

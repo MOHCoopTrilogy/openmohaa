@@ -970,7 +970,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			// HZM far water: the plane that carries a sea or river past the end of its brush, once a view, before its first
 			// water batch (tess is empty here; the real water then draws over it)
 			if ( shader->hzmWaterPreset && shader->hzmWaterPreset != 2 && !hzmWaterFarDone && !backEnd.depthFill ) {
-				RB_HZMWaterFar();
+				RB_HZMWaterFar( oldDepthRange );     // [bug-11468] the depth range the last batch left set
 			}
 			RB_BeginSurface( shader, fogNum, cubemapIndex );
 			backEnd.pc.c_surfBatches++;
