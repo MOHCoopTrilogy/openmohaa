@@ -344,7 +344,7 @@ void QDECL Com_Printf( const char *fmt, ... ) {
                         struct tm tms_local;
                         struct tm tms_gm;
                         double tz;
-                        const char* tzStr;
+                        char tzStr[32];
                         char buffer[26];
 
                         t = time(NULL);
@@ -363,10 +363,14 @@ void QDECL Com_Printf( const char *fmt, ... ) {
                         FS_Write(buffer, strlen(buffer), logfile);
                         FS_Write(" ", 1, logfile);
 
+                        // HZM [bug-11457] never va() here: this runs inside EVERY Com_Printf, so it recycled a va()
+                        // buffer a caller still held across its own print. The menu ambience (cl_uiscene.cpp
+                        // WxAmbPlay) then started the sound "utc-6.000" - the log's time-zone text - instead of
+                        // its bird call, and played sound/default.wav
                         if (tz >= 0) {
-                            tzStr = va("UTC+%.03f", tz);
+                            Com_sprintf(tzStr, sizeof(tzStr), "UTC+%.03f", tz);
                         } else {
-                            tzStr = va("UTC%.03f", tz);
+                            Com_sprintf(tzStr, sizeof(tzStr), "UTC%.03f", tz);
                         }
 
                         FS_Write(tzStr, strlen(tzStr), logfile);

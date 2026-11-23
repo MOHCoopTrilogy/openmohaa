@@ -390,7 +390,8 @@ static void WxAmbPlay(const char *name, float vol, bool dbg)
         return;
     }
     const int  stopV = Cvar_VariableIntegerValue("ui_atcStop");
-    const char *fn   = (stopV == 3 || stopV == 4) ? va("sound/menu/amb/%s.wav", name) : va("sound/menu/amb/%s_h.wav", name);   // the room hears it muffled
+    char        fn[MAX_QPATH];   // [bug-11457] own copy: S_RegisterSound prints, and a print may recycle va()
+    Com_sprintf(fn, sizeof(fn), (stopV == 3 || stopV == 4) ? "sound/menu/amb/%s.wav" : "sound/menu/amb/%s_h.wav", name);   // the room hears it muffled
     const sfxHandle_t h = S_RegisterSound(fn, qfalse, qfalse);
     const float       len = h ? S_GetSoundTime(h) : 0.0f;
     s_wxOneUntil          = now + (int)((len > 0.0f ? len : 8.0f) * 1000.0f) + 600;
