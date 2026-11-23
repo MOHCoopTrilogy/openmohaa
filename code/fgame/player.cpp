@@ -5502,8 +5502,8 @@ void Player::ClientMove(usercmd_t *ucmd)
         // HZM coop [user 2026-11-23] SLOPE PROBE (coop_slopeDebug 1), the measuring side of the slope
         // grip fix in PM_WalkMove. Prints origin, velocity, the stance cap and the ground normal every
         // 250 ms so a harness can read drift while still and uphill speed while climbing.
-        // coop_slopeFind "lo hi" (ground normal z range) searches a 48u grid up to 3072u around the
-        // player for a walkable stretch whose normal stays in range 96u up and down the fall line, and
+        // coop_slopeFind "lo hi" (ground normal z range) (optionally "lo hi x y z", a centre) searches a 48u grid up to 3072u around the
+        // player for world ground in range with a clear runway up the fall line (see below), and
         // prints it with the uphill yaw; coop_slopeTele "x y z yaw" puts the player there. All ship OFF.
         {
             static cvar_t *pSDbg = NULL, *pSFind = NULL;
@@ -5540,7 +5540,9 @@ void Player::ClientMove(usercmd_t *ucmd)
                 float lo = 0, hi = 0;
                 bool  bFound = false;
 
-                if (sscanf(pSFind->string, "%f %f", &lo, &hi) == 2) {
+                float cx = origin[0], cy = origin[1], cz = origin[2];
+                int   nArg = sscanf(pSFind->string, "%f %f %f %f %f", &lo, &hi, &cx, &cy, &cz);
+                if (nArg >= 2) {
                     Vector vMins(-15, -15, 0), vMaxs(15, 15, 94);
 
                     for (int ring = 0; ring <= 64 && !bFound; ring++) {
@@ -5549,14 +5551,14 @@ void Player::ClientMove(usercmd_t *ucmd)
                                 if (abs(gx) != ring && abs(gy) != ring) {
                                     continue;
                                 }
-                                Vector  vTop(origin[0] + gx * 48.0f, origin[1] + gy * 48.0f, origin[2] + 512.0f);
+                                Vector  vTop(cx + gx * 48.0f, cy + gy * 48.0f, cz + 512.0f);
                                 trace_t t = G_Trace(vTop, vMins, vMaxs, vTop - Vector(0, 0, 1536), this,
                                                     MASK_PLAYERSOLID, qfalse, "coop_slopeFind");
                                 if (t.startsolid || t.allsolid || t.fraction >= 1.0f || !t.ent || t.ent->entity != world
                                     || t.plane.normal[2] < lo || t.plane.normal[2] > hi) {
                                     continue;
                                 }
-                                // runway: 128u down and 512u up the fall line (any of 8 headings when flat), every 32u on
+                                // runway: 128u down and 256u up the fall line (any of 8 headings when flat), every 32u on
                                 // world ground in the band, no step over 32u, and the box sliding along it unblocked
                                 float fH  = sqrt(t.plane.normal[0] * t.plane.normal[0] + t.plane.normal[1] * t.plane.normal[1]);
                                 int   nHd = (fH < 0.02f) ? 8 : 1;
@@ -5571,13 +5573,13 @@ void Player::ClientMove(usercmd_t *ucmd)
                                     Vector vPrv = t.endpos;
                                     for (int dirSign = 1; dirSign >= -1 && bOk; dirSign -= 2) {
                                         vPrv = t.endpos;
-                                        for (int k = 1; k <= (dirSign > 0 ? 16 : 4) && bOk; k++) {
+                                        for (int k = 1; k <= (dirSign > 0 ? 8 : 4) && bOk; k++) {
                                             Vector  vC = Vector(t.endpos) + vDir * (32.0f * k * dirSign);
                                             Vector  vS(vC[0], vC[1], vPrv[2] + 64.0f);
                                             trace_t t2 = G_Trace(vS, vMins, vMaxs, vS - Vector(0, 0, 192), this,
                                                                  MASK_PLAYERSOLID, qfalse, "coop_slopeFind2");
                                             if (t2.startsolid || t2.fraction >= 1.0f || !t2.ent || t2.ent->entity != world
-                                                || t2.plane.normal[2] < lo - 0.04f || t2.plane.normal[2] > hi + 0.04f
+                                                || t2.plane.normal[2] < lo - 0.06f || t2.plane.normal[2] > hi + 0.06f
                                                 || fabs(t2.endpos[2] - vPrv[2]) > 32.0f) {
                                                 bOk = false;
                                                 break;
