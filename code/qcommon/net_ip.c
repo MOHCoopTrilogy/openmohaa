@@ -114,6 +114,7 @@ static cvar_t	*net_ip;
 static cvar_t	*net_ip6;
 static cvar_t	*net_port;
 static cvar_t	*net_port6;
+static cvar_t	*net_portStrict;	// HZM coop [bug-11450] 1 = bind net_port exactly or stop (never move to +1..+9)
 static cvar_t	*net_mcast6addr;
 static cvar_t	*net_mcast6iface;
 
@@ -1400,7 +1401,7 @@ void NET_OpenIP( void ) {
 
 	if(net_enabled->integer & NET_ENABLEV6)
 	{
-		for( i = 0 ; i < 10 ; i++ )
+		for( i = 0 ; i < ( net_portStrict->integer ? 1 : 10 ) ; i++ )
 		{
 			ip6_socket = NET_IP6Socket(net_ip6->string, port6 + i, &boundto, &err);
 			if (ip6_socket != INVALID_SOCKET)
@@ -1420,7 +1421,10 @@ void NET_OpenIP( void ) {
 
 	if(net_enabled->integer & NET_ENABLEV4)
 	{
-		for( i = 0 ; i < 10 ; i++ ) {
+		// HZM coop [bug-11450] stock ioq3 moves to port+1..+9 when the port is taken - silently, so a dedicated
+		// server started while the game is open (its client socket binds 12203 too) lands on 12204 and friends
+		// joining by IP alone reach nothing. net_portStrict 1 (the MOH Coop Server app sets it) stops instead.
+		for( i = 0 ; i < ( net_portStrict->integer ? 1 : 10 ) ; i++ ) {
 			ip_socket = NET_IPSocket( net_ip->string, port + i, &err );
 			if (ip_socket != INVALID_SOCKET) {
 				Cvar_SetValue( "net_port", port + i );
@@ -1437,6 +1441,11 @@ void NET_OpenIP( void ) {
 			}
 		}
 		
+		if ( ip_socket == INVALID_SOCKET && net_portStrict->integer && err != EAFNOSUPPORT ) {
+			Com_Printf( "^~^~^ NETPORT busy port=%i\n", port );
+			Com_Error( ERR_FATAL, "net_portStrict: UDP port %i is already in use by another program (is the game or another "
+				"server open?). Close it, or give this server another port.", port );
+		}
 		if(ip_socket == INVALID_SOCKET)
 			Com_Printf( "WARNING: Couldn't bind to a v4 ip address.\n");
 	}
@@ -1478,6 +1487,7 @@ static qboolean NET_GetCvars( void ) {
 	net_port->modified = qfalse;
 	
 	net_port6 = Cvar_Get( "net_port6", va( "%i", PORT_SERVER ), CVAR_LATCH );
+	net_portStrict = Cvar_Get( "net_portStrict", "0", CVAR_LATCH );
 	modified += net_port6->modified;
 	net_port6->modified = qfalse;
 
