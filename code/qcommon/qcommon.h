@@ -248,7 +248,7 @@ typedef struct {
 } netadr_t;
 
 void		NET_Init( void );
-extern unsigned long long net_bytesSent, net_bytesRecv; // HZM [bug-11488]
+extern unsigned long long net_bytesSent, net_bytesRecv; // HZM [bug-11496]
 void		NET_Shutdown( void );
 void		NET_Restart_f( void );
 void		NET_Config( qboolean enableNetworking );

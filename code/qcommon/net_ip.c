@@ -529,7 +529,7 @@ NET_GetPacket
 Receive one packet
 ==================
 */
-// HZM [bug-11488] UDP payload bytes this process sent / received on its game sockets (SVTPS in= / out=)
+// HZM [bug-11496] UDP payload bytes this process sent / received on its game sockets (SVTPS in= / out=)
 unsigned long long net_bytesSent = 0, net_bytesRecv = 0;
 
 qboolean NET_GetPacket(netadr_t *net_from, msg_t *net_message, fd_set *fdr)
