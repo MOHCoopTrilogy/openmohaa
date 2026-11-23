@@ -274,6 +274,20 @@ static void ComputeTexMods( shaderStage_t *pStage, int bundleNum, vec4_t outMatr
 									matrix );
 			break;
 
+		// HZM gl2 parity (fl-glass-r100): gl1 RB_CalcOffsetTexCoords as a translation matrix. gl1 tests
+		// offset[0] for BOTH axes (so t is fromEntity whenever s is); reproduced so both renderers agree.
+		case TMOD_OFFSET:
+			{
+				const float *off = bundle->texMods[tm].scroll;
+				const trRefEntity_t *ce = backEnd.currentEntity;
+
+				matrix[0] = 1.0f; matrix[2] = 0.0f;
+				matrix[1] = 0.0f; matrix[3] = 1.0f;
+				matrix[4] = off[0] != 1234567 ? off[0] : ( ce ? ce->e.shader_data[0] : 0.0f );
+				matrix[5] = off[0] != 1234567 ? off[1] : ( ce ? ce->e.shader_data[1] : 0.0f );
+			}
+			break;
+
 		default:
 			ri.Error( ERR_DROP, "ERROR: unknown texmod '%d' in shader '%s'", bundle->texMods[tm].type, tess.shader->name );
 			break;
@@ -298,6 +312,7 @@ static void ComputeTexMods( shaderStage_t *pStage, int bundleNum, vec4_t outMatr
 		case TMOD_STRETCH:
 		case TMOD_TRANSFORM:
 		case TMOD_ROTATE:
+		case TMOD_OFFSET:
 		default:
 			outMatrix[tm*2+0][0] = matrix[0]; outMatrix[tm*2+0][1] = matrix[2]; outMatrix[tm*2+0][2] = matrix[4];
 			outMatrix[tm*2+1][0] = matrix[1]; outMatrix[tm*2+1][1] = matrix[3]; outMatrix[tm*2+1][2] = matrix[5];

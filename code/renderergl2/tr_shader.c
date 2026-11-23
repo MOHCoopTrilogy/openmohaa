@@ -656,6 +656,36 @@ static void ParseTexMod( char *_text, shaderStage_t *stage, int cntBundle ) // H
 	{
 		tmi->type = TMOD_ENTITY_TRANSLATE;
 	}
+	//
+	// offset - HZM gl2 parity (fl-glass-r100), mirrors renderergl1 tr_shader.c "offset": a fixed s/t
+	// offset, or "fromEntity" (sentinel 1234567, as gl1) = the drawn entity's shader_data, plus gl1's
+	// optional random add per axis. Without it gl2 warned "unknown tcMod" and drew the stage unshifted.
+	//
+	else if ( !Q_stricmp( token, "offset" ) )
+	{
+		int k;
+
+		for ( k = 0; k < 2; k++ ) {
+			token = COM_ParseExt( text, qfalse );
+			if ( token[0] == 0 ) {
+				ri.Printf( PRINT_WARNING, "WARNING: missing offset parms in shader '%s'\n", shader.name );
+				return;
+			}
+			tmi->scroll[k] = !Q_stricmp( token, "fromEntity" ) ? 1234567 : atof( token );
+		}
+		for ( k = 0; k < 2; k++ ) {
+			token = COM_ParseExt( text, qfalse );
+			if ( token[0] ) {
+				float r = atof( token );
+				if ( r < 0 ) {
+					tmi->scroll[k] -= ( rand() % (int)( r * 1000.0 + 1.0 ) ) / 1000.0;
+				} else if ( r > 0 ) {
+					tmi->scroll[k] += ( rand() % (int)( r * 1000.0 + 1.0 ) ) / 1000.0;
+				}
+			}
+		}
+		tmi->type = TMOD_OFFSET;
+	}
 	else
 	{
 		ri.Printf( PRINT_WARNING, "WARNING: unknown tcMod '%s' in shader '%s'\n", token, shader.name );
