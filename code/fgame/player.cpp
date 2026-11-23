@@ -5552,27 +5552,52 @@ void Player::ClientMove(usercmd_t *ucmd)
                                 Vector  vTop(origin[0] + gx * 48.0f, origin[1] + gy * 48.0f, origin[2] + 512.0f);
                                 trace_t t = G_Trace(vTop, vMins, vMaxs, vTop - Vector(0, 0, 1536), this,
                                                     MASK_PLAYERSOLID, qfalse, "coop_slopeFind");
-                                if (t.startsolid || t.allsolid || t.fraction >= 1.0f
+                                if (t.startsolid || t.allsolid || t.fraction >= 1.0f || !t.ent || t.ent->entity != world
                                     || t.plane.normal[2] < lo || t.plane.normal[2] > hi) {
                                     continue;
                                 }
-                                Vector vN(t.plane.normal[0], t.plane.normal[1], 0);
-                                vN.normalize();
-                                bool bOk = true;
-                                for (int s = -1; s <= 1 && bOk; s += 2) {
-                                    Vector  vP = Vector(t.endpos) - vN * (96.0f * s) + Vector(0, 0, 256);
-                                    trace_t t2 = G_Trace(vP, vMins, vMaxs, vP - Vector(0, 0, 768), this,
-                                                         MASK_PLAYERSOLID, qfalse, "coop_slopeFind2");
-                                    if (t2.startsolid || t2.fraction >= 1.0f || t2.plane.normal[2] < lo - 0.03f
-                                        || t2.plane.normal[2] > hi + 0.03f) {
-                                        bOk = false;
+                                // runway: 128u down and 512u up the fall line (any of 8 headings when flat), every 32u on
+                                // world ground in the band, no step over 32u, and the box sliding along it unblocked
+                                float fH  = sqrt(t.plane.normal[0] * t.plane.normal[0] + t.plane.normal[1] * t.plane.normal[1]);
+                                int   nHd = (fH < 0.02f) ? 8 : 1;
+                                for (int hd = 0; hd < nHd && !bFound; hd++) {
+                                    Vector vDir;
+                                    if (nHd == 1) {
+                                        vDir = Vector(-t.plane.normal[0] / fH, -t.plane.normal[1] / fH, 0);
+                                    } else {
+                                        vDir = Vector(cos(DEG2RAD(hd * 45.0f)), sin(DEG2RAD(hd * 45.0f)), 0);
                                     }
-                                }
-                                if (bOk) {
-                                    bFound = true;
-                                    gi.Printf("^~^~^ SLOPEFIND ok pos=%.1f %.1f %.1f nz=%.3f upyaw=%.1f\n",
-                                              t.endpos[0], t.endpos[1], t.endpos[2] + 1.0f, t.plane.normal[2],
-                                              RAD2DEG(atan2(-t.plane.normal[1], -t.plane.normal[0])));
+                                    bool   bOk  = true;
+                                    Vector vPrv = t.endpos;
+                                    for (int dirSign = 1; dirSign >= -1 && bOk; dirSign -= 2) {
+                                        vPrv = t.endpos;
+                                        for (int k = 1; k <= (dirSign > 0 ? 16 : 4) && bOk; k++) {
+                                            Vector  vC = Vector(t.endpos) + vDir * (32.0f * k * dirSign);
+                                            Vector  vS(vC[0], vC[1], vPrv[2] + 64.0f);
+                                            trace_t t2 = G_Trace(vS, vMins, vMaxs, vS - Vector(0, 0, 192), this,
+                                                                 MASK_PLAYERSOLID, qfalse, "coop_slopeFind2");
+                                            if (t2.startsolid || t2.fraction >= 1.0f || !t2.ent || t2.ent->entity != world
+                                                || t2.plane.normal[2] < lo - 0.04f || t2.plane.normal[2] > hi + 0.04f
+                                                || fabs(t2.endpos[2] - vPrv[2]) > 32.0f) {
+                                                bOk = false;
+                                                break;
+                                            }
+                                            trace_t t3 = G_Trace(vPrv + Vector(0, 0, 4), vMins, vMaxs,
+                                                                 Vector(t2.endpos) + Vector(0, 0, 4), this, MASK_PLAYERSOLID,
+                                                                 qfalse, "coop_slopeFind3");
+                                            if (t3.startsolid || t3.fraction < 1.0f) {
+                                                bOk = false;
+                                                break;
+                                            }
+                                            vPrv = t2.endpos;
+                                        }
+                                    }
+                                    if (bOk) {
+                                        bFound = true;
+                                        gi.Printf("^~^~^ SLOPEFIND ok pos=%.1f %.1f %.1f nz=%.3f upyaw=%.1f\n",
+                                                  t.endpos[0], t.endpos[1], t.endpos[2] + 1.0f, t.plane.normal[2],
+                                                  RAD2DEG(atan2(vDir[1], vDir[0])));
+                                    }
                                 }
                             }
                         }
