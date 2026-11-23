@@ -1455,7 +1455,7 @@ A map load is not lag: the window restarts on a new map, and that first frame is
 static void SV_TpsLog_Frame( int msec, int frameMsec, int ticks, unsigned long long workUs ) {
 	static int                winStart = -1, lastServerId = -1, lastBehindPrint = 0, settleUntil = 0;
 	static int                frames, ticksRun, gapMax, late, behindWorst, behindTicks, behindGap, behindEvents;
-	static unsigned long long workSum, workMax;
+	static unsigned long long workSum, workMax, netIn0, netOut0;
 	int                       now = Sys_Milliseconds();
 
 	if ( !sv_tpsLog || !sv_tpsLog->integer ) {
@@ -1478,6 +1478,8 @@ static void SV_TpsLog_Frame( int msec, int frameMsec, int ticks, unsigned long l
 		}
 		settleUntil = 0;
 		winStart = now;
+		netIn0 = net_bytesRecv;
+		netOut0 = net_bytesSent;
 		frames = ticksRun = gapMax = late = 0;
 		behindWorst = behindTicks = behindGap = behindEvents = 0;
 		workSum = workMax = 0;
@@ -1523,9 +1525,11 @@ static void SV_TpsLog_Frame( int msec, int frameMsec, int ticks, unsigned long l
 				players++;
 			}
 		}
-		Com_Printf( "^~^~^ SVTPS target=%.1f actual=%.1f avg=%.2f max=%.1f gap=%d late=%d dropped=%d players=%d secs=%.0f\n",
+		Com_Printf( "^~^~^ SVTPS target=%.1f actual=%.1f avg=%.2f max=%.1f gap=%d late=%d dropped=%d players=%d secs=%.0f in=%.1f out=%.1f\n",
 			target, ticksRun / secs, frames ? ( workSum / (double)frames ) / 1000.0 : 0.0, workMax / 1000.0, gapMax,
-			late, dropped, players, secs );
+			late, dropped, players, secs, ( net_bytesRecv - netIn0 ) / 1024.0 / secs, ( net_bytesSent - netOut0 ) / 1024.0 / secs );
+		netIn0 = net_bytesRecv;
+		netOut0 = net_bytesSent;
 		winStart = now;
 		frames = ticksRun = gapMax = late = 0;
 		workSum = workMax = 0;

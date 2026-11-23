@@ -529,6 +529,9 @@ NET_GetPacket
 Receive one packet
 ==================
 */
+// HZM [bug-11488] UDP payload bytes this process sent / received on its game sockets (SVTPS in= / out=)
+unsigned long long net_bytesSent = 0, net_bytesRecv = 0;
+
 qboolean NET_GetPacket(netadr_t *net_from, msg_t *net_message, fd_set *fdr)
 {
 	int 	ret;
@@ -576,6 +579,7 @@ qboolean NET_GetPacket(netadr_t *net_from, msg_t *net_message, fd_set *fdr)
 			}
 			
 			net_message->cursize = ret;
+			net_bytesRecv += (unsigned)ret;
 			return qtrue;
 		}
 	}
@@ -604,6 +608,7 @@ qboolean NET_GetPacket(netadr_t *net_from, msg_t *net_message, fd_set *fdr)
 			}
 			
 			net_message->cursize = ret;
+			net_bytesRecv += (unsigned)ret;
 			return qtrue;
 		}
 	}
@@ -632,6 +637,7 @@ qboolean NET_GetPacket(netadr_t *net_from, msg_t *net_message, fd_set *fdr)
 			}
 			
 			net_message->cursize = ret;
+			net_bytesRecv += (unsigned)ret;
 			return qtrue;
 		}
 	}
@@ -686,6 +692,9 @@ void Sys_SendPacket( int length, const void *data, netadr_t to ) {
 			ret = sendto( ip_socket, data, length, 0, (struct sockaddr *) &addr, sizeof(struct sockaddr_in) );
 		else if(addr.ss_family == AF_INET6)
 			ret = sendto( ip6_socket, data, length, 0, (struct sockaddr *) &addr, sizeof(struct sockaddr_in6) );
+	}
+	if ( ret > 0 ) {
+		net_bytesSent += (unsigned)ret;
 	}
 	if( ret == SOCKET_ERROR ) {
 		int err = socketError;
