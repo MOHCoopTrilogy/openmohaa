@@ -947,9 +947,11 @@ static void SVR_Rotate( void ) {
 	int		num, n = 0, i;
 	char	ext[16];
 	char	path[MAX_OSPATH];
-	long	total = 0;
+	// HZM coop [bug-11443] 64-bit: `long` is 32-bit on Windows, so 2048 MB (the default) overflowed to a negative cap
+	// (= no size cap at all), 4096 to 0, and 5000 to ~904 MB; a folder over 2 GB also overflowed the running total
+	long long	total = 0;
 	int		maxFiles = sv_autoRecordMax->integer;
-	long	maxBytes = sv_autoRecordMaxMB->integer * 1024L * 1024L;
+	long long	maxBytes = (long long)sv_autoRecordMaxMB->integer * 1024 * 1024;
 
 	Com_sprintf( ext, sizeof( ext ), ".dm_%d", com_protocol->integer );
 	list = FS_ListFiles( "demos", ext, qfalse, &num );
