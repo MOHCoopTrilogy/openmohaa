@@ -1631,8 +1631,8 @@ void R_DepthViewAllows(int viewFlags, int shadowCascade, qboolean *allowChars, q
 	                          || (viewFlags & VPF_SUNWORLD)));
 }
 
-qboolean R_DepthViewSkips(const shader_t *shader, const trRefEntity_t *entities, int entityNum,
-                          qboolean allowChars, qboolean allowCutout)
+qboolean R_DepthViewSkips(const shader_t *shader, const trRefEntity_t *entities, int numEntities, int entityNum,
+                          qboolean isStatic, qboolean allowChars, qboolean allowCutout)
 {
 	if (!shader || shader->sort == SS_PORTAL) {
 		return qfalse;
@@ -1643,7 +1643,11 @@ qboolean R_DepthViewSkips(const shader_t *shader, const trRefEntity_t *entities,
 	if (shader->hasAlphaTest && !allowCutout) {
 		return qtrue;                       // bug-gl2-foliage-white (main prepass only)
 	}
-	if (!allowChars && entities && entityNum >= 0 && entityNum < MAX_REFENTITIES) {
+	// HZM gl2 [bug-11456] only a REAL refentity of THIS view may be dereferenced. A static model's sort key carries its
+	// static index in the entity field, and a slot at or past num_entities is left over from an earlier scene: the
+	// first cubemap bake of a map load (R_RenderCubemapSide, no entities) read the 3D menu's freed tiki through a
+	// static index and crashed the joining client (tester dumps, m5l2b, R_DepthViewSkips+0x66).
+	if (!allowChars && !isStatic && entities && entityNum >= 0 && entityNum < numEntities && entityNum < MAX_REFENTITIES) {
 		const trRefEntity_t *ce = &entities[entityNum];
 		if (ce->e.tiki && ce->e.tiki->a && ce->e.tiki->a->bIsCharacter) {
 			return qtrue;                   // bug-gl2-invisible-live-char-depthprepass
@@ -1668,7 +1672,8 @@ qboolean R_DepthViewSkipsFrontend(const shader_t *shader)
 	entityNum = ( sort >> QSORT_REFENTITYNUM_SHIFT ) & REFENTITYNUM_MASK;
 	sortedShader = tr.sortedShaders[ ( sort >> QSORT_SHADERNUM_SHIFT ) & (MAX_SORTED_SHADERS-1) ];
 	R_DepthViewAllows(tr.viewParms.flags, tr.viewParms.shadowCascade, &allowChars, &allowCutout);
-	return R_DepthViewSkips(sortedShader, tr.refdef.entities, entityNum, allowChars, allowCutout);
+	return R_DepthViewSkips(sortedShader, tr.refdef.entities, tr.refdef.num_entities, entityNum,
+	                        (qboolean)(tr.shiftedIsStatic != 0), allowChars, allowCutout);
 }
 
 /*

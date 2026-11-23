@@ -4879,7 +4879,8 @@ extern qboolean r_drawSurfNoWrap;   // latched from r_shadowHarden at the top of
 extern int      r_drawSurfCap;      // current add limit (MAX_DRAWSURFS, or half of it before the main view)
 extern int      r_drawSurfDrops;    // surfaces refused this frame
 void     R_DepthViewAllows(int viewFlags, int shadowCascade, qboolean *allowChars, qboolean *allowCutout);
-qboolean R_DepthViewSkips(const shader_t *shader, const trRefEntity_t *entities, int entityNum,
+qboolean R_DepthViewSkips(const shader_t *shader, const trRefEntity_t *entities, int numEntities, int entityNum,
+                          qboolean isStatic,
                           qboolean allowChars, qboolean allowCutout);
 qboolean R_DepthViewSkipsFrontend(const shader_t *shader);
 qboolean R_ShadowFarInputsChanged(void);

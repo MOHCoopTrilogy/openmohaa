@@ -534,10 +534,11 @@ void RB_BeginDrawingView (void) {
 // so the color-pass fragments land BEHIND the prepass depth and fail LEQUAL (samplesPassed=0 =>
 // invisible). Excluding them (they draw only in the main opaque pass, LEQUAL vs the world/other-opaque
 // depth) removes any prepass/color depth mismatch. Non-character skeletal props stay in the prepass.
-static qboolean RB_IsCharacterSkelEntity(int entityNum)
+static qboolean RB_IsCharacterSkelEntity(int entityNum, qboolean isStatic)
 {
 	trRefEntity_t *ce;
-	if (entityNum < 0 || entityNum >= MAX_REFENTITIES) {
+	// [bug-11456] a static model's index or a slot past this view's entities is no refentity (see R_DepthViewSkips)
+	if (isStatic || entityNum < 0 || entityNum >= MAX_REFENTITIES || entityNum >= backEnd.refdef.num_entities) {
 		return qfalse; // world / out-of-range -> not a character
 	}
 	ce = &backEnd.refdef.entities[entityNum];
@@ -572,10 +573,11 @@ static qboolean RB_IsCharacterSkelEntity(int entityNum)
 // is close to impossible to attribute later. Now they cannot diverge.
 // HZM gl2 shadow hardening (plan P1a): the body now lives in R_DepthViewSkips (tr_main.c), shared with the
 // frontend so shadow views stop ADDING what this pass skips. Same tests, same order.
-static qboolean RB_DepthFillSkip(const shader_t *shader, int entityNum,
+static qboolean RB_DepthFillSkip(const shader_t *shader, int entityNum, qboolean isStatic,
                                  qboolean allowChars, qboolean allowCutout)
 {
-	return R_DepthViewSkips(shader, backEnd.refdef.entities, entityNum, allowChars, allowCutout);
+	return R_DepthViewSkips(shader, backEnd.refdef.entities, backEnd.refdef.num_entities, entityNum, isStatic,
+	                        allowChars, allowCutout);
 }
 
 // r_shadowDebug 3 accounting: how many character surfaces actually reached the cascade
@@ -892,13 +894,13 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			}
 			// see RB_DepthFillSkip: bug-gl2-foliage-white + bug-gl2-invisible-live-char-depthprepass
 			// stay in force for the MAIN-view prepass; a VPF_DEPTHSHADOW cascade lets casters through.
-			if (backEnd.depthFill && RB_DepthFillSkip(shader, entityNum, allowChars, allowCutout)) {
-				if (isShadowView && RB_IsCharacterSkelEntity(entityNum)) {
+			if (backEnd.depthFill && RB_DepthFillSkip(shader, entityNum, bStaticModel, allowChars, allowCutout)) {
+				if (isShadowView && RB_IsCharacterSkelEntity(entityNum, bStaticModel)) {
 					rb_shadowCharsSkipped++;
 				}
 				continue;
 			}
-			if (backEnd.depthFill && isShadowView && RB_IsCharacterSkelEntity(entityNum)) {
+			if (backEnd.depthFill && isShadowView && RB_IsCharacterSkelEntity(entityNum, bStaticModel)) {
 				rb_shadowCharsDrawn++;
 			}
 
@@ -981,13 +983,13 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 		// IDENTICAL predicate to the fast path above - see RB_DepthFillSkip. These two sites
 		// must never diverge; that is the entire reason the test lives in one function.
-		if (backEnd.depthFill && RB_DepthFillSkip(shader, entityNum, allowChars, allowCutout)) {
-			if (isShadowView && RB_IsCharacterSkelEntity(entityNum)) {
+		if (backEnd.depthFill && RB_DepthFillSkip(shader, entityNum, bStaticModel, allowChars, allowCutout)) {
+			if (isShadowView && RB_IsCharacterSkelEntity(entityNum, bStaticModel)) {
 				rb_shadowCharsSkipped++;
 			}
 			continue;
 		}
-		if (backEnd.depthFill && isShadowView && RB_IsCharacterSkelEntity(entityNum)) {
+		if (backEnd.depthFill && isShadowView && RB_IsCharacterSkelEntity(entityNum, bStaticModel)) {
 			rb_shadowCharsDrawn++;
 		}
 

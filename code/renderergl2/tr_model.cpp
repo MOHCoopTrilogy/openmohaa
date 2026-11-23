@@ -3042,7 +3042,8 @@ extern "C" void R_SkelPreskin(drawSurf_t *drawSurfs, int numDrawSurfs)
             continue;
         }
         // [perf1 A4] a depth-only list draws only what RB_DepthFillSkip lets through: prepare just that
-        if (depthList && R_DepthViewSkips(shader, backEnd.refdef.entities, entityNum, allowChars, allowCutout)) {
+        if (depthList && R_DepthViewSkips(shader, backEnd.refdef.entities, backEnd.refdef.num_entities, entityNum,
+                                          qfalse, allowChars, allowCutout)) {
             continue;
         }
         ent = &backEnd.refdef.entities[entityNum];
