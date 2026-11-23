@@ -196,6 +196,12 @@ static void PM_Friction(void)
         // allow sinking underwater
         vel[0] = 0;
         vel[1] = 0;
+        // HZM coop [2026-11-23] slope grip (PM_WalkMove): stopped on walkable, non-slick ground means
+        // stopped - a leftover vz would be clipped back into a downhill drift on the next frame
+        if (pml.walking && pml.groundTrace.plane.normal[2] >= MIN_WALK_NORMAL
+            && !(pml.groundTrace.surfaceFlags & SURF_SLICK)) {
+            vel[2] = 0;
+        }
 
         return;
     }
@@ -678,18 +684,67 @@ static void PM_WalkMove(void)
         accelerate = pm_accelerate;
     }
 
-    PM_Accelerate(wishdir, wishspeed, accelerate);
+    // HZM coop [user 2026-11-23] SLOPE GRIP. "Our weight system makes you slide down hills ... and makes
+    // it harder to move up hills, as well as prone or crouch up them."
+    //
+    // Gravity ran INSIDE the walk: PM_StepSlideMove(qtrue) subtracts g*dt from vz every frame and clips
+    // it onto the ground plane, which turns it into a downhill push of g*nz*sqrt(1-nz^2) - up to
+    // 400 u/s^2 on a walkable slope. Ground friction is the only thing holding a player against it, and
+    // the momentum tuning (pm_friction 6.0 -> 4.5, see pm_accelerate) cut that to 225 u/s^2 standing
+    // (stop-speed floor 50) and ~120 prone (bug-2103's floor 27). So once moving on anything past
+    // ~18 deg (nz < 0.95) - ~9 deg prone - nothing could stop you and you slid, and the same push
+    // came straight off the uphill speed: 5.5*wishspeed of acceleration minus friction minus gravity
+    // left a crawl with no way up a medium hill (bug-2900's crouched bot climbed at 1-9 u/s).
+    //
+    // On walkable, non-slick ground the walk is now gravity-free - Quake 3's own PM_WalkMove recipe,
+    // and the one cover v3 already uses (PM_CoopCoverMove, "standing still in cover on a slope crept
+    // ~12 u/s downhill"). The velocity is clipped to the plane, so walking still follows the slope,
+    // and PmoveSingle's step-down snap keeps the feet on crests and stairs. Gravity returns the frame
+    // GroundTrace loses the ground (a ledge, a jump), and steep (nz < 0.7) and slick ground keep the
+    // stock slide exactly. Flat ground moves identically: there the clip removed the whole of g*dt
+    // anyway (only the -g*dt left in ps.velocity[2] after the move is gone).
+    //
+    // Climbing keeps a small, explicit grade cost instead of the gravity tax: up to 10% of the stance's
+    // speed straight up the steepest walkable grade, scaled by how far up the fall line you head and by
+    // the grade, so a hill still reads as a hill without wading. Shared bg code, deterministic.
+    {
+        const float *n     = pml.groundTrace.plane.normal;
+        qboolean     bGrip = !(pml.groundTrace.surfaceFlags & SURF_SLICK) && n[2] >= MIN_WALK_NORMAL;
 
-    if (pml.groundTrace.surfaceFlags & SURF_SLICK) {
-        pm->ps->velocity[2] -= pm->ps->gravity * pml.frametime;
-    }
+        if (bGrip && n[2] < 0.999f && wishspeed > 0.0f) {
+            float fH = sqrt(n[0] * n[0] + n[1] * n[1]);
+            // uphill = against the horizontal normal; wishdir already lies in the ground plane
+            float fUp    = -(wishdir[0] * n[0] + wishdir[1] * n[1]) / fH;
+            float fGrade = (1.0f - n[2]) / (1.0f - MIN_WALK_NORMAL);
 
-    // slide along the ground plane
-    PM_ClipVelocity(pm->ps->velocity, pml.groundTrace.plane.normal, pm->ps->velocity, OVERCLIP);
+            if (fUp > 0.0f) {
+                if (fUp > 1.0f) {
+                    fUp = 1.0f;
+                }
+                if (fGrade > 1.0f) {
+                    fGrade = 1.0f;
+                }
+                wishspeed *= 1.0f - 0.10f * fUp * fGrade;
+            }
+        }
 
-    // don't do anything if standing still
-    if (pm->ps->velocity[0] || pm->ps->velocity[1]) {
-        PM_StepSlideMove(qtrue);
+        PM_Accelerate(wishdir, wishspeed, accelerate);
+
+        if (pml.groundTrace.surfaceFlags & SURF_SLICK) {
+            pm->ps->velocity[2] -= pm->ps->gravity * pml.frametime;
+        }
+
+        // slide along the ground plane
+        PM_ClipVelocity(pm->ps->velocity, pml.groundTrace.plane.normal, pm->ps->velocity, OVERCLIP);
+
+        // don't do anything if standing still
+        if (pm->ps->velocity[0] || pm->ps->velocity[1]) {
+            PM_StepSlideMove(bGrip ? qfalse : qtrue);
+        } else if (bGrip) {
+            // at rest on good ground: no leftover along-plane vz for the next frame's clip to turn back
+            // into a downhill creep
+            pm->ps->velocity[2] = 0;
+        }
     }
 
     PM_CheckFeet(wishdir);
