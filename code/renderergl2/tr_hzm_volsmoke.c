@@ -749,7 +749,7 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	R_HZM_VsTune( &tune );
 	res = mode >= 2 ? 2 : 4;
-	steps = mode >= 2 ? 48 : 24;
+	steps = mode >= 2 ? 36 : 24;	// high 48 -> 36 with the temporal blend (solo 1440p: back 1.58 ms p50 at 48)
 	lsteps = mode >= 2 ? 4 : 2;
 	if ( tune.res >= 1 && tune.res <= 8 ) res = MAX( 2, tune.res );
 	if ( tune.steps > 0 ) steps = MIN( tune.steps, 128 );
@@ -789,7 +789,7 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			VectorSet4( T + 8, 0.0f, 0.0f, (float)steps, (float)lsteps );
 		}
 		VectorSet4( T + 16, tune.ext, tune.fire, 0.6f * tune.shadow, (float)( r_hzmVolSmokeDebug ? r_hzmVolSmokeDebug->integer : 0 ) );
-		VectorSet4( T + 20, tune.cov, mode >= 2 ? 20.0f : 40.0f, 0.0f, tune.taaW );	// g5: coverage gain, the longest world step
+		VectorSet4( T + 20, tune.cov, mode >= 2 ? 26.0f : 40.0f, 0.0f, tune.taaW );	// g5: coverage gain, the longest world step
 	}
 	// rows 1..n: sources
 	for ( i = 0; i < n; i++ ) {
