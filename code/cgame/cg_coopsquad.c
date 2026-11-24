@@ -277,9 +277,18 @@ static void CG_SqPlaceUpdate(void)
                 }
             }
             {
-                trace_t tw;
-                CG_SqTrace(&tw, a, c, CONTENTS_SOLID);
-                if (tw.fraction < 0.98f) {
+                // seen at the head, the chest or the hips (a man behind a fence or a low wall is still a target)
+                trace_t  tw;
+                vec3_t   hp;
+                int      h;
+                qboolean seen = qfalse;
+                for (h = 0; h < 3 && !seen; h++) {
+                    VectorCopy(c, hp);
+                    hp[2] += (h == 0) ? 0.0f : (h == 1 ? 22.0f : -24.0f);
+                    CG_SqTrace(&tw, a, hp, CONTENTS_SOLID);
+                    seen = tw.fraction >= 0.98f;
+                }
+                if (!seen) {
                     continue;
                 }
             }
