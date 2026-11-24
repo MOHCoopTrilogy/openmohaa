@@ -486,7 +486,11 @@ typedef enum {
 	// wash on the D-Day and both Africa shorelines (misc_outside.shader); under gl2 they hit the
 	// unknown-tcMod warning in ParseTexMod, the type stays TMOD_NONE, and the wash renders STATIC.
 	TMOD_WAVETRANS,
-	TMOD_WAVETRANT
+	TMOD_WAVETRANT,
+	// HZM gl2 parity (fl-glass-r100): gl1's `tcMod offset <s|fromEntity> <t|fromEntity>` (gl1 tr_shader.c
+	// "offset" branch, RB_CalcOffsetTexCoords). fromEntity reads the entity's shader_data, which the script
+	// `shader offset` event fills (s.tag_num / s.skinNum); appended at the end for the reason above.
+	TMOD_OFFSET
 } texMod_t;
 
 #define	MAX_SHADER_DEFORMS	3

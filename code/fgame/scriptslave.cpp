@@ -1423,6 +1423,13 @@ void ScriptSlave::UseFunc(Event* ev)
 
 void ScriptSlave::DamageFunc(Event *ev)
 {
+    // HZM coop [fl-glass-r100]: honour the `immune` list (Entity::DamageEvent does; this override skipped it), so a
+    // script_object made immune to bullets does not wake `waittill damage` on a bullet. The converted Frontline window
+    // panes are clay pigeons (in every blast's RadiusDamage list) immune to every non-blast means of death: without
+    // this a stray bullet stepped a pane, which the original never does. Objects with no immunities are unchanged.
+    if (ev->NumArgs() >= 9 && Immune(ev->GetInteger(9))) {
+        return;
+    }
     if (m_fHzmAirRadius > 0 && m_fHzmAirHp > 0) {
         HzmAircraftDamage(ev); // HZM coop [aircraft 2026-10-05]
     }
