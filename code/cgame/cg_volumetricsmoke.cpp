@@ -1164,8 +1164,8 @@ void ClientGameCommandManager::AddVSSSources()
 
     if (vss_showsources->integer) {
         // load sources
-        hModel  = cgi.R_RegisterModel("VSSSource.spr");
-        hModel2 = cgi.R_RegisterModel("VSSSource2.spr");
+        hModel  = CG_HzmSprRemap(cgi.R_RegisterModel("VSSSource.spr"));   // [smoke&fire] cg_hzmSprRemap
+        hModel2 = CG_HzmSprRemap(cgi.R_RegisterModel("VSSSource2.spr"));
 
         memset(&newEnt, 0, sizeof(newEnt));
         memset(vAng, 0, sizeof(vAng));

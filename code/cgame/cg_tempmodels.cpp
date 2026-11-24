@@ -57,6 +57,81 @@ extern Event EV_Client_SwipeOff;
 // 0 = a lookup every frame (the old code), 1 = remembered, 2 = both, differences counted (^~^~^ TEMPLEAF).
 //=============
 static cvar_t *cg_hzmTempLeaf;
+
+// [smoke&fire Phase 1] SPRITE REMAP (cg_hzmSprRemap, flags 0, default 0 = off). Our own smoke art replaces a retail
+// smoke sprite EVERYWHERE it is drawn - the ~1,190 weapon muzzle-smoke blocks, every volumetric (VSS) plume, chimneys -
+// without editing those tiks. Table: scripts/coop_sprremap.txt in the fx pak ("from.spr to.spr" lines, "exclude <map
+// prefix>" lines: Omaha and the disc missions keep the retail look). Remapped by HANDLE after registration (an int
+// compare per particle), re-read on every map; live: flipping the cvar takes effect on the next frame.
+#define HZM_SPRREMAP_MAX 32
+static int s_hzmRemapFrom[HZM_SPRREMAP_MAX], s_hzmRemapTo[HZM_SPRREMAP_MAX], s_hzmRemapN = -1;
+static char s_hzmRemapMap[MAX_QPATH];
+static cvar_t *cg_hzmSprRemap;
+
+static void CG_HzmSprRemapLoad(void)
+{
+    char *buf = NULL;
+    char       *p;
+    const char *tok;
+    char  from[MAX_QPATH];
+    int   excluded = 0;
+
+    s_hzmRemapN = 0;
+    Q_strncpyz(s_hzmRemapMap, cgs.mapname, sizeof(s_hzmRemapMap));
+    if (cgi.FS_ReadFile("scripts/coop_sprremap.txt", (void **)&buf, qtrue) <= 0 || !buf) {
+        return;
+    }
+    p = buf;
+    for (;;) {
+        tok = COM_Parse(&p);
+        if (!tok || !tok[0]) {
+            break;
+        }
+        if (!Q_stricmp(tok, "exclude")) {
+            tok = COM_Parse(&p);
+            // map prefix, matched against "maps/<name>"
+            if (tok && tok[0] && !Q_stricmpn(cgs.mapname + 5, tok, strlen(tok))) {
+                excluded = 1;
+            }
+            continue;
+        }
+        Q_strncpyz(from, tok, sizeof(from));
+        tok = COM_Parse(&p);
+        if (!tok || !tok[0] || s_hzmRemapN >= HZM_SPRREMAP_MAX) {
+            break;
+        }
+        s_hzmRemapFrom[s_hzmRemapN] = cgi.R_RegisterModel(from);
+        s_hzmRemapTo[s_hzmRemapN]   = cgi.R_RegisterModel(tok);
+        if (s_hzmRemapFrom[s_hzmRemapN] && s_hzmRemapTo[s_hzmRemapN]) {
+            s_hzmRemapN++;
+        }
+    }
+    cgi.FS_FreeFile(buf);
+    if (excluded) {
+        s_hzmRemapN = 0;
+    }
+    cgi.Printf("^~^~^ SPRREMAP %s: %d entries%s\n", cgs.mapname, s_hzmRemapN, excluded ? " (map excluded)" : "");
+}
+
+int CG_HzmSprRemap(int hModel)
+{
+    int i;
+    if (!cg_hzmSprRemap) {
+        cg_hzmSprRemap = cgi.Cvar_Get("cg_hzmSprRemap", "0", 0);
+    }
+    if (!cg_hzmSprRemap->integer || !hModel) {
+        return hModel;
+    }
+    if (s_hzmRemapN < 0 || Q_stricmp(s_hzmRemapMap, cgs.mapname)) {
+        CG_HzmSprRemapLoad();
+    }
+    for (i = 0; i < s_hzmRemapN; i++) {
+        if (s_hzmRemapFrom[i] == hModel) {
+            return s_hzmRemapTo[i];
+        }
+    }
+    return hModel;
+}
 // [smoke&fire D7] the tik keyword `spritegridlighting` set T2_SPRITEGRIDLIGHTING and nothing read it (only `collision`
 // lit smoke). 1 = mark such particles RF_HZM_GRIDLIT; the gl2 renderer lights them if their shader is not additive.
 // Flags 0, default 0 (old look) until the user signs it off.
@@ -1592,7 +1667,7 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
         p->lastEntValid = qfalse;
 
         if (p->modelname.length()) {
-            ent.hModel = cgi.R_RegisterModel(p->modelname.c_str());
+            ent.hModel = CG_HzmSprRemap(cgi.R_RegisterModel(p->modelname.c_str()));
         }
 
         // Initialize the refEntity

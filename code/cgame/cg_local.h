@@ -1245,6 +1245,8 @@ qboolean CG_LightStyleColor(int style, int realtime, vec4_t color, qboolean clam
     extern cvar_t *vss_default_b;
     extern cvar_t *vss_lighting_fps;
 
+int CG_HzmSprRemap(int hModel);   // [smoke&fire] cg_tempmodels.cpp
+
 #ifdef __cplusplus
 }
 #endif
