@@ -53,6 +53,34 @@ float Shape(Src s, vec3 p, out vec2 cn, out float hn, out float open)
 {
 	cn = vec2(0.0);
 	open = 1.0;
+	if (s.b.z > 2.5)
+	{
+		// kind 3, a RISING bank (a smoke grenade's plume): a bank on the ground over the lowest 30 % of the height, and
+		// out of it a column of 35 % of the bank's radius that climbs the full height, leaning with the drift (c.xy u/s)
+		// over the time it takes to rise (c.z u/s). The larger of the two wins.
+		vec3 d = p - s.a.xyz;
+		hn = d.z / s.b.x;
+		if (hn <= -0.05 || hn >= 1.0)
+		{
+			return 0.0;
+		}
+		float hb = d.z / (s.b.x * 0.3);
+		vec2 cb = d.xy / s.a.w;
+		float eb = length(vec3(cb, max(hb, 0.0) * 1.1));
+		float bank = (hb < 1.0) ? (1.0 - smoothstep(0.35, 1.0, eb)) * smoothstep(-0.05, 0.12, hn) : 0.0;
+		vec2 ax = s.c.xy * (max(d.z, 0.0) / max(s.c.z, 1.0));
+		float r = s.a.w * 0.35 * (0.8 + 1.6 * hn);
+		vec2 cc = (d.xy - ax) / r;
+		float q = length(cc);
+		float col = (q < 1.0) ? (1.0 - smoothstep(0.3, 1.0, q)) * smoothstep(0.0, 0.1, hn) * (1.0 - smoothstep(0.6, 1.0, hn)) * mix(1.0, 0.5, hn) : 0.0;
+		if (col > bank)
+		{
+			cn = cc; open = clamp(q, 0.0, 1.0);
+			return col;
+		}
+		cn = cb; open = clamp(eb, 0.0, 1.0);
+		return bank;
+	}
 	if (s.b.z > 1.5)
 	{
 		vec3 d = p - s.a.xyz;
@@ -90,6 +118,12 @@ float Shape(Src s, vec3 p, out vec2 cn, out float hn, out float open)
 
 vec3 NoisePos(Src s, vec3 p, vec2 cn, float t)
 {
+	if (s.b.z > 2.5)
+	{
+		// a rising bank: the smoke drifts and climbs at its full rise speed, features ~ the column's width
+		vec3 q = p - vec3(s.c.xy * t, s.c.z * t);
+		return q * (1.0 / max(s.a.w * 0.9, 48.0)) + vec3(s.b.w);
+	}
 	if (s.b.z > 1.5)
 	{
 		// a bank drifts with the wind and creeps up slowly; features ~ 1/3 of the bank radius

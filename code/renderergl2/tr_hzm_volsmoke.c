@@ -610,7 +610,7 @@ static int RB_HZM_VsCollect( drawSurf_t *drawSurfs, int numDrawSurfs, hzmVsSrc_t
 			{
 				int nk = 0;
 				for ( k = 0; k < n; k++ ) {
-					if ( out[k].shader->hzmVolSmokeKind == sh->hzmVolSmokeKind ) {
+					if ( ( out[k].shader->hzmVolSmokeKind >= 2 ) == ( sh->hzmVolSmokeKind >= 2 ) ) {
 						nk++;
 					}
 				}
@@ -622,7 +622,7 @@ static int RB_HZM_VsCollect( drawSurf_t *drawSurfs, int numDrawSurfs, hzmVsSrc_t
 			{
 				int w = -1;
 				for ( k = 0; k < n; k++ ) {
-					if ( out[k].shader->hzmVolSmokeKind == sh->hzmVolSmokeKind && ( w < 0 || out[k].prio < out[w].prio ) ) {
+					if ( ( out[k].shader->hzmVolSmokeKind >= 2 ) == ( sh->hzmVolSmokeKind >= 2 ) && ( w < 0 || out[k].prio < out[w].prio ) ) {
 						w = k;
 					}
 				}
@@ -804,7 +804,7 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		float dens = sh->hzmVolSmoke[2] * MIN( src[i].alpha, 1.0f ) * tune.ext;
 		float rise = sh->hzmVolSmoke[3] > 1.0f ? sh->hzmVolSmoke[3] : 60.0f;
 		float seed = (float)( ( (int)( src[i].origin[0] * 0.37f + src[i].origin[1] * 0.71f ) & 255 ) ) / 64.0f;
-		qboolean bank = (qboolean)( sh->hzmVolSmokeKind == 2 );
+		qboolean bank = (qboolean)( sh->hzmVolSmokeKind >= 2 );	// 3 = a rising bank: bank box + its column, below
 		vec3_t mins, maxs, G, mid, sunCol, ambTop, ambBot, smins, smaxs;
 		float lum, wx, wy, rTop;
 
@@ -813,6 +813,12 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			wy = windY * 0.6f * tune.wind;
 			VectorSet( mins, src[i].origin[0] - R * 1.05f, src[i].origin[1] - R * 1.05f, src[i].origin[2] - H * 0.05f );
 			VectorSet( maxs, src[i].origin[0] + R * 1.05f, src[i].origin[1] + R * 1.05f, src[i].origin[2] + H );
+			if ( sh->hzmVolSmokeKind == 3 ) {
+				// the rising column leans by the drift over its rise time (glsl Shape kind 3)
+				float lx = wx * H / rise, ly = wy * H / rise;
+				mins[0] += MIN( 0.0f, lx ); maxs[0] += MAX( 0.0f, lx );
+				mins[1] += MIN( 0.0f, ly ); maxs[1] += MAX( 0.0f, ly );
+			}
 		} else {
 			// a column leans downwind by the drift over its rise time, (h/H)^1.5 along its height
 			wx = windX * H / rise * tune.wind;
@@ -822,7 +828,7 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			VectorSet( maxs, src[i].origin[0] + MAX( 0.0f, wx ) + rTop, src[i].origin[1] + MAX( 0.0f, wy ) + rTop, src[i].origin[2] + H );
 		}
 		VectorSet4( S + 0, src[i].origin[0], src[i].origin[1], src[i].origin[2], R );
-		VectorSet4( S + 4, H, dens, bank ? 2.0f : 1.0f, seed );
+		VectorSet4( S + 4, H, dens, (float)sh->hzmVolSmokeKind, seed );
 		VectorSet4( S + 8, wx, wy, rise, 1.0f );
 		VectorSet4( S + 12, src[i].rgb[0] * tune.alb, src[i].rgb[1] * tune.alb, src[i].rgb[2] * tune.alb, 0.0f );
 		VectorSet4( S + 16, mins[0], mins[1], mins[2], 0.0f );
