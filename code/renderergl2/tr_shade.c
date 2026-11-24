@@ -1824,8 +1824,17 @@ void RB_SetSoftParticleUniforms( shaderProgram_t *sp, int stateBits )
 		mode = 4;
 	}
 
-	sp4[0] = 1.0f / ( ( softEdge > 0.0f ) ? softEdge : ( ( r_softParticleDistance && r_softParticleDistance->value > 0.0f )
-		? r_softParticleDistance->value : 24.0f ) );
+	{
+		float dist = ( r_softParticleDistance && r_softParticleDistance->value > 0.0f ) ? r_softParticleDistance->value : 24.0f;
+		// [smoke&fire Phase 1] per-shader sprite fade distance: a big fire / smoke sprite needs ~100u of fade or its base
+		// still reads as a straight cut where it meets the ground (measured: 40u still lined, 128u blends). The sprite's
+		// own `qer_hzmSoftEdge <dist>` wins when r_hzmSpriteSoftPer is 1 (flags 0, default 0 = the global distance).
+		if ( softEdge <= 0.0f && backEnd.inSpriteList && tess.shader && tess.shader->hzmSoftEdge > 0.0f
+			&& r_hzmSpriteSoftPer && r_hzmSpriteSoftPer->integer ) {
+			dist = tess.shader->hzmSoftEdge;
+		}
+		sp4[0] = 1.0f / ( ( softEdge > 0.0f ) ? softEdge : dist );
+	}
 	sp4[1] = m[10];
 	sp4[2] = m[14];
 	sp4[3] = (float)mode;
