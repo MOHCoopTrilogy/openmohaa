@@ -2530,7 +2530,14 @@ void ClientGameCommandManager::SetConvFx(Event *ev)
     float        v[6];
     int          i, n;
 
-    if (!m_spawnthing || !CG_HzmConvFxMap()) {
+    // [smoke&fire fire-smooth] the life curves are the European Assault fire recipe for EVERY fire, so the mod's own
+    // fire / smoke tiks may carry them on any map (cg_hzmConvFxAll 1). No retail tik says "convfx"; 0 = converted maps
+    // only, as before (the A/B).
+    static cvar_t *hzmConvAll;
+    if (!hzmConvAll) {
+        hzmConvAll = cgi.Cvar_Get("cg_hzmConvFxAll", "1", 0);
+    }
+    if (!m_spawnthing || (!CG_HzmConvFxMap() && !hzmConvAll->integer)) {
         return;
     }
     c    = &m_spawnthing->cgd.conv;

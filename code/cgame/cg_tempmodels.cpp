@@ -1671,7 +1671,9 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
         }
 
         // Initialize the refEntity
-        ent.shaderTime = cg.time / 1000.0f;
+        // [smoke&fire fire-smooth] + a sub-millisecond jitter, invisible on the clock: particles spawned in the same
+        // frame get distinct start times, which the gl2 flipbook hashes into a random start frame (r_hzmFlipRandPhase)
+        ent.shaderTime = cg.time / 1000.0f + crandom() * 0.0004f;
 
         // Get the tikihandle
         p->cgd.tiki = cgi.R_Model_GetHandle(ent.hModel);

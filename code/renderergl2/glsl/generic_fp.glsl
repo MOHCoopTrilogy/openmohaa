@@ -377,7 +377,16 @@ void main()
 	// HZM gl2 re-port (bug-gl2-nextbundle2): apply the second bundle exactly
 	// like gl1's fixed-function unit 1 (after the unit 0 modulate-by-color):
 	// MODULATE multiplies rgb+alpha, ADD adds rgb and multiplies alpha.
-	if (u_Texture1Env != 0)
+	if (u_Texture1Env >= 3)
+	{
+		// HZM [smoke&fire fire-smooth] sprite flipbook cross-fade (tr_shade.c RB_HzmFlipPair): u_LightMap holds the
+		// NEXT frame at the same coordinates, the mix is (u_Texture1Env - 3) / 1000
+		vec4 hzmNext = mix(color, texture2D(u_LightMap, var_DiffuseTex), float(u_Texture1Env - 3) * 0.001);
+
+		alpha = hzmNext.a * var_Color.a;
+		rgb   = hzmNext.rgb * var_Color.rgb;
+	}
+	else if (u_Texture1Env != 0)
 	{
 		vec4 color2 = texture2D(u_LightMap, var_Tex2);
 

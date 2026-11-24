@@ -121,6 +121,66 @@ static void R_BindAnimatedImageToTMU( textureBundle_t *bundle, int tmu ) {
 
 /*
 ================
+RB_HzmFlipPair - HZM [smoke&fire fire-smooth]
+
+A sprite flipbook drawn as a CROSS-FADE between the frame it is on and the next one, so a 5 fps smoke puff or a
+30 fps flame no longer steps visibly. Frame A goes to TMU 0, frame B to TMU 1 (the generic program's u_LightMap,
+which the 'nextbundle' path already binds there), and the mix rides on u_Texture1Env: 3 + round(mix * 1000)
+(generic_fp.glsl). No new uniform, so the uniform table stays identical to volsmoke-eng's.
+A looping animMap (never animMapOnce, whose frame 0 must be the birth) also starts at a frame hashed from the
+particle's own birth time (r_hzmFlipRandPhase): flames born together no longer cycle in step.
+Returns qfalse when it did nothing (caller binds as before).
+================
+*/
+static qboolean RB_HzmFlipPair( shaderProgram_t *sp, textureBundle_t *bundle )
+{
+	double   pos;
+	int64_t  idx, nxt;
+	int      n = bundle->numImageAnimations;
+	float    mix;
+
+	if ( !backEnd.inSpriteList || !r_hzmFlipBlend || !r_hzmFlipBlend->integer || n <= 1 || bundle->isVideoMap ) {
+		return qfalse;
+	}
+
+	pos = ( (double)tess.shaderTime + bundle->imageAnimationPhase ) * bundle->imageAnimationSpeed;
+	if ( !( bundle->flags & BUNDLE_ANIMATE_ONCE ) && r_hzmFlipRandPhase && r_hzmFlipRandPhase->integer ) {
+		union { float f; unsigned int u; } bits;
+		unsigned int h;
+
+		bits.f = backEnd.shaderStartTime;
+		h  = bits.u * 2654435761u;
+		h ^= h >> 15;
+		h *= 2246822519u;
+		h ^= h >> 13;
+		pos += (double)( h >> 8 ) * ( 1.0 / 16777216.0 ) * n;
+	}
+	if ( pos < 0.0 ) {
+		pos = 0.0;
+	}
+	idx = (int64_t)pos;
+	mix = (float)( pos - (double)idx );
+
+	if ( bundle->flags & BUNDLE_ANIMATE_ONCE ) {
+		if ( idx >= n - 1 ) {
+			idx = n - 1;
+			mix = 0.0f;
+		}
+		nxt = idx + 1 < n ? idx + 1 : idx;
+	} else {
+		idx %= n;
+		nxt = ( idx + 1 ) % n;
+	}
+
+	GL_BindToTMU( bundle->image[ idx ], 0 );
+	GL_BindToTMU( bundle->image[ nxt ], 1 );
+	GLSL_SetUniformInt( sp, UNIFORM_TEXTURE1ENV, 3 + (int)( mix * 1000.0f + 0.5f ) );
+	return qtrue;
+}
+
+
+/*
+================
 DrawTris
 
 Draws triangle outlines for debugging
@@ -2697,11 +2757,14 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 			//
 			// set state
 			//
-			R_BindAnimatedImageToTMU( &pStage->bundle[0], 0 );
+			// HZM [smoke&fire fire-smooth] a sprite flipbook cross-fades frame to frame (RB_HzmFlipPair)
+			if ( !RB_HzmFlipPair( sp, &pStage->bundle[0] ) ) {
+				R_BindAnimatedImageToTMU( &pStage->bundle[0], 0 );
 
-			// HZM gl2 re-port (bug-gl2-nextbundle2): switch the shared program's
-			// second bundle off for single-texture stages.
-			GLSL_SetUniformInt(sp, UNIFORM_TEXTURE1ENV, 0);
+				// HZM gl2 re-port (bug-gl2-nextbundle2): switch the shared program's
+				// second bundle off for single-texture stages.
+				GLSL_SetUniformInt(sp, UNIFORM_TEXTURE1ENV, 0);
+			}
 		}
 
 		//

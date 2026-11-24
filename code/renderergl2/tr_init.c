@@ -127,6 +127,8 @@ cvar_t  *r_softParticles;      // HZM gl2 soft particles: sprites depth-fade nea
 cvar_t  *r_softParticleDistance;
 cvar_t  *r_hzmShadowSpriteSkip;
 cvar_t  *r_hzmSpriteSoftPer;
+cvar_t  *r_hzmFlipBlend;
+cvar_t  *r_hzmFlipRandPhase;
 cvar_t  *r_hzmSpriteStats;
 cvar_t  *r_softParticlesDebug;
 
@@ -1516,6 +1518,12 @@ void R_Register( void )
 	r_hzmShadowSpriteSkip = ri.Cvar_Get( "r_hzmShadowSpriteSkip", "1", 0 );
 	r_hzmSpriteStats = ri.Cvar_Get( "r_hzmSpriteStats", "0", 0 );
 	r_hzmSpriteSoftPer = ri.Cvar_Get( "r_hzmSpriteSoftPer", "0", 0 );   // [smoke&fire] 1 = sprites use their qer_hzmSoftEdge   // 1 = ^~^~^ SPRSTAT line every 2 s
+	// [smoke&fire fire-smooth] sprite flipbooks: 1 = cross-fade each frame into the next (no visible frame steps);
+	// 0 = the old hard frame switch. Flags 0: live A/B, never archived.
+	r_hzmFlipBlend = ri.Cvar_Get( "r_hzmFlipBlend", "1", 0 );
+	// [smoke&fire fire-smooth] LOOPING sprite flipbooks (animMap, never animMapOnce) start at a frame hashed from the
+	// particle's own birth time, so flames born together do not cycle in step. 0 = every particle starts at frame 0.
+	r_hzmFlipRandPhase = ri.Cvar_Get( "r_hzmFlipRandPhase", "1", 0 );
 	r_softParticlesDebug = ri.Cvar_Get( "r_softParticlesDebug", "0", CVAR_TEMP );
 	r_arb_seamless_cube_map = ri.Cvar_Get( "r_arb_seamless_cube_map", "0", CVAR_ARCHIVE | CVAR_LATCH);
 	r_arb_vertex_array_object = ri.Cvar_Get( "r_arb_vertex_array_object", "1", CVAR_ARCHIVE | CVAR_LATCH);

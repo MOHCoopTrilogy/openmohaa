@@ -3586,6 +3586,8 @@ extern cvar_t  *r_softParticles;        // CVAR_ARCHIVE|CVAR_LATCH, default 1 (l
 extern cvar_t  *r_hzmShadowSpriteSkip; // [smoke&fire D9] flags 0, default 1
 extern cvar_t  *r_hzmSpriteStats;
 extern cvar_t  *r_hzmSpriteSoftPer;   // [smoke&fire] flags 0, default 0      // flags 0, default 0
+extern cvar_t  *r_hzmFlipBlend;       // [smoke&fire fire-smooth] flags 0, default 1
+extern cvar_t  *r_hzmFlipRandPhase;   // [smoke&fire fire-smooth] flags 0, default 1
 extern cvar_t  *r_softParticleDistance; // CVAR_ARCHIVE, default 24 world units, live
 extern cvar_t  *r_softParticlesDebug;   // CVAR_TEMP, 1 = draw the fade factor k as greyscale on particles
 
