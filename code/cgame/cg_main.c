@@ -598,6 +598,22 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
         case CS_SKYINFO:
             sscanf(str, "%f %d", &cg.sky_alpha, &cg.sky_portal);
             return;
+        case CS_HZM_WIND: // HZM coop [2026-11-24] the map's wind, PLAN 6b: "v1 <x> <y>" (u/s); empty = the cvars' own
+            {
+                static qboolean hzmWindSet = qfalse;
+                float           wx, wy;
+                if (str && sscanf(str, "v1 %f %f", &wx, &wy) == 2) {
+                    // the sprite wind (tik `wind`, rain slant) and the gl2 volume pass both read these
+                    cgi.Cvar_Set("vss_wind_x", va("%g", wx));
+                    cgi.Cvar_Set("vss_wind_y", va("%g", wy));
+                    hzmWindSet = qtrue;
+                } else if (hzmWindSet) {
+                    cgi.Cvar_Set("vss_wind_x", "8");
+                    cgi.Cvar_Set("vss_wind_y", "4");
+                    hzmWindSet = qfalse;
+                }
+            }
+            return;
         case CS_HZM_LIGHTNING: // HZM coop [2026-09-27] realistic lightning (cg_hzmlightning.c)
             CG_HzmLt_ConfigString(str);
             return;

@@ -66,6 +66,9 @@ qboolean R_UseForwardGlobalFog( void );			// tr_shade.c
 #define HZM_VOLSMOKE_MAX   8	// sources per view; sizes the table texture's height (1 + MAX rows) - see the check below
 #define HZM_VOLSMOKE_TW    16	// table width in RGBA32F texels
 #define HZM_VOLSMOKE_NL    4	// dynamic lights handed to the trace
+// kinds (shader_t.hzmVolSmokeKind): 1 column, 2 bank, 3 rising bank, 4 fire smoke (a drifting plume). Budgets: banks
+// (2, 3: grenades, barrages) and plumes (1, 4: wrecks, fires)
+#define HZM_VS_ISBANK( k ) ( ( k ) == 2 || ( k ) == 3 )
 #define HZM_VOLSMOKE_KINDMAX 4	// per kind (columns / banks), so smoke grenades never evict a wreck column and back
 #define HZM_VOLSMOKE_NOISE 64	// noise edge (voxels), tiling
 #define HZM_VOLSMOKE_ROWS  ( 1 + HZM_VOLSMOKE_MAX + 1 )	// globals, sources, the previous camera
@@ -558,6 +561,8 @@ typedef struct {
 	vec3_t			rgb;
 	float			prio;
 	float			born;		// oldest merged marker's creation time (refSprite_t.shaderTime, s): the build-up clock
+	float			roof;		// cgame site (axis[0], tag 77): distance to the first roof above (0 = open sky)
+	float			drop;		// ... and how far the ground falls away within 160 u (where a bank pools)
 } hzmVsSrc_t;
 
 static qboolean RB_HZM_VsViewOk( void ) {
@@ -613,12 +618,17 @@ static int RB_HZM_VsCollect( drawSurf_t *drawSurfs, int numDrawSurfs, hzmVsSrc_t
 			VectorSet( s.rgb, spr->shaderRGBA[0] / 255.0f, spr->shaderRGBA[1] / 255.0f, spr->shaderRGBA[2] / 255.0f );
 			s.prio = sh->hzmVolSmoke[0] * s.scale / ( dist + 64.0f );
 			s.born = spr->shaderTime;
+			s.roof = s.drop = 0.0f;
+			if ( spr->axis[0][2] > 76.5f && spr->axis[0][2] < 77.5f ) {	// a volsmoke-eng cgame wrote the site
+				s.roof = spr->axis[0][0];
+				s.drop = spr->axis[0][1];
+			}
 			// two budgets that never starve each other: columns (wrecks, fire plumes - fxwreck already caps the
 			// wrecks at 3) and banks (barrages, smoke grenades), HZM_VOLSMOKE_KINDMAX each
 			{
 				int nk = 0;
 				for ( k = 0; k < n; k++ ) {
-					if ( ( out[k].shader->hzmVolSmokeKind >= 2 ) == ( sh->hzmVolSmokeKind >= 2 ) ) {
+					if ( HZM_VS_ISBANK( out[k].shader->hzmVolSmokeKind ) == HZM_VS_ISBANK( sh->hzmVolSmokeKind ) ) {
 						nk++;
 					}
 				}
@@ -630,7 +640,7 @@ static int RB_HZM_VsCollect( drawSurf_t *drawSurfs, int numDrawSurfs, hzmVsSrc_t
 			{
 				int w = -1;
 				for ( k = 0; k < n; k++ ) {
-					if ( ( out[k].shader->hzmVolSmokeKind >= 2 ) == ( sh->hzmVolSmokeKind >= 2 ) && ( w < 0 || out[k].prio < out[w].prio ) ) {
+					if ( HZM_VS_ISBANK( out[k].shader->hzmVolSmokeKind ) == HZM_VS_ISBANK( sh->hzmVolSmokeKind ) && ( w < 0 || out[k].prio < out[w].prio ) ) {
 						w = k;
 					}
 				}
@@ -746,9 +756,12 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	}
 	if ( r_hzmVolSmokeDebug && r_hzmVolSmokeDebug->integer >= 3 && ri.Milliseconds() - vs.lastDbgPrint > 2000 ) {
 		vs.lastDbgPrint = ri.Milliseconds();
-		ri.Printf( PRINT_ALL, "^~^~^ VOLSMOKE src0 org %.0f %.0f %.0f alpha %.3f scale %.3f rgb %.2f %.2f %.2f n=%d\n",
-			src[0].origin[0], src[0].origin[1], src[0].origin[2], src[0].alpha, src[0].scale, src[0].rgb[0], src[0].rgb[1],
-			src[0].rgb[2], n );
+		for ( i = 0; i < n; i++ ) {
+			ri.Printf( PRINT_ALL, "^~^~^ VOLSMOKE src%d %s kind %d org %.0f %.0f %.0f alpha %.3f scale %.3f rgb %.2f %.2f %.2f roof %.0f drop %.0f age %.1f\n",
+				i, src[i].shader->name, src[i].shader->hzmVolSmokeKind, src[i].origin[0], src[i].origin[1], src[i].origin[2],
+				src[i].alpha, src[i].scale, src[i].rgb[0], src[i].rgb[1], src[i].rgb[2], src[i].roof, src[i].drop,
+				(float)backEnd.refdef.floatTime - src[i].born );
+		}
 	}
 	if ( !backEnd.softDepthValid ) {
 		RB_HZM_SceneDepthSnapshot();
@@ -818,17 +831,30 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		float *S = T + ( i + 1 ) * HZM_VOLSMOKE_TW * 4;
 		// build-up (qer_hzmVolSmoke 5th value, seconds): a bank grows from its canister - 12 % of its size at once,
 		// 95 % after the build-up time (1 - e^-3x); none = full size at once (columns)
-		float bu = sh->hzmVolSmoke[4];
+		float bu = sh->hzmVolSmoke[4] * ( src[i].roof > 0.0f ? 2.0f : 1.0f );	// indoors: fills the room slowly
 		float age = (float)backEnd.refdef.floatTime - src[i].born;
 		float grow = bu > 0.0f ? 0.12f + 0.88f * ( 1.0f - (float)exp( -3.0f * MAX( age, 0.0f ) / bu ) ) : 1.0f;
 		float R = sh->hzmVolSmoke[0] * src[i].scale * tune.wid * grow, H = sh->hzmVolSmoke[1] * src[i].scale * grow;
 		float dens = sh->hzmVolSmoke[2] * MIN( src[i].alpha, 1.0f ) * tune.ext;
 		float rise = sh->hzmVolSmoke[3] > 1.0f ? sh->hzmVolSmoke[3] : 60.0f;
 		float seed = (float)( ( (int)( src[i].origin[0] * 0.37f + src[i].origin[1] * 0.71f ) & 255 ) ) / 64.0f;
-		qboolean bank = (qboolean)( sh->hzmVolSmokeKind >= 2 );	// 3 = a rising bank: bank box + its column, below
+		qboolean bank = (qboolean)HZM_VS_ISBANK( sh->hzmVolSmokeKind );	// 3 = a rising bank: bank box + its column, below
+		qboolean indoor = (qboolean)( src[i].roof > 0.0f );
 		vec3_t mins, maxs, G, mid, sunCol, ambTop, ambBot, smins, smaxs;
 		float lum, wx, wy, rTop;
 
+		// indoors (a roof within 320 u): no drift, and nothing climbs through the roof
+		if ( indoor ) {
+			H = MIN( H, MAX( src[i].roof - 8.0f, 48.0f ) );
+		}
+		// pooling: a bank outdoors settles into the low ground beside it (the deepest drop within 160 u)
+		if ( bank && !indoor && src[i].drop > 16.0f ) {
+			// the base extends DOWN into the hollow, the top stays where it was (sinking the whole bank buried it
+			// under a creek bank: the Nebel vanished, bug-11612)
+			float sink = MIN( src[i].drop, H * 0.6f ) * 0.7f;
+			src[i].origin[2] -= sink;
+			H += sink;
+		}
 		if ( bank ) {
 			wx = windX * 0.6f * tune.wind;	// a bank drifts with the wind (u/s), it does not lean
 			wy = windY * 0.6f * tune.wind;
@@ -841,7 +867,8 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 				mins[1] += MIN( 0.0f, ly ); maxs[1] += MAX( 0.0f, ly );
 			}
 		} else {
-			// a column leans downwind by the drift over its rise time, (h/H)^1.5 along its height
+			// a column leans downwind by the drift over its rise time, (h/H)^1.5 along its height; fire smoke (4)
+			// leans linearly from the ground (a low, wind-blown plume)
 			wx = windX * H / rise * tune.wind;
 			wy = windY * H / rise * tune.wind;
 			rTop = R * 2.5f * 1.1f;
@@ -849,6 +876,9 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			VectorSet( maxs, src[i].origin[0] + MAX( 0.0f, wx ) + rTop, src[i].origin[1] + MAX( 0.0f, wy ) + rTop, src[i].origin[2] + H );
 		}
 		VectorSet4( S + 0, src[i].origin[0], src[i].origin[1], src[i].origin[2], R );
+		if ( indoor ) {
+			wx = wy = 0.0f;
+		}
 		VectorSet4( S + 4, H, dens, (float)sh->hzmVolSmokeKind, seed );
 		VectorSet4( S + 8, wx, wy, rise, 1.0f );
 		VectorSet4( S + 12, src[i].rgb[0] * tune.alb, src[i].rgb[1] * tune.alb, src[i].rgb[2] * tune.alb, 0.0f );

@@ -2770,7 +2770,7 @@ static qboolean ParseShader( char **text )
 			int k;
 			token = COM_ParseExt( text, qfalse );
 			// 0 column, 1 bank, 2 rising bank (a bank whose middle climbs into a column: smoke grenades)
-			shader.hzmVolSmokeKind = !token[0] ? 1 : ( atoi( token ) == 2 ? 3 : ( atoi( token ) == 1 ? 2 : 1 ) );
+			shader.hzmVolSmokeKind = !token[0] ? 1 : ( atoi( token ) == 3 ? 4 : ( atoi( token ) == 2 ? 3 : ( atoi( token ) == 1 ? 2 : 1 ) ) );
 			for ( k = 0; k < 5; k++ ) {	// the 5th (build-up seconds) is optional
 				token = COM_ParseExt( text, qfalse );
 				shader.hzmVolSmoke[k] = token[0] ? atof( token ) : 0.0f;

@@ -53,6 +53,29 @@ float Shape(Src s, vec3 p, out vec2 cn, out float hn, out float open)
 {
 	cn = vec2(0.0);
 	open = 1.0;
+	if (s.b.z > 3.5)
+	{
+		// kind 4, FIRE SMOKE: a plume that rises from the fire and leans downwind from the ground up (c.xy = the lean at
+		// the top), widening as it climbs, thin over the flames, dissipating at the top; very soft sides
+		float h4 = p.z - s.a.z;
+		hn = h4 / s.b.x;
+		if (hn <= 0.0 || hn >= 1.0)
+		{
+			return 0.0;
+		}
+		vec2 ax4 = s.a.xy + s.c.xy * hn;
+		float r4 = s.a.w * (0.35 + 1.45 * hn);
+		cn = (p.xy - ax4) / r4;
+		float q4 = length(cn);
+		if (q4 >= 1.0)
+		{
+			return 0.0;
+		}
+		open = q4;
+		float prof4 = 1.0 - smoothstep(0.0, 1.0, q4);
+		float vert4 = smoothstep(0.0, 0.25, hn) * (1.0 - smoothstep(0.45, 1.0, hn));
+		return prof4 * vert4 * mix(1.0, 0.3, hn);
+	}
 	if (s.b.z > 2.5)
 	{
 		// kind 3, a RISING bank (a smoke grenade's plume): a bank on the ground over the lowest 30 % of the height, and
@@ -118,13 +141,13 @@ float Shape(Src s, vec3 p, out vec2 cn, out float hn, out float open)
 
 vec3 NoisePos(Src s, vec3 p, vec2 cn, float t)
 {
-	if (s.b.z > 2.5)
+	if (s.b.z > 2.5 && s.b.z < 3.5)
 	{
 		// a rising bank: the smoke drifts and climbs at its full rise speed, features ~ the column's width
 		vec3 q = p - vec3(s.c.xy * t, s.c.z * t);
 		return q * (1.0 / max(s.a.w * 0.9, 48.0)) + vec3(s.b.w);
 	}
-	if (s.b.z > 1.5)
+	if (s.b.z > 1.5 && s.b.z < 3.5)
 	{
 		// a bank drifts with the wind and creeps up slowly; features ~ 1/3 of the bank radius
 		vec3 q = p - vec3(s.c.xy * t, s.c.z * 0.15 * t);
@@ -156,6 +179,12 @@ float Density(Src s, vec3 p, float t, bool full, out float open, out float hn)
 	float n = textureLod(u_VclNoise, np, full ? 0.0 : 1.5).r;
 	// coverage remap: the shape decides how much of the noise survives (rank-normalised noise: sh of it at the core)
 	float d = Remap(n, 1.0 - min(sh * G(5).x, 1.0), 1.0);
+	if (s.b.z > 1.5)
+	{
+		// banks and fire smoke: the coverage remap alone leaves a crisp rim (it keeps only the noise peaks there, at
+		// full strength) - fade the density out with the shape so the edge goes wispy
+		d *= smoothstep(0.0, 0.55, sh);
+	}
 	if (d <= 0.0)
 	{
 		return 0.0;
@@ -163,7 +192,7 @@ float Density(Src s, vec3 p, float t, bool full, out float open, out float hn)
 	if (full)
 	{
 		float e = textureLod(u_VclNoise, np * 3.3 + vec3(0.0, 0.0, 0.017 * t), 0.0).g;
-		float k = 0.45 * (1.0 - d);
+		float k = (s.b.z > 1.5 ? mix(0.8, 0.45, clamp(sh * 1.5, 0.0, 1.0)) : 0.45) * (1.0 - d);
 		d = Remap(d, e * k, 1.0);
 	}
 	return d * s.b.y;
@@ -372,7 +401,9 @@ void main()
 				float Tl = mix(exp(-tau), exp(-tau * 0.25), 0.3);
 				vec3 Ls = sunCol * (Tl * phase);
 				// sky: brighter toward the top and the outside of the smoke
-				vec3 La = mix(ambBot, ambTop, clamp(hn * 0.8 + open * 0.35, 0.0, 1.0)) * (0.45 + 0.55 * open);
+				// banks: a gentler outside boost (the full one drew bright outlines round every lobe of a thin bank's rim)
+				float ob = A.b.z > 1.5 && A.b.z < 3.5 ? 0.2 : 0.55;
+				vec3 La = mix(ambBot, ambTop, clamp(hn * 0.8 + open * 0.35, 0.0, 1.0)) * (1.0 - ob + ob * open);
 				// fire: the scene's dynamic lights near the source, occluded by the shape half-way
 				vec3 Lf = vec3(0.0);
 				for (int f = 0; f < 4; f++)
@@ -392,7 +423,7 @@ void main()
 					}
 					att *= att;
 					float oc = ShapeOnly(A, p + v * 0.5) * dd * 0.5;
-					Lf += lc * (att * exp(-oc) * 2.2);
+					Lf += lc * (att * exp(-oc) * 1.4 * (1.0 - hn) * (1.0 - hn));
 				}
 				vec3 Sc = albedo * (Ls + La) + albedo * Lf * g4.y;
 				if (g1.w > 0.0)

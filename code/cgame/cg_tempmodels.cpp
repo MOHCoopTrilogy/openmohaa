@@ -85,6 +85,74 @@ static qboolean CG_HzmFreeTempVisible(const vec3_t org)
     return tr.fraction > 0.98f ? qtrue : qfalse;
 }
 
+/*
+HZM volsmoke [2026-11-24, PLAN 6b] the SITE of a volume-smoke marker, for the gl2 pass (tr_hzm_volsmoke.c): how far up
+the first roof is (0 = open sky within 320 u -> outdoors) and how far the ground drops within 160 u (the low ground a
+bank pools into). Written into the marker's axis[0] (x roof, y drop, z = 77 as a validity tag); the marker's own
+orientation is meaningless (it is never drawn where the volume runs, and its stage is invisible). Traced once per
+marker (a marker never moves) and cached by tempmodel + creation time: at most 5 traces when a marker appears.
+*/
+typedef struct {
+    const ctempmodel_t *p;
+    int                 created;
+    float               roof, drop;
+} hzmVsSite_t;
+static hzmVsSite_t s_hzmVsSite[32];
+static int         s_hzmVsSiteNext;
+
+static void CG_HzmVolSmokeSite(const ctempmodel_t *p, refEntity_t *ent)
+{
+    static const float off[4][2] = {{160, 0}, {-160, 0}, {0, 160}, {0, -160}};
+    trace_t            tr;
+    vec3_t             a, b;
+    float              roof = 0.0f, drop = 0.0f, g0;
+    int                i;
+
+    for (i = 0; i < 32; i++) {
+        if (s_hzmVsSite[i].p == p && s_hzmVsSite[i].created == p->cgd.createTime) {
+            break;
+        }
+    }
+    if (i == 32) {
+        // roof: straight up from just above the marker
+        VectorCopy(ent->origin, a);
+        a[2] += 16.0f;
+        VectorCopy(a, b);
+        b[2] += 320.0f;
+        CG_Trace(&tr, a, vec3_origin, vec3_origin, b, ENTITYNUM_NONE, CONTENTS_SOLID, qfalse, qfalse, "VolSmokeRoof");
+        if (tr.fraction < 1.0f && !(tr.surfaceFlags & SURF_SKY)) {
+            roof = 16.0f + tr.fraction * 320.0f;
+        }
+        // ground under the marker, then at four points around it: the deepest drop below it
+        VectorCopy(ent->origin, a);
+        a[2] += 32.0f;
+        VectorCopy(a, b);
+        b[2] -= 256.0f;
+        CG_Trace(&tr, a, vec3_origin, vec3_origin, b, ENTITYNUM_NONE, CONTENTS_SOLID, qfalse, qfalse, "VolSmokeGround");
+        g0 = tr.endpos[2];
+        for (i = 0; i < 4; i++) {
+            a[0] = ent->origin[0] + off[i][0];
+            a[1] = ent->origin[1] + off[i][1];
+            a[2] = g0 + 48.0f;
+            VectorCopy(a, b);
+            b[2] = g0 - 256.0f;
+            CG_Trace(&tr, a, vec3_origin, vec3_origin, b, ENTITYNUM_NONE, CONTENTS_SOLID, qfalse, qfalse, "VolSmokeGround");
+            if (!tr.startsolid && tr.fraction < 1.0f && g0 - tr.endpos[2] > drop) {
+                drop = g0 - tr.endpos[2];
+            }
+        }
+        i = s_hzmVsSiteNext;
+        s_hzmVsSiteNext = (s_hzmVsSiteNext + 1) & 31;
+        s_hzmVsSite[i].p       = p;
+        s_hzmVsSite[i].created = p->cgd.createTime;
+        s_hzmVsSite[i].roof    = roof;
+        s_hzmVsSite[i].drop    = drop;
+    }
+    ent->axis[0][0] = s_hzmVsSite[i].roof;
+    ent->axis[0][1] = s_hzmVsSite[i].drop;
+    ent->axis[0][2] = 77.0f;
+}
+
 static qboolean CG_HzmTempModelInView(ctempmodel_t *p, int viewLeafNum, const vec3_t org)
 {
     int      mode = cg_hzmTempLeaf->integer;
@@ -1346,6 +1414,9 @@ void ClientGameCommandManager::AddTempModels(void)
                 // behind a wall / crate while the weapon projection is kept: not drawn
             } else if (p->ent.reType == RT_SPRITE) {
                 vec3_t vTestAngles;
+                if (strstr(p->modelname.c_str(), "hzm_volsmoke")) {
+                    CG_HzmVolSmokeSite(p, &newEnt); // HZM volsmoke: roof / ground drop for the gl2 pass
+                }
                 cgi.R_AddRefSpriteToScene(&newEnt); // Sprite
                 MatrixToEulerAngles(newEnt.axis, vTestAngles);
             } else {
