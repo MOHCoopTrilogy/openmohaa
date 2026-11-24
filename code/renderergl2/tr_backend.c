@@ -3134,6 +3134,11 @@ void RB_RenderSpriteSurfList(drawSurf_t* drawSurfs, int numDrawSurfs) {
 
     for (i = 0, drawSurf = drawSurfs; i < numDrawSurfs; i++, drawSurf++) {
 		shader = tr.sortedShaders[((refSprite_t*)drawSurf->surface)->shaderNum];
+		// HZM volumetric smoke: a volume marker is never drawn while the pass runs in this view, nor is the sprite look
+		// it replaces (qer_hzmVolSmokeAlt); with the pass off both draw as ordinary sprites (the marker stage is invisible)
+		if ( ( shader->hzmVolSmokeKind || shader->hzmVolSmokeAlt ) && RB_HZM_VolSmokeSkipSprite( shader ) ) {
+			continue;
+		}
 		depthRange = (((refSprite_t*)drawSurf->surface)->renderfx & RF_DEPTHHACK) != 0;
 
         // HZM gl2 [fx_1025 step 0] per-sprite flipbook clock. gl1 plays a sprite's animMap from the sprite's own
@@ -3246,6 +3251,10 @@ const void* RB_SpriteSurfs(const void* data) {
     if (r_softParticles && r_softParticles->integer && cmd->numDrawSurfs > 0) {
         RB_HZM_SceneDepthSnapshot();
     }
+
+	// HZM volumetric smoke (tr_hzm_volsmoke.c): the volume sources among this view's sprites, raymarched and composited
+	// onto the scene BEFORE the sprite list, so sprites in front of a column draw over it. Main world view only.
+	RB_HZM_VolSmoke(cmd->drawSurfs, cmd->numDrawSurfs);
 
 	//RB_SetupFog();
     RB_RenderSpriteSurfList(cmd->drawSurfs, cmd->numDrawSurfs);

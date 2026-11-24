@@ -67,6 +67,8 @@ extern const char *fallbackShader_hzmscope_fp;   // HZM coop [bug-3462]
 extern const char *fallbackShader_hzmlens_fp;    // HZM coop [scopes1025]
 extern const char *fallbackShader_hzmcaustic_fp;  // HZM water extras: caustics (tr_hzm_water.c)
 extern const char *fallbackShader_hzmmist_fp;     // HZM low mist (tr_hzm_mist.c)
+extern const char *fallbackShader_hzmvolsmoke_fp;  // HZM volumetric smoke trace (tr_hzm_volsmoke.c)
+extern const char *fallbackShader_hzmvolsmokec_fp; // HZM volumetric smoke composite (tr_hzm_volsmoke.c)
 extern const char *fallbackShader_heathaze_fp;
 extern const char *fallbackShader_dof_fp;
 extern const char *fallbackShader_underwater_fp;
@@ -2854,6 +2856,41 @@ int GLSL_HZM_BuildCloudsProc( shaderProgram_t *trace, shaderProgram_t *comp, con
 	}
 	GLSL_InitUniforms( comp );
 	GLSL_SetUniformInt( comp, UNIFORM_VCLCLOUD, TB_LIGHTMAP );
+	GLSL_FinishGPUShader( comp );
+	return 1;
+}
+
+/*
+==================
+HZM volumetric smoke (tr_hzm_volsmoke.c): the trace and the composite, TRY-built like the clouds (a failure turns the
+feature off for the session). No new uniform rows: both programs reuse names the table already has (by-name lookup).
+==================
+*/
+int GLSL_HZM_BuildVolSmoke( shaderProgram_t *trace, shaderProgram_t *comp, qboolean forceFail )
+{
+	const int attribs = ATTR_POSITION | ATTR_TEXCOORD;
+	const char *defs = forceFail ? "#error r_hzmVolSmokeForceFail\n" : "";
+
+	if ( !GLSL_TryInitGPUShader( trace, "hzmvolsmoke", attribs, qtrue, defs, qtrue,
+	                             fallbackShader_tonemap_vp, fallbackShader_hzmvolsmoke_fp ) ) {
+		ri.Printf( PRINT_WARNING, "^~^~^ VOLSMOKE shader hzmvolsmoke failed to build\n" );
+		return 0;
+	}
+	GLSL_InitUniforms( trace );
+	GLSL_SetUniformInt( trace, UNIFORM_TEXTUREMAP, 0 );   // the scene-depth snapshot (R32F window depth)
+	GLSL_SetUniformInt( trace, UNIFORM_VCLNOISE,   3 );   // 64^3 RG8 noise
+	GLSL_SetUniformInt( trace, UNIFORM_VCLVERTS,   4 );   // the per-frame source table (RGBA32F)
+	GLSL_FinishGPUShader( trace );
+
+	if ( !GLSL_TryInitGPUShader( comp, "hzmvolsmokec", attribs, qtrue, "", qtrue,
+	                             fallbackShader_tonemap_vp, fallbackShader_hzmvolsmokec_fp ) ) {
+		ri.Printf( PRINT_WARNING, "^~^~^ VOLSMOKE shader hzmvolsmokec failed to build\n" );
+		GLSL_DeleteGPUShader( trace );
+		return 0;
+	}
+	GLSL_InitUniforms( comp );
+	GLSL_SetUniformInt( comp, UNIFORM_TEXTUREMAP, 0 );    // the scene-depth snapshot
+	GLSL_SetUniformInt( comp, UNIFORM_VCLCLOUD,   1 );    // the trace target (premultiplied L, T)
 	GLSL_FinishGPUShader( comp );
 	return 1;
 }

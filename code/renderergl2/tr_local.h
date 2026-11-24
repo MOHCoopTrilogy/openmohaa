@@ -792,6 +792,12 @@ typedef struct shader_s {
 	float		hzmSoftEdge;			// [HZM S3b] "qer_hzmSoftEdge <dist>": a MODEL or world surface that fades
 										// out within <dist> u of the scene depth behind it, like a soft particle
 										// (the headlight fog beam). 0 = off. gl1 and every older gl2 skip qer*.
+	int		hzmVolSmokeKind;		// [HZM volsmoke] "qer_hzmVolSmoke <kind> <radius> <height> <density> <rise>": a sprite
+										// of this shader is a VOLUME SOURCE (tr_hzm_volsmoke.c), not drawn while the pass runs.
+										// 0 = not a source, 1 = column, 2 = bank (kind + 1).
+	float		hzmVolSmoke[4];			// radius, height, density (extinction per unit), rise (u/s)
+	qboolean	hzmVolSmokeAlt;			// [HZM volsmoke] "qer_hzmVolSmokeAlt": the sprite look a volume replaces - skipped in
+										// any view the volume pass ran in, drawn everywhere else (gl1, off, scope, reflections)
 
 	int         vertexAttribs;          // not all shaders will need all data to be gathered
 
@@ -3062,6 +3068,12 @@ void     R_HZM_Clouds_MapStart( void );							// RE_LoadWorldMap entry
 void     R_HZM_Clouds_MapLoaded( const char *baseName );		// RE_LoadWorldMap end
 void     R_HZM_CloudsFingerprint( shader_t *sh, const shaderStage_t *st );	// FinishShader, before the HD swap
 qboolean R_HZM_CloudsEnabled( void );
+// HZM volumetric smoke (tr_hzm_volsmoke.c, docs/proposals/smokefire_2026-11-24/VOLUMETRIC.md)
+void     R_HZM_VolSmoke_Register( void );
+void     R_HZM_VolSmoke_InitGL( void );
+void     R_HZM_VolSmoke_Shutdown( void );
+void     RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs );	// RB_SpriteSurfs, before the sprite list
+qboolean RB_HZM_VolSmokeSkipSprite( const shader_t *shader );		// RB_RenderSpriteSurfList
 void     RB_HZM_CloudsTrace( const drawSurf_t *drawSurfs, int numDrawSurfs );	// RB_DrawSurfs main list, !shadow
 qboolean RB_HZM_CloudsCompositeReady( const shader_t *shader );	// the sky pass: composite this view?
 void     RB_HZM_CloudsCompositeDone( void );
