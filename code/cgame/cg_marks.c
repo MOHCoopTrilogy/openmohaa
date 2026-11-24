@@ -846,6 +846,9 @@ void CG_AssembleFinalMarks(
     } while (iFirstNewGroup);
 }
 
+static int CG_IsScorchShader(int shader);
+static int s_hzmScorchVar[4];   // [smoke&fire Phase 1] coop_scorch_a..d (0 = not in the paks)
+
 void CG_ImpactMarkSimple(
     qhandle_t    markShader,
     const vec3_t origin,
@@ -862,6 +865,35 @@ void CG_ImpactMarkSimple(
     qboolean     fadein
 )
 {
+    // [smoke&fire Phase 1] blast scorch variation (user 2026-11-24: "perfectly lined on the ground", a neat identical
+    // stamp): one of four ragged variants, random rotation, size 0.8-1.25x and +-8 % colour per blast. The tik's
+    // decalradius still sets the class size (grenade small, shell large). cg_hzmScorchVar 0 = the single fx_1025 scorch.
+    static cvar_t *pVar = NULL;
+    if (!pVar) {
+        pVar = cgi.Cvar_Get("cg_hzmScorchVar", "0", 0);
+    }
+    if (pVar->integer && CG_IsScorchShader(markShader)) {
+        static int reg = 0;
+        int        n = 0, k;
+        if (!reg) {
+            reg = 1;
+            for (k = 0; k < 4; k++) {
+                s_hzmScorchVar[k] = cgi.R_RegisterShader(va("coop_scorch_%c", 'a' + k));
+            }
+        }
+        for (k = 0; k < 4; k++) {
+            n += s_hzmScorchVar[k] > 0;
+        }
+        if (n == 4) {
+            float c = 0.92f + 0.16f * random();
+            markShader  = s_hzmScorchVar[rand() & 3];
+            orientation = 360.0f * random();
+            fRadius *= 0.8f + 0.45f * random();
+            red *= c;
+            green *= c;
+            blue *= c;
+        }
+    }
     if (cg_bMarksInitialized) {
         CG_ImpactMark(
             markShader,
@@ -898,11 +930,20 @@ CG_AddMarks
 static int CG_IsScorchShader(int shader)
 {
     static int s_h = -1, s_reg = 0;
+    int        k;
     if (!s_reg) {
         s_reg = 1;
         s_h = cgi.R_RegisterShader("coop_scorch");
     }
-    return s_h > 0 && shader == s_h;
+    if (s_h > 0 && shader == s_h) {
+        return 1;
+    }
+    for (k = 0; k < 4; k++) {   // the Phase 1 variants share the scorch lifetime / cap / fade-in rules
+        if (s_hzmScorchVar[k] > 0 && shader == s_hzmScorchVar[k]) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 void CG_AddMarks(void)
