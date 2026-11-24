@@ -413,6 +413,23 @@ void ClientSpecialEffectsManager::LoadEffects()
             break;
         }
 
+        // HZM smoke & fire Phase 2 (PLAN.md section 5, content A/B): cg_hzmFxSet 1 loads models/fx/coop2/<name> in place
+        // of models/fx/<name> when that file exists (the Hell Let Loose blast set, new names only, never a retail override).
+        // Read once per cgame init = per map load: the A/B is one key + a mission restart. Flags 0 (TRAPS T7).
+        {
+            static char    s_fx2Name[MAX_QPATH];
+            static cvar_t *pFxSet = NULL;
+            if (!pFxSet) {
+                pFxSet = cgi.Cvar_Get("cg_hzmFxSet", "0", 0);
+            }
+            if (pFxSet && pFxSet->integer && !Q_stricmpn(szEffectModel, "models/fx/", 10)) {
+                Com_sprintf(s_fx2Name, sizeof(s_fx2Name), "models/fx/coop2/%s", szEffectModel + 10);
+                if (cgi.FS_ReadFile(s_fx2Name, NULL, qtrue) > 0) {
+                    szEffectModel = s_fx2Name;
+                }
+            }
+        }
+
         pEffect = &m_effects[i];
         commandManager.SetCurrentSFX(pEffect);
         cgi.R_SpawnEffectModel(szEffectModel, vec_zero, axis);
