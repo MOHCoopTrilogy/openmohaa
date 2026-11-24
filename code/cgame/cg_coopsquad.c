@@ -29,6 +29,7 @@ server-writable. Lossy, so the server re-sends every few seconds; the parse belo
 #define SQ_HOLD_MS  250    // a press held this long starts the placement marker; shorter is the follow / hold toggle
 #define SQ_MAX      16
 #define SQ_RANGE    2400.0f // the farthest a move order reaches (and the placement trace)
+#define SQ_ATK_RANGE 4800.0f // [sqattack] the farthest soldier an attack order can name
 #define SQ_CANCEL_R 110.0f  // the marker on one of my squadmates = cancel
 
 static int       s_sqDown, s_sqT0, s_sqCancelled;
@@ -43,7 +44,8 @@ static cvar_t   *s_cvStars, *s_cvMark, *s_cvSess, *s_cvHud;
 static qhandle_t s_hWhite;
 
 // the placement marker (only while the key is held past SQ_HOLD_MS)
-enum { PM_INVALID, PM_OPEN, PM_COVER, PM_CANCEL };
+enum { PM_INVALID, PM_OPEN, PM_COVER, PM_CANCEL, PM_ATTACK }; // [sqattack] PM_ATTACK: the aim is on a soldier
+static int s_pmEnt = -1; // [sqattack] his entity number
 static qboolean    s_pmOn;
 static int         s_pmState, s_pmT0;
 static vec3_t      s_pm, s_pmFace, s_pmFwd;
@@ -127,6 +129,11 @@ void CG_CoopSquadUp_f(void)
     s_pmOn = qfalse;
     if (s_pmState == PM_OPEN || s_pmState == PM_COVER) {
         CG_SquadOrder('m', s_pm, s_pmState == PM_COVER);
+        cgi.S_StartLocalSound("sound/menu/apply.wav", qfalse);
+    } else if (s_pmState == PM_ATTACK) {
+        // [sqattack 2026-11-24] verb a, the target's entity number in the cover slot; the server decides whether he is
+        // an enemy (coop_mod/squadcmd.scr input: an ally there is a move to his place)
+        CG_SquadOrder('a', s_pm, s_pmEnt);
         cgi.S_StartLocalSound("sound/menu/apply.wav", qfalse);
     } else if (s_pmState == PM_INVALID) {
         cgi.S_StartLocalSound("sound/menu/scroll.wav", qfalse);
@@ -235,6 +242,73 @@ static void CG_SqPlaceUpdate(void)
     VectorNormalize(s_pmFwd);
     s_pmState = PM_INVALID;
     s_pmWhy   = "";
+    s_pmEnt   = -1;
+    {
+        // [sqattack 2026-11-24] the aim on a soldier (not a player, not one of my own men): an ATTACK order on him. The
+        // snapshot's animated models are tested against the aim ray (within 22u of it, between his feet and 80u up), the
+        // nearest along the ray that the world does not hide wins - an actor's box is not in the client's clip list
+        int    k, best = -1;
+        float  bestAl = SQ_ATK_RANGE;
+        const float *fw = cg.refdef.viewaxis[0];
+        for (k = 0; cg.snap && k < cg.snap->numEntities; k++) {
+            const entityState_t *es = &cg.snap->entities[k];
+            centity_t           *ce;
+            vec3_t               c, d;
+            float                al, lat2;
+            if (es->number < MAX_CLIENTS || es->eType != ET_MODELANIM) {
+                continue;
+            }
+            ce = &cg_entities[es->number];
+            for (i = 0; i < 3; i++) {
+                c[i] = ce->lerpOrigin[i];
+            }
+            c[2] += 44.0f;
+            VectorSubtract(c, a, d);
+            al = DotProduct(d, fw);
+            if (al < 64.0f || al > bestAl) {
+                continue;
+            }
+            {
+                vec3_t q;
+                VectorMA(a, al, fw, q);
+                lat2 = (q[0] - c[0]) * (q[0] - c[0]) + (q[1] - c[1]) * (q[1] - c[1]);
+                if (lat2 > 22.0f * 22.0f || q[2] < c[2] - 46.0f || q[2] > c[2] + 40.0f) {
+                    continue;
+                }
+            }
+            {
+                trace_t tw;
+                CG_SqTrace(&tw, a, c, CONTENTS_SOLID);
+                if (tw.fraction < 0.98f) {
+                    continue;
+                }
+            }
+            {
+                qboolean mine = qfalse;
+                for (i = 0; i < s_sqN; i++) {
+                    float x, y;
+                    int   st;
+                    extern qboolean CG_CoopSquadStar(int i, float *x, float *y, int *state);
+                    if (CG_CoopSquadStar(i, &x, &y, &st) && st != 0
+                        && (x - ce->lerpOrigin[0]) * (x - ce->lerpOrigin[0]) + (y - ce->lerpOrigin[1]) * (y - ce->lerpOrigin[1]) < 48.0f * 48.0f) {
+                        mine = qtrue;
+                    }
+                }
+                if (mine) {
+                    continue;
+                }
+            }
+            best   = es->number;
+            bestAl = al;
+        }
+        if (best >= 0) {
+            VectorCopy(cg_entities[best].lerpOrigin, s_pm);
+            s_pmEnt   = best;
+            s_pmState = PM_ATTACK;
+            s_pmWhy   = "ATTACK";
+            return;
+        }
+    }
     if (t.fraction >= 1.0f) {
         // nothing the client can see in reach. Looking down, the ground may simply be geometry the client has no
         // collision for (a disc map's terrain props): put the marker where the aim meets the player's own floor height
@@ -431,6 +505,9 @@ void CG_CoopSquadAddScene(void)
         break;
     case PM_CANCEL:
         col[0] = col[1] = col[2] = 0.62f;
+        break;
+    case PM_ATTACK: // [sqattack] orange: fire on him
+        col[0] = 1.0f; col[1] = 0.55f; col[2] = 0.10f;
         break;
     default:
         col[0] = 0.95f; col[1] = 0.26f; col[2] = 0.18f;
@@ -775,8 +852,11 @@ void CG_DrawCoopSquad(qboolean draw)
             if (s_pmState == PM_CANCEL) {
                 lc[0] = lc[1] = lc[2] = 0.75f;
             }
+            if (s_pmState == PM_ATTACK) {
+                lc[0] = 1.0f; lc[1] = 0.62f; lc[2] = 0.22f;
+            }
             lc[3] = 0.95f;
-            if (s_pmState == PM_OPEN || s_pmState == PM_COVER) {
+            if (s_pmState == PM_OPEN || s_pmState == PM_COVER || s_pmState == PM_ATTACK) {
                 Com_sprintf(txt, sizeof(txt), "%s  %i m", s_pmWhy, m);
             } else {
                 Com_sprintf(txt, sizeof(txt), "%s", s_pmWhy);

@@ -646,6 +646,11 @@ public:
     /* [HZM coop ET3] dedicated jink timer - decoupled from m_iStateTime (which the un-pin's retarget keeps
        resetting), so the dueled-enemy sidestep-while-firing fires on its own coop_aiJinkMs cadence */
     int m_iCoopJinkTime;
+    /* [HZM coop sqattack 2026-11-24] a squad ATTACK order (coop_mod/squadcmd.scr, coop_attackorder): the target
+       this man fights until m_iCoopOrderUntil; hidden behind cover, he keeps firing at its spot (Think_Turret) */
+    SafePtr<Entity> m_pCoopOrderTarget;
+    int             m_iCoopOrderUntil;
+    int             m_iCoopOrderShots;
     /* [HZM coop 2026-08-15, bug-1813] when the CURRENT cover node was claimed. Cover_FindCover
        returns early whenever the held node is still valid, and State_Cover_Shoot only re-finds
        cover on reload, so a cover-think actor parks on one node for the whole engagement. This
@@ -1079,6 +1084,7 @@ public:
     void          Turret_SelectState(void);
     bool          Turret_CheckRetarget(void);
     bool          Turret_TryToBecomeCoverGuy(void);
+    bool          Turret_CoopOrderSuppress(void); // HZM coop [sqattack]
     void          Turret_BeginRetarget(void);
     void          Turret_NextRetarget(void);
     void          Turret_SideStep(int iStepSize, vec3_t vDir);
@@ -1554,6 +1560,8 @@ public:
     void           EventAttackPlayer(Event *ev);
     void           EventAttackEntity(Event *ev); // HZM coop: attackplayer for arbitrary sentients
     void           EventCoopRelocateOk(Event *ev); // HZM coop: bounding-overwatch permission (bug-1815)
+    void           EventCoopAttackOrder(Event *ev); // HZM coop [sqattack]
+    void           EventGetCoopOrderState(Event *ev); // HZM coop [sqattack]
     void           EventCoopCountAsDead(Event *ev); // HZM coop: release waittill-death waiters without killing (bug-2091)
     void           ForceAttackPlayer(void);
     void           EventSetAlarmNode(Event *ev);

@@ -1348,6 +1348,28 @@ Event EV_Actor_AttackEntity
    random phase, so a squad can relocate all at once - leaving a lull with nobody firing - or a
    man can break cover while the player has the angle. With coop_aiBound on, the engine relocates
    only inside a granted window, so the SQUAD decides who moves and who keeps shooting. */
+// HZM coop [sqattack 2026-11-24] the squad ATTACK command (coop_mod/squadcmd.scr): fight this target for N seconds
+// (0 or no target = clear). While it lasts the target is his enemy; when it is out of sight but he has a line to the
+// cover in front of it (a standing eye's trace reaches over half way), he stays in the attack and fires at its spot -
+// suppression - instead of the turret think's retarget / reposition. Never set by anything else: behaviour unchanged.
+Event EV_Actor_CoopAttackOrder
+(
+    "coop_attackorder",
+    EV_DEFAULT,
+    "eF",
+    "target seconds",
+    "HZM coop: squad attack order on target for seconds (default 20; 0 clears)",
+    EV_NORMAL
+);
+Event EV_Actor_GetCoopOrderState
+(
+    "coop_orderstate",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: 0 no attack order, 1 fighting the target in sight, 2 suppressing its spot, 3 no line to it",
+    EV_GETTER
+);
 Event EV_Actor_CoopRelocateOk
 (
     "coop_relocateok",
@@ -2720,6 +2742,8 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_AttackPlayer,                  &Actor::EventAttackPlayer                 },
     {&EV_Actor_AttackEntity,                  &Actor::EventAttackEntity                 },
     {&EV_Actor_CoopRelocateOk,                &Actor::EventCoopRelocateOk                },
+    {&EV_Actor_CoopAttackOrder,               &Actor::EventCoopAttackOrder               },
+    {&EV_Actor_GetCoopOrderState,             &Actor::EventGetCoopOrderState             },
     {&EV_Actor_CoopCountAsDead,               &Actor::EventCoopCountAsDead               },
     {&EV_Actor_SetAlarmNode,                  &Actor::EventSetAlarmNode                 },
     {&EV_Actor_SetAlarmNode2,                 &Actor::EventSetAlarmNode                 },
@@ -3100,6 +3124,9 @@ Actor::Actor()
     m_State      = -1;
     m_iStateTime = 0;
     m_iCoopJinkTime = 0;
+    m_pCoopOrderTarget = NULL; // HZM coop [sqattack]
+    m_iCoopOrderUntil  = 0;
+    m_iCoopOrderShots  = 0;
 
     m_iGunPositionCheckTime   = 0;
     m_vLastEnemyPos           = vec3_origin;
@@ -7385,6 +7412,22 @@ void Actor::UpdateEnemy(int iMaxDirtyTime)
     if (level.inttime > iMaxDirtyTime + m_iEnemyCheckTime) {
         UpdateEnemyInternal();
     }
+    // HZM coop [sqattack 2026-11-24] a squad attack order holds the ordered target as the enemy, seen or not, in every
+    // think (turret, cover, runandshoot...). Only coop_attackorder sets it.
+    if (m_iCoopOrderUntil) {
+        Entity *ct = m_pCoopOrderTarget;
+        if (!ct || level.inttime >= m_iCoopOrderUntil || ct->health <= 0 || !ct->IsSubclassOfSentient()) {
+            m_pCoopOrderTarget = NULL;
+            m_iCoopOrderUntil  = 0;
+            m_iCoopOrderShots  = 0;
+        } else if (m_Enemy != ct) {
+            m_PotentialEnemies.ConfirmEnemy(this, static_cast<Sentient *>(ct));
+            SetEnemy(static_cast<Sentient *>(ct), true);
+            if (!m_iCoopOrderShots) {
+                m_iCoopOrderShots = 1;
+            }
+        }
+    }
 }
 
 /*
@@ -8843,6 +8886,27 @@ driving this actor just as much as one that says "move", and the engine has to b
 from "nobody is bounding this actor at all".
 ===============
 */
+void Actor::EventCoopAttackOrder(Event *ev)
+{
+    Entity *t    = ev->NumArgs() >= 1 ? ev->GetEntity(1) : NULL;
+    float   secs = ev->NumArgs() >= 2 ? ev->GetFloat(2) : 20.0f;
+    if (!t || !t->IsSubclassOfSentient() || secs <= 0.0f || t->health <= 0) {
+        m_pCoopOrderTarget = NULL;
+        m_iCoopOrderUntil  = 0;
+        m_iCoopOrderShots  = 0;
+        return;
+    }
+    m_pCoopOrderTarget = t;
+    m_iCoopOrderUntil  = level.inttime + (int)(secs * 1000.0f);
+    m_iCoopOrderShots  = 0;
+    m_PotentialEnemies.ConfirmEnemy(this, static_cast<Sentient *>(t));
+}
+
+void Actor::EventGetCoopOrderState(Event *ev)
+{
+    ev->AddInteger(m_iCoopOrderShots);
+}
+
 void Actor::EventCoopRelocateOk(Event *ev)
 {
     float secs = ev->GetFloat(1);
