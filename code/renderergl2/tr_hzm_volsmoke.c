@@ -834,10 +834,11 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		VectorCopy( mins, smins );
 		VectorCopy( maxs, smaxs );
 		if ( mode >= 2 && hasSun && tune.shadow > 0.0f ) {
-			float lz = MAX( T[2], 0.3f ), s = H / lz;
+			// the shadow lands on whatever ground there is - allow it 512 u below the source (a trench, a lower field)
+			float lz = MAX( T[2], 0.3f ), s = ( H + 512.0f ) / lz;
 			smins[0] = MIN( smins[0], mins[0] - T[0] * s ); smaxs[0] = MAX( smaxs[0], maxs[0] - T[0] * s );
 			smins[1] = MIN( smins[1], mins[1] - T[1] * s ); smaxs[1] = MAX( smaxs[1], maxs[1] - T[1] * s );
-			smins[2] = src[i].origin[2] - 64.0f;
+			smins[2] = src[i].origin[2] - 512.0f;
 		}
 		{
 			float rr[4];

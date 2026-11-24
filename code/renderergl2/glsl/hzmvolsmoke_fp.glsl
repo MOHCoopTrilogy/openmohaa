@@ -401,9 +401,17 @@ void main()
 				continue;
 			}
 			Src A = LoadSrc(i);
-			float dl = (h.y - h.x) / 6.0;
-			for (int j = 0; j < 6; j++)
+			// a fixed world step (~48 u, 4..24 steps): six steps over the whole span made the estimate jump where the
+			// ground point crossed into the source's box (a straight seam in the shadow) and speckled outside it
+			float len = h.y - h.x;
+			int nsh = int(clamp(ceil(len / 48.0), 4.0, 24.0));
+			float dl = len / float(nsh);
+			for (int j = 0; j < 24; j++)
 			{
+				if (j >= nsh)
+				{
+					break;
+				}
 				float o1, h1;
 				vec3 q = P + L * (h.x + (float(j) + jit) * dl);
 				tau += Density(A, q, t, false, o1, h1) * dl;
