@@ -651,6 +651,10 @@ public:
     SafePtr<Entity> m_pCoopOrderTarget;
     int             m_iCoopOrderUntil;
     int             m_iCoopOrderShots;
+    /* [HZM coop eatactic 2026-11-24] the Dying Breath (EA disc) FixedFire stand-in (coop_mod/eatactic.scr, coop_fixedfire):
+       the turret think's retarget skips its side-steps / face-steps (the original's fixed-fire soldier holds his spot).
+       Never set by anything else: behaviour unchanged elsewhere */
+    bool            m_bCoopFixedFire;
     /* [HZM coop 2026-08-15, bug-1813] when the CURRENT cover node was claimed. Cover_FindCover
        returns early whenever the held node is still valid, and State_Cover_Shoot only re-finds
        cover on reload, so a cover-think actor parks on one node for the whole engagement. This
@@ -1561,6 +1565,7 @@ public:
     void           EventAttackEntity(Event *ev); // HZM coop: attackplayer for arbitrary sentients
     void           EventCoopRelocateOk(Event *ev); // HZM coop: bounding-overwatch permission (bug-1815)
     void           EventCoopAttackOrder(Event *ev); // HZM coop [sqattack]
+    void           EventCoopFixedFire(Event *ev); // HZM coop [eatactic]
     void           EventGetCoopOrderState(Event *ev); // HZM coop [sqattack]
     void           EventCoopCountAsDead(Event *ev); // HZM coop: release waittill-death waiters without killing (bug-2091)
     void           ForceAttackPlayer(void);

@@ -1361,6 +1361,16 @@ Event EV_Actor_CoopAttackOrder
     "HZM coop: squad attack order on target for seconds (default 20; 0 clears)",
     EV_NORMAL
 );
+// HZM coop [eatactic 2026-11-24] Dying Breath FixedFire: 1 = the turret think never side-steps (coop_mod/eatactic.scr)
+Event EV_Actor_CoopFixedFire
+(
+    "coop_fixedfire",
+    EV_DEFAULT,
+    "i",
+    "on",
+    "HZM coop: 1 = no turret side-steps (the EA disc FixedFire soldier holds his spot); 0 = stock",
+    EV_NORMAL
+);
 Event EV_Actor_GetCoopOrderState
 (
     "coop_orderstate",
@@ -2743,6 +2753,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_AttackEntity,                  &Actor::EventAttackEntity                 },
     {&EV_Actor_CoopRelocateOk,                &Actor::EventCoopRelocateOk                },
     {&EV_Actor_CoopAttackOrder,               &Actor::EventCoopAttackOrder               },
+    {&EV_Actor_CoopFixedFire,                 &Actor::EventCoopFixedFire                 },
     {&EV_Actor_GetCoopOrderState,             &Actor::EventGetCoopOrderState             },
     {&EV_Actor_CoopCountAsDead,               &Actor::EventCoopCountAsDead               },
     {&EV_Actor_SetAlarmNode,                  &Actor::EventSetAlarmNode                 },
@@ -3127,6 +3138,7 @@ Actor::Actor()
     m_pCoopOrderTarget = NULL; // HZM coop [sqattack]
     m_iCoopOrderUntil  = 0;
     m_iCoopOrderShots  = 0;
+    m_bCoopFixedFire   = false; // HZM coop [eatactic]
 
     m_iGunPositionCheckTime   = 0;
     m_vLastEnemyPos           = vec3_origin;
@@ -8900,6 +8912,11 @@ void Actor::EventCoopAttackOrder(Event *ev)
     m_iCoopOrderUntil  = level.inttime + (int)(secs * 1000.0f);
     m_iCoopOrderShots  = 0;
     m_PotentialEnemies.ConfirmEnemy(this, static_cast<Sentient *>(t));
+}
+
+void Actor::EventCoopFixedFire(Event *ev)
+{
+    m_bCoopFixedFire = ev->NumArgs() >= 1 && ev->GetInteger(1) != 0;
 }
 
 void Actor::EventGetCoopOrderState(Event *ev)

@@ -388,6 +388,12 @@ void Actor::Turret_NextRetarget(void)
 
 void Actor::Turret_SideStep(int iStepSize, vec3_t vDir)
 {
+    // [HZM coop eatactic 2026-11-24] the Dying Breath FixedFire stand-in (coop_fixedfire): no side-step, no
+    // face-step - the original's soldier out of cover holds his spot and turns to fire (coop_mod/eatactic.scr)
+    if (m_bCoopFixedFire) {
+        Turret_NextRetarget();
+        return;
+    }
     AimAtEnemyBehavior();
     StrafeToAttack(iStepSize, vDir);
 
