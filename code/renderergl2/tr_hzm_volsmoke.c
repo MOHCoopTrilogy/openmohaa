@@ -91,6 +91,7 @@ typedef struct {
 	int				vramBytes;
 	qboolean		ranView;			// the pass ran in the view whose sprite list is being drawn
 	int				lastMode;			// for the one-line state log
+	int				autoMode;			// what -1 (the default) means on this machine, decided once at R_Init
 	int				lastN;
 	// GPU timer ring (r_hzmVolSmokeProbe 1), the clouds' recipe
 	GLuint			gpuQ[4][2];
@@ -125,7 +126,10 @@ cvars
 ==================
 */
 void R_HZM_VolSmoke_Register( void ) {
-	r_hzmVolSmoke          = ri.Cvar_Get( "r_hzmVolSmoke",          "0", 0 );
+	// -1 = auto (the default since the user approved the look, 2026-11-24): high on a GPU with >= 8 GB, low below or
+	// when the VRAM is unknown, off where unsupported (Intel iGPU, no float FBO / GLSL 1.30 / depth snapshot).
+	// 0 off, 1 low, 2 high force it. Flags 0, never archived (TRAPS T7): the code default is what players get.
+	r_hzmVolSmoke          = ri.Cvar_Get( "r_hzmVolSmoke",          "-1", 0 );
 	r_hzmVolSmokeDebug     = ri.Cvar_Get( "r_hzmVolSmokeDebug",     "0", 0 );
 	r_hzmVolSmokeProbe     = ri.Cvar_Get( "r_hzmVolSmokeProbe",     "0", 0 );
 	r_hzmVolSmokeTune      = ri.Cvar_Get( "r_hzmVolSmokeTune",      "",  0 );
@@ -418,9 +422,13 @@ void R_HZM_VolSmoke_InitGL( void ) {
 	if ( qglGetError() != GL_NO_ERROR ) {
 		R_HZM_VsReason( "gl-error-at-init" );
 	}
-	ri.Printf( PRINT_ALL, "^~^~^ VOLSMOKEBUILD supported=%d reason=%s target=%dx%d noise_ms=%.0f vram_kb=%d max=%d\n",
+	{
+		int vram = ri.Cvar_VariableIntegerValue( "r_gpuVramMB" );
+		vs.autoMode = !vs.supported ? 0 : ( vram >= 8192 ? 2 : 1 );
+	}
+	ri.Printf( PRINT_ALL, "^~^~^ VOLSMOKEBUILD supported=%d reason=%s target=%dx%d noise_ms=%.0f vram_kb=%d max=%d auto=%d\n",
 		vs.supported ? 1 : 0, vs.supported ? "-" : vs.reason, vs.texW, vs.texH, vs.noiseMs, vs.vramBytes / 1024,
-		HZM_VOLSMOKE_MAX );
+		HZM_VOLSMOKE_MAX, vs.autoMode );
 }
 
 void R_HZM_VolSmoke_Shutdown( void ) {
@@ -715,6 +723,9 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	vs.ranView = qfalse;
 	mode = ( vs.supported && r_hzmVolSmoke ) ? r_hzmVolSmoke->integer : 0;
+	if ( vs.supported && r_hzmVolSmoke && r_hzmVolSmoke->integer < 0 ) {
+		mode = vs.autoMode;
+	}
 	if ( mode != vs.lastMode && RB_HZM_VsViewOk() ) {
 		ri.Printf( PRINT_ALL, "^~^~^ VOLSMOKE mode=%d supported=%d reason=%s\n", mode, vs.supported ? 1 : 0,
 			vs.supported ? "-" : ( vs.reason[0] ? vs.reason : "not-initialised" ) );
@@ -748,7 +759,17 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	vs.ranView = qtrue;	// from here on the volume owns this view's markers and Alt sprites
 
 	R_HZM_VsTune( &tune );
-	res = mode >= 2 ? 2 : 4;
+	// the trace's ray count, not the screen, sets the cost: high = the smallest divisor >= 2 that keeps the trace at or
+	// under ~1.0 M rays (1440p and below: half res, the measured 0.96-1.30 ms; 3440x1440 and 4K: a third / a quarter),
+	// low = a quarter of that ray budget
+	{
+		int budget = mode >= 2 ? 1000000 : 250000, vw = backEnd.viewParms.viewportWidth, vh = backEnd.viewParms.viewportHeight;
+		for ( res = 2; res < 8; res++ ) {
+			if ( ( vw / res ) * ( vh / res ) <= budget ) {
+				break;
+			}
+		}
+	}
 	steps = mode >= 2 ? 36 : 24;	// high 48 -> 36 with the temporal blend (solo 1440p: back 1.58 ms p50 at 48)
 	lsteps = mode >= 2 ? 4 : 2;
 	if ( tune.res >= 1 && tune.res <= 8 ) res = MAX( 2, tune.res );
