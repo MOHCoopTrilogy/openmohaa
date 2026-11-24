@@ -516,11 +516,18 @@ bool Sentient::CoopAiRofFire(int number)
         return false;
     }
     w = activeWeaponList[number];
+    // HZM coop [eatactic 2026-11-24] coop_eaburst: the Dying Breath disc soldier's own burst (NPC MP40 3 / PPSh 4
+    // rounds 0.1 s apart, decoded EnemyWeaponType dd5c06d9 / 50eb9816), with or without a real-rate row
+    if (w && m_iCoopAiBurstOv > 0 && m_fCoopAiDelayOv > 0.0f) {
+        delay = m_fCoopAiDelayOv;
+        burst = m_iCoopAiBurstOv;
+    } else {
     if (!w || !w->CoopRof()) {
         return false;
     }
     delay = w->FireDelay(FIRE_PRIMARY);
     burst = w->CoopAiBurst();
+    }
     if (delay <= 0.0f || burst <= 0) {
         return false;
     }
@@ -579,7 +586,8 @@ void Sentient::EventCoopAiRofShot(Event *ev)
     w = activeWeaponList[number];
     // the queued round is the burst's own timing: no ReadyToFire time test (a server frame is 25 ms, so a 50 ms MG42
     // interval lands exactly on the gate's '>' and would drop every other round) - but the clip and the reload still rule
-    if (!w || !w->CoopRof() || !w->HasAmmoInClip(FIRE_PRIMARY) || w->GetState() == WEAPON_RELOADING) {
+    if (!w || (!w->CoopRof() && m_iCoopAiBurstOv <= 0) || !w->HasAmmoInClip(FIRE_PRIMARY)
+        || w->GetState() == WEAPON_RELOADING) {
         return;
     }
     w->Fire(FIRE_PRIMARY);

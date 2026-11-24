@@ -655,6 +655,15 @@ public:
        the turret think's retarget skips its side-steps / face-steps (the original's fixed-fire soldier holds his spot).
        Never set by anything else: behaviour unchanged elsewhere */
     bool            m_bCoopFixedFire;
+    /* [HZM coop eatactic 2026-11-24] coop_coverslide: the original's CoverPoint side-step (STAND/CROUCH-MOVE-LEFT/RIGHT =
+       the hide pose slid along the cover by the tactic's code). DoMove adds this to the animation's own root motion
+       (ANIM_MODE_NORMAL, through MmoveSingle: collision and steps hold) until the distance is used up */
+    vec2_t          m_vCoopSlideDir;
+    float           m_fCoopSlideLeft;
+    float           m_fCoopSlideSpeed;
+    void            EventCoopCoverSlide(Event *ev);
+    void            EventGetCoopCoverSlide(Event *ev);
+    void            EventCoopEaBurst(Event *ev);
     /* [HZM coop 2026-08-15, bug-1813] when the CURRENT cover node was claimed. Cover_FindCover
        returns early whenever the held node is still valid, and State_Cover_Shoot only re-finds
        cover on reload, so a cover-think actor parks on one node for the whole engagement. This

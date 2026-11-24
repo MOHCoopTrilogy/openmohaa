@@ -898,6 +898,8 @@ Sentient::Sentient()
     m_fCoopAiFireLast = -100.0f;
     m_iCoopAiBurstN   = 0;
     m_fCoopAiRofCredit = 0.0f;
+    m_iCoopAiBurstOv   = 0;
+    m_fCoopAiDelayOv   = 0.0f;
 
     if (LoadingSavegame) {
         return;
