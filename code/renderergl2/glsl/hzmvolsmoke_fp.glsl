@@ -425,6 +425,14 @@ void main()
 		acc += vec3(0.04, 0.0, 0.0) * float(nsp);
 	}
 	float Tc = T * shadow;
+	if (dbg > 4.5 && dbg < 5.5)
+	{
+		acc = vec3(0.0); Tc = shadow;      // debug 5: the cast-shadow factor alone (shown by the composite as grey)
+	}
+	else if (dbg > 5.5 && dbg < 6.5)
+	{
+		acc = vec3(0.0); Tc = T;           // debug 6: the view transmittance alone
+	}
 
 	// temporal blend: the same point of the smoke in last frame's trace (reprojected through last frame's camera at
 	// the depth where this ray's smoke turns opaque, else the middle of its first span), bilinear, unpacked; a large

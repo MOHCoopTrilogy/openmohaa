@@ -2770,7 +2770,7 @@ static qboolean ParseShader( char **text )
 			int k;
 			token = COM_ParseExt( text, qfalse );
 			shader.hzmVolSmokeKind = ( token[0] && atoi( token ) == 1 ) ? 2 : 1;
-			for ( k = 0; k < 4; k++ ) {
+			for ( k = 0; k < 5; k++ ) {	// the 5th (build-up seconds) is optional
 				token = COM_ParseExt( text, qfalse );
 				shader.hzmVolSmoke[k] = token[0] ? atof( token ) : 0.0f;
 			}

@@ -795,7 +795,7 @@ typedef struct shader_s {
 	int		hzmVolSmokeKind;		// [HZM volsmoke] "qer_hzmVolSmoke <kind> <radius> <height> <density> <rise>": a sprite
 										// of this shader is a VOLUME SOURCE (tr_hzm_volsmoke.c), not drawn while the pass runs.
 										// 0 = not a source, 1 = column, 2 = bank (kind + 1).
-	float		hzmVolSmoke[4];			// radius, height, density (extinction per unit), rise (u/s)
+	float		hzmVolSmoke[5];			// radius, height, density (extinction per unit), rise (u/s), build-up s (0 = none)
 	qboolean	hzmVolSmokeAlt;			// [HZM volsmoke] "qer_hzmVolSmokeAlt": the sprite look a volume replaces - skipped in
 										// any view the volume pass ran in, drawn everywhere else (gl1, off, scope, reflections)
 

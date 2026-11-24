@@ -66,6 +66,7 @@ qboolean R_UseForwardGlobalFog( void );			// tr_shade.c
 #define HZM_VOLSMOKE_MAX   8	// sources per view; sizes the table texture's height (1 + MAX rows) - see the check below
 #define HZM_VOLSMOKE_TW    16	// table width in RGBA32F texels
 #define HZM_VOLSMOKE_NL    4	// dynamic lights handed to the trace
+#define HZM_VOLSMOKE_KINDMAX 4	// per kind (columns / banks), so smoke grenades never evict a wreck column and back
 #define HZM_VOLSMOKE_NOISE 64	// noise edge (voxels), tiling
 #define HZM_VOLSMOKE_ROWS  ( 1 + HZM_VOLSMOKE_MAX + 1 )	// globals, sources, the previous camera
 typedef char hzm_volsmoke_table_rows[ HZM_VOLSMOKE_ROWS == 10 ? 1 : -1 ];	// glsl/hzmvolsmoke_fp.glsl reads row 9 as the camera
@@ -548,6 +549,7 @@ typedef struct {
 	float			alpha;
 	vec3_t			rgb;
 	float			prio;
+	float			born;		// oldest merged marker's creation time (refSprite_t.shaderTime, s): the build-up clock
 } hzmVsSrc_t;
 
 static qboolean RB_HZM_VsViewOk( void ) {
@@ -588,6 +590,8 @@ static int RB_HZM_VsCollect( drawSurf_t *drawSurfs, int numDrawSurfs, hzmVsSrc_t
 		}
 		if ( k < n ) {
 			out[k].alpha += a;
+			out[k].scale = MAX( out[k].scale, spr->scale > 0.0f ? spr->scale : 1.0f );
+			out[k].born = MIN( out[k].born, spr->shaderTime );
 			continue;
 		}
 		VectorSubtract( spr->origin, backEnd.viewParms.or.origin, d );
@@ -600,14 +604,30 @@ static int RB_HZM_VsCollect( drawSurf_t *drawSurfs, int numDrawSurfs, hzmVsSrc_t
 			s.alpha = a;
 			VectorSet( s.rgb, spr->shaderRGBA[0] / 255.0f, spr->shaderRGBA[1] / 255.0f, spr->shaderRGBA[2] / 255.0f );
 			s.prio = sh->hzmVolSmoke[0] * s.scale / ( dist + 64.0f );
-			if ( n < HZM_VOLSMOKE_MAX ) {
-				out[n++] = s;
-			} else {
-				int w = 0;
-				for ( k = 1; k < n; k++ ) {
-					if ( out[k].prio < out[w].prio ) {
+			s.born = spr->shaderTime;
+			// two budgets that never starve each other: columns (wrecks, fire plumes - fxwreck already caps the
+			// wrecks at 3) and banks (barrages, smoke grenades), HZM_VOLSMOKE_KINDMAX each
+			{
+				int nk = 0;
+				for ( k = 0; k < n; k++ ) {
+					if ( out[k].shader->hzmVolSmokeKind == sh->hzmVolSmokeKind ) {
+						nk++;
+					}
+				}
+				if ( nk < HZM_VOLSMOKE_KINDMAX && n < HZM_VOLSMOKE_MAX ) {
+					out[n++] = s;
+					continue;
+				}
+			}
+			{
+				int w = -1;
+				for ( k = 0; k < n; k++ ) {
+					if ( out[k].shader->hzmVolSmokeKind == sh->hzmVolSmokeKind && ( w < 0 || out[k].prio < out[w].prio ) ) {
 						w = k;
 					}
+				}
+				if ( w < 0 ) {
+					continue;
 				}
 				if ( !vs.capWarned ) {
 					vs.capWarned = qtrue;
@@ -775,7 +795,12 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	for ( i = 0; i < n; i++ ) {
 		const shader_t *sh = src[i].shader;
 		float *S = T + ( i + 1 ) * HZM_VOLSMOKE_TW * 4;
-		float R = sh->hzmVolSmoke[0] * src[i].scale * tune.wid, H = sh->hzmVolSmoke[1] * src[i].scale;
+		// build-up (qer_hzmVolSmoke 5th value, seconds): a bank grows from its canister - 12 % of its size at once,
+		// 95 % after the build-up time (1 - e^-3x); none = full size at once (columns)
+		float bu = sh->hzmVolSmoke[4];
+		float age = (float)backEnd.refdef.floatTime - src[i].born;
+		float grow = bu > 0.0f ? 0.12f + 0.88f * ( 1.0f - (float)exp( -3.0f * MAX( age, 0.0f ) / bu ) ) : 1.0f;
+		float R = sh->hzmVolSmoke[0] * src[i].scale * tune.wid * grow, H = sh->hzmVolSmoke[1] * src[i].scale * grow;
 		float dens = sh->hzmVolSmoke[2] * MIN( src[i].alpha, 1.0f ) * tune.ext;
 		float rise = sh->hzmVolSmoke[3] > 1.0f ? sh->hzmVolSmoke[3] : 60.0f;
 		float seed = (float)( ( (int)( src[i].origin[0] * 0.37f + src[i].origin[1] * 0.71f ) & 255 ) ) / 64.0f;

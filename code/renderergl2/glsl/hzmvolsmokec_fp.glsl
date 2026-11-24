@@ -80,7 +80,7 @@ void main()
 		gl_FragColor = vec4(r.rgb, 0.0);          // debug 1: the smoke alone, over black
 		return;
 	}
-	if (u_HzmCont3.w > 1.5 && u_HzmCont3.w < 2.5)
+	if ((u_HzmCont3.w > 1.5 && u_HzmCont3.w < 2.5) || u_HzmCont3.w > 4.5)
 	{
 		gl_FragColor = vec4(vec3(r.a), 0.0);      // debug 2: transmittance (x ground shadow)
 		return;
