@@ -57,6 +57,10 @@ extern Event EV_Client_SwipeOff;
 // 0 = a lookup every frame (the old code), 1 = remembered, 2 = both, differences counted (^~^~^ TEMPLEAF).
 //=============
 static cvar_t *cg_hzmTempLeaf;
+// [smoke&fire D7] the tik keyword `spritegridlighting` set T2_SPRITEGRIDLIGHTING and nothing read it (only `collision`
+// lit smoke). 1 = mark such particles RF_HZM_GRIDLIT; the gl2 renderer lights them if their shader is not additive.
+// Flags 0, default 0 (old look) until the user signs it off.
+static cvar_t *cg_hzmSmokeGridLight;
 static cvar_t *cg_hzmTempLeafMs;
 static cvar_t *cg_hzmTempLeafDist;
 static struct {
@@ -349,6 +353,7 @@ void ClientGameCommandManager::InitializeTempModelCvars(void)
     cg_cullTempModels = cgi.Cvar_Get("cg_cullTempModels", "1", CVAR_ARCHIVE);
     // HZM coop [perf1 A1] see CG_HzmTempModelInView. Tuning switches, not archived.
     cg_hzmTempLeaf     = cgi.Cvar_Get("cg_hzmTempLeaf", "1", 0);
+    cg_hzmSmokeGridLight = cgi.Cvar_Get("cg_hzmSmokeGridLight", "0", 0);
     cg_hzmTempLeafMs   = cgi.Cvar_Get("cg_hzmTempLeafMs", "100", 0);
     cg_hzmTempLeafDist = cgi.Cvar_Get("cg_hzmTempLeafDist", "24", 0);
 
@@ -627,6 +632,12 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
         p->ent.shaderRGBA[0] = tempColor[0];
         p->ent.shaderRGBA[1] = tempColor[1];
         p->ent.shaderRGBA[2] = tempColor[2];
+    }
+    // [smoke&fire D7] cleared every frame so the cvar is a live A/B; `collision` particles are already lit above
+    p->ent.renderfx &= ~RF_HZM_GRIDLIT;
+    if (!(p->cgd.flags & T_COLLISION) && (p->cgd.flags2 & T2_SPRITEGRIDLIGHTING) && cg_hzmSmokeGridLight
+        && cg_hzmSmokeGridLight->integer) {
+        p->ent.renderfx |= RF_HZM_GRIDLIT;
     }
 
     if (p->cgd.flags & T_FADEIN && (fadein < 1)) // Do the fadein effect

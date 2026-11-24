@@ -1084,6 +1084,19 @@ void RE_AddRefSpriteToScene(const refEntity_t* ent) {
 		spr->shaderRGBA[i] = ent->shaderRGBA[i];
 	}
 
+	// [smoke&fire D7] cgame asks for grid lighting (tik `spritegridlighting`, cg_hzmSmokeGridLight 1). Lit only when
+	// the sprite's first stage is NOT additive (dst ONE): an additive fire/glow is self-lit and would go dark at night.
+	if ( ( ent->renderfx & RF_HZM_GRIDLIT ) && ent->hModel > 0 && ent->hModel < tr.numModels
+	     && tr.models[ent->hModel]->type == MOD_SPRITE && tr.models[ent->hModel]->d.sprite
+	     && tr.models[ent->hModel]->d.sprite->shader && tr.models[ent->hModel]->d.sprite->shader->stages[0]
+	     && ( tr.models[ent->hModel]->d.sprite->shader->stages[0]->stateBits & GLS_DSTBLEND_BITS ) != GLS_DSTBLEND_ONE ) {
+		vec3_t vLight;
+		R_GetLightingForSmoke( vLight, ent->origin );
+		for (i = 0; i < 3; ++i) {
+			spr->shaderRGBA[i] = (byte)( (float)ent->shaderRGBA[i] * vLight[i] );
+		}
+	}
+
     ++r_numsprites;
 }
 
