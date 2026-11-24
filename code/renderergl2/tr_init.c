@@ -125,6 +125,8 @@ cvar_t  *r_fsrSharpness;
 cvar_t  *r_renderScaleDebug;
 cvar_t  *r_softParticles;      // HZM gl2 soft particles: sprites depth-fade near geometry
 cvar_t  *r_softParticleDistance;
+cvar_t  *r_hzmShadowSpriteSkip;
+cvar_t  *r_hzmSpriteStats;
 cvar_t  *r_softParticlesDebug;
 
 cvar_t  *r_cameraExposure;
@@ -1508,6 +1510,10 @@ void R_Register( void )
 	r_softParticles = ri.Cvar_Get( "r_softParticles", "1", CVAR_ARCHIVE | CVAR_LATCH );
 	r_softParticleDistance = ri.Cvar_Get( "r_softParticleDistance", "24", CVAR_ARCHIVE );
 	ri.Cvar_CheckRange( r_softParticleDistance, 1.0f, 256.0f, qfalse );
+	// [smoke&fire D9] shadow / depth-only views never draw sprites but used to fill MAX_SPRITESURFS first; 1 = skip them
+	// there (no look change), 0 = the old behaviour for A/B. Flags 0: live, never archived.
+	r_hzmShadowSpriteSkip = ri.Cvar_Get( "r_hzmShadowSpriteSkip", "1", 0 );
+	r_hzmSpriteStats = ri.Cvar_Get( "r_hzmSpriteStats", "0", 0 );   // 1 = ^~^~^ SPRSTAT line every 2 s
 	r_softParticlesDebug = ri.Cvar_Get( "r_softParticlesDebug", "0", CVAR_TEMP );
 	r_arb_seamless_cube_map = ri.Cvar_Get( "r_arb_seamless_cube_map", "0", CVAR_ARCHIVE | CVAR_LATCH);
 	r_arb_vertex_array_object = ri.Cvar_Get( "r_arb_vertex_array_object", "1", CVAR_ARCHIVE | CVAR_LATCH);
