@@ -9,7 +9,9 @@
 
 uniform sampler2D u_TextureMap;   // scene depth snapshot, R32F window depth, scene size
 uniform sampler3D u_VclNoise;     // 64^3 RG8, rank-normalised: r billow (Perlin-Worley), g erosion (Worley fBm)
-uniform sampler2D u_VclVerts;     // the source table, 16 x 9 RGBA32F (row 0 globals + lights, rows 1..8 sources)
+uniform sampler2D u_VclVerts;     // the source table, 16 x 10 RGBA32F (row 0 globals + lights, rows 1..8 sources,
+                                  // row 9 the previous frame's camera)
+uniform sampler2D u_VclCov;       // last frame's trace (same packing as this one's output), the temporal history
 
 uniform vec3 u_ViewOrigin;
 uniform vec4 u_HzmCont0;          // forward xyz, tan half fov x
@@ -80,7 +82,9 @@ float Shape(Src s, vec3 p, out vec2 cn, out float hn, out float open)
 	}
 	open = q;
 	float prof = 1.0 - smoothstep(0.3, 1.0, q);
-	float vert = smoothstep(0.0, 0.05, hn) * (1.0 - smoothstep(0.55, 1.0, hn));
+	// a thin base (the first ~18 % of the height): the fire at the foot of its own column reads through it, and the
+	// depth the composite writes for sprites starts above the flames, not in them
+	float vert = smoothstep(0.0, 0.18, hn) * (1.0 - smoothstep(0.55, 1.0, hn));
 	return prof * vert * mix(1.0, 0.45, hn);
 }
 
@@ -258,6 +262,7 @@ void main()
 
 	vec3 acc = vec3(0.0);
 	float T = 1.0;
+	float tCross = -1.0;               // where the smoke along this ray first got more than half opaque
 	float cosSun = dot(rd, L);
 	float phase = mix(Hg(cosSun, 0.55), Hg(cosSun, -0.2), 0.35);
 
@@ -365,6 +370,10 @@ void main()
 				float e = exp(-sig * dw);
 				acc += T * (1.0 - e) * Sc;
 				T *= e;
+				if (tCross < 0.0 && T < 0.5)
+				{
+					tCross = tt;
+				}
 			}
 		}
 		if (T < 0.01)
@@ -407,5 +416,48 @@ void main()
 	{
 		acc += vec3(0.04, 0.0, 0.0) * float(nsp);
 	}
-	gl_FragColor = vec4(acc, T * shadow);
+	float Tc = T * shadow;
+
+	// temporal blend: the same point of the smoke in last frame's trace (reprojected through last frame's camera at
+	// the depth where this ray's smoke turns opaque, else the middle of its first span), bilinear, unpacked; a large
+	// change in transmittance (smoke moved, disocclusion) falls back to this frame alone
+	vec4 g5 = G(5);
+	if (g5.z > 0.5)
+	{
+		float tr = tCross > 0.0 ? tCross : (nsp > 0 ? 0.5 * (sa[0] + sb[0]) : tEnd);
+		vec3 P = o + dir * tr;
+		vec4 c0 = texelFetch(u_VclVerts, ivec2(0, 9), 0);
+		vec4 c1 = texelFetch(u_VclVerts, ivec2(1, 9), 0);
+		vec4 c2 = texelFetch(u_VclVerts, ivec2(2, 9), 0);
+		vec4 c3 = texelFetch(u_VclVerts, ivec2(3, 9), 0);
+		vec3 v = P - c0.xyz;
+		float z = dot(v, c1.xyz);
+		if (z > 1.0)
+		{
+			vec2 pn = vec2(dot(v, c2.xyz) / (z * c1.w), dot(v, c3.xyz) / (z * c2.w));
+			vec2 pt = (pn * 0.5 + 0.5) * u_HzmFx0.zw / res - 0.5;
+			vec2 tmax = u_HzmFx1.xy - 1.0;
+			if (all(greaterThanEqual(pt, vec2(0.0))) && all(lessThanEqual(pt, tmax)))
+			{
+				ivec2 b = ivec2(floor(pt));
+				vec2 f = pt - floor(pt);
+				vec4 h = vec4(0.0);
+				for (int k = 0; k < 4; k++)
+				{
+					ivec2 off = ivec2(k & 1, k >> 1);
+					vec4 c = texelFetch(u_VclCov, min(b + off, ivec2(tmax)), 0);
+					c.a = c.a - floor(c.a);
+					h += c * ((off.x == 0 ? 1.0 - f.x : f.x) * (off.y == 0 ? 1.0 - f.y : f.y));
+				}
+				float w = mix(g5.w, 1.0, smoothstep(0.12, 0.35, abs(h.a - Tc)));
+				acc = mix(h.rgb, acc, w);
+				Tc = mix(h.a, Tc, w);
+			}
+		}
+	}
+
+	// a = depth bucket (4 u, 4095 = never opaque) + transmittance: the composite writes that depth so sprites behind a
+	// dense column are hidden by the depth test
+	float q = tCross > 0.0 ? clamp(floor(tCross * 0.25), 0.0, 4094.0) : 4095.0;
+	gl_FragColor = vec4(acc, q + min(Tc, 0.9995));
 }

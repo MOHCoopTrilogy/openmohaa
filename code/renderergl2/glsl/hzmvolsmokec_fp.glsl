@@ -34,6 +34,8 @@ void main()
 	// times the depth similarity
 	vec4 sum = vec4(0.0);
 	float wsum = 0.0;
+	float dsum = 0.0;
+	float dw = 0.0;
 	vec4 best = vec4(0.0, 0.0, 0.0, 1.0);
 	float bestD = 1.0e9;
 	for (int k = 0; k < 9; k++)
@@ -43,12 +45,19 @@ void main()
 		ivec2 dp = ivec2(u_HzmFx0.xy) + min(ivec2(floor((vec2(tk) + 0.5) * res)), vmax);
 		float zk = Lin(texelFetch(u_TextureMap, dp, 0).r);
 		vec4 c = texelFetch(u_VclCloud, tk, 0);
+		float q = floor(c.a);
+		c.a -= q;                            // a = opaque-depth bucket + transmittance (the trace's packing)
 		vec2 dd = abs(vec2(tk) - lp);
 		float wb = max(1.5 - dd.x, 0.0) * max(1.5 - dd.y, 0.0);
 		float dz = abs(zk - zc);
 		float w = wb * exp(-dz / tol);
 		sum += c * w;
 		wsum += w;
+		if (q < 4094.5)
+		{
+			dsum += (q * 4.0 + 2.0) * w;
+			dw += w;
+		}
 		if (dz < bestD)
 		{
 			bestD = dz;
@@ -56,6 +65,15 @@ void main()
 		}
 	}
 	vec4 r = (wsum > 0.0001) ? sum / wsum : best;
+
+	// depth: where the smoke is more than half opaque, the depth it got so (not behind the scene), else unchanged
+	float zs = texelFetch(u_TextureMap, fp, 0).r;
+	gl_FragDepth = zs;
+	if (r.a < 0.5 && dw > 0.0001)
+	{
+		float d = min(dsum / dw, zc);
+		gl_FragDepth = clamp((u_HzmCont3.y / max(d, 1.0) - u_HzmCont3.x) * 0.5 + 0.5, 0.0, zs);
+	}
 
 	if (u_HzmCont3.w > 0.5 && u_HzmCont3.w < 1.5)
 	{

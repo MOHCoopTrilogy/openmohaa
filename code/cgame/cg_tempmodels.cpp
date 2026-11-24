@@ -1319,7 +1319,12 @@ void ClientGameCommandManager::AddTempModels(void)
                 p->cgd.lightType
             );
         } else if (!cg_cullTempModels->integer || (p->cgd.conv.on && !hzmConvCull->integer)
+                   || (newEnt.reType == RT_SPRITE && strstr(p->modelname.c_str(), "hzm_volsmoke"))
                    || CG_HzmTempModelInView(p, viewLeafNum, newEnt.origin)) {
+            // HZM volsmoke [2026-11-24]: a volume-smoke MARKER sprite (model hzm_volsmoke*.spr, a gl2 shader with
+            // qer_hzmVolSmoke) stands for a whole column / bank - it sits at the source's base, and a base hidden behind
+            // a house must not drop the column towering above it. Never leaf-culled; the renderer culls by the volume's
+            // own box, and gl1 draws the marker as an invisible quad.
             // HZM coop [convfx] a converted system's particles are not leaf-culled: flames sit in the burning roof
             // and smoke climbs above the map's last brush, both places whose leaf is "not visible", and the
             // original drew them by distance alone (its own near / far clip, see CG_HzmConvFxShade)

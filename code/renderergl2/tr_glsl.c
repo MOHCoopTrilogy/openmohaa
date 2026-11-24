@@ -2880,6 +2880,7 @@ int GLSL_HZM_BuildVolSmoke( shaderProgram_t *trace, shaderProgram_t *comp, qbool
 	GLSL_SetUniformInt( trace, UNIFORM_TEXTUREMAP, 0 );   // the scene-depth snapshot (R32F window depth)
 	GLSL_SetUniformInt( trace, UNIFORM_VCLNOISE,   3 );   // 64^3 RG8 noise
 	GLSL_SetUniformInt( trace, UNIFORM_VCLVERTS,   4 );   // the per-frame source table (RGBA32F)
+	GLSL_SetUniformInt( trace, UNIFORM_VCLCOV,     5 );   // last frame's trace (temporal history)
 	GLSL_FinishGPUShader( trace );
 
 	if ( !GLSL_TryInitGPUShader( comp, "hzmvolsmokec", attribs, qtrue, "", qtrue,

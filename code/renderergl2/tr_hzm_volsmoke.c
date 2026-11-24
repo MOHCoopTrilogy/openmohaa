@@ -67,7 +67,8 @@ qboolean R_UseForwardGlobalFog( void );			// tr_shade.c
 #define HZM_VOLSMOKE_TW    16	// table width in RGBA32F texels
 #define HZM_VOLSMOKE_NL    4	// dynamic lights handed to the trace
 #define HZM_VOLSMOKE_NOISE 64	// noise edge (voxels), tiling
-typedef char hzm_volsmoke_table_rows[ ( 1 + HZM_VOLSMOKE_MAX ) <= 16 ? 1 : -1 ];	// the trace reads rows 0..8 only
+#define HZM_VOLSMOKE_ROWS  ( 1 + HZM_VOLSMOKE_MAX + 1 )	// globals, sources, the previous camera
+typedef char hzm_volsmoke_table_rows[ HZM_VOLSMOKE_ROWS == 10 ? 1 : -1 ];	// glsl/hzmvolsmoke_fp.glsl reads row 9 as the camera
 
 cvar_t *r_hzmVolSmoke;			// 0 off (default), 1 low (1/4 res, 20 steps), 2 high (1/2 res, 40 steps, cast shadow)
 cvar_t *r_hzmVolSmokeDebug;		// 1 volume over black, 2 transmittance, 3 + source boxes tinted
@@ -81,8 +82,8 @@ typedef struct {
 	int				texW, texH;			// trace target size (scene / 2, the finest preset)
 	GLuint			noiseTex;			// 64^3 RG8: r Perlin-Worley billow, g Worley fBm erosion
 	GLuint			tableTex;			// HZM_VOLSMOKE_TW x (1 + MAX) RGBA32F, rewritten per view
-	image_t			*traceImage;
-	FBO_t			*traceFbo;
+	image_t			*traceImage[2];
+	FBO_t			*traceFbo[2];
 	shaderProgram_t	traceShader;
 	shaderProgram_t	compShader;
 	float			noiseMs;
@@ -100,14 +101,21 @@ typedef struct {
 	int				lastFrameMarked;
 	int				lastDbgPrint;
 	qboolean		capWarned;			// the over-cap warning, once per R_Init
-	float			table[( 1 + HZM_VOLSMOKE_MAX ) * HZM_VOLSMOKE_TW * 4];
+	float			table[HZM_VOLSMOKE_ROWS * HZM_VOLSMOKE_TW * 4];
+	// temporal blend: two trace targets, ping-ponged; the previous frame's camera and trace layout
+	int				cur;
+	int				histFrame;			// tr.frameCount of the last traced main view (-1 = none)
+	int				histRes, histTw, histTh;
+	vec3_t			histOrg, histAx[3];
+	float			histTanX, histTanY;
 } hzmVolSmoke_t;
 
 static hzmVolSmoke_t vs;
 
 typedef struct {
 	float sun, amb, ext, fire, shadow, wind, alb, wid, cov;
-	int steps, lsteps, res, jit;
+	int steps, lsteps, res, jit, taa, zw;
+	float taaW;
 } hzmVsTune_t;
 
 /*
@@ -222,6 +230,11 @@ static void R_HZM_VsRankNormalise( float *f, int n, hzmVsRank_t *tmp ) {
 	}
 }
 
+// The generated field (rank-normalised r, g) survives R_Shutdown / R_Init for as long as this DLL stays loaded: R_Init
+// runs at every map load, and regenerating it cost ~270 ms of load time each time. File scope, plain malloc (the
+// renderer zone / hunk are cleared between maps); a vid_restart reloads the DLL and generates it once more.
+static float *s_vsNoiseCache;
+
 static qboolean R_HZM_VsMakeNoise( void ) {
 	const int N = HZM_VOLSMOKE_NOISE, n3 = N * N * N;
 	float *r = (float *)ri.Malloc( sizeof( float ) * n3 );
@@ -238,6 +251,10 @@ static qboolean R_HZM_VsMakeNoise( void ) {
 		if ( up ) ri.Free( up );
 		return qfalse;
 	}
+	if ( s_vsNoiseCache ) {
+		memcpy( r, s_vsNoiseCache, sizeof( float ) * n3 );
+		memcpy( g, s_vsNoiseCache + n3, sizeof( float ) * n3 );
+	} else {
 	for ( z = 0; z < N; z++ ) {
 		for ( y = 0; y < N; y++ ) {
 			for ( x = 0; x < N; x++ ) {
@@ -257,6 +274,12 @@ static qboolean R_HZM_VsMakeNoise( void ) {
 	}
 	R_HZM_VsRankNormalise( r, n3, tmp );
 	R_HZM_VsRankNormalise( g, n3, tmp );
+	s_vsNoiseCache = (float *)malloc( sizeof( float ) * n3 * 2 );
+	if ( s_vsNoiseCache ) {
+		memcpy( s_vsNoiseCache, r, sizeof( float ) * n3 );
+		memcpy( s_vsNoiseCache + n3, g, sizeof( float ) * n3 );
+	}
+	}
 
 	qglGenTextures( 1, &vs.noiseTex );
 	qglGetIntegerv( GL_TEXTURE_BINDING_3D, &prev );
@@ -317,7 +340,7 @@ static void R_HZM_VsMakeTable( void ) {
 	qglGetIntegerv( GL_TEXTURE_BINDING_2D, &prev );
 	qglBindTexture( GL_TEXTURE_2D, vs.tableTex );
 	qglHzmPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
-	qglTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA32F_ARB, HZM_VOLSMOKE_TW, 1 + HZM_VOLSMOKE_MAX, 0, GL_RGBA, GL_FLOAT, vs.table );
+	qglTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA32F_ARB, HZM_VOLSMOKE_TW, HZM_VOLSMOKE_ROWS, 0, GL_RGBA, GL_FLOAT, vs.table );
 	qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0 );
 	qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0 );
 	qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
@@ -373,14 +396,19 @@ void R_HZM_VolSmoke_InitGL( void ) {
 			vs.texW = ( tr.sceneWidth + 1 ) / 2;
 			vs.texH = ( tr.sceneHeight + 1 ) / 2;
 		}
-		vs.traceImage = R_CreateImage( "*volsmokeTrace", NULL, vs.texW, vs.texH, IMGTYPE_COLORALPHA,
-			IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_RGBA16F_ARB );
-		vs.vramBytes += vs.texW * vs.texH * 8;
-		vs.traceFbo = FBO_Create( "_volsmokeTrace", vs.texW, vs.texH );
-		FBO_AttachImage( vs.traceFbo, vs.traceImage, GL_COLOR_ATTACHMENT0_EXT, 0 );
-		if ( !R_CheckFBO( vs.traceFbo ) ) {
-			R_HZM_VsReason( "fbo-incomplete" );
+		int k;
+		for ( k = 0; k < 2; k++ ) {
+			// RGBA32F: rgb the scattered light, a = (depth bucket where the smoke turns opaque) + T (see the trace)
+			vs.traceImage[k] = R_CreateImage( k ? "*volsmokeTrace1" : "*volsmokeTrace0", NULL, vs.texW, vs.texH,
+				IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_RGBA32F_ARB );
+			vs.vramBytes += vs.texW * vs.texH * 16;
+			vs.traceFbo[k] = FBO_Create( k ? "_volsmokeTrace1" : "_volsmokeTrace0", vs.texW, vs.texH );
+			FBO_AttachImage( vs.traceFbo[k], vs.traceImage[k], GL_COLOR_ATTACHMENT0_EXT, 0 );
+			if ( !R_CheckFBO( vs.traceFbo[k] ) ) {
+				R_HZM_VsReason( "fbo-incomplete" );
+			}
 		}
+		vs.histFrame = -1;
 		FBO_Bind( NULL );
 	}
 	if ( vs.supported && qglHzmQueryCounter && qglHzmGetQueryObjectui64v && qglGenQueries ) {
@@ -415,6 +443,9 @@ static void R_HZM_VsTune( hzmVsTune_t *t ) {
 	t->sun = t->amb = t->ext = t->fire = t->shadow = t->wind = t->alb = t->wid = 1.0f;
 	t->cov = 2.2f;
 	t->steps = t->lsteps = t->res = t->jit = 0;
+	t->taa = 1;
+	t->zw = 1;
+	t->taaW = 0.25f;
 	if ( !r_hzmVolSmokeTune || !r_hzmVolSmokeTune->string[0] ) {
 		return;
 	}
@@ -439,6 +470,9 @@ static void R_HZM_VsTune( hzmVsTune_t *t ) {
 		else if ( !Q_stricmp( p, "lsteps" ) ) t->lsteps = (int)v;
 		else if ( !Q_stricmp( p, "res" ) ) t->res = (int)v;
 		else if ( !Q_stricmp( p, "jit" ) ) t->jit = (int)v;
+		else if ( !Q_stricmp( p, "taa" ) ) t->taa = (int)v;
+		else if ( !Q_stricmp( p, "zw" ) ) t->zw = (int)v;
+		else if ( !Q_stricmp( p, "taaw" ) ) t->taaW = v;
 	}
 }
 
@@ -735,7 +769,7 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			VectorSet4( T + 8, 0.0f, 0.0f, (float)steps, (float)lsteps );
 		}
 		VectorSet4( T + 16, tune.ext, tune.fire, 0.6f * tune.shadow, (float)( r_hzmVolSmokeDebug ? r_hzmVolSmokeDebug->integer : 0 ) );
-		VectorSet4( T + 20, tune.cov, mode >= 2 ? 20.0f : 40.0f, 0.0f, 0.0f );	// g5: coverage gain, the longest world step
+		VectorSet4( T + 20, tune.cov, mode >= 2 ? 20.0f : 40.0f, 0.0f, tune.taaW );	// g5: coverage gain, the longest world step
 	}
 	// rows 1..n: sources
 	for ( i = 0; i < n; i++ ) {
@@ -775,7 +809,7 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		VectorScale( G, 1.0f / 255.0f, G );
 		lum = MAX( RB_HZM_VsLuma( G ), 0.02f );
 		if ( hasSun ) {
-			VectorScale( sunChroma, lum * 1.6f * tune.sun, sunCol );
+			VectorScale( sunChroma, lum * 2.4f * tune.sun, sunCol );
 		} else {
 			VectorClear( sunCol );
 		}
@@ -854,15 +888,14 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			nl++;
 		}
 	}
-	VectorSet4( T + 12, (float)n, (float)nl, ( mode >= 2 && hasSun && tune.shadow > 0.0f ) ? 1.0f : 0.0f, (float)tune.jit );
+	VectorSet4( T + 12, (float)n, (float)nl, ( mode >= 2 && hasSun && tune.shadow > 0.0f ) ? 1.0f : 0.0f,
+		( tune.jit || tune.taa ) ? 1.0f : 0.0f );	// the temporal blend wants the jitter to move each frame
 
 	if ( !anyOnScreen ) {
 		return;
 	}
 
 	RB_HZM_VsGpuMark( 0 );
-	qglTextureSubImage2DEXT( vs.tableTex, GL_TEXTURE_2D, 0, 0, 0, HZM_VOLSMOKE_TW, 1 + HZM_VOLSMOKE_MAX, GL_RGBA, GL_FLOAT, vs.table );
-
 	vpX = backEnd.viewParms.viewportX;
 	vpY = backEnd.viewParms.viewportY;
 	vpW = backEnd.viewParms.viewportWidth;
@@ -871,12 +904,34 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	th = ( vpH + res - 1 ) / res;
 	tw = MIN( MAX( tw, 1 ), vs.texW );
 	th = MIN( MAX( th, 1 ), vs.texH );
+	// temporal history: last frame's trace of the main view, same layout, camera not cut. Row 9 = its camera
+	// (origin + 1 = valid, forward + tanX, right + tanY, up); g5.z = 1 when the trace may blend it.
+	{
+		qboolean hist = (qboolean)( tune.taa && vs.histFrame == tr.frameCount - 1 && vs.histRes == res && vs.histTw == tw
+			&& vs.histTh == th && Distance( vs.histOrg, backEnd.viewParms.or.origin ) < 96.0f
+			&& DotProduct( vs.histAx[0], ax[0] ) > 0.9f );
+		float *P = T + ( 1 + HZM_VOLSMOKE_MAX ) * HZM_VOLSMOKE_TW * 4;
+		VectorSet4( P + 0, vs.histOrg[0], vs.histOrg[1], vs.histOrg[2], 0.0f );
+		VectorSet4( P + 4, vs.histAx[0][0], vs.histAx[0][1], vs.histAx[0][2], vs.histTanX );
+		VectorSet4( P + 8, -vs.histAx[1][0], -vs.histAx[1][1], -vs.histAx[1][2], vs.histTanY );
+		VectorSet4( P + 12, vs.histAx[2][0], vs.histAx[2][1], vs.histAx[2][2], 0.0f );
+		T[22] = hist ? 1.0f : 0.0f;
+		vs.cur ^= 1;
+		vs.histFrame = tr.frameCount;
+		vs.histRes = res; vs.histTw = tw; vs.histTh = th;
+		VectorCopy( backEnd.viewParms.or.origin, vs.histOrg );
+		VectorCopy( ax[0], vs.histAx[0] ); VectorCopy( ax[1], vs.histAx[1] ); VectorCopy( ax[2], vs.histAx[2] );
+		vs.histTanX = tanX; vs.histTanY = tanY;
+	}
+	qglTextureSubImage2DEXT( vs.tableTex, GL_TEXTURE_2D, 0, 0, 0, HZM_VOLSMOKE_TW, HZM_VOLSMOKE_ROWS, GL_RGBA, GL_FLOAT, vs.table );
+
 	// the rectangle in trace texels, one texel of margin for the upsample's 2x2 footprint
 	sx0 = MAX( 0, (int)floor( ( rect[0] * 0.5f + 0.5f ) * tw ) - 2 );
 	sy0 = MAX( 0, (int)floor( ( rect[1] * 0.5f + 0.5f ) * th ) - 2 );
 	sx1 = MIN( tw, (int)ceil( ( rect[2] * 0.5f + 0.5f ) * tw ) + 2 );
 	sy1 = MIN( th, (int)ceil( ( rect[3] * 0.5f + 0.5f ) * th ) + 2 );
 	if ( sx1 <= sx0 || sy1 <= sy0 ) {
+		vs.histFrame = -1;	// nothing traced: no history next frame
 		RB_HZM_VsGpuMark( 1 );
 		return;
 	}
@@ -886,10 +941,10 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	GL_Cull( CT_TWO_SIDED );
 
 	// trace: clear the whole used sub-rectangle to "no smoke" (L 0, T 1) so the upsample never reads last frame
-	FBO_Bind( vs.traceFbo );
+	FBO_Bind( vs.traceFbo[vs.cur] );
 	qglViewport( 0, 0, tw, th );
 	qglScissor( 0, 0, MIN( tw + 1, vs.texW ), MIN( th + 1, vs.texH ) );
-	qglClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
+	qglClearColor( 0.0f, 0.0f, 0.0f, 4095.9995f );	// no smoke: T 1 (stored 0.9995), no opaque depth (bucket 4095)
 	qglClear( GL_COLOR_BUFFER_BIT );
 	qglScissor( sx0, sy0, sx1 - sx0, sy1 - sy0 );
 	GL_State( GLS_DEPTHTEST_DISABLE );
@@ -911,6 +966,7 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	GL_BindToTMU( R_MsaaDepthMinMaxOr( tr.hdrDepthImage ), 0 );
 	GL_BindMultiTexture( GL_TEXTURE3, GL_TEXTURE_3D, vs.noiseTex );
 	GL_BindMultiTexture( GL_TEXTURE4, GL_TEXTURE_2D, vs.tableTex );
+	GL_BindToTMU( vs.traceImage[vs.cur ^ 1], 5 );	// last frame's trace (the temporal history)
 	RB_HZM_VsQuad();
 
 	// composite onto the scene: dst * T + L, over the same rectangle in scene pixels
@@ -921,7 +977,10 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		int fx1 = MIN( vpX + vpW, vpX + sx1 * res ), fy1 = MIN( vpY + vpH, vpY + sy1 * res );
 		qglScissor( fx0, fy0, MAX( 1, fx1 - fx0 ), MAX( 1, fy1 - fy0 ) );
 	}
-	GL_State( GLS_DEPTHTEST_DISABLE | GLS_SRCBLEND_ONE | GLS_DSTBLEND_SRC_ALPHA );
+	// the composite also WRITES DEPTH: where the smoke is more than half opaque, the depth at which it got so (from
+	// the trace), else the scene's own depth unchanged - so a sprite BEHIND a dense column is hidden by the depth
+	// test instead of drawing over the smoke (section 5), and one in front still draws over it
+	GL_State( ( tune.zw ? GLS_DEPTHMASK_TRUE : 0 ) | GLS_DEPTHFUNC_ALWAYS | GLS_SRCBLEND_ONE | GLS_DSTBLEND_SRC_ALPHA );
 	GLSL_BindProgram( &vs.compShader );
 	GLSL_SetUniformMat4( &vs.compShader, UNIFORM_MODELVIEWPROJECTIONMATRIX, ident );
 	VectorSet4( v, pm[10], pm[14], (float)res, (float)( r_hzmVolSmokeDebug ? r_hzmVolSmokeDebug->integer : 0 ) );
@@ -931,7 +990,7 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	VectorSet4( v, (float)tw, (float)th, 1.0f / vs.texW, 1.0f / vs.texH );
 	GLSL_SetUniformVec4( &vs.compShader, UNIFORM_HZMFX1, v );
 	GL_BindToTMU( R_MsaaDepthMinMaxOr( tr.hdrDepthImage ), 0 );
-	GL_BindToTMU( vs.traceImage, 1 );
+	GL_BindToTMU( vs.traceImage[vs.cur], 1 );
 	RB_HZM_VsQuad();
 
 	RB_HZM_RestoreViewport();	// projection, viewport, scissor of the view for the sprite list
