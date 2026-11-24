@@ -814,6 +814,7 @@ char	**FS_ListFiles( const char *directory, const char *extension, qboolean want
 void	FS_FreeFileList( char **list );
 void	Com_ByoTokens( char *out, int size ); // HZM coop [v1.10.69] own-disc map tokens (common.c)
 void	Com_ByoGunTokens( char *out, int size ); // HZM coop [discguns] own-disc gun tokens "guns_fl guns_ea" (common.c)
+qboolean Com_ByoMission( const char *map, const char **title, const char **game ); // HZM coop [bug-11617] own-disc mission name + game (common.c)
 
 qboolean FS_FileExists( const char *file );
 

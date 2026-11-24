@@ -673,6 +673,16 @@ void CL_ParseGamestate( msg_t *msg ) {
 		// Added in 2.0
 		Cvar_Set("mapname", mapname);
 
+		// HZM coop [bug-11617] an own-disc mission this PC has not converted: stop here, before the downloads and the
+		// map load fail on it, and show the own-disc join box (cl_main.cpp CL_ByoJoinFrame)
+		if (CL_ByoJoinMissing(mapname)) {
+			const char *title, *game;
+			Com_ByoMission(mapname, &title, &game);
+			CL_ByoJoinDefer(mapname);
+			Com_Error(ERR_DROP, "This server is playing %s from Medal of Honor: %s. Convert your own disc first: "
+				"Settings > Own Discs > Add.", title ? title : mapname, game ? game : "Frontline");
+		}
+
 		UI_ClearState();
         UI_BeginLoad(mapname);
     }
@@ -788,6 +798,16 @@ void CL_ParseDownload ( msg_t *msg ) {
 
 		if (clc.downloadSize < 0)
 		{
+			// HZM coop [bug-11617] the server never serves an own-disc pak (zzzz_coop_<game>_*, zzzz_<game>_*, *_byo_guns_*):
+			// show the own-disc join box for the gamestate's map instead of the raw download error
+			{
+				const char *bn = strrchr(clc.downloadName, '/');
+				const char *map = Cvar_VariableString("mapname");
+				bn = bn ? bn + 1 : clc.downloadName;
+				if (Com_ByoMission(map, NULL, NULL) && (!Q_stricmpn(bn, "zzzz_", 5) || Q_stristr(bn, "_byo_guns_"))) {
+					CL_ByoJoinDefer(map);
+				}
+			}
 			Com_Error( ERR_DROP, "%s", MSG_ReadString( msg ) );
 			return;
 		}

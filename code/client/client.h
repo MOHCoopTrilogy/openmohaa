@@ -654,6 +654,8 @@ void CL_StopRecord_f(void);
 
 void CL_InitDownloads(void);
 void CL_NextDownload(void);
+qboolean CL_ByoJoinMissing( const char *map ); // HZM coop [bug-11617] own-disc join box (cl_main.cpp)
+void CL_ByoJoinDefer( const char *map );
 
 void CL_GetPing( int n, char *buf, int buflen, int *pingtime );
 void CL_GetPingInfo( int n, char *buf, int buflen );
