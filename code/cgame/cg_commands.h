@@ -922,6 +922,7 @@ private:
     void          DynamicLight(Event *ev);
     void          HazeBurst(Event *ev);   // HZM fx_1025: one-shot localized heat shimmer
     void          HazeSpot(Event *ev);
+    void          BlastShake(Event *ev);   // HZM smoke&fire Phase 2: distance-scaled camera shake
     void          FireLight(Event *ev);   // HZM fx_1025: emitter-form persistent FLICKERING light (distance-culled)    // HZM fx_1025: emitter-form persistent shimmer spot
     void          BlockDynamicLight(Event *ev);
     void          EndBlockDynamicLight();

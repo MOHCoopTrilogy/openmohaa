@@ -713,6 +713,14 @@ Event EV_Client_HazeBurst(
     "radius strength life",
     "HZM fx_1025: localized heat shimmer at the model origin. radius in world units, strength 0..1, life in seconds. Shown by the gl2 heat-haze pass; hidden without line of sight."
 );
+Event EV_Client_BlastShake(
+    "blastshake",
+    EV_DEFAULT,
+    "fff",
+    "magnitude radius duration",
+    "HZM smoke&fire Phase 2: one-shot camera shake at the model origin. magnitude in degrees at the centre, falling "
+    "off with (1 - d/radius)^2 to 0 at radius; duration in seconds. Scaled by coop_blastShake (0 = off)."
+);
 Event EV_Client_HazeSpot(
     "hazespot",
     EV_DEFAULT,
@@ -1337,6 +1345,7 @@ CLASS_DECLARATION(Listener, ClientGameCommandManager, NULL) {
     {&EV_Client_BlockDynamicLight,          &ClientGameCommandManager::BlockDynamicLight         },
                 {&EV_Client_HazeBurst,                  &ClientGameCommandManager::HazeBurst                 },
     {&EV_Client_HazeSpot,                   &ClientGameCommandManager::HazeSpot                  },
+    {&EV_Client_BlastShake,                 &ClientGameCommandManager::BlastShake                },
     {&EV_Client_FireLight,                  &ClientGameCommandManager::FireLight                 },
     {&EV_Client_SetEntityColor,             &ClientGameCommandManager::SetEntityColor            },
     {&EV_Client_SetGlobalFade,              &ClientGameCommandManager::SetGlobalFade             },
@@ -4855,6 +4864,18 @@ void ClientGameCommandManager::HazeBurst(Event *ev)
     m_spawnthing->cgd.life           = ev->GetFloat(3) * 1000;
     m_spawnthing->cgd.lightType      = HZM_HAZE_BIT;
     SpawnEffect(1, m_spawnthing);
+}
+
+//===============
+// BlastShake  (HZM smoke&fire Phase 2) - immediate, at the current entity's origin (one-shot: use as sfx / delayedsfx /
+// an animation's enter frame). No entity (the load-time pass) = nothing.
+//===============
+void ClientGameCommandManager::BlastShake(Event *ev)
+{
+    if (!current_entity || ev->NumArgs() < 3) {
+        return;
+    }
+    CG_HzmBlastShake(current_entity->origin, ev->GetFloat(1), ev->GetFloat(2), ev->GetFloat(3));
 }
 
 //===============
