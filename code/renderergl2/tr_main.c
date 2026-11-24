@@ -2053,8 +2053,40 @@ static void R_AddEntitySurface (int entityNum)
 R_AddEntitySurfaces
 =============
 */
+/*
+HZM draw audit (docs/tools/byoaudit/drawaudit.py, the release absence gate). Dev-only, off unless asked:
+  r_hzmdrawdump [tag]   the NEXT primary 3D view logs every refentity the cgame submitted - its entity number,
+                        model, origin, renderfx and how many draw surfaces it added (0 = submitted but culled or
+                        dropped: it does not draw). Lines: "^~^~^ DRAWAUDIT <tag> ent=<n> surfs=<k> ...".
+  r_hzmDrawOnly <n>     (cheat) the primary view adds only refentities whose entity number is n; with r_drawworld 0
+                        a screenshot then shows that entity alone, so its drawn pixels can be counted. -1 = off.
+An entity the cgame never submitted is absent from the dump; drawaudit.py compares the dump with the converter's
+placements and reports both kinds.
+*/
+int r_hzmDrawDumpArm = 0;
+char r_hzmDrawDumpTag[64];
+static cvar_t *r_hzmDrawOnly;
+
+void R_HzmDrawDump_f( void ) {
+	Q_strncpyz( r_hzmDrawDumpTag, ri.Cmd_Argc() > 1 ? ri.Cmd_Argv( 1 ) : "-", sizeof( r_hzmDrawDumpTag ) );
+	r_hzmDrawDumpArm = 1;
+}
+
+static qboolean R_HzmPrimaryView( void ) {
+	if ( tr.refdef.rdflags & RDF_NOWORLDMODEL ) {
+		return qfalse;
+	}
+	if ( tr.viewParms.isPortal ) {
+		return qfalse;
+	}
+	return ( tr.viewParms.flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW | VPF_HZMPLANAR | VPF_HZMPIP | VPF_HZMXRAY |
+		VPF_ONLYVIEWMODEL | VPF_PSHADOW | VPF_SUNWORLD | VPF_SUNSTABLE ) ) ? qfalse : qtrue;
+}
+
 void R_AddEntitySurfaces (void) {
 	int i;
+	qboolean primary, audit;
+	int only;
 
 	if ( !r_drawentities->integer ) {
 		return;
@@ -2066,8 +2098,38 @@ void R_AddEntitySurfaces (void) {
     tr.shiftedIsStatic = 0;
     //=========================
 
-	for ( i = 0; i < tr.refdef.num_entities; i++)
+	if ( !r_hzmDrawOnly ) {
+		r_hzmDrawOnly = ri.Cvar_Get( "r_hzmDrawOnly", "-1", CVAR_CHEAT | CVAR_TEMP );
+	}
+	primary = R_HzmPrimaryView();
+	audit = ( r_hzmDrawDumpArm && primary ) ? qtrue : qfalse;
+	only = primary ? r_hzmDrawOnly->integer : -1;
+	if ( audit ) {
+		ri.Printf( PRINT_ALL, "^~^~^ DRAWAUDIT %s begin refents=%d time=%d view=%.0f %.0f %.0f drops=%d\n",
+			r_hzmDrawDumpTag, tr.refdef.num_entities, tr.refdef.time,
+			tr.refdef.vieworg[0], tr.refdef.vieworg[1], tr.refdef.vieworg[2], r_drawSurfDrops );
+	}
+
+	for ( i = 0; i < tr.refdef.num_entities; i++) {
+		const refEntity_t *e = &tr.refdef.entities[i].e;
+		int before = tr.refdef.numDrawSurfs;
+		if ( only >= 0 && e->entityNumber != only ) {
+			continue;
+		}
 		R_AddEntitySurface(i);
+		if ( audit ) {
+			const model_t *m = ( e->reType == RT_MODEL ) ? R_GetModelByHandle( e->hModel ) : NULL;
+			ri.Printf( PRINT_ALL, "^~^~^ DRAWAUDIT %s ent=%d surfs=%d model=%s type=%d retype=%d rfx=0x%x org=%.0f %.0f %.0f parent=%d\n",
+				r_hzmDrawDumpTag, e->entityNumber, tr.refdef.numDrawSurfs - before,
+				m ? m->name : "-", m ? (int)m->type : -1, e->reType, e->renderfx,
+				e->origin[0], e->origin[1], e->origin[2], e->parentEntity );
+		}
+	}
+	if ( audit ) {
+		ri.Printf( PRINT_ALL, "^~^~^ DRAWAUDIT %s end drawsurfs=%d drops=%d\n", r_hzmDrawDumpTag,
+			tr.refdef.numDrawSurfs, r_drawSurfDrops );
+		r_hzmDrawDumpArm = 0;
+	}
 }
 
 
