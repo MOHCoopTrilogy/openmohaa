@@ -1225,6 +1225,39 @@ int CG_CoopSquadWheelCount(void); // cg_coopsquad.c: live squadmates (0 outside 
 qboolean CG_CoopSquadOrdered(void);
 const char *CG_CoopSquadWheelHint(void);
 
+// [bug-11700, Grahn v1.10.92 m5l3 "cant get air support"] the Airstrike slice runs "use models/items/binoculars.tik" - the
+// MAP's binoculars (m5l3's artillery spotting: global/items.scr add_item "binoculars") - but was lit only by coop_hudBinoc,
+// the officer reward's count. With the map's pair in his kit the slice stayed grey and said "Earn it from an officer";
+// with the officer's pair ("Bombing Run", a pistol-class weapon) it was lit but the command matched nothing.
+// The map's pair is an InventoryItem: one of ps.activeItems[2..5] (player.cpp UpdateStats), item name "Binoculars".
+static qboolean CG_WheelHasMapBinoculars(void)
+{
+    int i, idx;
+    if (!cg.snap) {
+        return qfalse;
+    }
+    for (i = 2; i < 6; i++) {
+        idx = cg.snap->ps.activeItems[i];
+        if (idx > 0 && !Q_stricmp(CG_ConfigString(CS_WEAPONS + idx), "Binoculars")) {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
+// the officer reward's weapon in the carried-gun feed ("Bombing Run", or a skin of it: "Bombing Run (Gold)"), or NULL
+static const char *CG_WheelBombingRunName(void)
+{
+    int k;
+    for (k = 0; k < s_wheelGunN; k++) {
+        const char *nm = CG_ConfigString(CS_WEAPONS + s_wheelGunIdx[k]);
+        if (nm && !Q_stricmpn(nm, "Bombing Run", 11)) {
+            return nm;
+        }
+    }
+    return NULL;
+}
+
 static int CG_WheelAbilCount(int i)
 {
     if (i == 5) {
@@ -1234,7 +1267,8 @@ static int CG_WheelAbilCount(int i)
     // airstrike / paradrop are officer rewards: "-" means you hold none, paradrop publishes "y" while armed (officer.scr)
     if (i >= 3) {
         if (!v || !*v || *v == '-') {
-            return 0;
+            // [bug-11700] the map's own binoculars: usable, no count (the map, not a reward, limits the calls)
+            return (i == 3 && CG_WheelHasMapBinoculars()) ? -1 : 0;
         }
         return (*v == 'y') ? 1 : atoi(v);
     }
@@ -1372,10 +1406,14 @@ static void CG_WheelClose(qboolean pick)
     s_wheelShown = 0;
     cgi.Cvar_Set("cg_wheelOpen", "0");
     if (pick && sel >= 0 && CG_WheelUsable(s_wheelPage, sel)) {
-        int g = (s_wheelPage == 0) ? CG_WheelShownGun(sel) : -1;
+        int         g  = (s_wheelPage == 0) ? CG_WheelShownGun(sel) : -1;
+        const char *br = (s_wheelPage == 1 && sel == 3) ? CG_WheelBombingRunName() : NULL;
         if (g >= 0 && CG_WheelSlotGuns(sel) > 1) {
             // two of a class: equip that exact one by its item name ("use" finds it by name)
             cgi.Cmd_Execute(EXEC_APPEND, va("use \"%s\"\n", CG_ConfigString(CS_WEAPONS + s_wheelGunIdx[g])));
+        } else if (br) {
+            // [bug-11700] the officer's Bombing Run is a weapon, not the map's binoculars item: equip it by its name
+            cgi.Cmd_Execute(EXEC_APPEND, va("use \"%s\"\n", br));
         } else {
             cgi.Cmd_Execute(EXEC_APPEND, va("%s\n", CG_WheelSlice(s_wheelPage, sel)->cmd));
         }
