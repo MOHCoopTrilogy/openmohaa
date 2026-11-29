@@ -960,6 +960,12 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
 
     // cg_footprints.c - HZM coop footprints in snow / mud / soft dirt
     void CG_InitFootprints(void);
+    // cg_hzm_byofx.c - HZM coop [standins r8] per-map disc effect overrides (fx/byo/<map>.fxmap)
+    void      CG_HzmByoFxInit(void);
+    int       CG_HzmByoFlash(const char *tikiName, const void *tiki, int entnum, const char **models, int numModels,
+                             const char **outModel, float *outScale, float *outAlpha);
+    int       CG_HzmByoDlight(const char *tikiName, float *rgb, float *radius, float *lifeSeconds);
+    qhandle_t CG_HzmByoDecal(qhandle_t shader, float *sizeMult);
     void CG_AddFootprints(void);
     void CG_FootprintFill_f(void);
     void CG_FootprintStep(const char *szTagName, centity_t *ent, refEntity_t *pREnt, int iRunning, const trace_t *trace);

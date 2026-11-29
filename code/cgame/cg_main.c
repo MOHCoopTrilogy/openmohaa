@@ -797,6 +797,7 @@ void CG_GameStateReceived(void)
 
     CG_InitMarks();
     CG_InitFootprints(); // HZM coop footprints
+    CG_HzmByoFxInit(); // HZM coop [standins r8] disc effect overrides for this map
 
     CG_RegisterSounds();
 
@@ -829,6 +830,7 @@ void CG_ServerRestarted(void)
     // get rid of left over decals from the last game
     CG_InitMarks();
     CG_InitFootprints(); // HZM coop footprints
+    CG_HzmByoFxInit(); // HZM coop [standins r8] disc effect overrides for this map
     // clear all the swipes
     CG_ClearSwipes();
     // Reset tempmodels

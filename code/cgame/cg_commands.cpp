@@ -3684,6 +3684,37 @@ void ClientGameCommandManager::EndTagSpawn(void)
         return;
     }
 
+    // HZM coop [standins r8] a converted disc map swaps a gun's stock muzzle flash for the disc's own
+    // (cg_hzm_byofx.c: one disc flash per shot, the other flash blocks dropped)
+    if (current_tiki && m_spawnthing->m_modellist.NumObjects() > 0) {
+        const char *models[8];
+        const char *repl;
+        float       rscale, ralpha;
+        int         i, n = m_spawnthing->m_modellist.NumObjects();
+        int         r;
+
+        if (n > 8) {
+            n = 8;
+        }
+        for (i = 0; i < n; i++) {
+            models[i] = m_spawnthing->m_modellist.ObjectAt(i + 1).c_str();
+        }
+        r = CG_HzmByoFlash(
+            current_tiki->name, current_tiki, current_entity_number, models, n, &repl, &rscale, &ralpha
+        );
+        if (r == 2) {
+            HzmFreeEmptyLinkedEmitters(m_spawnthing);
+            return;
+        }
+        if (r == 1) {
+            str s_repl(repl);
+            m_spawnthing->m_modellist.ClearObjectList();
+            m_spawnthing->m_modellist.AddObject(s_repl);
+            m_spawnthing->cgd.scale = rscale;
+            m_spawnthing->cgd.alpha = ralpha;
+        }
+    }
+
     // Okay we should have a valid spawnthing, let's create a render entity
     SpawnEffect(m_spawnthing->count, 0);
 
@@ -4788,6 +4819,16 @@ void ClientGameCommandManager::TagDynamicLight(Event *ev)
         }
     } else {
         m_spawnthing->cgd.lightType = 0;
+    }
+    // HZM coop [standins r8] a converted disc map lights a gun's shot with the disc's own muzzle light values
+    if (current_tiki) {
+        float rgb[3], radius, life;
+
+        if (CG_HzmByoDlight(current_tiki->name, rgb, &radius, &life)) {
+            VectorCopy(rgb, m_spawnthing->cgd.color);
+            m_spawnthing->cgd.lightIntensity = radius;
+            m_spawnthing->cgd.life           = life * 1000;
+        }
     }
     SpawnEffect(1, m_spawnthing);
 }

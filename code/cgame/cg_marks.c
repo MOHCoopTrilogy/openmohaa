@@ -632,6 +632,18 @@ void CG_ImpactMark(
         return;
     }
 
+    // HZM coop [standins r8] a converted disc map draws the disc's own bullet hole / blood decal (cg_hzm_byofx.c)
+    {
+        float fByoSize;
+
+        markShader = CG_HzmByoDecal(markShader, &fByoSize);
+        if (!markShader) {
+            return;
+        }
+        fSScale *= fByoSize;
+        fTScale *= fByoSize;
+    }
+
     if (!cg_addMarks->integer && markShader != cgs.media.shadowMarkShader
         && markShader != cgs.media.footShadowMarkShader) {
         return;

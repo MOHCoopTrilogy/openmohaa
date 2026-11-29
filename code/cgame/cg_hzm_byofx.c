@@ -1,0 +1,317 @@
+/*
+===========================================================================
+HZM coop [standins r8 2026-11-29] - BRING-YOUR-OWN-DISC EFFECT OVERRIDES (client only, no protocol change).
+
+User ruling: "I don't want stand ins". A converted disc mission (coop_fl_1_1, coop_ea_1_11, ...) must show the disc's
+own muzzle flash, muzzle light and bullet / blood decals - but the player's guns and the engine's impact marks use
+STOCK names that every other map shares, and a level pak cannot override a stock name without leaking into every map
+(TRAPS T6). So the swap happens here, per map, from a table the converted level pak supplies:
+
+    fx/byo/<mapname>.fxmap          (mapname = the serverinfo mapname, '$spawn' cut, e.g. fx/byo/coop_fl_1_1.fxmap)
+
+A client without the disc conversion has no such file and sees the stock look; every other map is unchanged.
+Lines, '//' comments, first matching line wins (put gun-specific lines before generic ones):
+
+    flash    <stock-model> <disc-model> <scale> <alpha> [<gun>]
+        a gun's tagspawn / tagspawnlinked block whose model list names <stock-model> (exact path or a path ending
+        in "/<stock-model>") spawns <disc-model> at <scale> / <alpha> instead - ONCE per shot: a second flash block
+        the same gun runs in the same frame is dropped (the stock kar98 runs three muzsprite blocks; the disc one
+        flash). <gun> (optional) = a substring the gun's tiki path must contain ("kar98", "mp40").
+    flashoff <stock-model> [<gun>]
+        a gun's block naming <stock-model> is dropped (the stock corona_util glows).
+    dlight   <r> <g> <b> <radius> <life-seconds> [<gun>]
+        a gun's tagdlight (the muzzle light) uses these values.
+    decal    <stock-shader> <disc-shader|-> [<size-mult>]
+        an impact mark (CG_ImpactMark: bullet holes bhole_*, blood, blastmark, bounce decals) drawn with
+        <stock-shader> draws <disc-shader> at <size-mult> x the size; "-" draws nothing.
+
+A "gun" = an emitter whose tiki path starts with models/weapons/ or models/statweapons/.
+cg_hzmByoFx 0 = off (stock look), 1 = on (default), 2 = on + a ^~^~^ BYOFX line for each swap (rate-limited).
+===========================================================================
+*/
+
+#include "cg_local.h"
+
+#define BYOFX_MAX 64
+
+typedef struct {
+    int       kind; // 1 flash, 2 flashoff, 3 dlight, 4 decal
+    char      key[MAX_QPATH];
+    char      repl[MAX_QPATH];
+    char      gun[32];
+    float     scale, alpha;
+    float     rgb[3], radius, life;
+    qhandle_t hFrom, hTo;
+} byofx_t;
+
+static byofx_t s_fx[BYOFX_MAX];
+static int     s_numFx;
+static int     s_numDecal;
+static char    s_map[MAX_QPATH];
+static cvar_t *cg_hzmByoFx;
+static int     s_lastEnt = -2, s_lastTime = -1;
+static const void *s_lastTiki;
+
+static int     s_logTime, s_swaps, s_drops, s_lights, s_decals;
+
+static int ByoFx_On(void)
+{
+    return s_numFx && cg_hzmByoFx && cg_hzmByoFx->integer;
+}
+
+static int ByoFx_IsGun(const char *tiki)
+{
+    return tiki
+        && (!Q_stricmpn(tiki, "models/weapons/", 15) || !Q_stricmpn(tiki, "models/statweapons/", 19));
+}
+
+static int ByoFx_ModelMatch(const char *model, const char *key)
+{
+    size_t lm = strlen(model), lk = strlen(key);
+
+    if (!Q_stricmp(model, key)) {
+        return 1;
+    }
+    return lm > lk && model[lm - lk - 1] == '/' && !Q_stricmp(model + lm - lk, key);
+}
+
+static int ByoFx_GunMatch(const byofx_t *f, const char *tiki)
+{
+    return !f->gun[0] || Q_stristr(tiki, f->gun) != NULL;
+}
+
+static void ByoFx_Log(const char *what, const char *a, const char *b)
+{
+    if (cg_hzmByoFx->integer < 2 || cg.time - s_logTime < 500) {
+        return;
+    }
+    s_logTime = cg.time;
+    cgi.Printf(
+        "^~^~^ BYOFX %s %s -> %s | swaps %d drops %d lights %d decals %d\n",
+        what,
+        a,
+        b,
+        s_swaps,
+        s_drops,
+        s_lights,
+        s_decals
+    );
+}
+
+void CG_HzmByoFxInit(void)
+{
+    const char *info;
+    char        path[MAX_QPATH + 16], *p, *buf;
+    char       *text;
+    const char *tok;
+    long        len;
+
+    s_numFx = s_numDecal = 0;
+    s_lastEnt = -2;
+    s_lastTime = -1;
+    s_lastTiki = NULL;
+    s_swaps = s_drops = s_lights = s_decals = 0;
+    cg_hzmByoFx = cgi.Cvar_Get("cg_hzmByoFx", "1", CVAR_ARCHIVE);
+
+    info = CG_ConfigString(CS_SERVERINFO);
+    Q_strncpyz(s_map, Info_ValueForKey(info, "mapname"), sizeof(s_map));
+    p = strchr(s_map, '$');
+    if (p) {
+        *p = 0;
+    }
+    if (!s_map[0]) {
+        return;
+    }
+    Com_sprintf(path, sizeof(path), "fx/byo/%s.fxmap", s_map);
+    len = cgi.FS_ReadFile(path, (void **)&buf, qtrue);
+    if (len <= 0 || !buf) {
+        return;
+    }
+
+    text = buf;
+    while (s_numFx < BYOFX_MAX) {
+        byofx_t *f;
+
+        tok = COM_ParseExt(&text, qtrue);
+        if (!tok[0]) {
+            break;
+        }
+        f = &s_fx[s_numFx];
+        memset(f, 0, sizeof(*f));
+        if (!Q_stricmp(tok, "flash")) {
+            f->kind = 1;
+        } else if (!Q_stricmp(tok, "flashoff")) {
+            f->kind = 2;
+        } else if (!Q_stricmp(tok, "dlight")) {
+            f->kind = 3;
+        } else if (!Q_stricmp(tok, "decal")) {
+            f->kind = 4;
+        } else {
+            cgi.Printf("^~^~^ BYOFX %s: unknown directive '%s' (line skipped)\n", path, tok);
+            Com_SkipRestOfLine(&text);
+            continue;
+        }
+
+#define NEXT() COM_ParseExt(&text, qfalse)
+        switch (f->kind) {
+        case 1:
+            Q_strncpyz(f->key, NEXT(), sizeof(f->key));
+            Q_strncpyz(f->repl, NEXT(), sizeof(f->repl));
+            f->scale = atof(NEXT());
+            f->alpha = atof(NEXT());
+            Q_strncpyz(f->gun, NEXT(), sizeof(f->gun));
+            if (!f->key[0] || !f->repl[0] || f->scale <= 0) {
+                f->kind = 0;
+            } else {
+                cgi.R_RegisterModel(f->repl);
+            }
+            break;
+        case 2:
+            Q_strncpyz(f->key, NEXT(), sizeof(f->key));
+            Q_strncpyz(f->gun, NEXT(), sizeof(f->gun));
+            if (!f->key[0]) {
+                f->kind = 0;
+            }
+            break;
+        case 3:
+            f->rgb[0] = atof(NEXT());
+            f->rgb[1] = atof(NEXT());
+            f->rgb[2] = atof(NEXT());
+            f->radius = atof(NEXT());
+            f->life   = atof(NEXT());
+            Q_strncpyz(f->gun, NEXT(), sizeof(f->gun));
+            if (f->radius <= 0 || f->life <= 0) {
+                f->kind = 0;
+            }
+            break;
+        case 4:
+            Q_strncpyz(f->key, NEXT(), sizeof(f->key));
+            Q_strncpyz(f->repl, NEXT(), sizeof(f->repl));
+            tok = NEXT();
+            f->scale = tok[0] ? atof(tok) : 1.0f;
+            if (!f->key[0] || !f->repl[0] || f->scale <= 0) {
+                f->kind = 0;
+                break;
+            }
+            f->hFrom = cgi.R_RegisterShader(f->key);
+            f->hTo   = strcmp(f->repl, "-") ? cgi.R_RegisterShader(f->repl) : 0;
+            if (!f->hFrom) {
+                f->kind = 0;
+            } else {
+                s_numDecal++;
+            }
+            break;
+        }
+#undef NEXT
+        Com_SkipRestOfLine(&text);
+        if (f->kind) {
+            s_numFx++;
+        } else {
+            cgi.Printf("^~^~^ BYOFX %s: a malformed line was skipped\n", path);
+        }
+    }
+    cgi.FS_FreeFile(buf);
+    cgi.Printf("^~^~^ BYOFX %s: %d overrides (%d decals)\n", path, s_numFx, s_numDecal);
+}
+
+/*
+CG_HzmByoFlash - called by EndTagSpawn for every tagspawn / tagspawnlinked block before it spawns.
+models: the block's model list. -> 0 = untouched, 1 = replace (outModel / outScale / outAlpha), 2 = drop the block.
+*/
+int CG_HzmByoFlash(
+    const char  *tikiName,
+    const void  *tiki,
+    int          entnum,
+    const char **models,
+    int          numModels,
+    const char **outModel,
+    float       *outScale,
+    float       *outAlpha
+)
+{
+    int i, m;
+
+    if (!ByoFx_On() || !ByoFx_IsGun(tikiName)) {
+        return 0;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        const byofx_t *f = &s_fx[i];
+
+        if ((f->kind != 1 && f->kind != 2) || !ByoFx_GunMatch(f, tikiName)) {
+            continue;
+        }
+        for (m = 0; m < numModels; m++) {
+            if (!ByoFx_ModelMatch(models[m], f->key)) {
+                continue;
+            }
+            if (f->kind == 2) {
+                s_drops++;
+                return 2;
+            }
+            if (s_lastEnt == entnum && s_lastTiki == tiki && s_lastTime == cg.time) {
+                s_drops++; // a second flash block of the same shot
+                return 2;
+            }
+            s_lastEnt  = entnum;
+            s_lastTiki = tiki;
+            s_lastTime = cg.time;
+            *outModel  = f->repl;
+            *outScale  = f->scale;
+            *outAlpha  = f->alpha;
+            s_swaps++;
+            ByoFx_Log("flash", models[m], f->repl);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/*
+CG_HzmByoDlight - called by TagDynamicLight. -> 1 when this gun's light takes the disc values.
+*/
+int CG_HzmByoDlight(const char *tikiName, float *rgb, float *radius, float *lifeSeconds)
+{
+    int i;
+
+    if (!ByoFx_On() || !ByoFx_IsGun(tikiName)) {
+        return 0;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        const byofx_t *f = &s_fx[i];
+
+        if (f->kind != 3 || !ByoFx_GunMatch(f, tikiName)) {
+            continue;
+        }
+        VectorCopy(f->rgb, rgb);
+        *radius      = f->radius;
+        *lifeSeconds = f->life;
+        s_lights++;
+        ByoFx_Log("dlight", tikiName, "disc");
+        return 1;
+    }
+    return 0;
+}
+
+/*
+CG_HzmByoDecal - called by CG_ImpactMark. -> the shader to draw (0 = none); *sizeMult scales the mark.
+*/
+qhandle_t CG_HzmByoDecal(qhandle_t shader, float *sizeMult)
+{
+    int i;
+
+    *sizeMult = 1.0f;
+    if (!s_numDecal || !cg_hzmByoFx || !cg_hzmByoFx->integer || !shader) {
+        return shader;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        const byofx_t *f = &s_fx[i];
+
+        if (f->kind == 4 && f->hFrom == shader) {
+            *sizeMult = f->scale;
+            s_decals++;
+            ByoFx_Log("decal", f->key, f->repl);
+            return f->hTo;
+        }
+    }
+    return shader;
+}
