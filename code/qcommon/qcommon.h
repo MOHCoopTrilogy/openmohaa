@@ -252,6 +252,7 @@ extern unsigned long long net_bytesSent, net_bytesRecv; // HZM [bug-11496]
 void		NET_Shutdown( void );
 void		NET_Restart_f( void );
 void		NET_Config( qboolean enableNetworking );
+void		NET_SetHosting( qboolean hosting );	// HZM coop [bug-11702]
 void		NET_FlushPacketQueue(void);
 void		NET_SendPacket (netsrc_t sock, size_t length, const void *data, netadr_t to);
 void		QDECL NET_OutOfBandPrint( netsrc_t net_socket, netadr_t adr, const char *format, ...) __attribute__ ((format (printf, 3, 4)));

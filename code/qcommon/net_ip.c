@@ -115,6 +115,14 @@ static cvar_t	*net_ip6;
 static cvar_t	*net_port;
 static cvar_t	*net_port6;
 static cvar_t	*net_portStrict;	// HZM coop [bug-11450] 1 = bind net_port exactly or stop (never move to +1..+9)
+// HZM coop [bug-11702] a game that is not hosting binds an ephemeral port, never net_port: the game used to take
+// 12203 whenever it started while the dedicated server on the same PC was off, and the server's next start then failed.
+// It rebinds to net_port when it starts hosting a multiplayer server (NET_SetHosting from SV_SpawnServer) and goes
+// back to ephemeral when that server shuts down. Joining a remote server works from any port; LAN browsing too (the
+// replies come back to the socket the query left from). 0 = stock (the client always binds net_port).
+static cvar_t	*net_clientEphemeral;
+static qboolean	net_hosting = qfalse;
+static qboolean	net_forceRestart = qfalse;
 static cvar_t	*net_mcast6addr;
 static cvar_t	*net_mcast6iface;
 
@@ -1393,6 +1401,21 @@ static void NET_GetLocalAddress( void ) {
 NET_OpenIP
 ====================
 */
+// HZM coop [bug-11702] true when this process should bind an ephemeral port instead of net_port
+static qboolean NET_UseEphemeral( void ) {
+#ifdef DEDICATED
+	return qfalse;
+#else
+	if ( com_dedicated && com_dedicated->integer ) {
+		return qfalse;
+	}
+	if ( net_hosting || !net_clientEphemeral || !net_clientEphemeral->integer ) {
+		return qfalse;
+	}
+	return qtrue;
+#endif
+}
+
 void NET_OpenIP( void ) {
 	int		i;
 	int		err;
@@ -1403,6 +1426,27 @@ void NET_OpenIP( void ) {
 	port6 = net_port6->integer;
 
 	NET_GetLocalAddress();
+
+	// HZM coop [bug-11702] not hosting: one ephemeral socket per family; net_port / net_port6 are left untouched
+	if ( NET_UseEphemeral() ) {
+		Com_Printf( "^~^~^ NETPORT client ephemeral (net_port %i is left for a server)\n", port );
+		if ( net_enabled->integer & NET_ENABLEV6 ) {
+			ip6_socket = NET_IP6Socket( net_ip6->string, PORT_ANY, &boundto, &err );
+			if ( ip6_socket == INVALID_SOCKET && err != EAFNOSUPPORT ) {
+				Com_Printf( "WARNING: Couldn't bind to a v6 ip address.\n" );
+			}
+		}
+		if ( net_enabled->integer & NET_ENABLEV4 ) {
+			ip_socket = NET_IPSocket( net_ip->string, PORT_ANY, &err );
+			if ( ip_socket != INVALID_SOCKET && net_socksEnabled->integer ) {
+				NET_OpenSocks( 0 );
+			}
+			if ( ip_socket == INVALID_SOCKET ) {
+				Com_Printf( "WARNING: Couldn't bind to a v4 ip address.\n" );
+			}
+		}
+		return;
+	}
 
 	// automatically scan for a valid port, so multiple
 	// dedicated servers can be started without requiring
@@ -1534,6 +1578,15 @@ static qboolean NET_GetCvars( void ) {
 	net_socksPassword->modified = qfalse;
 
 	net_dropsim = Cvar_Get("net_dropsim", "", CVAR_TEMP);
+
+	net_clientEphemeral = Cvar_Get( "net_clientEphemeral", "1", CVAR_LATCH );
+	modified += net_clientEphemeral->modified;
+	net_clientEphemeral->modified = qfalse;
+
+	if ( net_forceRestart ) {
+		net_forceRestart = qfalse;
+		modified++;
+	}
 
 	return modified ? qtrue : qfalse;
 }
@@ -1764,6 +1817,31 @@ void NET_Sleep(int msec)
 NET_Restart_f
 ====================
 */
+/*
+====================
+NET_SetHosting
+
+HZM coop [bug-11702] a listen server starts (a multiplayer map) or stops: rebind between net_port and an ephemeral
+port. No-op for a dedicated server, which always binds net_port.
+====================
+*/
+void NET_SetHosting( qboolean hosting ) {
+	qboolean before, after;
+
+	if ( hosting == net_hosting ) {
+		return;
+	}
+	before = NET_UseEphemeral();
+	net_hosting = hosting;
+	after = NET_UseEphemeral();
+	if ( before == after || !networkingEnabled ) {
+		return;
+	}
+	Com_Printf( "^~^~^ NETPORT %s\n", hosting ? "hosting: rebinding to net_port" : "hosting ended: back to an ephemeral port" );
+	net_forceRestart = qtrue;
+	NET_Config( qtrue );
+}
+
 void NET_Restart_f(void)
 {
 	NET_Config(qtrue);

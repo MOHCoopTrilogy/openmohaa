@@ -696,6 +696,10 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 	// Added in 2.0
 	SV_InitRadar();
 
+	// HZM coop [bug-11702] a game hosting a multiplayer map takes net_port (friends join by address alone); single
+	// player and a game that is not hosting stay on an ephemeral port
+	NET_SetHosting( g_gametype->integer != GT_SINGLE_PLAYER );
+
 	sv.restarting = ( keep_scripts || !differentmap );
 	strncpy( last_mapname, mapname, sizeof( last_mapname ) );
 
@@ -1336,6 +1340,7 @@ void SV_Shutdown( const char *finalmsg ) {
 
 	Cvar_Set( "sv_running", "0" );
 	Cvar_Set("ui_singlePlayerActive", "0");
+	NET_SetHosting( qfalse );	// HZM coop [bug-11702] back to an ephemeral port
 
 	Com_Printf( "---------------------------\n" );
 
