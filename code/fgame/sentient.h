@@ -166,6 +166,7 @@ protected:
     void             EventCoopArteryBeat(Event *ev);         // HZM coop [gore phase A] queued heartbeat stage change
     void             CoopGoreTryWoundProp(int location, int meansofdeath, const Vector &position); // HZM coop - gore tier 3: wound prop at the hit point (bug-735: entry-point attach)
     void             CoopHeadshotKillFx(const Vector &pos, const Vector &dir); // HZM coop - guaranteed burst+wall-splat on a confirmed headshot kill
+    void             CoopWallBloodFx(Entity *attacker, int location, int meansofdeath, const Vector &pos, const Vector &dir, float damage); // HZM coop [user 2026-11-29] wall spatter behind a bullet body hit
     void             CoopGoreDisfigureHead(void);             // HZM coop [user 2026-08-17] - headshot kill: force the HEAD surface to the gib-tier face
     void             CoopGoreThrowChunks(const Vector &pos, const Vector &dir, int n, const char *pszTik, float fScale); // HZM coop [user 2026-08-19] budgeted meat-chunk spray
     void             CoopGoreHeadshotExtras(const Vector &pos, const Vector &dir); // HZM coop [user 2026-08-19] brain chunks + dangling eyeball

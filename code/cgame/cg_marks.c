@@ -905,6 +905,28 @@ static int CG_IsScorchShader(int shader)
     return s_h > 0 && shader == s_h;
 }
 
+// HZM coop [user 2026-11-29] WALL BLOOD marks (shaders coop_wallblood_*, game.dll Sentient::CoopWallBloodFx): the scorch
+// recipe above - they live coop_wallBloodTime seconds (default 60, retail marks 10) and at most coop_wallBloodMax (default
+// 32) are kept, the OLDEST over the cap fading out over 2 s. No fade-in: blood lands at once.
+static int CG_IsWallBloodShader(int shader)
+{
+    static int s_h[8], s_reg = 0;
+    static const char *types[4] = {"mist", "streak", "splash", "drip"};
+    int i;
+    if (!s_reg) {
+        s_reg = 1;
+        for (i = 0; i < 8; i++) {
+            s_h[i] = cgi.R_RegisterShader(va("coop_wallblood_%s%d", types[i / 2], (i % 2) + 1));
+        }
+    }
+    for (i = 0; i < 8; i++) {
+        if (s_h[i] > 0 && shader == s_h[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void CG_AddMarks(void)
 {
     int         j;
@@ -936,6 +958,17 @@ void CG_AddMarks(void)
         scorchTotal = (int)(pTime->value * 1000.0f);
         if (scorchTotal < 5000) { scorchTotal = 5000; }
     }
+    int wbSeen = 0, wbMax, wbTotal, lastWbTime = -1;
+    {
+        static cvar_t *pWbMax = NULL, *pWbTime = NULL;
+        if (!pWbMax) {
+            pWbMax  = cgi.Cvar_Get("coop_wallBloodMax", "32", CVAR_ARCHIVE);
+            pWbTime = cgi.Cvar_Get("coop_wallBloodTime", "60", CVAR_ARCHIVE);
+        }
+        wbMax   = pWbMax->integer < 1 ? 1 : pWbMax->integer;
+        wbTotal = (int)(pWbTime->value * 1000.0f);
+        if (wbTotal < 5000) { wbTotal = 5000; }
+    }
     viewleafnum = cgi.CM_PointLeafnum(cg.refdef.vieworg);
     for (pMark = cg_activeMarkObjs.nextMark; pMark != &cg_activeMarkObjs; pMark = pNext) {
         // grab next now, so if the local entity is freed we
@@ -952,6 +985,20 @@ void CG_AddMarks(void)
                     scorchSeen++;
                 }
                 if (scorchSeen > scorchMax && !pMark->killTime) {
+                    pMark->killTime = cg.time;
+                }
+                if (pMark->killTime && cg.time > pMark->killTime + 2000) {
+                    CG_FreeMarkObj(pMark);
+                    continue;
+                }
+            }
+            if (CG_IsWallBloodShader(pMark->markShader)) {
+                total = wbTotal;
+                if (pMark->time != lastWbTime) {   // one decal can be several mark objects: count decals
+                    lastWbTime = pMark->time;
+                    wbSeen++;
+                }
+                if (wbSeen > wbMax && !pMark->killTime) {
                     pMark->killTime = cg.time;
                 }
                 if (pMark->killTime && cg.time > pMark->killTime + 2000) {
@@ -1012,7 +1059,11 @@ void CG_AddMarks(void)
                 }
             }
         } else if (pMark->alphaFade) {
-            t = pMark->time + (CG_IsScorchShader(pMark->markShader) ? scorchTotal : MARK_TOTAL_TIME) - cg.time;
+            t = pMark->time
+              + (CG_IsScorchShader(pMark->markShader)       ? scorchTotal
+                 : CG_IsWallBloodShader(pMark->markShader) ? wbTotal
+                                                           : MARK_TOTAL_TIME)
+              - cg.time;
             if (t < MARK_FADE_TIME) {
                 fade = 255 * t / MARK_FADE_TIME;
                 for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {
