@@ -2693,6 +2693,10 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
         decal->setDirection(vN);
         decal->setAngles(Vector(0, 0, deg));
         decal->setRadius(radius);
+        // [QA 2026-11-29] a one-server-frame Decal is sometimes never in any snapshot the client gets (the first
+        // mist of a QA row never reached cgame). Kept 0.15 s; CG_Decal lays a coop_wallblood_* decal once per entity.
+        decal->CancelEventsOfType(EV_Remove);
+        decal->PostEvent(EV_Remove, 0.15f);
     }
 
     if (pDbg->integer) {
