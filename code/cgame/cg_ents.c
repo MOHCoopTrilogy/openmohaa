@@ -506,7 +506,8 @@ void CG_Decal(centity_t *cent)
             cent->color[3],
             bPersist ? qfalse : qtrue,
             qfalse,
-            qtrue, // lit: wall blood takes the light grid at the wall too (rgbGen vertex), so shadow stays dark
+            bWallBlood ? qfalse : qtrue, // wall blood is a multiply STAIN on the already-lit wall: no light term of its own
+            // (QA rev 2 lit it from the light grid instead - the disc maps have none, so it glowed full-bright red)
             qfalse,
             0.5f,
             0.5f

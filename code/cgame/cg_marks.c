@@ -737,6 +737,34 @@ void CG_ImpactMark(
                     ok = qfalse;
                 }
             }
+            // a multiply stain laid twice on the same plane squares its darkening into a hard-edged block (QA: a black
+            // rectangle where a wall has two coplanar faces, or the same face came back twice): keep one fragment per
+            // plane + area - same face normal, same plane distance and the same centre within 1 u = a duplicate
+            if (ok && f->numPoints >= 3) {
+                vec3_t c0, n0;
+                int    k, m;
+                VectorClear(c0);
+                for (m = 0; m < f->numPoints; m++) {
+                    VectorAdd(c0, markPoints[f->firstPoint + m], c0);
+                }
+                VectorScale(c0, 1.0f / f->numPoints, c0);
+                for (k = 0; k < keep && ok; k++) {
+                    markFragment_t *g = &markFragments[k];
+                    vec3_t          c1;
+                    if (g->iIndex != f->iIndex || g->numPoints != f->numPoints) {
+                        continue;
+                    }
+                    VectorClear(c1);
+                    for (m = 0; m < g->numPoints; m++) {
+                        VectorAdd(c1, markPoints[g->firstPoint + m], c1);
+                    }
+                    VectorScale(c1, 1.0f / g->numPoints, c1);
+                    VectorSubtract(c1, c0, n0);
+                    if (VectorLength(n0) < 1.0f) {
+                        ok = qfalse;
+                    }
+                }
+            }
             if (ok) {
                 markFragments[keep++] = *f;
             }
@@ -1100,6 +1128,17 @@ void CG_AddMarks(void)
                     for (j = 0; j < pPoly->numVerts; j++) {
                         pPoly->verts[j].modulate[3] = fade;
                     }
+                }
+            }
+        }
+
+        // wall blood is a multiply STAIN with a premultiplied texture (GL_DST_COLOR GL_ONE_MINUS_SRC_ALPHA): its fade must
+        // scale rgb with alpha, or a fading mark would brighten the wall instead of letting go of it
+        if (CG_IsWallBloodShader(pMark->markShader)) {
+            for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {
+                for (j = 0; j < pPoly->numVerts; j++) {
+                    pPoly->verts[j].modulate[0] = pPoly->verts[j].modulate[1] = pPoly->verts[j].modulate[2] =
+                        pPoly->verts[j].modulate[3];
                 }
             }
         }
