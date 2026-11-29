@@ -2598,6 +2598,11 @@ void ClientGameCommandManager::SetConvFx(Event *ev)
         // column instead of hugging the rafter. With this, UpdateEmitter copies the entity axis into tag_axis (the emit
         // box; the launch velocity stays in world axes - SpawnTempModel, cg_hzmEntAxisVel).
         c->entaxis = 1;
+    } else if (what == "pulse" && n >= 2) {
+        // [smoke&fire fire-smooth] the slow breathing of a big fire (xemu 1_11 gable: ~0.75 Hz, amplitude 0.066 of its
+        // light): each burst's size follows a smooth two-sine noise, phase per entity, 1 + depth * noise
+        c->pulseHz    = v[0] < 0.0f ? 0.0f : v[0];
+        c->pulseDepth = v[1] < 0.0f ? 0.0f : (v[1] > 1.0f ? 1.0f : v[1]);
     } else if (what == "emit" && n >= 2 && v[0] > 0.0f) {
         // an emission is a burst of particles; the first one comes the moment the system starts
         m_spawnthing->spawnRate = 1000.0f / v[0];
@@ -5174,6 +5179,31 @@ void ClientGameCommandManager::UpdateBeam(dtiki_t *tiki, int entity_number, spaw
 //===============
 // UpdateEmitter
 //===============
+// HZM coop [convfx pulse] a converted burst's size: burst * (1 + depth * a smooth noise), rounded at random so the
+// mean stays right; 0 or no pulse = the plain burst
+static int CG_HzmConvBurst(const spawnthing_t *sp, int entnum)
+{
+    const hzmConvFx_t *c = &sp->cgd.conv;
+    int                b = c->burst > 0 ? c->burst : 1;
+    float              t, ph, f;
+
+    if (c->pulseDepth <= 0.0f || c->pulseHz <= 0.0f) {
+        return b;
+    }
+    t  = (cg.time - cgs.levelStartTime) * 0.001f * c->pulseHz * 6.2831853f;
+    ph = entnum * 1.7310f;
+    f  = 1.0f + c->pulseDepth * (0.62f * sinf(t + ph) + 0.38f * sinf(t * 2.173f + ph * 2.31f));
+    f *= b;
+    if (f <= 0.0f) {
+        return 0;
+    }
+    b = (int)f;
+    if (random() < f - b) {
+        b++;
+    }
+    return b;
+}
+
 void ClientGameCommandManager::UpdateEmitter(
     dtiki_t *tiki, vec3_t axis[3], int entity_number, int parent_number, Vector entity_origin
 )
@@ -5409,7 +5439,7 @@ void ClientGameCommandManager::UpdateEmitter(
             if (!count) {
                 continue;
             } else if (count == 1) {
-                SpawnEffect(m_spawnthing->cgd.conv.burst > 0 ? m_spawnthing->cgd.conv.burst : 1, 0); // HZM coop [convfx]
+                { const int hzmB = CG_HzmConvBurst(m_spawnthing, entity_number); if (hzmB > 0) { SpawnEffect(hzmB, 0); } } // HZM coop [convfx pulse]
                 et = m_spawnthing->GetEmitTime(entity_number);
                 if (!et) {
                     break;
@@ -5428,7 +5458,7 @@ void ClientGameCommandManager::UpdateEmitter(
                         m_spawnthing->cgd.origin = et->oldorigin + (delta * lerp);
                     }
 
-                    SpawnEffect(m_spawnthing->cgd.conv.burst > 0 ? m_spawnthing->cgd.conv.burst : 1, dtime); // HZM coop [convfx]
+                    { const int hzmB = CG_HzmConvBurst(m_spawnthing, entity_number); if (hzmB > 0) { SpawnEffect(hzmB, dtime); } } // HZM coop [convfx pulse]
 
                     et = m_spawnthing->GetEmitTime(entity_number);
                     if (!et) {
