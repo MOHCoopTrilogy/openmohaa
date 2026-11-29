@@ -24,6 +24,7 @@ Lines, '//' comments, first matching line wins (put gun-specific lines before ge
         a gun's tagdlight (the muzzle light) uses these values.
     dlightoff [<gun>]
         a gun's tagdlight is dropped (the disc gun has no muzzle light).
+    (any dlight / dlightoff line also turns off the engine's per-bullet coop muzzle light, coop_muzzleLight, on this map)
     fxlight  <tiki> <r> <g> <b> <radius> <life-seconds>
         the FIRST dynamic light (tagdlight / origindlight / blockdlight) an effect tiki whose path contains <tiki>
         makes in a frame takes these values; the others it makes in that frame are dropped (the disc effect has one
@@ -395,6 +396,26 @@ int CG_HzmByoDlight(const char *tikiName, int firstPerson, float *rgb, float *ra
         s_lights++;
         ByoFx_Log("dlight", tikiName, "disc");
         return 1;
+    }
+    return 0;
+}
+
+/*
+CG_HzmByoGunLightsOwned - 1 when this map's fxmap sets the gun lights (any dlight / dlightoff line): the engine's own
+per-bullet coop muzzle light (cg_parsemsg, coop_muzzleLight) is then skipped, so a disc gun with no light shows none and
+a disc gun with a light shows only its own. The bullet message names no gun, so this is per map, not per gun.
+*/
+int CG_HzmByoGunLightsOwned(void)
+{
+    int i;
+
+    if (!ByoFx_On()) {
+        return 0;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        if (s_fx[i].kind == 3 || s_fx[i].kind == 5) {
+            return 1;
+        }
     }
     return 0;
 }

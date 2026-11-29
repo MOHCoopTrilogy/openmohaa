@@ -617,7 +617,8 @@ static void CG_MakeBulletTracerInternal(
     // HZM coop - DYNAMIC MUZZLE LIGHT: a brief warm flash at the barrel that lights nearby surfaces while
     // firing (your own gun + others'). Very short life so it reads as a flicker, not a lamp. coop_muzzleLight
     // = flash radius (0 = off). The per-frame fade + the coop_dynLights master are handled in cg_view.c.
-    if (i_iNumBullets > 0) {
+    // [standins r8c] not on a disc map whose fxmap sets the gun lights (cg_hzm_byofx.c): the disc's own, or none
+    if (i_iNumBullets > 0 && !CG_HzmByoGunLightsOwned()) {
         cvar_t *pML = cgi.Cvar_Get("coop_muzzleLight", "160", CVAR_ARCHIVE);
         float   ml  = pML ? pML->value : 160.0f;
         if (ml > 1.0f) {
