@@ -901,6 +901,13 @@ static int GLSL_InitGPUShader2(shaderProgram_t * program, const char *name, int 
 		qglBindFragDataLocation(program->program, 0, "out_Color");
 		qglBindFragDataLocation(program->program, 1, s_glslFragData1);
 	}
+	else if (qglBindFragDataLocation)
+	{
+		// HZM smoke&fire fire mask: generic_fp's out_Mask is draw buffer 1 while the sprite list writes the mask (MRT);
+		// out_Color stays 0. A name a program does not declare is ignored at link.
+		qglBindFragDataLocation(program->program, 0, "out_Color");
+		qglBindFragDataLocation(program->program, 1, "out_Mask");
+	}
 
 	if (!GLSL_LinkProgram(program->program))
 	{

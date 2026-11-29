@@ -3130,6 +3130,7 @@ void RB_RenderSpriteSurfList(drawSurf_t* drawSurfs, int numDrawSurfs) {
 	backEnd.inSpriteList = qtrue;
 	backEnd.spriteDepthHack = qfalse;
 	RB_HZM_BindSceneDepth();
+	RB_HZM_FireMaskSprites(qtrue);   // HZM smoke&fire: the sprite list also writes the fire mask (MRT COLOR1)
 
 	oldShader = NULL;
     depthRange = qfalse;
@@ -3216,6 +3217,7 @@ void RB_RenderSpriteSurfList(drawSurf_t* drawSurfs, int numDrawSurfs) {
 	}
 
 	// HZM gl2 SOFT PARTICLES: close the fade window; world draws in later frames upload mode 0.
+	RB_HZM_FireMaskSprites(qfalse);
 	backEnd.shaderStartTime = 0.0f;
 	backEnd.inSpriteList = qfalse;
 }

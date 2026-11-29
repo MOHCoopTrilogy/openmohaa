@@ -2855,9 +2855,8 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 		//
 		if (input->shader->hzmFireMask)
 			RB_HZM_FireDarkenStage(input, sp, pStage);   // HZM smoke&fire: day-map darkening under the flame (r_hzmFireDarken)
+		RB_HZM_FireMaskUniform(sp, input->shader->hzmFireMask);   // HZM smoke&fire: this stage's share of the fire mask (MRT)
 		R_DrawElements(input->numIndexes, input->firstIndex);
-		if (input->shader->hzmFireMask)
-			RB_HZM_FireMaskStage(input);   // HZM smoke&fire: the same draw into the fire mask (r_hzmFireMask)
 
 		// allow skipping out to show just lightmaps during development
 		if ( r_lightmap->integer && ( pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap ) )

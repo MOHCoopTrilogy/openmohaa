@@ -14,6 +14,14 @@ varying vec2      var_Tex2;
 
 varying vec4      var_Color;
 
+// HZM smoke&fire fire mask (tr_postprocess.c, r_hzmFireMask): while the sprite list draws, the scene FBO also writes an R8
+// COLOR1 from out_Mask. u_HzmParams.x = 1 on a qer_hzmFireMask stage, 0 on any other sprite (the CPU sets it only then;
+// out_Mask is not a draw buffer at any other time). Bound to location 1 in tr_glsl.c.
+uniform vec4      u_HzmParams;
+#if __VERSION__ >= 130 && !defined(GL_ES)
+out vec4 out_Mask;
+#endif
+
 #if defined(USE_HZM_REFLECT)
 // HZM real reflections (tr_hzm_reflect.c). The stage's fixed `tcGen environment` picture is replaced by what is really
 // there: the surface's cubemap probe along the mirror direction (parallax-corrected, the lightall_fp recipe), and on
@@ -436,4 +444,7 @@ void main()
 
 	gl_FragColor.rgb = ApplyGlobalFog(rgb);
 	gl_FragColor.a = alpha;
+#if __VERSION__ >= 130 && !defined(GL_ES)
+	out_Mask = vec4(gl_FragColor.rgb * u_HzmParams.x, gl_FragColor.a);
+#endif
 }
