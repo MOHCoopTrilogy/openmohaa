@@ -1995,6 +1995,61 @@ float RB_HZM_SkyFogFraction( void )
 	return f > 1.0f ? 1.0f : f;
 }
 
+/*
+=================
+RB_HZM_FireDarkenStage - HZM smoke&fire [round 28] the day-washout fix (PLAN 6c step 5)
+
+An additive flame over a bright wall or sky adds up to a pale cream (it1, m5l2b): before each additive stage of a
+qer_hzmFireMask shader, the same geometry first darkens what is behind it by its own alpha x r_hzmFireDarken
+(dst * (1 - a k): blend GL_ZERO GL_ONE_MINUS_SRC_ALPHA, the stage's colours recomputed for that blend with the alpha
+scaled by k, soft-particle faded like an alpha blend, unfogged as gl1 treats that blend). Then the flame adds its
+light on the darkened background and reads orange by day. r_hzmFireDarken (flags 0, 0..1, default 0) is written by
+cgame (cg_hzmFireDarken -1 = auto: 1 on a day map, 0 at night - the headlight manager's "dark" test), because on a
+night map the darkening turns the flames' dense cores a dirty brown (round 28, eaf9 A2). Not drawn into the fire
+mask. Engine-side so no shader changes and gl1 / older gl2 are untouched.
+=================
+*/
+static void RB_HZM_FireDarkenStage( shaderCommands_t *input, shaderProgram_t *sp, shaderStage_t *pStage )
+{
+	static cvar_t *r_hzmFireDarken = NULL;
+	int     bits = pStage->stateBits, dbits, prev = glState.glStateBits;
+	float   k;
+	vec4_t  baseColor, vertColor;
+
+	if ( !r_hzmFireDarken ) {
+		r_hzmFireDarken = ri.Cvar_Get( "r_hzmFireDarken", "0", 0 );
+	}
+	k = r_hzmFireDarken->value;
+	if ( k <= 0.0f || backEnd.depthFill || backEnd.projection2D || ( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) ) {
+		return;
+	}
+	if ( k > 1.0f ) {
+		k = 1.0f;
+	}
+	if ( ( bits & GLS_DSTBLEND_BITS ) != GLS_DSTBLEND_ONE ) {
+		return;		// additive flame stages only
+	}
+	dbits = ( bits & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) | GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA;
+
+	ComputeShaderColors( pStage, baseColor, vertColor, dbits );
+	baseColor[3] *= k;
+	vertColor[3] *= k;
+	GLSL_SetUniformVec4( sp, UNIFORM_BASECOLOR, baseColor );
+	GLSL_SetUniformVec4( sp, UNIFORM_VERTCOLOR, vertColor );
+	RB_SetGlobalFogUniforms( sp, dbits, qfalse );
+	RB_SetSoftParticleUniforms( sp, dbits );
+	GL_State( ( prev & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) | GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
+	R_DrawElements( input->numIndexes, input->firstIndex );
+
+	// back to the stage's own state, exactly as the stage set it up
+	ComputeShaderColors( pStage, baseColor, vertColor, bits );
+	GLSL_SetUniformVec4( sp, UNIFORM_BASECOLOR, baseColor );
+	GLSL_SetUniformVec4( sp, UNIFORM_VERTCOLOR, vertColor );
+	RB_SetGlobalFogUniforms( sp, bits, qfalse );
+	RB_SetSoftParticleUniforms( sp, bits );
+	GL_State( prev );
+}
+
 static qboolean hzmWaterMidDone;
 
 static void RB_IterateStagesGeneric( shaderCommands_t *input )
@@ -2798,6 +2853,8 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 		//
 		// draw
 		//
+		if (input->shader->hzmFireMask)
+			RB_HZM_FireDarkenStage(input, sp, pStage);   // HZM smoke&fire: day-map darkening under the flame (r_hzmFireDarken)
 		R_DrawElements(input->numIndexes, input->firstIndex);
 		if (input->shader->hzmFireMask)
 			RB_HZM_FireMaskStage(input);   // HZM smoke&fire: the same draw into the fire mask (r_hzmFireMask)

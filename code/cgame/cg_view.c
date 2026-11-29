@@ -8348,6 +8348,25 @@ static void CG_HL_UpdateFrame(void)
     // or the coop day/night cycle below half light. A map with no fog and no cycle is never "dark" - no beam there.
     dark = ((fp > 0.0f && lum <= s_hlDarkFog->value) || s_hlDaylight->value < 0.5f) ? qtrue : qfalse;
     rain = (CG_CoopPrecipType() == PRECIP_RAIN) ? qtrue : qfalse;
+    // HZM smoke&fire [round 28] the fire's day-map darkening under the flame (renderer r_hzmFireDarken, PLAN 6c step 5):
+    // on by day, off at night (the darkening dirties the cores on a dark map). cg_hzmFireDarken -1 auto / 0 off / 1 on.
+    {
+        static cvar_t *cg_hzmFireDarken = NULL, *cg_hzmFireDarkenK = NULL;
+        static int     lastDarken = -2;
+        static float   lastK = -1.0f;
+        int            want;
+
+        if (!cg_hzmFireDarken) {
+            cg_hzmFireDarken  = cgi.Cvar_Get("cg_hzmFireDarken", "-1", 0);
+            cg_hzmFireDarkenK = cgi.Cvar_Get("cg_hzmFireDarkenK", "0.7", 0);   // strength by day (round 31)
+        }
+        want = cg_hzmFireDarken->integer < 0 ? (dark ? 0 : 1) : (cg_hzmFireDarken->integer ? 1 : 0);
+        if (want != lastDarken || cg_hzmFireDarkenK->value != lastK) {
+            cgi.Cvar_Set("r_hzmFireDarken", want ? cg_hzmFireDarkenK->string : "0");
+            lastDarken = want;
+            lastK = cg_hzmFireDarkenK->value;
+        }
+    }
 
     s_hl.fogDist  = fp;
     s_hl.fogLum   = lum;
