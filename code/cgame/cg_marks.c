@@ -597,6 +597,8 @@ passed to the renderer.
 =================
 */
 
+static int CG_IsWallBloodShader(int shader); // HZM coop wall blood (defined with CG_AddMarks)
+
 void CG_ImpactMark(
     qhandle_t    markShader,
     const vec3_t origin,
@@ -716,6 +718,34 @@ void CG_ImpactMark(
     VectorCopy(origin, info.origin);
     VectorAdd(origin, dir, v);
     info.leafnum = cgi.CM_PointLeafnum(v);
+
+    // HZM coop [QA 2026-11-29] WALL BLOOD - no grazing projection. The mark is projected 32 u along -dir onto every
+    // surface in its box, so the part of a spatter that reaches a floor or ledge at right angles to the wall was
+    // stretched into long smears there (Frontline wood: the lower half of a splash smeared across the floor). Blood on
+    // the wall does not land on the floor below it: drop every world fragment whose face is more than ~45 degrees off.
+    if (CG_IsWallBloodShader(markShader)) {
+        int keep = 0;
+        for (i = 0; i < numFragments; i++) {
+            markFragment_t *f = &markFragments[i];
+            qboolean        ok = qtrue;
+            if (f->iIndex >= 0 && f->numPoints >= 3) {
+                vec3_t e1, e2, n;
+                VectorSubtract(markPoints[f->firstPoint + 1], markPoints[f->firstPoint], e1);
+                VectorSubtract(markPoints[f->firstPoint + 2], markPoints[f->firstPoint], e2);
+                CrossProduct(e1, e2, n);
+                if (VectorNormalize(n) > 0.001f && fabs(DotProduct(n, info.axis[0])) < 0.7f) {
+                    ok = qfalse;
+                }
+            }
+            if (ok) {
+                markFragments[keep++] = *f;
+            }
+        }
+        numFragments = keep;
+        if (!numFragments) {
+            return;
+        }
+    }
 
     if (temporary) {
         polyVert_t verts[8];
@@ -1070,17 +1100,6 @@ void CG_AddMarks(void)
                     for (j = 0; j < pPoly->numVerts; j++) {
                         pPoly->verts[j].modulate[3] = fade;
                     }
-                }
-            }
-        }
-
-        // wall blood is a multiply STAIN with a premultiplied texture (GL_DST_COLOR GL_ONE_MINUS_SRC_ALPHA): its fade must
-        // scale rgb with alpha, or a fading mark would brighten the wall instead of letting go of it
-        if (CG_IsWallBloodShader(pMark->markShader)) {
-            for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {
-                for (j = 0; j < pPoly->numVerts; j++) {
-                    pPoly->verts[j].modulate[0] = pPoly->verts[j].modulate[1] = pPoly->verts[j].modulate[2] =
-                        pPoly->verts[j].modulate[3];
                 }
             }
         }
