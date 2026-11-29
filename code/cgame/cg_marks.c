@@ -642,6 +642,9 @@ void CG_ImpactMark(
         }
         fSScale *= fByoSize;
         fTScale *= fByoSize;
+        if (CG_HzmByoDecalLife(markShader)) {
+            alphaFade = qtrue; // the disc decal's own life (cg_hzm_byofx.c): fade out and free it
+        }
     }
 
     if (!cg_addMarks->integer && markShader != cgs.media.shadowMarkShader
@@ -957,7 +960,10 @@ void CG_AddMarks(void)
         // see if it is time to completely remove it
         {
             int total = MARK_TOTAL_TIME;
-            if (CG_IsScorchShader(pMark->markShader)) {
+            int byoLife = CG_HzmByoDecalLife(pMark->markShader);
+            if (byoLife) {
+                total = byoLife;
+            } else if (CG_IsScorchShader(pMark->markShader)) {
                 total = scorchTotal;
                 if (pMark->time != lastScorchTime) {   // one decal can be several mark objects (one per surface fragment group): count decals
                     lastScorchTime = pMark->time;
@@ -1024,7 +1030,9 @@ void CG_AddMarks(void)
                 }
             }
         } else if (pMark->alphaFade) {
-            t = pMark->time + (CG_IsScorchShader(pMark->markShader) ? scorchTotal : MARK_TOTAL_TIME) - cg.time;
+            int byoLife = CG_HzmByoDecalLife(pMark->markShader);
+            t = pMark->time + (byoLife ? byoLife : (CG_IsScorchShader(pMark->markShader) ? scorchTotal : MARK_TOTAL_TIME))
+              - cg.time;
             if (t < MARK_FADE_TIME) {
                 fade = 255 * t / MARK_FADE_TIME;
                 for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {

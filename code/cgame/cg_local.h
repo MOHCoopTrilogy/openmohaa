@@ -968,6 +968,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     qhandle_t CG_HzmByoDecal(qhandle_t shader, float *sizeMult);
     int       CG_HzmByoFxLight(const char *tikiName, const void *tiki, float *rgb, float *radius, float *lifeSeconds);
     int       CG_HzmByoEntLight(const char *tikiName, float *rgb, float *radius);
+    int       CG_HzmByoDecalLife(qhandle_t shader);
     void CG_AddFootprints(void);
     void CG_FootprintFill_f(void);
     void CG_FootprintStep(const char *szTagName, centity_t *ent, refEntity_t *pREnt, int iRunning, const trace_t *trace);

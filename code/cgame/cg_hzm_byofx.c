@@ -32,9 +32,12 @@ Lines, '//' comments, first matching line wins (put gun-specific lines before ge
         an entity drawn with a tiki whose path contains <model> and carrying a constant light (a projectile's
         "dlight") shows this light instead; with a curve the radius is scaled by i[step], stepping every
         <step-seconds>: mode 0 once, 1 loop, 2 ping-pong (up to 48 steps).
-    decal    <stock-shader> <disc-shader|-> [<size-mult>]
+    decal    <stock-shader> <disc-shader|-> [<size-mult> [<life-seconds>]]
         an impact mark (CG_ImpactMark: bullet holes bhole_*, blood, blastmark, bounce decals) drawn with
-        <stock-shader> draws <disc-shader> at <size-mult> x the size; "-" draws nothing.
+        <stock-shader> draws <disc-shader> at <size-mult> x the size; "-" draws nothing. <life-seconds> > 0: the
+        mark fades out and is freed after that long (the disc decal's own life; stock bullet holes never fade).
+    fxlightoff <tiki>
+        every dynamic light an effect tiki whose path contains <tiki> makes is dropped (the disc effect has none).
 
 A "gun" = an emitter whose tiki path starts with models/weapons/ or models/statweapons/.
 cg_hzmByoFx 0 = off (stock look), 1 = on (default), 2 = on + a ^~^~^ BYOFX line for each swap (rate-limited).
@@ -200,6 +203,8 @@ void CG_HzmByoFxInit(void)
             f->kind = 6;
         } else if (!Q_stricmp(tok, "entlight")) {
             f->kind = 7;
+        } else if (!Q_stricmp(tok, "fxlightoff")) {
+            f->kind = 8;
         } else {
             cgi.Printf("^~^~^ BYOFX %s: unknown directive '%s' (line skipped)\n", path, tok);
             
@@ -245,6 +250,12 @@ void CG_HzmByoFxInit(void)
             Q_strncpyz(f->gun, NEXT(), sizeof(f->gun));
             ByoFx_SplitView(f);
             break;
+        case 8:
+            Q_strncpyz(f->key, NEXT(), sizeof(f->key));
+            if (!f->key[0]) {
+                f->kind = 0;
+            }
+            break;
         case 6:
         case 7:
             Q_strncpyz(f->key, NEXT(), sizeof(f->key));
@@ -279,6 +290,8 @@ void CG_HzmByoFxInit(void)
             Q_strncpyz(f->repl, NEXT(), sizeof(f->repl));
             tok = NEXT();
             f->scale = tok[0] ? atof(tok) : 1.0f;
+            tok = NEXT();
+            f->life = tok[0] ? atof(tok) : 0; // seconds, 0 = the engine's own
             if (!f->key[0] || !f->repl[0] || f->scale <= 0) {
                 f->kind = 0;
                 break;
@@ -424,8 +437,12 @@ int CG_HzmByoFxLight(const char *tikiName, const void *tiki, float *rgb, float *
     for (i = 0; i < s_numFx; i++) {
         const byofx_t *f = &s_fx[i];
 
-        if (f->kind != 6 || !Q_stristr(tikiName, f->key)) {
+        if ((f->kind != 6 && f->kind != 8) || !Q_stristr(tikiName, f->key)) {
             continue;
+        }
+        if (f->kind == 8) {
+            s_drops++;
+            return 2;
         }
         if (s_fxLightTiki == tiki && s_fxLightTime == cg.time) {
             s_drops++;
@@ -478,6 +495,24 @@ int CG_HzmByoEntLight(const char *tikiName, float *rgb, float *radius)
         VectorCopy(f->rgb, rgb);
         *radius = f->radius * k;
         return 1;
+    }
+    return 0;
+}
+
+/*
+CG_HzmByoDecalLife - the life in ms of a mark drawn with this (already remapped) shader, 0 = the engine's own rule.
+*/
+int CG_HzmByoDecalLife(qhandle_t shader)
+{
+    int i;
+
+    if (!s_numDecal || !shader) {
+        return 0;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        if (s_fx[i].kind == 4 && s_fx[i].hTo == shader && s_fx[i].life > 0) {
+            return (int)(s_fx[i].life * 1000.0f);
+        }
     }
     return 0;
 }
