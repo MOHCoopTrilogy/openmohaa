@@ -1870,6 +1870,7 @@ void GLSL_InitGPUShaders(void)
 	GLSL_InitUniforms(&tr.bloomBrightShader);
 	GLSL_SetUniformInt(&tr.bloomBrightShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
 	GLSL_SetUniformInt(&tr.bloomBrightShader, UNIFORM_LEVELSMAP,  TB_LEVELSMAP);   // HZM exposure-aware bloom: mode 2 (Hable) proxy reads calcLevels here
+	GLSL_SetUniformInt(&tr.bloomBrightShader, UNIFORM_DELUXEMAP,  TB_DELUXEMAP);   // HZM smoke&fire: the fire mask (r_hzmFireMask), read only when u_HzmParams.x > 0
 	GLSL_FinishGPUShader(&tr.bloomBrightShader);
 
 	numEtcShaders++;
@@ -1902,6 +1903,7 @@ void GLSL_InitGPUShaders(void)
 
 	GLSL_InitUniforms(&tr.fxaaShader);
 	GLSL_SetUniformInt(&tr.fxaaShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
+	GLSL_SetUniformInt(&tr.fxaaShader, UNIFORM_DELUXEMAP, TB_DELUXEMAP);   // HZM smoke&fire: the fire mask (r_hzmFireMask), read only when u_HzmParams.x > 0
 	GLSL_FinishGPUShader(&tr.fxaaShader);
 
 	numEtcShaders++;

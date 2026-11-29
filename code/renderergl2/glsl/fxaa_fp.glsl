@@ -11,6 +11,8 @@
 
 uniform sampler2D u_TextureMap;
 uniform vec2      u_InvTexRes;   // = gl1's u_rcpFrame
+uniform sampler2D u_DeluxeMap;   // HZM smoke&fire fire mask (r_hzmFireMask): fire pixels keep the un-smeared source
+uniform vec4      u_HzmParams;   // .x = mask gain, 0 = no mask (the unchanged pass)
 
 varying vec2      var_TexCoords;
 
@@ -44,5 +46,8 @@ void main()
 
 	float lB = luma(rgbB);
 
-	gl_FragColor = vec4((lB < lMin || lB > lMax) ? rgbA : rgbB, 1.0);
+	vec3 rgbOut = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+	if (u_HzmParams.x > 0.0)
+		rgbOut = mix(rgbOut, rgbM, clamp(texture2D(u_DeluxeMap, var_TexCoords).r * u_HzmParams.x, 0.0, 1.0));
+	gl_FragColor = vec4(rgbOut, 1.0);
 }

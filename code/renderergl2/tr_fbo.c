@@ -561,6 +561,8 @@ void FBO_Init(void)
 		R_CheckFBO(tr.renderCubeFbo);
 	}
 
+	R_HZM_FireMaskInit();   // HZM smoke&fire: the fire mask (COLOR1 of the scene FBO) - after every scene target exists
+
 	GL_CheckErrors();
 
 	GL_BindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -645,6 +647,12 @@ void FBO_SetHzmParams(const vec4_t p)
 {
 	if (p) { VectorCopy4(p, s_hzmBlitParams); }
 	else { VectorSet4(s_hzmBlitParams, 0.0f, 0.0f, 0.0f, 0.0f); }
+}
+
+// HZM smoke&fire: read the spare vec4 back, so a pass that sets it for one blit can restore it exactly
+void FBO_GetHzmParams(vec4_t out)
+{
+	VectorCopy4(s_hzmBlitParams, out);
 }
 
 void FBO_BlitFromTexture(struct image_s *src, vec4_t inSrcTexCorners, vec2_t inSrcTexScale, FBO_t *dst, ivec4_t inDstBox, struct shaderProgram_s *shaderProgram, vec4_t inColor, int blend)

@@ -778,6 +778,9 @@ typedef struct shader_s {
 	qboolean	hasAlphaTest;
 
 	fogPass_t	fogPass;				// draw a blended pass, possibly with depth test equals
+	qboolean	hzmFireMask;			// [HZM smoke&fire] "qer_hzmFireMask": a flame / fire sprite - every stage drawn in the
+										// main scene also writes its colour into the fire mask (tr_postprocess.c, r_hzmFireMask), which
+										// keeps it out of bloom and FXAA. gl1 and every older gl2 skip qer*.
 	qboolean	noGlobalFog;			// [HZM 2026-08-31] shader asked for "nofog". gl1 honours this
 										// (renderergl1/tr_shader.c:881 sets fogBits = GLS_FOG); gl2
 										// parsed the keyword and threw it away with a FIXME, so every
@@ -4991,6 +4994,11 @@ void        RB_MSAAResolveDepth(void);
 void        RB_MSAAResolveColor(qboolean withAO, int mode, const int *viewRect);
 int         R_MsaaToneResolveMode(void);
 FBO_t      *R_MsaaLinearSource(FBO_t *src);
+// HZM smoke&fire fire mask (tr_postprocess.c): fire sprites kept out of bloom / FXAA (r_hzmFireMask)
+void        R_HZM_FireMaskInit(void);                                  // FBO_Init end
+void        RB_HZM_FireMaskBeginView(FBO_t *fbo);                      // RB_BeginDrawingView
+void        RB_HZM_FireMaskStage(shaderCommands_t *input);             // RB_IterateStagesGeneric, after a stage draw
+qboolean    RB_HZM_FireMaskResolve(void);                              // RB_PostProcess head: qtrue = fire in this view
 image_t    *R_MsaaDepthMinMaxOr(image_t *fallback);
 // renderer_reinit plan 6, rule 1: the flags-0 cvars tr_msaa.c reads ONLY at R_Init (NULL-terminated). A renderer
 // kept across map loads must snapshot their modificationCount. The ROM outputs (r_msaaActive, r_gpuVramMB,

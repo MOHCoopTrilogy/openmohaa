@@ -1868,7 +1868,10 @@ void RB_SetSoftParticleUniforms( shaderProgram_t *sp, int stateBits )
 		|| ( blendSrcBits == GLS_SRCBLEND_ZERO           && blendDstBits == GLS_DSTBLEND_SRC_COLOR ) ) {
 		mode = 3;	// modulate -> fade toward white
 	} else if ( ( blendSrcBits == GLS_SRCBLEND_SRC_ALPHA          && blendDstBits == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
-		|| ( blendSrcBits == GLS_SRCBLEND_ONE_MINUS_SRC_ALPHA && blendDstBits == GLS_DSTBLEND_SRC_ALPHA ) ) {
+		|| ( blendSrcBits == GLS_SRCBLEND_ONE_MINUS_SRC_ALPHA && blendDstBits == GLS_DSTBLEND_SRC_ALPHA )
+		// [smoke&fire round 26] a fire's darkening under-stage (dst * (1 - a): the flame reads on a bright day) fades like
+		// an alpha blend, so it never cuts a dark line where a tongue meets the ground or a beam
+		|| ( blendSrcBits == GLS_SRCBLEND_ZERO               && blendDstBits == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) ) {
 		mode = 1;	// alpha blend -> fade alpha
 	} else {
 		goto upload;	// unknown combination: leave it alone
@@ -2796,6 +2799,8 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 		// draw
 		//
 		R_DrawElements(input->numIndexes, input->firstIndex);
+		if (input->shader->hzmFireMask)
+			RB_HZM_FireMaskStage(input);   // HZM smoke&fire: the same draw into the fire mask (r_hzmFireMask)
 
 		// allow skipping out to show just lightmaps during development
 		if ( r_lightmap->integer && ( pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap ) )

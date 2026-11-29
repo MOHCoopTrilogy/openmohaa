@@ -414,6 +414,7 @@ void RB_BeginDrawingView (void) {
 		}
 
 		FBO_Bind(fbo);
+		RB_HZM_FireMaskBeginView(fbo);   // HZM smoke&fire: a new view into the scene FBO starts a clean fire mask
 	}
 
 	//
@@ -2497,6 +2498,9 @@ const void *RB_PostProcess(const void *data)
 		FBO_FastBlit(srcFbo, NULL, tr.msaaResolveFbo, NULL, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
 		srcFbo = tr.msaaResolveFbo;
 	}
+
+	// HZM smoke&fire: resolve this view's fire mask (if any fire drew) for bloom and FXAA (tr_postprocess.c)
+	RB_HZM_FireMaskResolve();
 
 	dstBox[0] = backEnd.viewParms.viewportX;
 	dstBox[1] = backEnd.viewParms.viewportY;
