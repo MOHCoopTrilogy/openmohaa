@@ -426,6 +426,26 @@ void CG_Decal(centity_t *cent)
         // HZM coop - a "coop_bloodpool" decal (the death blood pool) is PERSISTENT: pass alphaFade=qfalse so
         // the mark system doesn't fade it out after ~10s (it lasts until recycled). All other decals fade.
         qboolean bPersist = (qboolean)(decalName && strstr(decalName, "bloodpool") != NULL);
+
+        // HZM coop [user 2026-11-29] WALL BLOOD - lay a coop_wallblood_* decal ONCE. A Decal edict lives one server
+        // frame but CG_AddCEntity runs every client frame it is in the snapshot, so every decal is impact-marked 2-3
+        // times (fps-dependent stacking - seen as two GOREPOOL-CL prints per decal). The other decals keep that
+        // behaviour (their look was tuned with it); the wall spatter is drawn at the texture's own opacity, and the
+        // coop_wallBloodMax count stays one per hit.
+        qboolean bWallBlood = (qboolean)(decalName && !Q_stricmpn(decalName, "coop_wallblood_", 15));
+        if (bWallBlood) {
+            static vec3_t s_wbOrg[MAX_GENTITIES];
+            static int    s_wbTime[MAX_GENTITIES];
+            int           n = s1->number;
+
+            if (n >= 0 && n < MAX_GENTITIES) {
+                if (VectorCompare(s_wbOrg[n], s1->origin) && cg.time >= s_wbTime[n] && cg.time - s_wbTime[n] < 1000) {
+                    return;
+                }
+                VectorCopy(s1->origin, s_wbOrg[n]);
+                s_wbTime[n] = cg.time;
+            }
+        }
         // HZM coop (bug-776) - entityState.scale is *100-packed into 10 bits on the wire, so any radius
         // above 10.23 arrives clamped to 10.23 (this is why the 31-58u blood pool always rendered as an
         // ordinary splat-sized blob). The server (Decal::setRadius) side-channels the exact radius as whole
@@ -457,6 +477,20 @@ void CG_Decal(centity_t *cent)
 
         shader = cgi.R_RegisterShader(decalName);
         ByteToDir(s1->surfaces[0], dir);
+        // HZM coop [user 2026-11-29] WALL BLOOD on every map, the own-disc Frontline / EA missions included: their walls
+        // are triangle soups (MST_TRIANGLE_SOUP -> SF_TRIANGLES), which renderer_opengl2's R_MarkFragments skips unless
+        // r_marksOnTriangleMeshes is set (QA 2026-11-29: no mark of any kind showed on coop_fl_1_1). Raised for this
+        // one mark only, so bullet holes and the other blood keep their per-map behaviour. renderer_opengl1 has no
+        // triangle-mesh marks at all.
+        cvar_t *pTriMarks = NULL;
+        if (bWallBlood) {
+            pTriMarks = cgi.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
+            if (pTriMarks->integer) {
+                pTriMarks = NULL; // already on: nothing to raise or restore
+            } else {
+                cgi.Cvar_Set("r_marksOnTriangleMeshes", "1");
+            }
+        }
         CG_ImpactMark(
             shader,
             s1->origin,
@@ -475,6 +509,9 @@ void CG_Decal(centity_t *cent)
             0.5f,
             0.5f
         );
+        if (pTriMarks) {
+            cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
+        }
     }
 }
 

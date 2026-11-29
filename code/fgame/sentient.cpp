@@ -2528,6 +2528,7 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
         pForce  = gi.Cvar_Get("coop_wallBloodForce", "-1", 0);
         pDbg    = gi.Cvar_Get("coop_goreDebug", "0", 0);
     }
+#define WB_WHY(w) do { if (pDbg->integer > 1) { gi.Printf("^~^~^ WALLBLOOD skip ent=%d %s\n", entnum, (w)); } } while (0)
     if (!com_blood->integer || !pOn->integer || pDist->value < 8.0f) {
         return;
     }
@@ -2543,6 +2544,7 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
     if (!IsSubclassOfPlayer()) {
         str splat = GetBloodSplatName();
         if (!splat.length() || splat == "greensplat.spr" || splat == "bluesplat.spr") {
+            WB_WHY("noblood");
             return; // non-flesh, or not red blood
         }
     }
@@ -2550,6 +2552,7 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
         return;
     }
     if (s_fNext[entnum] > level.time && s_fNext[entnum] - level.time < 10.0f) {
+        WB_WHY("interval");
         return; // per victim (a stale stamp from the previous map is > 10 s ahead and ignored)
     }
     if (fFrameTime != level.time) {
@@ -2561,6 +2564,7 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
     }
     s_fNext[entnum] = level.time + pIvl->value;
     if (G_Random() >= pChance->value) {
+        WB_WHY("chance");
         return;
     }
 
@@ -2578,15 +2582,22 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
         vPos + vDir * 4.0f, vec_zero, vec_zero, vPos + vDir * pDist->value, this, CONTENTS_SOLID, false, "CoopWallBloodFx"
     );
     if (tr.fraction >= 1.0f || tr.startsolid || tr.allsolid) {
+        WB_WHY(va("notrace f=%.2f ss=%d", tr.fraction, (int)tr.startsolid));
         return;
     }
-    if (tr.surfaceFlags & (SURF_SKY | SURF_NOIMPACT | SURF_NOMARKS | SURF_NODRAW | SURF_GRILL | SURF_GLASS | SURF_PUDDLE)) {
+    // NOT SURF_NODRAW: the own-disc Frontline / EA maps collide on nodraw brushes and draw a separate mesh on the same
+    // face (QA 2026-11-29: every coop_fl_1_1 wall skipped as surf 0x10180). A mark can never float anyway - cgame
+    // projects it onto DRAWN surfaces within 32 u of the hit, so a nodraw hull just lands it on the wall behind.
+    if (tr.surfaceFlags & (SURF_SKY | SURF_NOIMPACT | SURF_NOMARKS | SURF_GRILL | SURF_GLASS | SURF_PUDDLE)) {
+        WB_WHY(va("surf %x", tr.surfaceFlags));
         return; // nothing a mark sits on, or would float on (grates, glass, water)
     }
     if (tr.contents & (CONTENTS_FENCE | CONTENTS_FLUID)) {
+        WB_WHY(va("contents %x", tr.contents));
         return;
     }
     if (tr.ent && tr.ent->entity && tr.ent->entity->IsSubclassOfSentient()) {
+        WB_WHY("sentient");
         return;
     }
     iFrameCount++;
@@ -2640,7 +2651,7 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
     }
 
     {
-        static const float base[4] = {15.0f, 17.0f, 13.0f, 12.0f};
+        static const float base[4] = {20.0f, 24.0f, 18.0f, 17.0f}; // QA 2026-11-29: 15/17/13/12 read as pinpricks at 3 m
         radius = base[type] * pSize->value * (0.75f + 0.5f * power) * (0.8f + 0.5f * frac) * (0.85f + 0.3f * G_Random());
         if (radius < 4.0f) {
             radius = 4.0f;
@@ -2693,6 +2704,7 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
         );
     }
 }
+#undef WB_WHY
 
 // HZM coop - PERSISTENT BLOOD POOL under a body where it dies. Unlike the impact splats (which the client
 // fades out in ~10s), this uses the "coop_bloodpool" decal shader, which CG_Decal renders WITHOUT the fade
