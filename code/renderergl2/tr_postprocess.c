@@ -957,8 +957,9 @@ void R_HZM_FireMaskInit(void)
 	s_fm.inList = s_fm.drawn = s_fm.ready = qfalse;
 
 	if (!s_fm.enable->integer || !scene || !tr.renderImage || !glRefConfig.framebufferObject || !glRefConfig.framebufferBlit
-	    || !qglDrawBuffers || !qglBindFragDataLocation)
-		return;
+	    || !qglDrawBuffers || !qglBindFragDataLocation || qglesMajorVersion >= 1
+	    || !(glRefConfig.glslMajorVersion > 1 || (glRefConfig.glslMajorVersion == 1 && glRefConfig.glslMinorVersion >= 30)))
+		return;   // generic_fp writes out_Mask on desktop GLSL 1.30+ only; elsewhere COLOR1 would take undefined values
 
 	ms = (qboolean)(tr.msaaSceneFbo && scene == tr.msaaSceneFbo && tr.msaaSamples >= 2);
 	if (!ms && tr.msaaResolveFbo)
