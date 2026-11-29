@@ -9,6 +9,10 @@ uniform vec3      u_ToneMinAvgMaxLinear;
 
 varying vec2      var_TexCoords;
 varying float     var_InvWhite;
+// HZM smoke&fire fire tone (r_hzmFireTone): .y = fire-mask gain, 0 = off (see tonemap_hzm_fp.glsl): under the mask
+// the curve runs on the peak channel and the colour keeps its ratio, so flame overlaps stay orange-red
+uniform vec4      u_HzmParams;
+uniform sampler2D u_DeluxeMap;
 
 // HZM gl2 volumetric clouds (tr_hzm_clouds.c RB_HZM_CloudsToneDither; plan 2.4 step 4): an ANIMATED cloud-masked
 // triangular dither right before the RGBA8 write. u_VclDither.x = amplitude / 255 (0 = off: this pass is then
@@ -79,9 +83,19 @@ void main()
 	color.rgb = color.rgb * invAvgLum - u_ToneMinAvgMaxLinear.xxx;
 	color.rgb = max(vec3(0.0), color.rgb);
 
+	vec3 hzmLin = color.rgb;
 	color.r = FilmicTonemap(color.r);
 	color.g = FilmicTonemap(color.g);
 	color.b = FilmicTonemap(color.b);
+	if (u_HzmParams.y > 0.0)
+	{
+		float w = clamp(texture2D(u_DeluxeMap, var_TexCoords).r * u_HzmParams.y, 0.0, 1.0);
+		if (w > 0.0)
+		{
+			float m = max(hzmLin.r, max(hzmLin.g, hzmLin.b));
+			color.rgb = mix(color.rgb, hzmLin / max(m, 1e-4) * FilmicTonemap(m), w * smoothstep(0.6, 1.2, m));
+		}
+	}
 
 	color.rgb = clamp(color.rgb * var_InvWhite, 0.0, 1.0);
 

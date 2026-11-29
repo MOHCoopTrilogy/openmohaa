@@ -21,6 +21,11 @@ varying vec2      var_TexCoords;
 // HZM coop [2026-09-28] storm darkness: x = 1 - the display-referred gain (0 = none; FBO_Blit pushes a zero vec4 unless
 // tr_postprocess.c RB_ToneMap set it). A gain after the curve keeps the ACES toe, which an exposure cut crushes.
 uniform vec4      u_HzmParams;
+// HZM smoke&fire fire tone (r_hzmFireTone): .y = fire-mask gain (0 = off, the unchanged pass). The grade clamps each
+// channel to 1 before ACES, so overlapping additive flames (red clips first, green keeps rising) turn pale yellow and
+// lose their dark-red structure. Under the mask the colour is scaled by its OWN peak instead (ratio kept), the curve
+// runs on that peak, and the result keeps the flame hue: saturated orange-red with yellow cores, like the original.
+uniform sampler2D u_DeluxeMap;
 
 // HZM gl2 volumetric clouds (tr_hzm_clouds.c RB_HZM_CloudsToneDither; plan 2.4 step 4): an ANIMATED cloud-masked
 // triangular dither right before the RGBA8 write. u_VclDither.x = amplitude / 255 (0 = off: this pass is then
@@ -66,10 +71,22 @@ void main()
 	// gl1 grades the CLAMPED 8-bit backbuffer; gl2's source is a float HDR FBO whose values
 	// exceed 1.0, which pushes the ACES shoulder and lifts near/bright regions (measured:
 	// e2l2 near 84.7 vs gl1 57.4). Clamp to gl1's input domain first.
-	vec3 c = clamp(texture2D(u_TextureMap, var_TexCoords).rgb, 0.0, 1.0) * u_Color.x;
+	vec3 hdr = max(texture2D(u_TextureMap, var_TexCoords).rgb, vec3(0.0));
+	vec3 c = clamp(hdr, 0.0, 1.0) * u_Color.x;
 
 	// ACES filmic approximation (Narkowicz) - same constants as gl1
 	c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
+	if (u_HzmParams.y > 0.0)
+	{
+		float w = clamp(texture2D(u_DeluxeMap, var_TexCoords).r * u_HzmParams.y, 0.0, 1.0);
+		if (w > 0.0)
+		{
+			float m  = max(hdr.r, max(hdr.g, hdr.b));
+			float mx = min(m, 1.0) * u_Color.x;
+			float a  = clamp((mx * (2.51 * mx + 0.03)) / (mx * (2.43 * mx + 0.59) + 0.14), 0.0, 1.0);
+			c = mix(c, hdr / max(m, 1e-4) * a, w * smoothstep(0.6, 1.2, m * u_Color.x));
+		}
+	}
 
 	// contrast about mid-grey
 	c = clamp((c - 0.5) * u_Color.y + 0.5, 0.0, 1.0);

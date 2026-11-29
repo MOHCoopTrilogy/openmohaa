@@ -1832,6 +1832,7 @@ void GLSL_InitGPUShaders(void)
 
 	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
 	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_LEVELSMAP,  TB_LEVELSMAP);
+	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_DELUXEMAP,  TB_DELUXEMAP);   // HZM smoke&fire fire tone (u_HzmParams.y)
 	// HZM volumetric clouds: the tone-pass dither's cloud (tent) and depth inputs (tr_hzm_clouds.c RB_HZM_CloudsToneDither)
 	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_VCLCLOUD, TB_NORMALMAP);
 	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_SCREENDEPTHMAP, TB_SCREENDEPTH);
@@ -1854,6 +1855,7 @@ void GLSL_InitGPUShaders(void)
 
 	GLSL_InitUniforms(&tr.tonemapHzmShader);
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
+	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_DELUXEMAP, TB_DELUXEMAP);   // HZM smoke&fire fire tone (u_HzmParams.y)
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_VCLCLOUD, TB_NORMALMAP);        // HZM volumetric clouds dither
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_SCREENDEPTHMAP, TB_SCREENDEPTH);
 	GLSL_FinishGPUShader(&tr.tonemapHzmShader);
