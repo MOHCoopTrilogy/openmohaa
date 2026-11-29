@@ -16,11 +16,22 @@ Lines, '//' comments, first matching line wins (put gun-specific lines before ge
         a gun's tagspawn / tagspawnlinked block whose model list names <stock-model> (exact path or a path ending
         in "/<stock-model>") spawns <disc-model> at <scale> / <alpha> instead - ONCE per shot: a second flash block
         the same gun runs in the same frame is dropped (the stock kar98 runs three muzsprite blocks; the disc one
-        flash). <gun> (optional) = a substring the gun's tiki path must contain ("kar98", "mp40").
+        flash). <gun> (optional) = a substring the gun's tiki path must contain ("kar98", "mp40"); "1p" / "3p",
+        alone or as a prefix ("1p:kar98"), limits the line to the first-person view gun / the world gun.
     flashoff <stock-model> [<gun>]
         a gun's block naming <stock-model> is dropped (the stock corona_util glows).
     dlight   <r> <g> <b> <radius> <life-seconds> [<gun>]
         a gun's tagdlight (the muzzle light) uses these values.
+    dlightoff [<gun>]
+        a gun's tagdlight is dropped (the disc gun has no muzzle light).
+    fxlight  <tiki> <r> <g> <b> <radius> <life-seconds>
+        the FIRST dynamic light (tagdlight / origindlight / blockdlight) an effect tiki whose path contains <tiki>
+        makes in a frame takes these values; the others it makes in that frame are dropped (the disc effect has one
+        light). For explosion effects, e.g. "fxlight bazookaexp_base ...".
+    entlight <model> <r> <g> <b> <radius> [<step-seconds> <mode> <i0> <i1> ... ]
+        an entity drawn with a tiki whose path contains <model> and carrying a constant light (a projectile's
+        "dlight") shows this light instead; with a curve the radius is scaled by i[step], stepping every
+        <step-seconds>: mode 0 once, 1 loop, 2 ping-pong (up to 48 steps).
     decal    <stock-shader> <disc-shader|-> [<size-mult>]
         an impact mark (CG_ImpactMark: bullet holes bhole_*, blood, blastmark, bounce decals) drawn with
         <stock-shader> draws <disc-shader> at <size-mult> x the size; "-" draws nothing.
@@ -32,16 +43,20 @@ cg_hzmByoFx 0 = off (stock look), 1 = on (default), 2 = on + a ^~^~^ BYOFX line 
 
 #include "cg_local.h"
 
-#define BYOFX_MAX 64
+#define BYOFX_MAX   64
+#define BYOFX_CURVE 48
 
 typedef struct {
-    int       kind; // 1 flash, 2 flashoff, 3 dlight, 4 decal
+    int       kind; // 1 flash, 2 flashoff, 3 dlight, 4 decal, 5 dlightoff
+    int       view; // 0 any, 1 first-person view gun only, 2 world gun only
     char      key[MAX_QPATH];
     char      repl[MAX_QPATH];
     char      gun[32];
     float     scale, alpha;
     float     rgb[3], radius, life;
     qhandle_t hFrom, hTo;
+    int       mode, nCurve;
+    float     curve[BYOFX_CURVE];
 } byofx_t;
 
 static byofx_t s_fx[BYOFX_MAX];
@@ -53,6 +68,8 @@ static int     s_lastEnt = -2, s_lastTime = -1;
 static const void *s_lastTiki;
 
 static int     s_logTime, s_swaps, s_drops, s_lights, s_decals;
+static int     s_fxLightTime = -1;
+static const void *s_fxLightTiki;
 
 static int ByoFx_On(void)
 {
@@ -75,9 +92,25 @@ static int ByoFx_ModelMatch(const char *model, const char *key)
     return lm > lk && model[lm - lk - 1] == '/' && !Q_stricmp(model + lm - lk, key);
 }
 
-static int ByoFx_GunMatch(const byofx_t *f, const char *tiki)
+static int ByoFx_GunMatch(const byofx_t *f, const char *tiki, int firstPerson)
 {
+    if ((f->view == 1 && !firstPerson) || (f->view == 2 && firstPerson)) {
+        return 0;
+    }
     return !f->gun[0] || Q_stristr(tiki, f->gun) != NULL;
+}
+
+// "1p" / "3p" alone or as a "1p:" / "3p:" prefix of the <gun> field
+static void ByoFx_SplitView(byofx_t *f)
+{
+    int skip;
+
+    if ((f->gun[0] == '1' || f->gun[0] == '3') && (f->gun[1] == 'p' || f->gun[1] == 'P')
+        && (!f->gun[2] || f->gun[2] == ':')) {
+        f->view = f->gun[0] == '1' ? 1 : 2;
+        skip    = f->gun[2] ? 3 : 2;
+        memmove(f->gun, f->gun + skip, strlen(f->gun + skip) + 1);
+    }
 }
 
 static void ByoFx_Log(const char *what, const char *a, const char *b)
@@ -146,6 +179,12 @@ void CG_HzmByoFxInit(void)
             f->kind = 3;
         } else if (!Q_stricmp(tok, "decal")) {
             f->kind = 4;
+        } else if (!Q_stricmp(tok, "dlightoff")) {
+            f->kind = 5;
+        } else if (!Q_stricmp(tok, "fxlight")) {
+            f->kind = 6;
+        } else if (!Q_stricmp(tok, "entlight")) {
+            f->kind = 7;
         } else {
             cgi.Printf("^~^~^ BYOFX %s: unknown directive '%s' (line skipped)\n", path, tok);
             Com_SkipRestOfLine(&text);
@@ -160,6 +199,7 @@ void CG_HzmByoFxInit(void)
             f->scale = atof(NEXT());
             f->alpha = atof(NEXT());
             Q_strncpyz(f->gun, NEXT(), sizeof(f->gun));
+            ByoFx_SplitView(f);
             if (!f->key[0] || !f->repl[0] || f->scale <= 0) {
                 f->kind = 0;
             } else {
@@ -169,6 +209,7 @@ void CG_HzmByoFxInit(void)
         case 2:
             Q_strncpyz(f->key, NEXT(), sizeof(f->key));
             Q_strncpyz(f->gun, NEXT(), sizeof(f->gun));
+            ByoFx_SplitView(f);
             if (!f->key[0]) {
                 f->kind = 0;
             }
@@ -180,7 +221,41 @@ void CG_HzmByoFxInit(void)
             f->radius = atof(NEXT());
             f->life   = atof(NEXT());
             Q_strncpyz(f->gun, NEXT(), sizeof(f->gun));
+            ByoFx_SplitView(f);
             if (f->radius <= 0 || f->life <= 0) {
+                f->kind = 0;
+            }
+            break;
+        case 5:
+            Q_strncpyz(f->gun, NEXT(), sizeof(f->gun));
+            ByoFx_SplitView(f);
+            break;
+        case 6:
+        case 7:
+            Q_strncpyz(f->key, NEXT(), sizeof(f->key));
+            f->rgb[0] = atof(NEXT());
+            f->rgb[1] = atof(NEXT());
+            f->rgb[2] = atof(NEXT());
+            f->radius = atof(NEXT());
+            if (f->kind == 6) {
+                f->life = atof(NEXT());
+                if (!f->key[0] || f->radius <= 0 || f->life <= 0) {
+                    f->kind = 0;
+                }
+                break;
+            }
+            tok = NEXT();
+            f->life = tok[0] ? atof(tok) : 0; // step seconds
+            tok     = NEXT();
+            f->mode = tok[0] ? atoi(tok) : 1;
+            for (;;) {
+                tok = NEXT();
+                if (!tok[0] || f->nCurve >= BYOFX_CURVE) {
+                    break;
+                }
+                f->curve[f->nCurve++] = atof(tok);
+            }
+            if (!f->key[0] || f->radius <= 0 || (f->nCurve && f->life <= 0)) {
                 f->kind = 0;
             }
             break;
@@ -222,6 +297,7 @@ int CG_HzmByoFlash(
     const char  *tikiName,
     const void  *tiki,
     int          entnum,
+    int          firstPerson,
     const char **models,
     int          numModels,
     const char **outModel,
@@ -237,7 +313,7 @@ int CG_HzmByoFlash(
     for (i = 0; i < s_numFx; i++) {
         const byofx_t *f = &s_fx[i];
 
-        if ((f->kind != 1 && f->kind != 2) || !ByoFx_GunMatch(f, tikiName)) {
+        if ((f->kind != 1 && f->kind != 2) || !ByoFx_GunMatch(f, tikiName, firstPerson)) {
             continue;
         }
         for (m = 0; m < numModels; m++) {
@@ -259,7 +335,7 @@ int CG_HzmByoFlash(
             *outScale  = f->scale;
             *outAlpha  = f->alpha;
             s_swaps++;
-            ByoFx_Log("flash", models[m], f->repl);
+            ByoFx_Log(firstPerson ? "flash 1p" : "flash 3p", models[m], f->repl);
             return 1;
         }
     }
@@ -267,9 +343,9 @@ int CG_HzmByoFlash(
 }
 
 /*
-CG_HzmByoDlight - called by TagDynamicLight. -> 1 when this gun's light takes the disc values.
+CG_HzmByoDlight - called by TagDynamicLight. -> 1 when this gun's light takes the disc values, 2 = no light.
 */
-int CG_HzmByoDlight(const char *tikiName, float *rgb, float *radius, float *lifeSeconds)
+int CG_HzmByoDlight(const char *tikiName, int firstPerson, float *rgb, float *radius, float *lifeSeconds)
 {
     int i;
 
@@ -279,8 +355,12 @@ int CG_HzmByoDlight(const char *tikiName, float *rgb, float *radius, float *life
     for (i = 0; i < s_numFx; i++) {
         const byofx_t *f = &s_fx[i];
 
-        if (f->kind != 3 || !ByoFx_GunMatch(f, tikiName)) {
+        if ((f->kind != 3 && f->kind != 5) || !ByoFx_GunMatch(f, tikiName, firstPerson)) {
             continue;
+        }
+        if (f->kind == 5) {
+            s_drops++;
+            return 2;
         }
         VectorCopy(f->rgb, rgb);
         *radius      = f->radius;
@@ -314,4 +394,76 @@ qhandle_t CG_HzmByoDecal(qhandle_t shader, float *sizeMult)
         }
     }
     return shader;
+}
+
+/*
+CG_HzmByoFxLight - called by the dynamic-light commands of any tiki (tagdlight / origindlight / blockdlight).
+-> 0 untouched, 1 = take rgb / radius / lifeSeconds, 2 = drop this light (a later light of the same effect, same frame).
+*/
+int CG_HzmByoFxLight(const char *tikiName, const void *tiki, float *rgb, float *radius, float *lifeSeconds)
+{
+    int i;
+
+    if (!ByoFx_On() || !tikiName) {
+        return 0;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        const byofx_t *f = &s_fx[i];
+
+        if (f->kind != 6 || !Q_stristr(tikiName, f->key)) {
+            continue;
+        }
+        if (s_fxLightTiki == tiki && s_fxLightTime == cg.time) {
+            s_drops++;
+            return 2;
+        }
+        s_fxLightTiki = tiki;
+        s_fxLightTime = cg.time;
+        VectorCopy(f->rgb, rgb);
+        *radius      = f->radius;
+        *lifeSeconds = f->life;
+        s_lights++;
+        ByoFx_Log("fxlight", tikiName, "disc");
+        return 1;
+    }
+    return 0;
+}
+
+/*
+CG_HzmByoEntLight - called by CG_EntityEffects for an entity with a constant light. -> 1 = draw rgb / *radius instead.
+*/
+int CG_HzmByoEntLight(const char *tikiName, float *rgb, float *radius)
+{
+    int i, step, n;
+
+    if (!ByoFx_On() || !tikiName) {
+        return 0;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        const byofx_t *f = &s_fx[i];
+        float          k = 1.0f;
+
+        if (f->kind != 7 || !Q_stristr(tikiName, f->key)) {
+            continue;
+        }
+        n = f->nCurve;
+        if (n > 0) {
+            step = (int)(cg.time / (f->life * 1000.0f));
+            if (f->mode == 2 && n > 1) {
+                step %= 2 * (n - 1);
+                if (step >= n) {
+                    step = 2 * (n - 1) - step;
+                }
+            } else if (f->mode == 0) {
+                step = n - 1; // "once" has no start time here: hold the last step
+            } else {
+                step %= n;
+            }
+            k = f->curve[step];
+        }
+        VectorCopy(f->rgb, rgb);
+        *radius = f->radius * k;
+        return 1;
+    }
+    return 0;
 }

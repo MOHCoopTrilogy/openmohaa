@@ -3700,7 +3700,8 @@ void ClientGameCommandManager::EndTagSpawn(void)
             models[i] = m_spawnthing->m_modellist.ObjectAt(i + 1).c_str();
         }
         r = CG_HzmByoFlash(
-            current_tiki->name, current_tiki, current_entity_number, models, n, &repl, &rscale, &ralpha
+            current_tiki->name, current_tiki, current_entity_number,
+            current_entity && (current_entity->renderfx & RF_FIRST_PERSON) ? 1 : 0, models, n, &repl, &rscale, &ralpha
         );
         if (r == 2) {
             HzmFreeEmptyLinkedEmitters(m_spawnthing);
@@ -4823,8 +4824,21 @@ void ClientGameCommandManager::TagDynamicLight(Event *ev)
     // HZM coop [standins r8] a converted disc map lights a gun's shot with the disc's own muzzle light values
     if (current_tiki) {
         float rgb[3], radius, life;
+        int   r = CG_HzmByoDlight(
+            current_tiki->name,
+            current_entity && (current_entity->renderfx & RF_FIRST_PERSON) ? 1 : 0,
+            rgb,
+            &radius,
+            &life
+        );
 
-        if (CG_HzmByoDlight(current_tiki->name, rgb, &radius, &life)) {
+        if (r == 0) {
+            r = CG_HzmByoFxLight(current_tiki->name, current_tiki, rgb, &radius, &life);
+        }
+        if (r == 2) {
+            return;
+        }
+        if (r == 1) {
             VectorCopy(rgb, m_spawnthing->cgd.color);
             m_spawnthing->cgd.lightIntensity = radius;
             m_spawnthing->cgd.life           = life * 1000;
@@ -4866,6 +4880,20 @@ void ClientGameCommandManager::OriginDynamicLight(Event *ev)
         }
     } else {
         m_spawnthing->cgd.lightType = 0;
+    }
+    // HZM coop [standins r8] a converted disc map gives an effect's light the disc's own values (cg_hzm_byofx.c)
+    if (current_tiki) {
+        float rgb[3], radius, life;
+        int   r = CG_HzmByoFxLight(current_tiki->name, current_tiki, rgb, &radius, &life);
+
+        if (r == 2) {
+            return;
+        }
+        if (r == 1) {
+            VectorCopy(rgb, m_spawnthing->cgd.color);
+            m_spawnthing->cgd.lightIntensity = radius;
+            m_spawnthing->cgd.life           = life * 1000;
+        }
     }
     SpawnEffect(1, m_spawnthing);
 }
@@ -5003,6 +5031,21 @@ void ClientGameCommandManager::EndBlockDynamicLight()
 {
     if (!m_spawnthing) {
         return;
+    }
+
+    // HZM coop [standins r8] a converted disc map gives an effect's light the disc's own values (cg_hzm_byofx.c)
+    if (current_tiki) {
+        float rgb[3], radius, life;
+        int   r = CG_HzmByoFxLight(current_tiki->name, current_tiki, rgb, &radius, &life);
+
+        if (r == 2) {
+            return;
+        }
+        if (r == 1) {
+            VectorCopy(rgb, m_spawnthing->cgd.color);
+            m_spawnthing->cgd.lightIntensity = radius;
+            m_spawnthing->cgd.life           = life;
+        }
     }
 
     SpawnEffect(m_spawnthing->count, 0);
