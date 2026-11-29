@@ -135,7 +135,7 @@ void CG_HzmByoFxInit(void)
 {
     const char *info;
     char        path[MAX_QPATH + 16], *p, *buf;
-    char       *text;
+    char       *text, *next;
     const char *tok;
     long        len;
 
@@ -161,13 +161,28 @@ void CG_HzmByoFxInit(void)
         return;
     }
 
-    text = buf;
-    while (s_numFx < BYOFX_MAX) {
+    // one line at a time: COM_ParseExt(.., qfalse) steps OVER the line break when a line has fewer tokens than read,
+    // so tokenising the whole buffer swallowed the line after any line with an optional argument left out
+    next = buf;
+    while (*next && s_numFx < BYOFX_MAX) {
         byofx_t *f;
+        char     line[2048];
+        int      ll = 0;
 
-        tok = COM_ParseExt(&text, qtrue);
+        while (*next && *next != '\n' && ll < (int)sizeof(line) - 1) {
+            line[ll++] = *next++;
+        }
+        while (*next && *next != '\n') {
+            next++;
+        }
+        if (*next) {
+            next++;
+        }
+        line[ll] = 0;
+        text     = line;
+        tok      = COM_ParseExt(&text, qfalse);
         if (!tok[0]) {
-            break;
+            continue;
         }
         f = &s_fx[s_numFx];
         memset(f, 0, sizeof(*f));
@@ -187,7 +202,7 @@ void CG_HzmByoFxInit(void)
             f->kind = 7;
         } else {
             cgi.Printf("^~^~^ BYOFX %s: unknown directive '%s' (line skipped)\n", path, tok);
-            Com_SkipRestOfLine(&text);
+            
             continue;
         }
 
@@ -278,7 +293,6 @@ void CG_HzmByoFxInit(void)
             break;
         }
 #undef NEXT
-        Com_SkipRestOfLine(&text);
         if (f->kind) {
             s_numFx++;
         } else {
