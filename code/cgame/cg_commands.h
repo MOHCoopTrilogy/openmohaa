@@ -148,6 +148,7 @@ typedef struct hzmConvFx_s {
     float baseZ;
     int   entaxis;     // [smoke&fire] "convfx entityaxis": the emit box (offsetalongaxis) follows the ENTITY's angles
     float pulseHz, pulseDepth; // [smoke&fire] "convfx pulse <hz> <depth>": burst size breathes slowly (fire flicker)
+    float cluster;     // [smoke&fire] "convfx cluster <frac>": one burst's particles share a centre in the emit box (0 = off)
 } hzmConvFx_t;
 
 class cg_common_data : public Class

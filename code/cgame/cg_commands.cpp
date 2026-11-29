@@ -2603,6 +2603,10 @@ void ClientGameCommandManager::SetConvFx(Event *ev)
         // light): each burst's size follows a smooth two-sine noise, phase per entity, 1 + depth * noise
         c->pulseHz    = v[0] < 0.0f ? 0.0f : v[0];
         c->pulseDepth = v[1] < 0.0f ? 0.0f : (v[1] > 1.0f ? 1.0f : v[1]);
+    } else if (what == "cluster" && n >= 1) {
+        // [smoke&fire round 36] a burst gathers into ONE flame body: its particles share a random centre in the emit
+        // box and spread only <frac> of the box's extent around it (xemu's gable: fewer, solid flames, not strands)
+        c->cluster = v[0] < 0.0f ? 0.0f : (v[0] > 1.0f ? 1.0f : v[0]);
     } else if (what == "emit" && n >= 2 && v[0] > 0.0f) {
         // an emission is a burst of particles; the first one comes the moment the system starts
         m_spawnthing->spawnRate = 1000.0f / v[0];

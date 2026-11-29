@@ -1534,6 +1534,15 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
 
     vUp = m_spawnthing->axis[2];
 
+    // HZM smoke&fire [convfx cluster]: one centre for the whole burst (fractions of the emit box per axis)
+    float hzmClu[3] = {0.5f, 0.5f, 0.5f};
+    const float hzmCluster = m_spawnthing->cgd.conv.cluster;
+    if (hzmCluster > 0.0f) {
+        hzmClu[0] = random();
+        hzmClu[1] = random();
+        hzmClu[2] = random();
+    }
+
     for (count = 0; count < mcount; count++) {
         p = AllocateTempModel();
 
@@ -1881,9 +1890,14 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
                     * ((m_spawnthing->axis_offset_amplitude[i] * random() + m_spawnthing->axis_offset_base[i])
                        * current_entity_scale);
             } else {
+                float hzmR = random();
+                if (hzmCluster > 0.0f) {
+                    hzmR = hzmClu[i] + (hzmR - 0.5f) * hzmCluster;   // around the burst's centre
+                    hzmR = hzmR < 0.0f ? 0.0f : (hzmR > 1.0f ? 1.0f : hzmR);
+                }
                 p->cgd.origin +=
                     Vector(m_spawnthing->tag_axis[i])
-                    * ((m_spawnthing->axis_offset_amplitude[i] * random() + m_spawnthing->axis_offset_base[i])
+                    * ((m_spawnthing->axis_offset_amplitude[i] * hzmR + m_spawnthing->axis_offset_base[i])
                        * current_entity_scale);
             }
         }
