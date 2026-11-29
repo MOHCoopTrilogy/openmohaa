@@ -483,6 +483,8 @@ void CG_Decal(centity_t *cent)
         // one mark only, so bullet holes and the other blood keep their per-map behaviour. renderer_opengl1 has no
         // triangle-mesh marks at all.
         cvar_t *pTriMarks = NULL;
+        // wall blood is stretched along its t axis (the bullet's line on the wall): surfaces[2] = aspect * 32
+        float fAspect = (bWallBlood && s1->surfaces[2] > 0) ? (float)s1->surfaces[2] / 32.0f : 1.0f;
         if (bWallBlood) {
             pTriMarks = cgi.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
             if (pTriMarks->integer) {
@@ -497,14 +499,14 @@ void CG_Decal(centity_t *cent)
             dir,
             s1->angles[2],
             fRadius,
-            fRadius,
+            fRadius * fAspect,
             cent->color[0],
             cent->color[1],
             cent->color[2],
             cent->color[3],
             bPersist ? qfalse : qtrue,
             qfalse,
-            qtrue,
+            bWallBlood ? qfalse : qtrue, // a wall-blood STAIN multiplies the already-lit wall: no light term of its own
             qfalse,
             0.5f,
             0.5f

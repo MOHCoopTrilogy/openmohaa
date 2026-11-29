@@ -910,16 +910,16 @@ static int CG_IsScorchShader(int shader)
 // 32) are kept, the OLDEST over the cap fading out over 2 s. No fade-in: blood lands at once.
 static int CG_IsWallBloodShader(int shader)
 {
-    static int s_h[8], s_reg = 0;
+    static int s_h[16], s_reg = 0;
     static const char *types[4] = {"mist", "streak", "splash", "drip"};
     int i;
     if (!s_reg) {
         s_reg = 1;
-        for (i = 0; i < 8; i++) {
-            s_h[i] = cgi.R_RegisterShader(va("coop_wallblood_%s%d", types[i / 2], (i % 2) + 1));
+        for (i = 0; i < 16; i++) {
+            s_h[i] = cgi.R_RegisterShader(va("coop_wallblood_%s%d", types[i / 4], (i % 4) + 1));
         }
     }
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < 16; i++) {
         if (s_h[i] > 0 && shader == s_h[i]) {
             return 1;
         }
@@ -1070,6 +1070,17 @@ void CG_AddMarks(void)
                     for (j = 0; j < pPoly->numVerts; j++) {
                         pPoly->verts[j].modulate[3] = fade;
                     }
+                }
+            }
+        }
+
+        // wall blood is a multiply STAIN with a premultiplied texture (GL_DST_COLOR GL_ONE_MINUS_SRC_ALPHA): its fade must
+        // scale rgb with alpha, or a fading mark would brighten the wall instead of letting go of it
+        if (CG_IsWallBloodShader(pMark->markShader)) {
+            for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {
+                for (j = 0; j < pPoly->numVerts; j++) {
+                    pPoly->verts[j].modulate[0] = pPoly->verts[j].modulate[1] = pPoly->verts[j].modulate[2] =
+                        pPoly->verts[j].modulate[3];
                 }
             }
         }

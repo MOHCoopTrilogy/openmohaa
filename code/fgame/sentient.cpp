@@ -2514,7 +2514,7 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
     static float       fFrameTime = -1.0f;
     static int         iFrameCount;
     static const char *s_types[4] = {"mist", "streak", "splash", "drip"};
-    Vector             vPos, vDir, vN, vNq, vAxis;
+    Vector             vPos, vDir, vN, vNq;
     float              power, frac, cosi, w[4], wsum, r, radius, deg;
     int                type;
     vec3_t             nq, perp, rot;
@@ -2661,42 +2661,61 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
     }
 
     // rotation: cg_marks.c builds axis[1] = PerpendicularVector(n), axis[2] = axis[1] turned `orientation` degrees about
-    // n, and the texture's t (image rows, gen_wallblood.py "down") runs along axis[2]. Aim axis[2] at flight / gravity.
-    deg = G_Random() * 360.0f;
-    if (type == 1 || type == 3) {
-        vAxis = (type == 1) ? vDir : Vector(0, 0, -1);
-        vAxis = vAxis - vNq * DotProduct(vAxis, nq);
-        if (vAxis.length() > 0.05f) {
-            vec3_t ax, c;
-            vAxis.normalize();
-            vAxis.copyTo(ax);
-            PerpendicularVector(perp, nq);
-            CrossProduct(perp, ax, c);
-            deg = RAD2DEG(atan2(DotProduct(c, nq), DotProduct(perp, ax)));
-            RotatePointAroundVector(rot, nq, perp, deg);
-            if (DotProduct(rot, ax) < 0.9f) {
-                deg = -deg; // the other rotation sense
-            }
+    // n, and the texture's t (gen_wallblood.py "+v") runs along axis[2]. Every spread is laid along the bullet's line on
+    // the wall (the drip along world-down) and STRETCHED along it by 1/cos(incidence) (Decal aspect, CG_Decal) - the
+    // user's "blood spread along the bullet line"; a near head-on hit has no line and keeps a random turn.
+    auto axisDeg = [&](Vector vWant, float fallback) -> float {
+        vWant = vWant - vNq * DotProduct(vWant, nq);
+        if (vWant.length() < 0.2f) {
+            return fallback;
         }
-    }
-    if (deg < 0.0f) {
-        deg += 360.0f;
-    }
-    if (deg < 0.01f) {
-        deg = 0.01f; // 0 would select CG_ImpactMark's other (unrotated) axis branch
-    }
-
-    {
+        vec3_t ax, c;
+        vWant.normalize();
+        vWant.copyTo(ax);
+        PerpendicularVector(perp, nq);
+        CrossProduct(perp, ax, c);
+        float d = RAD2DEG(atan2(DotProduct(c, nq), DotProduct(perp, ax)));
+        RotatePointAroundVector(rot, nq, perp, d);
+        if (DotProduct(rot, ax) < 0.9f) {
+            d = -d; // the other rotation sense
+        }
+        return d;
+    };
+    auto layDecal = [&](int t, float r, float d, float aspect) {
+        if (d < 0.0f) {
+            d += 360.0f;
+        }
+        if (d < 0.01f) {
+            d = 0.01f; // 0 would select CG_ImpactMark's other (unrotated) axis branch
+        }
         Decal *decal = new Decal;
-        decal->setShader(va("coop_wallblood_%s%d", s_types[type], (G_Random() < 0.5f) ? 1 : 2));
+        decal->setShader(va("coop_wallblood_%s%d", s_types[t], 1 + (int)(G_Random() * 3.999f)));
         decal->setOrigin(Vector(tr.endpos) + vN * 0.2f);
         decal->setDirection(vN);
-        decal->setAngles(Vector(0, 0, deg));
-        decal->setRadius(radius);
+        decal->setAngles(Vector(0, 0, d));
+        decal->setRadius(r);
+        // stretch along t (axis[2]): surfaces[2] = aspect * 32 (CG_Decal; 0 = an old server = round)
+        decal->edict->s.surfaces[2] = (int)(aspect * 32.0f + 0.5f);
         // [QA 2026-11-29] a one-server-frame Decal is sometimes never in any snapshot the client gets (the first
         // mist of a QA row never reached cgame). Kept 0.15 s; CG_Decal lays a coop_wallblood_* decal once per entity.
         decal->CancelEventsOfType(EV_Remove);
         decal->PostEvent(EV_Remove, 0.15f);
+    };
+    {
+        float stretch = 1.0f / (cosi > 0.45f ? cosi : 0.45f);
+        if (stretch > 2.2f) {
+            stretch = 2.2f;
+        }
+        float aspect = (type == 3) ? (1.0f + 0.25f * G_Random()) : stretch * (0.85f + 0.35f * G_Random());
+        if (aspect > 7.5f) {
+            aspect = 7.5f;
+        }
+        deg = (type == 3) ? axisDeg(Vector(0, 0, -1), 90.0f) : axisDeg(vDir, G_Random() * 360.0f);
+        layDecal(type, radius, deg, aspect);
+        // a heavy splash on a wall sheds runs: a drip from the same point (the runs start in the heaviest drops)
+        if (type == 2 && fabs(nq[2]) < 0.3f && power >= 0.6f && G_Random() < 0.5f) {
+            layDecal(3, radius * 0.9f, axisDeg(Vector(0, 0, -1), 90.0f), 1.0f + 0.2f * G_Random());
+        }
     }
 
     if (pDbg->integer) {
