@@ -1902,12 +1902,26 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
             }
         }
 
+        // HZM coop [convfx entityaxis] the entity's angles turn the EMIT BOX only: the launch velocity stays in world
+        // axes, as the acceleration already does. EA's tilted roof / beam fires (1_11 gable, RoofFire_01: line, launch
+        // and acceleration all on the package's z) are spawned along the rafter and rise straight up in the original;
+        // with randvelaxis on the rafter too, every tongue slid along the beam and hugged it (it13 vs xemu).
+        // cg_hzmEntAxisVel 1 = the old behaviour (velocity follows the entity too), for an A/B.
+        static cvar_t *hzmEntAxisVel = NULL;
+        if (!hzmEntAxisVel) {
+            hzmEntAxisVel = cgi.Cvar_Get("cg_hzmEntAxisVel", "0", 0);
+        }
+        const qboolean worldVel =
+            (m_spawnthing->cgd.conv.entaxis && m_spawnthing->tagnum == -1 && !hzmEntAxisVel->integer) ? qtrue : qfalse;
+
         for (i = 0; i < 3; i++) {
             float fVel =
                 (m_spawnthing->randvel_base[i] + m_spawnthing->randvel_amplitude[i] * random()) * current_entity_scale;
 
             if (m_spawnthing->cgd.flags & T_RANDVELAXIS) {
-                if (p->cgd.flags2 & T2_NOTAGAXIS) {
+                if (worldVel) {
+                    p->cgd.velocity[i] += fVel;
+                } else if (p->cgd.flags2 & T2_NOTAGAXIS) {
                     p->cgd.velocity += fVel * Vector(m_spawnthing->axis[i]);
                 } else {
                     p->cgd.velocity += fVel * Vector(m_spawnthing->tag_axis[i]);

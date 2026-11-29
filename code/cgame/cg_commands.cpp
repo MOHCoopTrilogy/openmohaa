@@ -2595,7 +2595,8 @@ void ClientGameCommandManager::SetConvFx(Event *ev)
         // [smoke&fire fire-smooth] a tagless originemitter's offsetalongaxis / randvelaxis run along tag_axis, which
         // stays the identity: the entity's angles never turned the emit box. EA places its beam / roof-edge fires with
         // the beam's angles (1_11 gable rafters: pitch -33), so converted, their flame line stood world-vertical as one
-        // column instead of hugging the rafter. With this, UpdateEmitter copies the entity axis into tag_axis.
+        // column instead of hugging the rafter. With this, UpdateEmitter copies the entity axis into tag_axis (the emit
+        // box; the launch velocity stays in world axes - SpawnTempModel, cg_hzmEntAxisVel).
         c->entaxis = 1;
     } else if (what == "emit" && n >= 2 && v[0] > 0.0f) {
         // an emission is a burst of particles; the first one comes the moment the system starts
