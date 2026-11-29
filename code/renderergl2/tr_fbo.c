@@ -561,7 +561,7 @@ void FBO_Init(void)
 		R_CheckFBO(tr.renderCubeFbo);
 	}
 
-	R_HZM_FireMaskInit();   // HZM smoke&fire: the fire mask (COLOR1 of the scene FBO) - after every scene target exists
+	R_HZM_FireMaskInit();   // HZM smoke&fire: the fire mask (own FBO on the scene depth) - after every scene target exists
 
 	GL_CheckErrors();
 

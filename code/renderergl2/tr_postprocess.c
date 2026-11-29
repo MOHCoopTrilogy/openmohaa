@@ -894,7 +894,7 @@ FXAA smears the fine detail inside it (crispness 0.39 with both, 0.72 without, x
 
 Design (a mask, not a second pass after post): a shader marked `qer_hzmFireMask` draws as before - same sort position,
 same fog, same tone curve, same occlusion by smoke in front of it - and every one of its stages is drawn a SECOND time
-into an R8 mask that is the scene FBO's COLOR1 (same sample count, same depth buffer, so an occluded flame marks
+into an R8 mask in its own FBO that shares the scene's depth buffer (same sample count, so an occluded flame marks
 nothing). At the head of the post chain the mask is resolved to a single-sample image; then
   * the bloom bright pass weighs its input by (1 - mask): everything but the fire blooms exactly as before;
   * FXAA returns the untouched source pixel where the mask is set;
@@ -924,7 +924,8 @@ static struct {
 	cvar_t   *enable, *gain, *glow, *glowBlur;
 	image_t  *ssImage;      // the single-sample mask bloom / FXAA read (TB_DELUXEMAP)
 	image_t  *msImage;      // its multisample twin when the scene is multisampled (new MSAA path)
-	FBO_t    *sceneFbo;     // the scene FBO the mask is COLOR1 of
+	FBO_t    *sceneFbo;     // the scene FBO the mask follows (its depth buffer is shared)
+	FBO_t    *drawFbo;      // the mask (msImage or ssImage) as COLOR0 + the scene's own depth: the fire stages draw here
 	FBO_t    *ssFbo;        // ssImage as COLOR0: the resolve target
 	qboolean  needClear;    // a new world view began in sceneFbo: clear the mask on its first fire draw
 	qboolean  drawn;        // a fire stage drew into the mask in this view
@@ -950,7 +951,7 @@ void R_HZM_FireMaskInit(void)
 	R_HZM_FireMaskCvars();
 	// every pointer from the previous init died with FBO_Shutdown / R_DeleteTextures
 	s_fm.ssImage = s_fm.msImage = NULL;
-	s_fm.sceneFbo = s_fm.ssFbo = NULL;
+	s_fm.sceneFbo = s_fm.ssFbo = s_fm.drawFbo = NULL;
 	s_fm.needClear = qtrue;
 	s_fm.drawn = s_fm.ready = qfalse;
 
@@ -963,7 +964,7 @@ void R_HZM_FireMaskInit(void)
 		ri.Printf(PRINT_ALL, "^~^~^ FIREMASK off: legacy MSAA scene (renderbuffers) is not covered\n");
 		return;
 	}
-	if (tr.numFBOs >= MAX_FBOS - 1)
+	if (tr.numFBOs >= MAX_FBOS - 2)
 	{
 		ri.Printf(PRINT_ALL, "^~^~^ FIREMASK off: no FBO slot (%d of %d)\n", tr.numFBOs, MAX_FBOS);
 		return;
@@ -982,6 +983,11 @@ void R_HZM_FireMaskInit(void)
 		return;
 	}
 
+	// [round 31] its own FBO sharing the scene's depth, NOT a COLOR1 of the scene FBO: switching draw buffers on one FBO
+	// for every fire batch (a batch per particle when the three tongue flipbooks alternate) re-validated the scene FBO
+	// each time and halved the frame rate (perf_timedemo, 132 -> 72 fps); binding between two FBOs that stay complete
+	// is cheap, and the scene FBO is left exactly as it was
+	s_fm.drawFbo = FBO_Create("_hzmFireMaskDraw", w, h);
 	if (ms)
 	{
 		GLint prev = 0;
@@ -991,20 +997,19 @@ void R_HZM_FireMaskInit(void)
 		qglBindTexture(GL_TEXTURE_2D_MULTISAMPLE, s_fm.msImage->texnum);
 		qglTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, tr.msaaSamples, GL_R8, w, h, GL_TRUE);
 		qglBindTexture(GL_TEXTURE_2D_MULTISAMPLE, (GLuint)prev);
-		FBO_AttachImage(scene, s_fm.msImage, GL_COLOR_ATTACHMENT1, 0);
+		FBO_AttachImage(s_fm.drawFbo, s_fm.msImage, GL_COLOR_ATTACHMENT0, 0);
+		FBO_AttachImage(s_fm.drawFbo, tr.sceneDepthMSImage, GL_DEPTH_ATTACHMENT, 0);
 	}
 	else
 	{
-		FBO_AttachImage(scene, s_fm.ssImage, GL_COLOR_ATTACHMENT1, 0);
+		FBO_AttachImage(s_fm.drawFbo, s_fm.ssImage, GL_COLOR_ATTACHMENT0, 0);
+		FBO_AttachImage(s_fm.drawFbo, tr.renderDepthImage, GL_DEPTH_ATTACHMENT, 0);
 	}
 
-	if (!R_CheckFBO(scene))
+	if (!R_CheckFBO(s_fm.drawFbo))
 	{
-		// put the scene target back exactly as it was
-		qglNamedFramebufferTexture2DEXT(scene->frameBuffer, GL_COLOR_ATTACHMENT1, ms ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_2D, 0, 0);
-		R_CheckFBO(scene);
-		ri.Printf(PRINT_ALL, "^~^~^ FIREMASK off: the scene FBO is incomplete with the mask attached\n");
-		s_fm.ssFbo = NULL;
+		ri.Printf(PRINT_ALL, "^~^~^ FIREMASK off: the mask draw FBO is incomplete\n");
+		s_fm.ssFbo = s_fm.drawFbo = NULL;
 		return;
 	}
 
@@ -1027,7 +1032,7 @@ void RB_HZM_FireMaskStage(shaderCommands_t *input)
 	if (backEnd.depthFill || backEnd.projection2D || (backEnd.refdef.rdflags & RDF_NOWORLDMODEL))
 		return;
 
-	qglDrawBuffer(GL_COLOR_ATTACHMENT1);
+	FBO_Bind(s_fm.drawFbo);
 	if (s_fm.needClear)
 	{
 		// glClearBufferfv (GL 3.0, not in the qgl table) leaves the shared clear colour alone; like glClear it honours
@@ -1044,14 +1049,14 @@ void RB_HZM_FireMaskStage(shaderCommands_t *input)
 		}
 		if (!clearBufferfv)
 		{
-			qglDrawBuffer(GL_COLOR_ATTACHMENT0);
+			FBO_Bind(s_fm.sceneFbo);
 			return;   // no clear = no mask (never reached on a GL 3 context)
 		}
-		clearBufferfv(GL_COLOR, 0, zero);   // draw buffer 0 of the current list = COLOR1
+		clearBufferfv(GL_COLOR, 0, zero);
 		s_fm.needClear = qfalse;
 	}
 	R_DrawElements(input->numIndexes, input->firstIndex);
-	qglDrawBuffer(GL_COLOR_ATTACHMENT0);
+	FBO_Bind(s_fm.sceneFbo);
 	s_fm.drawn = qtrue;
 }
 
@@ -1067,11 +1072,9 @@ qboolean RB_HZM_FireMaskResolve(void)
 		int x1 = x + backEnd.viewParms.viewportWidth, y1 = y + backEnd.viewParms.viewportHeight;
 
 		qglScissor(x, y, x1 - x, y1 - y);
-		GL_BindFramebuffer(GL_READ_FRAMEBUFFER, s_fm.sceneFbo->frameBuffer);
+		GL_BindFramebuffer(GL_READ_FRAMEBUFFER, s_fm.drawFbo->frameBuffer);
 		GL_BindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fm.ssFbo->frameBuffer);
-		R_GfxReadBuffer(GL_COLOR_ATTACHMENT1);
 		qglBlitFramebuffer(x, y, x1, y1, x, y, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-		R_GfxReadBuffer(GL_COLOR_ATTACHMENT0);   // read-buffer state is per FBO: the scene's back to its default
 		GL_BindFramebuffer(GL_FRAMEBUFFER, 0);
 		glState.currentFBO = NULL;
 	}

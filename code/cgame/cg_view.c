@@ -8358,7 +8358,7 @@ static void CG_HL_UpdateFrame(void)
 
         if (!cg_hzmFireDarken) {
             cg_hzmFireDarken  = cgi.Cvar_Get("cg_hzmFireDarken", "-1", 0);
-            cg_hzmFireDarkenK = cgi.Cvar_Get("cg_hzmFireDarkenK", "0.7", 0);   // strength by day (round 31)
+            cg_hzmFireDarkenK = cgi.Cvar_Get("cg_hzmFireDarkenK", "0.5", 0);   // strength by day (round 31: 0.5 orange, 0.7-1 rusty)
         }
         want = cg_hzmFireDarken->integer < 0 ? (dark ? 0 : 1) : (cg_hzmFireDarken->integer ? 1 : 0);
         if (want != lastDarken || cg_hzmFireDarkenK->value != lastK) {
