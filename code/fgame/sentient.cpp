@@ -2504,7 +2504,8 @@ void Sentient::CoopHeadshotKillFx(const Vector &pos, const Vector &dir)
 // Head/helmet/neck are left to the headshot path and the artery. Budgeted three ways: per victim (coop_wallBloodInterval,
 // a shotgun's pellets and the aihandler overkill that re-sends the same hit collapse into one), per frame (3), and
 // client-side (cg_marks.c: coop_wallBloodMax live marks, coop_wallBloodTime seconds). com_blood 0 and coop_wallBlood 0
-// turn it off; the own-disc Frontline maps (coop_fl_*) never get it (the user's call: no mod blood marks there).
+// turn it off. ALL maps, the own-disc Frontline / EA missions included ([user 2026-11-29] "You can have it appear on
+// all maps including Frontline and EA given it's a full new mechanic").
 // coop_wallBloodForce 0-3 forces one spread (QA stills), -1 = by hit.
 void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath, const Vector &pos, const Vector &dir, float damage)
 {
@@ -2544,9 +2545,6 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
         if (!splat.length() || splat == "greensplat.spr" || splat == "bluesplat.spr") {
             return; // non-flesh, or not red blood
         }
-    }
-    if (!Q_stricmpn(level.mapname.c_str(), "coop_fl_", 8)) {
-        return; // own-disc Frontline: no mod blood marks (user decision)
     }
     if (entnum < 0 || entnum >= MAX_GENTITIES) {
         return;
