@@ -8341,7 +8341,7 @@ void Actor::Think(void)
     if (m_bNoPlayerCollision) {
         Entity *player = G_GetEntity(0);
 
-        // HZM coop [bug-NNN2]: client 0 can leave (a crash, a timeout) while this actor is still non-solid round him -
+        // HZM coop [bug-11698]: client 0 can leave (a crash, a timeout) while this actor is still non-solid round him -
         // on a dedicated server slot 0 is just the first player who joined. IsTouching(NULL) dereferenced it; with
         // nobody in slot 0 there is no one to get stuck in, so go solid again.
         if (!player || !IsTouching(player)) {
