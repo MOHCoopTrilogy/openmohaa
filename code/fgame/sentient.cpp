@@ -1986,6 +1986,7 @@ void Sentient::ArmorDamage(Event *ev)
         CoopGoreUpdateSkinTier(); // HZM coop - gore tier 1: bloody the uniform as damage accumulates
         CoopGoreTryWoundProp(location, meansofdeath, position); // HZM coop - gore tier 3: wound prop at the hit point
         CoopGoreTryArtery(location, meansofdeath, position, attacker); // HZM coop [gore phase A] artery spurt + bleed-out
+        CoopWallBloodFx(attacker, location, meansofdeath, position, direction, damage); // HZM coop [user 2026-11-29] wall spatter
     }
 
     // Set means of death
@@ -2492,6 +2493,243 @@ void Sentient::CoopHeadshotKillFx(const Vector &pos, const Vector &dir)
         );
     }
 }
+
+// HZM coop [user 2026-11-29] WALL BLOOD - "if not add it and make sure it matches the color of the other blood, make
+// different types of spread". An ordinary bullet BODY hit (AI and players) throws a spatter on the wall or floor behind
+// the victim along the bullet path - the CoopHeadshotKillFx recipe (trace from the wound along dir, Decal at endpos +
+// normal * 0.2), widened to body hits and given four spreads (gen_wallblood.py, all baked at the bloodsplat.tga colour,
+// #150200 flat, shape in alpha):
+//   mist   - fine radial spray: light rounds (pistol / SMG) and far walls
+//   streak - a fan stretched ALONG the bullet: rifles and grazing angles (laid with its axis on dir projected on the wall)
+//   splash - heavy blot + spines + droplets: shotgun / MG and near walls
+//   drip   - runs down to a bead: vertical walls only (laid with its axis on world-down)
+// Head/helmet/neck are left to the headshot path and the artery. Budgeted three ways: per victim (coop_wallBloodInterval,
+// a shotgun's pellets and the aihandler overkill that re-sends the same hit collapse into one), per frame (3), and
+// client-side (cg_marks.c: coop_wallBloodMax live marks, coop_wallBloodTime seconds). com_blood 0 and coop_wallBlood 0
+// turn it off. ALL maps, the own-disc Frontline / EA missions included ([user 2026-11-29] "You can have it appear on
+// all maps including Frontline and EA given it's a full new mechanic").
+// coop_wallBloodForce 0-3 forces one spread (QA stills), -1 = by hit.
+void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath, const Vector &pos, const Vector &dir, float damage)
+{
+    static cvar_t     *pOn = NULL, *pDist = NULL, *pSize = NULL, *pChance = NULL, *pIvl = NULL, *pForce = NULL, *pDbg = NULL;
+    static float       s_fNext[MAX_GENTITIES];
+    static float       fFrameTime = -1.0f;
+    static int         iFrameCount;
+    static const char *s_types[4] = {"mist", "streak", "splash", "drip"};
+    Vector             vPos, vDir, vN, vNq;
+    float              power, frac, cosi, w[4], wsum, r, radius, deg;
+    int                type;
+    vec3_t             nq, perp, rot;
+
+    if (!pOn) {
+        pOn     = gi.Cvar_Get("coop_wallBlood", "1", CVAR_ARCHIVE);
+        pDist   = gi.Cvar_Get("coop_wallBloodDist", "120", CVAR_ARCHIVE);
+        pSize   = gi.Cvar_Get("coop_wallBloodSize", "1", CVAR_ARCHIVE);
+        pChance = gi.Cvar_Get("coop_wallBloodChance", "0.85", CVAR_ARCHIVE);
+        pIvl    = gi.Cvar_Get("coop_wallBloodInterval", "0.2", CVAR_ARCHIVE);
+        pForce  = gi.Cvar_Get("coop_wallBloodForce", "-1", 0);
+        pDbg    = gi.Cvar_Get("coop_goreDebug", "0", 0);
+    }
+#define WB_WHY(w) do { if (pDbg->integer > 1) { gi.Printf("^~^~^ WALLBLOOD skip ent=%d %s\n", entnum, (w)); } } while (0)
+    if (!com_blood->integer || !pOn->integer || pDist->value < 8.0f) {
+        return;
+    }
+    if (meansofdeath != MOD_BULLET && meansofdeath != MOD_FAST_BULLET && meansofdeath != MOD_SHOTGUN) {
+        return;
+    }
+    if (location == HITLOC_HEAD || location == HITLOC_HELMET || location == HITLOC_NECK || location < 0) {
+        return; // the head has its own wall splat (CoopHeadshotKillFx) and the neck its artery
+    }
+    if (damage <= 0.0f || damage > 1000.0f) {
+        return; // > 1000 = a scripted overkill (aihandler 5000-health buffer), not a bullet
+    }
+    if (!IsSubclassOfPlayer()) {
+        str splat = GetBloodSplatName();
+        if (!splat.length() || splat == "greensplat.spr" || splat == "bluesplat.spr") {
+            WB_WHY("noblood");
+            return; // non-flesh, or not red blood
+        }
+    }
+    if (entnum < 0 || entnum >= MAX_GENTITIES) {
+        return;
+    }
+    if (s_fNext[entnum] > level.time && s_fNext[entnum] - level.time < 10.0f) {
+        WB_WHY("interval");
+        return; // per victim (a stale stamp from the previous map is > 10 s ahead and ignored)
+    }
+    if (fFrameTime != level.time) {
+        fFrameTime  = level.time;
+        iFrameCount = 0;
+    }
+    if (iFrameCount >= 3) {
+        return;
+    }
+    s_fNext[entnum] = level.time + pIvl->value;
+    if (G_Random() >= pChance->value) {
+        WB_WHY("chance");
+        return;
+    }
+
+    vPos = pos;
+    if (vPos == vec_zero) {
+        vPos = centroid;
+    }
+    vDir = dir;
+    if (vDir.length() < 0.1f) {
+        return; // no bullet path to follow
+    }
+    vDir.normalize();
+
+    trace_t tr = G_Trace(
+        vPos + vDir * 4.0f, vec_zero, vec_zero, vPos + vDir * pDist->value, this, CONTENTS_SOLID, false, "CoopWallBloodFx"
+    );
+    if (tr.fraction >= 1.0f || tr.startsolid || tr.allsolid) {
+        WB_WHY(va("notrace f=%.2f ss=%d", tr.fraction, (int)tr.startsolid));
+        return;
+    }
+    // NOT SURF_NODRAW: the own-disc Frontline / EA maps collide on nodraw brushes and draw a separate mesh on the same
+    // face (QA 2026-11-29: every coop_fl_1_1 wall skipped as surf 0x10180). A mark can never float anyway - cgame
+    // projects it onto DRAWN surfaces within 32 u of the hit, so a nodraw hull just lands it on the wall behind.
+    if (tr.surfaceFlags & (SURF_SKY | SURF_NOIMPACT | SURF_NOMARKS | SURF_GRILL | SURF_GLASS | SURF_PUDDLE)) {
+        WB_WHY(va("surf %x", tr.surfaceFlags));
+        return; // nothing a mark sits on, or would float on (grates, glass, water)
+    }
+    if (tr.contents & (CONTENTS_FENCE | CONTENTS_FLUID)) {
+        WB_WHY(va("contents %x", tr.contents));
+        return;
+    }
+    if (tr.ent && tr.ent->entity && tr.ent->entity->IsSubclassOfSentient()) {
+        WB_WHY("sentient");
+        return;
+    }
+    iFrameCount++;
+
+    // how hard the round hits: the shooter's weapon class, else the damage
+    power = damage / 120.0f;
+    if (attacker && attacker->IsSubclassOfSentient()) {
+        Weapon *pW  = static_cast<Sentient *>(attacker)->GetActiveWeapon(WEAPON_MAIN);
+        int     cls = pW ? pW->GetWeaponClass() : 0;
+        if (cls & WEAPON_CLASS_PISTOL) {
+            power = 0.25f;
+        } else if (cls & WEAPON_CLASS_SMG) {
+            power = 0.4f;
+        } else if (cls & WEAPON_CLASS_RIFLE) {
+            power = 0.65f;
+        } else if (cls & (WEAPON_CLASS_MG | WEAPON_CLASS_HEAVY | WEAPON_CLASS_CANNON)) {
+            power = 0.8f;
+        }
+    }
+    if (meansofdeath == MOD_SHOTGUN) {
+        power = 1.0f;
+    }
+    if (power < 0.15f) {
+        power = 0.15f;
+    } else if (power > 1.0f) {
+        power = 1.0f;
+    }
+    frac = tr.fraction; // 0 = the wall right behind him, 1 = at the edge of coop_wallBloodDist
+
+    // the normal as the client will see it (Decal::setDirection sends it as a DirToByte byte)
+    vN = Vector(tr.plane.normal);
+    ByteToDir(DirToByte(vN), nq);
+    vNq  = Vector(nq);
+    cosi = -DotProduct(vDir, nq);
+
+    // the spread: weights by power, distance and angle of incidence
+    w[0] = (1.0f - power) * 1.2f + frac * 0.8f;                                            // mist
+    w[1] = (0.3f + power * 0.7f) * (cosi > 0.92f ? 0.15f : 1.0f) + (1.0f - cosi) * 1.5f;  // streak
+    w[2] = power * power * 1.4f * (1.2f - frac);                                            // splash
+    w[3] = (fabs(nq[2]) < 0.3f && power >= 0.35f) ? 0.45f : 0.0f;                           // drip: walls only
+    type = pForce->integer;
+    if (type < 0 || type > 3) {
+        wsum = w[0] + w[1] + w[2] + w[3];
+        r    = G_Random() * wsum;
+        for (type = 0; type < 3 && r >= w[type]; type++) {
+            r -= w[type];
+        }
+    }
+    if (type == 3 && fabs(nq[2]) >= 0.3f) {
+        type = 2; // forced drip on a floor
+    }
+
+    {
+        static const float base[4] = {20.0f, 24.0f, 18.0f, 17.0f}; // QA 2026-11-29: 15/17/13/12 read as pinpricks at 3 m
+        radius = base[type] * pSize->value * (0.75f + 0.5f * power) * (0.8f + 0.5f * frac) * (0.85f + 0.3f * G_Random());
+        if (radius < 4.0f) {
+            radius = 4.0f;
+        } else if (radius > 60.0f) {
+            radius = 60.0f;
+        }
+    }
+
+    // rotation: cg_marks.c builds axis[1] = PerpendicularVector(n), axis[2] = axis[1] turned `orientation` degrees about
+    // n, and the texture's t (gen_wallblood.py "+v") runs along axis[2]. Every spread is laid along the bullet's line on
+    // the wall (the drip along world-down) and STRETCHED along it by 1/cos(incidence) (Decal aspect, CG_Decal) - the
+    // user's "blood spread along the bullet line"; a near head-on hit has no line and keeps a random turn.
+    auto axisDeg = [&](Vector vWant, float fallback) -> float {
+        vWant = vWant - vNq * DotProduct(vWant, nq);
+        if (vWant.length() < 0.2f) {
+            return fallback;
+        }
+        vec3_t ax, c;
+        vWant.normalize();
+        vWant.copyTo(ax);
+        PerpendicularVector(perp, nq);
+        CrossProduct(perp, ax, c);
+        float d = RAD2DEG(atan2(DotProduct(c, nq), DotProduct(perp, ax)));
+        RotatePointAroundVector(rot, nq, perp, d);
+        if (DotProduct(rot, ax) < 0.9f) {
+            d = -d; // the other rotation sense
+        }
+        return d;
+    };
+    auto layDecal = [&](int t, float r, float d, float aspect) {
+        if (d < 0.0f) {
+            d += 360.0f;
+        }
+        if (d < 0.01f) {
+            d = 0.01f; // 0 would select CG_ImpactMark's other (unrotated) axis branch
+        }
+        Decal *decal = new Decal;
+        decal->setShader(va("coop_wallblood_%s%d", s_types[t], 1 + (int)(G_Random() * 3.999f)));
+        decal->setOrigin(Vector(tr.endpos) + vN * 0.2f);
+        decal->setDirection(vN);
+        decal->setAngles(Vector(0, 0, d));
+        decal->setRadius(r);
+        // stretch along t (axis[2]): surfaces[2] = aspect * 32 (CG_Decal; 0 = an old server = round)
+        decal->edict->s.surfaces[2] = (int)(aspect * 32.0f + 0.5f);
+        // [QA 2026-11-29] a one-server-frame Decal is sometimes never in any snapshot the client gets (the first
+        // mist of a QA row never reached cgame). Kept 0.15 s; CG_Decal lays a coop_wallblood_* decal once per entity.
+        decal->CancelEventsOfType(EV_Remove);
+        decal->PostEvent(EV_Remove, 0.15f);
+    };
+    {
+        float stretch = 1.0f / (cosi > 0.45f ? cosi : 0.45f);
+        if (stretch > 2.2f) {
+            stretch = 2.2f;
+        }
+        float aspect = (type == 3) ? (1.0f + 0.25f * G_Random()) : stretch * (0.85f + 0.35f * G_Random());
+        if (aspect > 7.5f) {
+            aspect = 7.5f;
+        }
+        deg = (type == 3) ? axisDeg(Vector(0, 0, -1), 90.0f) : axisDeg(vDir, G_Random() * 360.0f);
+        layDecal(type, radius, deg, aspect);
+        // a heavy splash on a wall sheds runs: a drip from the same point (the runs start in the heaviest drops)
+        if (type == 2 && fabs(nq[2]) < 0.3f && power >= 0.6f && G_Random() < 0.5f) {
+            layDecal(3, radius * 0.9f, axisDeg(Vector(0, 0, -1), 90.0f), 1.0f + 0.2f * G_Random());
+        }
+    }
+
+    if (pDbg->integer) {
+        gi.Printf(
+            "^~^~^ WALLBLOOD ent=%d type=%s power=%.2f frac=%.2f cos=%.2f r=%.1f deg=%.0f at (%.0f %.0f %.0f) n=(%.2f %.2f "
+            "%.2f)\n",
+            entnum, s_types[type], power, frac, cosi, radius, deg, tr.endpos[0], tr.endpos[1], tr.endpos[2], nq[0], nq[1],
+            nq[2]
+        );
+    }
+}
+#undef WB_WHY
 
 // HZM coop - PERSISTENT BLOOD POOL under a body where it dies. Unlike the impact splats (which the client
 // fades out in ~10s), this uses the "coop_bloodpool" decal shader, which CG_Decal renders WITHOUT the fade

@@ -617,6 +617,28 @@ passed to the renderer.
 =================
 */
 
+static int CG_IsWallBloodShader(int shader); // HZM coop wall blood (defined with CG_AddMarks)
+
+// HZM coop - the mod's blood marks (see CG_ImpactMark): wall blood + the blood decal shaders the game and the gore tikis lay
+static int CG_IsModBloodShader(int shader)
+{
+    static int         s_h[4], s_reg = 0;
+    static const char *names[4] = {"coop_bloodsplat", "coop_bloodpool", "coop_artery_splat", "bloodsplat"};
+    int                i;
+    if (!s_reg) {
+        s_reg = 1;
+        for (i = 0; i < 4; i++) {
+            s_h[i] = cgi.R_RegisterShader(names[i]);
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        if (s_h[i] > 0 && shader == s_h[i]) {
+            return 1;
+        }
+    }
+    return CG_IsWallBloodShader(shader);
+}
+
 void CG_ImpactMark(
     qhandle_t    markShader,
     const vec3_t origin,
@@ -727,7 +749,26 @@ void CG_ImpactMark(
     // get the fragments
     VectorScale(dir, -32, projection);
 
-    numFragments = CG_GetMarkFragments(4, originalPoints, projection, markPoints, markFragments, fRadiusSquared);
+    // HZM coop [user 2026-11-29: "keep blood on Frontline"] EVERY mod blood mark (wall blood, floor splats, the death pool,
+    // blood trails, drip and artery splats, the headshot splat) also lands on triangle-soup surfaces: the own-disc
+    // Frontline / EA maps are built of them and renderer_opengl2's R_MarkFragments skips SF_TRIANGLES unless
+    // r_marksOnTriangleMeshes is set (bug-11748). Raised for this one blood mark only, so bullet holes, scorches and
+    // every other mark keep the renderer's per-map behaviour. renderer_opengl1 has no triangle-mesh marks at all.
+    {
+        cvar_t *pTriMarks = NULL;
+        if (CG_IsModBloodShader(markShader)) {
+            pTriMarks = cgi.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
+            if (pTriMarks->integer) {
+                pTriMarks = NULL; // already on: nothing to raise or restore
+            } else {
+                cgi.Cvar_Set("r_marksOnTriangleMeshes", "1");
+            }
+        }
+        numFragments = CG_GetMarkFragments(4, originalPoints, projection, markPoints, markFragments, fRadiusSquared);
+        if (pTriMarks) {
+            cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
+        }
+    }
 
     if (dolighting) {
         vec3_t vLight;
@@ -753,6 +794,62 @@ void CG_ImpactMark(
     VectorCopy(origin, info.origin);
     VectorAdd(origin, dir, v);
     info.leafnum = cgi.CM_PointLeafnum(v);
+
+    // HZM coop [QA 2026-11-29] WALL BLOOD - no grazing projection. The mark is projected 32 u along -dir onto every
+    // surface in its box, so the part of a spatter that reaches a floor or ledge at right angles to the wall was
+    // stretched into long smears there (Frontline wood: the lower half of a splash smeared across the floor). Blood on
+    // the wall does not land on the floor below it: drop every world fragment whose face is more than ~45 degrees off.
+    if (CG_IsWallBloodShader(markShader)) {
+        int keep = 0;
+        for (i = 0; i < numFragments; i++) {
+            markFragment_t *f = &markFragments[i];
+            qboolean        ok = qtrue;
+            if (f->iIndex >= 0 && f->numPoints >= 3) {
+                vec3_t e1, e2, n;
+                VectorSubtract(markPoints[f->firstPoint + 1], markPoints[f->firstPoint], e1);
+                VectorSubtract(markPoints[f->firstPoint + 2], markPoints[f->firstPoint], e2);
+                CrossProduct(e1, e2, n);
+                if (VectorNormalize(n) > 0.001f && fabs(DotProduct(n, info.axis[0])) < 0.7f) {
+                    ok = qfalse;
+                }
+            }
+            // a multiply stain laid twice on the same plane squares its darkening into a hard-edged block (QA: a black
+            // rectangle where a wall has two coplanar faces, or the same face came back twice): keep one fragment per
+            // plane + area - same face normal, same plane distance and the same centre within 1 u = a duplicate
+            if (ok && f->numPoints >= 3) {
+                vec3_t c0, n0;
+                int    k, m;
+                VectorClear(c0);
+                for (m = 0; m < f->numPoints; m++) {
+                    VectorAdd(c0, markPoints[f->firstPoint + m], c0);
+                }
+                VectorScale(c0, 1.0f / f->numPoints, c0);
+                for (k = 0; k < keep && ok; k++) {
+                    markFragment_t *g = &markFragments[k];
+                    vec3_t          c1;
+                    if (g->iIndex != f->iIndex || g->numPoints != f->numPoints) {
+                        continue;
+                    }
+                    VectorClear(c1);
+                    for (m = 0; m < g->numPoints; m++) {
+                        VectorAdd(c1, markPoints[g->firstPoint + m], c1);
+                    }
+                    VectorScale(c1, 1.0f / g->numPoints, c1);
+                    VectorSubtract(c1, c0, n0);
+                    if (VectorLength(n0) < 1.0f) {
+                        ok = qfalse;
+                    }
+                }
+            }
+            if (ok) {
+                markFragments[keep++] = *f;
+            }
+        }
+        numFragments = keep;
+        if (!numFragments) {
+            return;
+        }
+    }
 
     if (temporary) {
         polyVert_t verts[8];
@@ -1027,6 +1124,28 @@ static int CG_IsCharShader(int shader)
     return 0;
 }
 
+// HZM coop [user 2026-11-29] WALL BLOOD marks (shaders coop_wallblood_*, game.dll Sentient::CoopWallBloodFx): the scorch
+// recipe above - they live coop_wallBloodTime seconds (default 60, retail marks 10) and at most coop_wallBloodMax (default
+// 32) are kept, the OLDEST over the cap fading out over 2 s. No fade-in: blood lands at once.
+static int CG_IsWallBloodShader(int shader)
+{
+    static int s_h[16], s_reg = 0;
+    static const char *types[4] = {"mist", "streak", "splash", "drip"};
+    int i;
+    if (!s_reg) {
+        s_reg = 1;
+        for (i = 0; i < 16; i++) {
+            s_h[i] = cgi.R_RegisterShader(va("coop_wallblood_%s%d", types[i / 4], (i % 4) + 1));
+        }
+    }
+    for (i = 0; i < 16; i++) {
+        if (s_h[i] > 0 && shader == s_h[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void CG_AddMarks(void)
 {
     int         j;
@@ -1064,6 +1183,17 @@ void CG_AddMarks(void)
         charTotal = (int)(pCTime->value * 1000.0f);
         if (charTotal < 5000) { charTotal = 5000; }
     }
+    int wbSeen = 0, wbMax, wbTotal, lastWbTime = -1;
+    {
+        static cvar_t *pWbMax = NULL, *pWbTime = NULL;
+        if (!pWbMax) {
+            pWbMax  = cgi.Cvar_Get("coop_wallBloodMax", "32", CVAR_ARCHIVE);
+            pWbTime = cgi.Cvar_Get("coop_wallBloodTime", "60", CVAR_ARCHIVE);
+        }
+        wbMax   = pWbMax->integer < 1 ? 1 : pWbMax->integer;
+        wbTotal = (int)(pWbTime->value * 1000.0f);
+        if (wbTotal < 5000) { wbTotal = 5000; }
+    }
     viewleafnum = cgi.CM_PointLeafnum(cg.refdef.vieworg);
     for (pMark = cg_activeMarkObjs.nextMark; pMark != &cg_activeMarkObjs; pMark = pNext) {
         // grab next now, so if the local entity is freed we
@@ -1096,6 +1226,20 @@ void CG_AddMarks(void)
                     scorchSeen++;
                 }
                 if (scorchSeen > scorchMax && !pMark->killTime) {
+                    pMark->killTime = cg.time;
+                }
+                if (pMark->killTime && cg.time > pMark->killTime + 2000) {
+                    CG_FreeMarkObj(pMark);
+                    continue;
+                }
+            }
+            if (CG_IsWallBloodShader(pMark->markShader)) {
+                total = wbTotal;
+                if (pMark->time != lastWbTime) {   // one decal can be several mark objects: count decals
+                    lastWbTime = pMark->time;
+                    wbSeen++;
+                }
+                if (wbSeen > wbMax && !pMark->killTime) {
                     pMark->killTime = cg.time;
                 }
                 if (pMark->killTime && cg.time > pMark->killTime + 2000) {
@@ -1157,8 +1301,11 @@ void CG_AddMarks(void)
             }
         } else if (pMark->alphaFade) {
             int byoLife = CG_HzmByoDecalLife(pMark->markShader);
-            markTotal = CG_IsCharShader(pMark->markShader) ? charTotal
-                      : (byoLife ? byoLife : (CG_IsScorchShader(pMark->markShader) ? scorchTotal : MARK_TOTAL_TIME));
+            markTotal = CG_IsCharShader(pMark->markShader)       ? charTotal
+                      : byoLife                                    ? byoLife
+                      : CG_IsScorchShader(pMark->markShader)      ? scorchTotal
+                      : CG_IsWallBloodShader(pMark->markShader)   ? wbTotal
+                                                                   : MARK_TOTAL_TIME;
             t = pMark->time + markTotal - cg.time;
             if (t < MARK_FADE_TIME) {
                 fade = 255 * t / MARK_FADE_TIME;
@@ -1166,6 +1313,17 @@ void CG_AddMarks(void)
                     for (j = 0; j < pPoly->numVerts; j++) {
                         pPoly->verts[j].modulate[3] = fade;
                     }
+                }
+            }
+        }
+
+        // wall blood is a multiply STAIN with a premultiplied texture (GL_DST_COLOR GL_ONE_MINUS_SRC_ALPHA): its fade must
+        // scale rgb with alpha, or a fading mark would brighten the wall instead of letting go of it
+        if (CG_IsWallBloodShader(pMark->markShader)) {
+            for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {
+                for (j = 0; j < pPoly->numVerts; j++) {
+                    pPoly->verts[j].modulate[0] = pPoly->verts[j].modulate[1] = pPoly->verts[j].modulate[2] =
+                        pPoly->verts[j].modulate[3];
                 }
             }
         }
