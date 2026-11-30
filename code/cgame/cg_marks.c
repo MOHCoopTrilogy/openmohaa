@@ -599,6 +599,26 @@ passed to the renderer.
 
 static int CG_IsWallBloodShader(int shader); // HZM coop wall blood (defined with CG_AddMarks)
 
+// HZM coop - the mod's blood marks (see CG_ImpactMark): wall blood + the blood decal shaders the game and the gore tikis lay
+static int CG_IsModBloodShader(int shader)
+{
+    static int         s_h[4], s_reg = 0;
+    static const char *names[4] = {"coop_bloodsplat", "coop_bloodpool", "coop_artery_splat", "bloodsplat"};
+    int                i;
+    if (!s_reg) {
+        s_reg = 1;
+        for (i = 0; i < 4; i++) {
+            s_h[i] = cgi.R_RegisterShader(names[i]);
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        if (s_h[i] > 0 && shader == s_h[i]) {
+            return 1;
+        }
+    }
+    return CG_IsWallBloodShader(shader);
+}
+
 void CG_ImpactMark(
     qhandle_t    markShader,
     const vec3_t origin,
@@ -692,7 +712,26 @@ void CG_ImpactMark(
     // get the fragments
     VectorScale(dir, -32, projection);
 
-    numFragments = CG_GetMarkFragments(4, originalPoints, projection, markPoints, markFragments, fRadiusSquared);
+    // HZM coop [user 2026-11-29: "keep blood on Frontline"] EVERY mod blood mark (wall blood, floor splats, the death pool,
+    // blood trails, drip and artery splats, the headshot splat) also lands on triangle-soup surfaces: the own-disc
+    // Frontline / EA maps are built of them and renderer_opengl2's R_MarkFragments skips SF_TRIANGLES unless
+    // r_marksOnTriangleMeshes is set (bug-11748). Raised for this one blood mark only, so bullet holes, scorches and
+    // every other mark keep the renderer's per-map behaviour. renderer_opengl1 has no triangle-mesh marks at all.
+    {
+        cvar_t *pTriMarks = NULL;
+        if (CG_IsModBloodShader(markShader)) {
+            pTriMarks = cgi.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
+            if (pTriMarks->integer) {
+                pTriMarks = NULL; // already on: nothing to raise or restore
+            } else {
+                cgi.Cvar_Set("r_marksOnTriangleMeshes", "1");
+            }
+        }
+        numFragments = CG_GetMarkFragments(4, originalPoints, projection, markPoints, markFragments, fRadiusSquared);
+        if (pTriMarks) {
+            cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
+        }
+    }
 
     if (dolighting) {
         vec3_t vLight;
