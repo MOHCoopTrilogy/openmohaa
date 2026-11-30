@@ -187,6 +187,7 @@ Animate::Animate()
 
     frame_delta   = vec_zero;
     angular_delta = 0;
+    m_bCoopNoEndedWeight = false; // HZM coop [animgaps-8]
 
     if (!LoadingSavegame) {
         edict->s.actionWeight = 1.0f;
@@ -683,6 +684,11 @@ void Animate::PostAnimate(void)
             animFlags[i] |= ANIM_FINISHED;
             RestartAnimSlot(i);
         } else {
+            // HZM coop [animgaps-8] an ended one-shot clip blending out carries no motion: with the flag it adds no
+            // weight either (else the new clip's delta is divided by both weights - the disc start -> loop dip)
+            if (m_bCoopNoEndedWeight && !IsRepeatType(i) && startTime >= animtimes[i]) {
+                animFlags[i] &= ~ANIM_NODELTA;
+            } else
             if (!(animFlags[i] & ANIM_NODELTA) && gi.Anim_HasDelta(edict->tiki, edict->s.frameInfo[i].index)) {
                 vec3_t vDelta;
                 float  angleDelta;

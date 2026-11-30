@@ -69,6 +69,10 @@ protected:
 public:
     Vector frame_delta;
     float  angular_delta;
+    /* [HZM coop anim-eng animgaps-8 2026-11-30] a Frontline disc soldier on his walk set (set by coop_flstop): a
+       one-shot motion clip that has ENDED and is only blending out adds no weight to the frame delta, so the start ->
+       loop switch carries him at the loop's speed instead of dipping by the dead clip's share (stock: false) */
+    bool   m_bCoopNoEndedWeight;
 
 public:
     CLASS_PROTOTYPE(Animate);

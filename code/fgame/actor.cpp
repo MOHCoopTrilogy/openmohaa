@@ -9077,6 +9077,8 @@ void Actor::EventCoopFlStop(Event *ev)
     if (m_fCoopStopDist <= 0.0f || m_fCoopStopTime <= 0.0f) {
         m_fCoopStopDist = m_fCoopStopTime = 0.0f;
     }
+    // [animgaps-8] on his walk set: an ended start clip blending out adds no weight (animate.cpp, the start dip)
+    m_bCoopNoEndedWeight = m_fCoopStopDist > 0.0f;
 }
 
 void Actor::EventCoopDevGrenade(Event *ev)
