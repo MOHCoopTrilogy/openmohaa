@@ -1487,7 +1487,8 @@ void CG_MakeExplosionEffect(const vec3_t vPos, int iType)
     {
         cvar_t *pEL = cgi.Cvar_Get("coop_explLight", "420", CVAR_ARCHIVE);
         float   el  = pEL ? pEL->value : 420.0f;
-        if (el > 1.0f) {
+        // [standins r8c] not where the disc map's fxmap sets the explosion lights (cg_hzm_byofx.c)
+        if (el > 1.0f && !CG_HzmByoBlastLightsOwned()) {
             CG_AddCoopDynamicLight(vPos, 1.0f, 0.65f, 0.30f, el, 260);
         }
     }

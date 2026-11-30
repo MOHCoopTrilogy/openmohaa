@@ -970,6 +970,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     int       CG_HzmByoEntLight(const char *tikiName, float *rgb, float *radius);
     int       CG_HzmByoDecalLife(qhandle_t shader);
     int       CG_HzmByoGunLightsOwned(void);
+    int       CG_HzmByoBlastLightsOwned(void);
     void        CG_HzmByoFxSetEffect(const char *model, const void *key);
     const char *CG_HzmByoFxEffectName(void);
     const void *CG_HzmByoFxEffectKey(void);

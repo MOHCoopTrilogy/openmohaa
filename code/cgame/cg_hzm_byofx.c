@@ -444,6 +444,25 @@ int CG_HzmByoGunLightsOwned(void)
 }
 
 /*
+CG_HzmByoBlastLightsOwned - 1 when this map's fxmap sets explosion lights (any fxlight / fxlightoff line): the engine's
+own orange coop explosion light (cg_parsemsg, coop_explLight) is then skipped, so a blast shows only the disc's light.
+*/
+int CG_HzmByoBlastLightsOwned(void)
+{
+    int i;
+
+    if (!ByoFx_On()) {
+        return 0;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        if (s_fx[i].kind == 6 || s_fx[i].kind == 8) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/*
 CG_HzmByoDecal - called by CG_ImpactMark. -> the shader to draw (0 = none); *sizeMult scales the mark.
 */
 qhandle_t CG_HzmByoDecal(qhandle_t shader, float *sizeMult)
