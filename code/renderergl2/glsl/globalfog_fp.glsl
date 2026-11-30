@@ -48,8 +48,20 @@ void main()
 		float cd  = u_ViewInfo.y / min(u_ViewInfo.x + (2.0 * czw - 1.0), -1e-6);
 		vec2  cnd = var_TexCoords * 2.0 - 1.0;
 		vec3  cp  = vec3(cnd.x * cd * u_FogDepth.x, cnd.y * cd * u_FogDepth.y, -cd);
-		float cf  = clamp(1.0 - length(cp - u_FogColorMask.xyz) / max(u_FogColorMask.w, 1.0), 0.0, 1.0);
+		// [round 63] OBJECT char: the falloff is HORIZONTAL around the spot (u_FogDistance.yzw = world up in eye space) and
+		// strongest at the base (fades over 160 u of height), and upright faces (crates, hay, a bench, a wreck's side,
+		// a body) take the full strength where the flat ground takes 35 % (the ground has its burnt decal)
+		vec3  cup = normalize(u_FogDistance.yzw);
+		vec3  cdv = cp - u_FogColorMask.xyz;
+		float chh = dot(cdv, cup);
+		float cdh = length(cdv - cup * chh);
+		float cf  = clamp(1.0 - cdh / max(u_FogColorMask.w, 1.0), 0.0, 1.0);
 		cf = cf * cf * (3.0 - 2.0 * cf);
+		cf *= 1.0 - smoothstep(0.0, 160.0, chh) * 0.75;
+		cf *= step(-48.0, chh);
+		vec3  cn  = cross(dFdx(cp), dFdy(cp));
+		float cup2 = (dot(cn, cn) > 1e-12) ? abs(dot(normalize(cn), cup)) : 1.0;
+		cf *= mix(1.0, 0.35, cup2);
 		// written as a FACTOR into the HDR scene with blend GL_DST_COLOR GL_ZERO (the scratch FBO is RGBA8: a copy
 		// through it would clamp the HDR flames)
 		gl_FragColor = vec4(vec3(1.0 - clamp(u_FogDistance.x, 0.0, 1.0) * cf), 1.0);

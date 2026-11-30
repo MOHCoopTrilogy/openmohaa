@@ -537,13 +537,43 @@ void RB_HZM_CharPass( FBO_t *srcFbo, ivec4_t srcBox )
 	VectorSet4( viewInfo, rb_viewProj.projMat10, rb_viewProj.projMat14, 1.0f, -1.0f );
 	VectorSet4( depth, rb_viewProj.projMat0 != 0.0f ? 1.0f / rb_viewProj.projMat0 : 0.0f,
 		rb_viewProj.projMat5 != 0.0f ? 1.0f / rb_viewProj.projMat5 : 0.0f, 0.0f, 1.0f );
+	// [round 63] no stacking: spots closer than 0.8 radius MERGE into one (centre averaged, radius grown to cover, the
+	// strongest strength) - six overlapping spots on the m5l2b verge multiplied into one near-black field (it60)
+	{
+		hzmCharSpot_t c[HZM_CHAR_MAX];
+		int n = 0, j, merged;
+		for ( i = 0; i < s_charLatchedN; i++ ) {
+			const hzmCharSpot_t *q = &s_charLatched[i];
+			merged = 0;
+			for ( j = 0; j < n && !merged; j++ ) {
+				vec3_t d;
+				float l;
+				VectorSubtract( q->org, c[j].org, d );
+				l = VectorLength( d );
+				if ( l < 0.8f * ( c[j].radius > q->radius ? c[j].radius : q->radius ) ) {
+					VectorMA( c[j].org, 0.5f, d, c[j].org );
+					c[j].radius = ( c[j].radius > q->radius ? c[j].radius : q->radius ) + 0.5f * l;
+					if ( c[j].radius > 1.6f * q->radius )
+						c[j].radius = 1.6f * q->radius;
+					if ( q->strength > c[j].strength )
+						c[j].strength = q->strength;
+					merged = 1;
+				}
+			}
+			if ( !merged )
+				c[n++] = *q;
+		}
+		memcpy( s_charLatched, c, sizeof( c[0] ) * n );
+		s_charLatchedN = n;
+	}
 	for ( i = 0; i < s_charLatchedN; i++ ) {
 		const float *p = s_charLatched[i].org, *m = s_charView;
 		for ( k = 0; k < 3; k++ ) {
 			spot[k] = m[k] * p[0] + m[4 + k] * p[1] + m[8 + k] * p[2] + m[12 + k];
 		}
 		spot[3] = s_charLatched[i].radius;
-		VectorSet4( str, s_charLatched[i].strength * r_hzmCharGain->value, 0.0f, 0.0f, 0.0f );
+		// .yzw = world up (0 0 1) in eye space: the view matrix's third column
+		VectorSet4( str, s_charLatched[i].strength * r_hzmCharGain->value, m[8], m[9], m[10] );
 		GL_BindToTMU( R_MsaaDepthMinMaxOr( tr.renderDepthImage ), TB_LEVELSMAP );
 		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_VIEWINFO, viewInfo );
 		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_FOGCOLORMASK, spot );
