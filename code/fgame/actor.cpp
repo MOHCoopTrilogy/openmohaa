@@ -1400,6 +1400,20 @@ Event EV_Actor_CoopEaBurst
     "HZM coop: rounds per burst and seconds between rounds for this man (0 0 = the gun's real-rate row)",
     EV_NORMAL
 );
+// HZM coop [squadghost 2026-11-30] the squad commands' path probe WITHOUT moving the man: the length of the path the
+// engine would give him from where he stands to dest (the same PathSearch call a runto makes, into a scratch ActorPath),
+// 0 = no path. Before this, coop_mod/squadcmd.scr::walkDist had to runto the spot and read pathdist 0.3 s later - which
+// set him walking and cost 0.3 s a probe, so the cover picker could not run for the hold-to-preview ghosts. ROM cvar
+// sv_hzmSqGhost 1 tells a script this game.dll has it (coop_mod/sqgheng.scr is the only caller).
+Event EV_Actor_CoopPathLen
+(
+    "coop_pathlen",
+    EV_DEFAULT,
+    "v",
+    "dest",
+    "HZM coop: length of the path from this actor to dest, 0 = none (his own path is not touched)",
+    EV_RETURN
+);
 Event EV_Actor_GetCoopOrderState
 (
     "coop_orderstate",
@@ -2787,6 +2801,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_GetCoopCoverSlide,             &Actor::EventGetCoopCoverSlide             },
     {&EV_Actor_CoopEaBurst,                   &Actor::EventCoopEaBurst                   },
     {&EV_Actor_GetCoopOrderState,             &Actor::EventGetCoopOrderState             },
+    {&EV_Actor_CoopPathLen,                   &Actor::EventCoopPathLen                   },
     {&EV_Actor_CoopCountAsDead,               &Actor::EventCoopCountAsDead               },
     {&EV_Actor_SetAlarmNode,                  &Actor::EventSetAlarmNode                 },
     {&EV_Actor_SetAlarmNode2,                 &Actor::EventSetAlarmNode                 },
@@ -8963,6 +8978,23 @@ void Actor::EventCoopAttackOrder(Event *ev)
     m_iCoopOrderUntil  = level.inttime + (int)(secs * 1000.0f);
     m_iCoopOrderShots  = 0;
     m_PotentialEnemies.ConfirmEnemy(this, static_cast<Sentient *>(t));
+}
+
+// HZM coop [squadghost 2026-11-30] see EV_Actor_CoopPathLen. SimpleActor::SetPath's own call (origin, dest, this, no
+// max, no leash) into a scratch path, so the man's m_Path, his think and his movement are untouched.
+void Actor::EventCoopPathLen(Event *ev)
+{
+    Vector    dest = ev->GetVector(1);
+    ActorPath scratch;
+
+    scratch.SetFallHeight(m_Path.GetFallHeight());
+    scratch.FindPath(origin, dest, this, 0.0f, NULL, 0.0f);
+    if (!scratch.StartNode()) {
+        ev->AddFloat(0.0f);
+        return;
+    }
+    float d = scratch.TotalDist();
+    ev->AddFloat(d >= 1.0f ? d : 1.0f);
 }
 
 void Actor::EventCoopFixedFire(Event *ev)

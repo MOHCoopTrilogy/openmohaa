@@ -1576,6 +1576,7 @@ public:
     void           EventCoopAttackOrder(Event *ev); // HZM coop [sqattack]
     void           EventCoopFixedFire(Event *ev); // HZM coop [eatactic]
     void           EventGetCoopOrderState(Event *ev); // HZM coop [sqattack]
+    void           EventCoopPathLen(Event *ev); // HZM coop [squadghost]
     void           EventCoopCountAsDead(Event *ev); // HZM coop: release waittill-death waiters without killing (bug-2091)
     void           ForceAttackPlayer(void);
     void           EventSetAlarmNode(Event *ev);
