@@ -102,6 +102,18 @@ void CG_EntityEffects(centity_t *cent)
         g     = (float)((cl >> 8) & 255) / 255.0f;
         b     = (float)((cl >> 16) & 255) / 255.0f;
         i     = ((cl >> 24) & 255) * CONSTANTLIGHT_RADIUS_SCALE;
+        // HZM coop [standins r8] a converted disc map lights its own projectile with the disc's light (cg_hzm_byofx.c)
+        {
+            dtiki_t *pByoTiki = cgi.R_Model_GetHandle(cgs.model_draw[cent->currentState.modelindex]);
+            float    byoRgb[3], byoRadius;
+
+            if (pByoTiki && CG_HzmByoEntLight(pByoTiki->name, byoRgb, &byoRadius)) {
+                r = byoRgb[0];
+                g = byoRgb[1];
+                b = byoRgb[2];
+                i = byoRadius;
+            }
+        }
         if (cent->currentState.renderfx & RF_LIGHTSTYLE_DLIGHT) {
             float color[4];
 

@@ -93,6 +93,11 @@ typedef struct cg_treadmarkinfo_s {
     int          leafnum;
 } cg_treadmarkinfo_t;
 
+// HZM coop [standins r8c] set by CG_ImpactMark for a disc decal (cg_hzm_byofx.c): the next fragment search also
+// marks triangle meshes - the own-disc Frontline / EA maps are built of them and renderer_opengl2's R_MarkFragments
+// skips SF_TRIANGLES unless r_marksOnTriangleMeshes is set (bug-11748), so no disc bullet hole ever showed
+static int s_byoTriMarks;
+
 int CG_GetMarkFragments(
     int             numVerts,
     const vec3_t   *pVerts,
@@ -118,16 +123,31 @@ int CG_GetMarkFragments(
     markFragment_t *pCurrFragment;
     markFragment_t *pFragment;
 
-    iNewFragments = cgi.R_MarkFragments(
-        numVerts,
-        pVerts,
-        vProjection,
-        MAX_MARK_POINTS,
-        (float *)pPointBuffer,
-        MAX_MARK_FRAGMENTS,
-        pFragmentBuffer,
-        fRadiusSquared
-    );
+    {
+        cvar_t *pTri = NULL;
+        if (s_byoTriMarks) {
+            s_byoTriMarks = 0;
+            pTri          = cgi.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
+            if (pTri->integer) {
+                pTri = NULL; // already on: nothing to raise or restore
+            } else {
+                cgi.Cvar_Set("r_marksOnTriangleMeshes", "1");
+            }
+        }
+        iNewFragments = cgi.R_MarkFragments(
+            numVerts,
+            pVerts,
+            vProjection,
+            MAX_MARK_POINTS,
+            (float *)pPointBuffer,
+            MAX_MARK_FRAGMENTS,
+            pFragmentBuffer,
+            fRadiusSquared
+        );
+        if (pTri) {
+            cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
+        }
+    }
 
     if (iNewFragments > MAX_MARK_FRAGMENTS) {
         return iNewFragments;
@@ -632,6 +652,23 @@ void CG_ImpactMark(
         return;
     }
 
+    // HZM coop [standins r8] a converted disc map draws the disc's own bullet hole / blood decal (cg_hzm_byofx.c)
+    {
+        float     fByoSize;
+        qhandle_t hStock = markShader;
+
+        markShader = CG_HzmByoDecal(markShader, &fByoSize);
+        if (!markShader) {
+            return;
+        }
+        s_byoTriMarks = markShader != hStock; // [r8c] a disc decal: its fragment search marks triangle meshes too
+        fSScale *= fByoSize;
+        fTScale *= fByoSize;
+        if (CG_HzmByoDecalLife(markShader)) {
+            alphaFade = qtrue; // the disc decal's own life (cg_hzm_byofx.c): fade out and free it
+        }
+    }
+
     if (!cg_addMarks->integer && markShader != cgs.media.shadowMarkShader
         && markShader != cgs.media.footShadowMarkShader) {
         return;
@@ -1036,6 +1073,7 @@ void CG_AddMarks(void)
         // see if it is time to completely remove it
         {
             int total = MARK_TOTAL_TIME;
+            int byoLife = CG_HzmByoDecalLife(pMark->markShader);
             if (CG_IsCharShader(pMark->markShader)) {
                 total = charTotal;
                 if (pMark->time != lastCharTime) {
@@ -1049,6 +1087,8 @@ void CG_AddMarks(void)
                     CG_FreeMarkObj(pMark);
                     continue;
                 }
+            } else if (byoLife) {
+                total = byoLife;
             } else if (CG_IsScorchShader(pMark->markShader)) {
                 total = scorchTotal;
                 if (pMark->time != lastScorchTime) {   // one decal can be several mark objects (one per surface fragment group): count decals
@@ -1116,8 +1156,9 @@ void CG_AddMarks(void)
                 }
             }
         } else if (pMark->alphaFade) {
+            int byoLife = CG_HzmByoDecalLife(pMark->markShader);
             markTotal = CG_IsCharShader(pMark->markShader) ? charTotal
-                      : (CG_IsScorchShader(pMark->markShader) ? scorchTotal : MARK_TOTAL_TIME);
+                      : (byoLife ? byoLife : (CG_IsScorchShader(pMark->markShader) ? scorchTotal : MARK_TOTAL_TIME));
             t = pMark->time + markTotal - cg.time;
             if (t < MARK_FADE_TIME) {
                 fade = 255 * t / MARK_FADE_TIME;

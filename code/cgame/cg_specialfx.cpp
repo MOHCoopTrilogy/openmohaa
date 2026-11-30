@@ -81,6 +81,9 @@ ClientSpecialEffectsManager::ClientSpecialEffectsManager()
     m_iNumPendingEvents = 0;
 }
 
+// HZM coop [standins r8c] each special effect's model, so the byofx light hooks can name it while it runs
+static char s_sfxModel[SFX_COUNT][MAX_QPATH];
+
 void ClientSpecialEffectsManager::LoadEffects()
 {
     int              i, j, k;
@@ -431,6 +434,7 @@ void ClientSpecialEffectsManager::LoadEffects()
         }
 
         pEffect = &m_effects[i];
+        Q_strncpyz(s_sfxModel[i], szEffectModel, sizeof(s_sfxModel[i])); // [standins r8c] byofx
         commandManager.SetCurrentSFX(pEffect);
         cgi.R_SpawnEffectModel(szEffectModel, vec_zero, axis);
         commandManager.ClearCurrentSFX();
@@ -504,6 +508,7 @@ void ClientSpecialEffectsManager::ExecuteEffect(
         old_tiki       = current_tiki;
         current_entity = NULL;
         current_tiki   = NULL;
+        CG_HzmByoFxSetEffect(s_sfxModel[iEffect][0] ? s_sfxModel[iEffect] : NULL, pEffect);
         pCommand       = pEffect->m_commands[iStartCommand];
 
         fStartCommandTime = pCommand->fCommandTime;
@@ -550,6 +555,7 @@ void ClientSpecialEffectsManager::ExecuteEffect(
 
         current_entity = old_entity;
         current_tiki   = old_tiki;
+        CG_HzmByoFxSetEffect(NULL, NULL);
     }
 }
 
