@@ -34,6 +34,11 @@ Lines, '//' comments, first matching line wins (put gun-specific lines before ge
         "dlight") shows this light instead; with a curve the radius is scaled by i[step], stepping every
         <step-seconds>: mode 0 once, 1 loop, 2 ping-pong (up to 48 steps).
     decal    <stock-shader> <disc-shader|-> [<size-mult> [<life-seconds>]]
+    markshader <hit-shader> <disc-shader> [<size-mult> [<life-seconds>]]
+        [collide6] a bullet hole whose trace hit a brush / surface of <hit-shader> (the BSP shader name, e.g. a converted
+        map's textures/common/fl_coll_m5s_mark) is drawn with <disc-shader> instead of its surface's bhole_* (or that
+        bhole's decal line): the disc's own per-material impact decal where one material's class differs from the
+        class its surface family elected. Checked before the decal lines.
         an impact mark (CG_ImpactMark: bullet holes bhole_*, blood, blastmark, bounce decals) drawn with
         <stock-shader> draws <disc-shader> at <size-mult> x the size; "-" draws nothing. <life-seconds> > 0: the
         mark fades out and is freed after that long (the disc decal's own life; stock bullet holes never fade).
@@ -66,6 +71,8 @@ typedef struct {
 static byofx_t s_fx[BYOFX_MAX];
 static int     s_numFx;
 static int     s_numDecal;
+static int     s_numMarkShader;     // [collide6] markshader lines
+static int     s_hitShader = -1;    // [collide6] the BSP shader the bullet-hole trace hit (CG_HzmByoSetHitShader)
 static char    s_map[MAX_QPATH];
 static cvar_t *cg_hzmByoFx;
 static int     s_lastEnt = -2, s_lastTime = -1;
@@ -143,7 +150,8 @@ void CG_HzmByoFxInit(void)
     const char *tok;
     long        len;
 
-    s_numFx = s_numDecal = 0;
+    s_numFx = s_numDecal = s_numMarkShader = 0;
+    s_hitShader = -1;
     s_lastEnt = -2;
     s_lastTime = -1;
     s_lastTiki = NULL;
@@ -206,6 +214,8 @@ void CG_HzmByoFxInit(void)
             f->kind = 7;
         } else if (!Q_stricmp(tok, "fxlightoff")) {
             f->kind = 8;
+        } else if (!Q_stricmp(tok, "markshader")) {
+            f->kind = 9;
         } else {
             cgi.Printf("^~^~^ BYOFX %s: unknown directive '%s' (line skipped)\n", path, tok);
             
@@ -284,6 +294,26 @@ void CG_HzmByoFxInit(void)
             }
             if (!f->key[0] || f->radius <= 0 || (f->nCurve && f->life <= 0)) {
                 f->kind = 0;
+            }
+            break;
+        case 9:
+            // [collide6] markshader <hit-shader> <disc-shader> [mult] [life]: key = the BSP shader name the trace hit
+            Q_strncpyz(f->key, NEXT(), sizeof(f->key));
+            Q_strncpyz(f->repl, NEXT(), sizeof(f->repl));
+            tok = NEXT();
+            f->scale = tok[0] ? atof(tok) : 1.0f;
+            tok = NEXT();
+            f->life = tok[0] ? atof(tok) : 0;
+            if (!f->key[0] || !f->repl[0] || !strcmp(f->repl, "-") || f->scale <= 0) {
+                f->kind = 0;
+                break;
+            }
+            f->hTo = cgi.R_RegisterShader(f->repl);
+            if (!f->hTo) {
+                f->kind = 0;
+            } else {
+                s_numDecal++;
+                s_numMarkShader++;
             }
             break;
         case 4:
@@ -473,6 +503,23 @@ qhandle_t CG_HzmByoDecal(qhandle_t shader, float *sizeMult)
     if (!s_numDecal || !cg_hzmByoFx || !cg_hzmByoFx->integer || !shader) {
         return shader;
     }
+    // [collide6] a markshader line for the shader the bullet's trace hit wins over the surface's decal line
+    if (s_numMarkShader && s_hitShader >= 0) {
+        baseshader_t *bs = cgi.GetShader(s_hitShader);
+
+        if (bs && bs->shader[0]) {
+            for (i = 0; i < s_numFx; i++) {
+                const byofx_t *f = &s_fx[i];
+
+                if (f->kind == 9 && !Q_stricmp(f->key, bs->shader)) {
+                    *sizeMult = f->scale;
+                    s_decals++;
+                    ByoFx_Log("markshader", f->key, f->repl);
+                    return f->hTo;
+                }
+            }
+        }
+    }
     for (i = 0; i < s_numFx; i++) {
         const byofx_t *f = &s_fx[i];
 
@@ -573,9 +620,18 @@ int CG_HzmByoDecalLife(qhandle_t shader)
         return 0;
     }
     for (i = 0; i < s_numFx; i++) {
-        if (s_fx[i].kind == 4 && s_fx[i].hTo == shader && s_fx[i].life > 0) {
+        if ((s_fx[i].kind == 4 || s_fx[i].kind == 9) && s_fx[i].hTo == shader && s_fx[i].life > 0) {
             return (int)(s_fx[i].life * 1000.0f);
         }
     }
     return 0;
+}
+
+/*
+CG_HzmByoSetHitShader - [collide6] CG_MakeBulletHole names the BSP shader its trace hit (-1 = none) around its
+CG_ImpactMark call, so CG_HzmByoDecal can apply a markshader line keyed on it.
+*/
+void CG_HzmByoSetHitShader(int shaderNum)
+{
+    s_hitShader = shaderNum;
 }
