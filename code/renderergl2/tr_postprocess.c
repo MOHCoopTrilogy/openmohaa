@@ -239,6 +239,7 @@ void RB_ToneMapMeasureLevels(FBO_t *hdrFbo, ivec4_t hdrBox)
 }
 
 float RB_HZM_FireToneGain(void);   // HZM smoke&fire: fire-mask gain for the tone pass (binds the mask), 0 = off
+float RB_HZM_FireToneLdr(void);    // HZM smoke&fire [round 45]: r_hzmFireTone 2's fire display gain, 0 = mode 1 / off
 
 void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, int autoExposure, qboolean skipLevels)
 {
@@ -340,7 +341,7 @@ void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, in
 			{
 				// .x storm darkness (0 = none), .y the fire tone (HZM smoke&fire, 0 = off); cleared after
 				vec4_t hp;
-				VectorSet4(hp, R_HZM_Storm()->active ? 1.0f - R_HZM_Storm()->gain : 0.0f, RB_HZM_FireToneGain(), 0.0f, 0.0f);
+				VectorSet4(hp, R_HZM_Storm()->active ? 1.0f - R_HZM_Storm()->gain : 0.0f, RB_HZM_FireToneGain(), RB_HZM_FireToneLdr(), 0.0f);
 				FBO_SetHzmParams(hp);
 				FBO_Blit(hdrFbo, hdrBox, NULL, ldrFbo, ldrBox, &tr.tonemapHzmShader, grade, 0);
 				FBO_SetHzmParams(NULL);
@@ -366,7 +367,7 @@ void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, in
 
 	{
 		vec4_t hp;
-		VectorSet4(hp, 0.0f, RB_HZM_FireToneGain(), 0.0f, 0.0f);   // HZM smoke&fire fire tone
+		VectorSet4(hp, 0.0f, RB_HZM_FireToneGain(), RB_HZM_FireToneLdr(), 0.0f);   // HZM smoke&fire fire tone
 		FBO_SetHzmParams(hp);
 		FBO_Blit(hdrFbo, hdrBox, NULL, ldrFbo, ldrBox, &tr.tonemapShader, color, 0);
 		FBO_SetHzmParams(NULL);
@@ -1123,17 +1124,34 @@ qboolean RB_HZM_FireMaskResolve(void)
 }
 
 // [round 43] the tone pass: the fire-mask gain for u_HzmParams.y (0 = off) with the mask bound on TB_DELUXEMAP.
-// r_hzmFireTone 1 (flags 0): masked fire pixels keep their hue through the tone curve (tonemap_*_fp.glsl)
+// r_hzmFireTone (flags 0): 1 = masked fire pixels keep their hue through the tone curve; 2 (default, round 45) = shown as the
+// console showed additive fire (RB_HZM_FireToneLdr below); 0 = off
 float RB_HZM_FireToneGain(void)
 {
 	static cvar_t *r_hzmFireTone = NULL;
 
 	if (!r_hzmFireTone)
-		r_hzmFireTone = ri.Cvar_Get("r_hzmFireTone", "1", 0);
+		r_hzmFireTone = ri.Cvar_Get("r_hzmFireTone", "2", 0);
 	if (!r_hzmFireTone->integer || !s_fm.ready || !s_fm.ssImage || !s_fm.gain || s_fm.gain->value <= 0.0f)
 		return 0.0f;
 	GL_BindToTMU(s_fm.ssImage, TB_DELUXEMAP);
 	return s_fm.gain->value;
+}
+
+// [round 45] r_hzmFireTone 2: masked fire pixels are shown as the console showed additive fire - the raw sum clamped per
+// channel at r_hzmFireToneGain (no tone curve, no auto exposure). Returns that gain, 0 in mode 0 / 1.
+float RB_HZM_FireToneLdr(void)
+{
+	static cvar_t *r_hzmFireTone = NULL, *r_hzmFireToneGain = NULL;
+
+	if (!r_hzmFireTone)
+	{
+		r_hzmFireTone = ri.Cvar_Get("r_hzmFireTone", "2", 0);
+		r_hzmFireToneGain = ri.Cvar_Get("r_hzmFireToneGain", "1.35", 0);
+	}
+	if (r_hzmFireTone->integer != 2 || r_hzmFireToneGain->value <= 0.0f)
+		return 0.0f;
+	return r_hzmFireToneGain->value;
 }
 
 // for one post pass: bind the mask and set u_HzmParams (x = gain, y = mode). x = 0 (the unchanged pass) when no fire

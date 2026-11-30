@@ -87,7 +87,7 @@ void main()
 	color.r = FilmicTonemap(color.r);
 	color.g = FilmicTonemap(color.g);
 	color.b = FilmicTonemap(color.b);
-	if (u_HzmParams.y > 0.0)
+	if (u_HzmParams.y > 0.0 && u_HzmParams.z <= 0.0)
 	{
 		float w = clamp(texture2D(u_DeluxeMap, var_TexCoords).r * u_HzmParams.y, 0.0, 1.0);
 		if (w > 0.0)
@@ -98,6 +98,15 @@ void main()
 	}
 
 	color.rgb = clamp(color.rgb * var_InvWhite, 0.0, 1.0);
+	// HZM smoke&fire [round 45] fire tone 2: the console's display of additive fire - the RAW scene sum (before the
+	// auto exposure, which at night lifts the cores into the shoulder) clamped per channel at a fixed gain
+	if (u_HzmParams.y > 0.0 && u_HzmParams.z > 0.0)
+	{
+		// w = the fire's share of the pixel (see tonemap_hzm_fp.glsl)
+		vec3 raw = max(texture2D(u_TextureMap, var_TexCoords).rgb, vec3(0.0));
+		float w = clamp(texture2D(u_DeluxeMap, var_TexCoords).r / max(min(raw.r, 1.0), 0.02) * 1.25, 0.0, 1.0);
+		color.rgb = mix(color.rgb, clamp(raw * u_HzmParams.z, 0.0, 1.0), w);
+	}
 
 #if defined(USE_PBR)
 	color.rgb = sqrt(color.rgb);

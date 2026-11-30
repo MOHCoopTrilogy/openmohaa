@@ -76,7 +76,7 @@ void main()
 
 	// ACES filmic approximation (Narkowicz) - same constants as gl1
 	c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
-	if (u_HzmParams.y > 0.0)
+	if (u_HzmParams.y > 0.0 && u_HzmParams.z <= 0.0)
 	{
 		float w = clamp(texture2D(u_DeluxeMap, var_TexCoords).r * u_HzmParams.y, 0.0, 1.0);
 		if (w > 0.0)
@@ -98,6 +98,18 @@ void main()
 	// white-balance tint: warm boosts red / cools blue
 	c.r = clamp(c.r * (1.0 + u_Color.w), 0.0, 1.0);
 	c.b = clamp(c.b * (1.0 - u_Color.w), 0.0, 1.0);
+
+	// HZM smoke&fire [round 45] fire tone 2 (u_HzmParams.z = the fire display gain): under the mask the flames are shown
+	// the way the console framebuffer showed them - the additive sum clamped PER CHANNEL at a fixed gain, no curve.
+	// Red clips first and green keeps rising: saturated orange bodies, yellow cores, dark red structure kept.
+	if (u_HzmParams.y > 0.0 && u_HzmParams.z > 0.0)
+	{
+		// the weight is the FIRE'S SHARE of the pixel (the mask holds the flames' own additive red, the scene the total):
+		// fire over a dark night background is all fire (w 1); a faint fringe over a bright day sky keeps the scene's
+		// curve, so no light ring forms where the two displays would disagree
+		float w = clamp(texture2D(u_DeluxeMap, var_TexCoords).r / max(min(hdr.r, 1.0), 0.02) * 1.25, 0.0, 1.0);
+		c = mix(c, clamp(hdr * u_HzmParams.z, 0.0, 1.0), w);
+	}
 
 	c *= 1.0 - u_HzmParams.x;   // HZM coop [2026-09-28] storm darkness
 	gl_FragColor = vec4(VclDither(c), 1.0);
