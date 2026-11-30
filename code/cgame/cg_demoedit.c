@@ -365,6 +365,66 @@ CG_DemoEdDraw2D - names-only / no-HUD modes: qtrue when it drew the whole 2D fra
 */
 static void CG_DemoEdDrawToast(void);
 
+/*
+==================
+CG_DemoEdLiveHudHint - [bug-11701, Grahn v1.10.92 m6l2b "my hud dissaper"] the live-play clean HUD (KP Minus while the
+key is UNBOUND, or cleanhud / demo_hidehud) hides every HUD element, and its only feedback was a console line
+("HUD: no HUD") that the hidden HUD never shows. A brushed keypad key looked like the HUD breaking, and the mode
+outlives the map. So in live play (never in a demo, a photo or an F10 render) the way back is put on screen for a
+few seconds each time the HUD goes hidden, and again after each level load while it is still hidden.
+==================
+*/
+static void CG_DemoEdLiveHudHint(int mode)
+{
+    static int     s_mod = -1, s_until = 0, s_lastLevel = -1;
+    fontheader_t  *font = CG_DemoEdFont();
+    float          W = (float)cgs.glconfig.vidWidth, H = (float)cgs.glconfig.vidHeight;
+    float          s = H / 720.0f, w1, w2, pw, ph, px, py, a;
+    int            now = cgi.Milliseconds();
+    const char    *line = "HUD HIDDEN   -   press  Keypad Minus  to bring it back";
+    const char    *hint = "(or type  cleanhud 0  in the console)";
+    vec4_t         bg = {0.04f, 0.04f, 0.05f, 0.62f}, edge = {1.0f, 0.86f, 0.52f, 0.55f}, gold = {1.0f, 0.86f, 0.52f, 1.0f};
+    vec4_t         dim = {0.85f, 0.85f, 0.85f, 0.9f};
+
+    CG_DemoEdCvars();
+    if (cg.demoPlayback || CG_DemoPhotoOn() || mode < 2) {
+        s_mod = s_demoHud->modificationCount;
+        return;
+    }
+    if (s_demoHud->modificationCount != s_mod) {
+        s_mod   = s_demoHud->modificationCount;
+        s_until = now + 7000;
+    }
+    if (cgs.levelStartTime != s_lastLevel) { // a level load (map change, restart) with the HUD still hidden
+        s_lastLevel = cgs.levelStartTime;
+        s_until     = now + 7000;
+    }
+    if (now >= s_until || !font) {
+        return;
+    }
+    a = (s_until - now) < 600 ? (s_until - now) / 600.0f : 1.0f;
+    if (s < 0.8f) {
+        s = 0.8f;
+    }
+    w1 = (float)cgi.UI_FontStringWidth(font, line, -1) * s;
+    w2 = (float)cgi.UI_FontStringWidth(font, hint, -1) * s * 0.8f;
+    pw = (w1 > w2 ? w1 : w2) + 40.0f * s;
+    ph = 44.0f * s;
+    px = (W - pw) * 0.5f;
+    py = H * 0.14f;
+    bg[3] *= a;
+    edge[3] *= a;
+    gold[3] *= a;
+    dim[3] *= a;
+    cgi.R_SetColor(bg);
+    cgi.R_DrawBox(px, py, pw, ph);
+    cgi.R_SetColor(edge);
+    cgi.R_DrawBox(px, py + ph - 2.0f, pw, 2.0f);
+    cgi.R_SetColor(NULL);
+    CG_DemoEdText(line, W * 0.5f, py + 5.0f * s, s, gold, qtrue);
+    CG_DemoEdText(hint, W * 0.5f, py + 24.0f * s, s * 0.8f, dim, qtrue);
+}
+
 qboolean CG_DemoEdDraw2D(void)
 {
     int mode;
@@ -379,6 +439,7 @@ qboolean CG_DemoEdDraw2D(void)
     if (mode != 0) {
         CG_DemoEdDrawToast(); // [v1.10.57] the zoom / tilt / director readouts show in the clean modes too
     }
+    CG_DemoEdLiveHudHint(mode);
     return mode != 0 ? qtrue : qfalse;
 }
 
