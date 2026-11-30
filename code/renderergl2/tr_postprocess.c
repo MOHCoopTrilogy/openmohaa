@@ -1252,7 +1252,7 @@ float RB_HZM_FireToneLdr(void)
 	if (!r_hzmFireTone)
 	{
 		r_hzmFireTone = ri.Cvar_Get("r_hzmFireTone", "2", 0);
-		r_hzmFireToneGain = ri.Cvar_Get("r_hzmFireToneGain", "1.35", 0);
+		r_hzmFireToneGain = ri.Cvar_Get("r_hzmFireToneGain", "1.15", 0);
 	}
 	if (r_hzmFireTone->integer != 2 || r_hzmFireToneGain->value <= 0.0f)
 		return 0.0f;
