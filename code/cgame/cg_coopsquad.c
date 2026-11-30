@@ -102,8 +102,13 @@ static qboolean CG_SqGhostMode(void)
 }
 
 // [squadghost] tell the server the key is (no longer) held; a no-op when unchanged, so one userinfo update per edge
+// on: 0 = released, 1 = the marker on the ground (a MOVE), 1000 + n = the marker names soldier n (an ATTACK on him):
+// sq_h "0" / "1" / "a<n>" - the server previews exactly what the release will send (verb 'a' carries the same n), so
+// the client's own target pick drives the attack ghosts. A target change goes up at most every 250 ms.
 static void CG_SqHoldState(int on)
 {
+    static int lastT;
+
     CG_SquadCvars();
     if (on && !CG_SqGhostMode()) {
         on = 0;
@@ -111,8 +116,12 @@ static void CG_SqHoldState(int on)
     if (on == s_sqHoldSent) {
         return;
     }
+    if (on && s_sqHoldSent && cg.time - lastT < 250 && cg.time >= lastT) {
+        return; // rate limit while held (the release itself is never held back)
+    }
+    lastT        = cg.time;
     s_sqHoldSent = on;
-    cgi.Cvar_Set("sq_h", on ? "1" : "0");
+    cgi.Cvar_Set("sq_h", on >= 1000 ? va("a%i", on - 1000) : (on ? "1" : "0"));
 }
 
 static qboolean CG_SquadHave(void)
@@ -642,8 +651,9 @@ static void CG_SqKeyTick(void)
             return;
         }
     }
-    CG_SqHoldState(1); // [squadghost] (re-checked every frame: the server's coop_sqGhostOn may arrive mid-hold)
     CG_SqPlaceUpdate();
+    // [squadghost] (re-checked every frame: the server's coop_sqGhostOn may arrive mid-hold)
+    CG_SqHoldState((s_pmState == PM_ATTACK && s_pmEnt >= 0) ? 1000 + s_pmEnt : 1);
     if (cgi.Cvar_Get("coop_sqDebug", "0", 0)->integer) {
         static int next;
         if (cg.time >= next || cg.time < next - 1000) {
