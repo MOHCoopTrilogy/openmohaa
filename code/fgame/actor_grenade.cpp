@@ -58,9 +58,8 @@ bool Actor::Grenade_Acquire(eGrenadeState eNextState, const_str csReturnAnim)
             m_pGrenade->velocity = vec_zero;
             m_eGrenadeState      = eNextState;
             if (m_bCoopGrenLeftHand && csReturnAnim == STRING_ANIM_GRENADERETURN_SCR) {
-                // HZM coop [anim-eng] the const string table names this script "anim/grenadeturn.scr" (scriptmaster.cpp,
-                // since upstream) - a file no pak has (retail: anim/grenadereturn.scr), so a throw-back never played and the
-                // man froze with the live grenade at his feet. A disc soldier gets the real file; stock actors unchanged
+                // HZM coop [anim-eng] the const string table named this script "anim/grenadeturn.scr" upstream (no pak has it);
+                // scriptmaster.cpp now has the retail name for every actor. Kept as a guard for the disc soldier: a no-op now
                 csReturnAnim = Director.AddString("anim/grenadereturn.scr");
             }
             DesiredAnimation(ANIM_MODE_NORMAL, csReturnAnim);
@@ -386,7 +385,7 @@ void Actor::Grenade_EventDetach(Event *ev)
 // HZM coop [anim-eng] why a disc soldier chose what he did with a live grenade (developer 1 only)
 static void CoopEaGrDec(Actor *a, const char *what, const Vector& g)
 {
-    if ((a->m_bCoopGrenLeftHand || a->m_bCoopStraightKick) && developer->integer) {
+    if (developer->integer) { // every actor (the stock grenade fix is tested on stock Germans too)
         gi.Printf("^~^~^ EAGRDEC ent %d %s gren(%.0f %.0f %.0f) dist %.0f enemypos(%.0f %.0f %.0f)\n", a->entnum, what,
                   g.x, g.y, g.z, (g - a->origin).lengthXY(), a->m_vLastEnemyPos.x, a->m_vLastEnemyPos.y,
                   a->m_vLastEnemyPos.z);
@@ -474,12 +473,11 @@ void Actor::Begin_Grenade(void)
         }
 
         Vector vFace = vDelta;
-        if (m_bCoopStraightKick) {
-            // HZM coop [anim-eng] vDelta is a vec3_t filled by VectorSub2D: its z is uninitialised stack, and the kick test's
-            // DotProduct(enemy - kick point, vFace) took it in - with the enemy 8-16u below the kick point a positive garbage z
-            // read as "enemy behind" and the kick was refused every time (EAGRKICKNO enemy-behind). Disc soldiers only
-            vFace.z = 0;
-        }
+        // HZM coop [anim-eng] vDelta is a vec3_t filled by VectorSub2D: its z is uninitialised stack, and the kick test's
+        // DotProduct(enemy - kick point, vFace) took it in - with the enemy 8-16u below the kick point a positive garbage z
+        // read as "enemy behind" and the kick was refused every time (EAGRKICKNO enemy-behind). Zeroed for ALL actors
+        // (stock AI never kicked a grenade back on this engine; user-approved stock fix, bug-11852)
+        vFace.z = 0;
         if (CanKickGrenade(m_vGrenadePos, m_vLastEnemyPos, vFace, &m_vGrenadeVel)) {
             m_eGrenadeMode = AI_GREN_KICK;
             CoopEaGrDec(this, "kick", m_vGrenadePos);

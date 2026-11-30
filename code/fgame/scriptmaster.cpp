@@ -356,7 +356,9 @@ const char *ScriptMaster::ConstStrings[] = {
     "dog_attack",
     "dog_curious",
     "dog_grenade",
-    "anim/grenadeturn.scr",
+    // HZM coop [anim-eng] upstream had "anim/grenadeturn.scr" - no pak has it (retail: anim/grenadereturn.scr), so no
+    // actor ever threw a grenade back: he froze over it until it went off (bug-11817; fixed for all actors, user-approved)
+    "anim/grenadereturn.scr",
     "anim/grenadekick.scr",
     "anim/grenadethrow.scr",
     "anim/grenadetoss.scr",

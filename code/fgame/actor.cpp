@@ -10706,6 +10706,12 @@ Handles grenade notification.
 */
 void Actor::GrenadeNotification(Entity *originator)
 {
+    // HZM coop [anim-eng] developer 1: why an actor did or did not take a grenade it was told about (the stock grenade test)
+    if (developer->integer && originator && originator->IsSubclassOfProjectile() && !m_pGrenade) {
+        gi.Printf("^~^~^ EAGRNOTE ent %d fov %d areas %d see %d curious %d enemyok %d lock %d think %d\n", entnum,
+                  InFOV(originator) ? 1 : 0, AreasConnected(originator) ? 1 : 0, CanSee(originator, 0, 0, false) ? 1 : 0,
+                  m_bIsCurious ? 1 : 0, m_bEnableEnemy ? 1 : 0, m_bLockThinkState ? 1 : 0, (int)CurrentThink());
+    }
     if (!m_pGrenade && CanSeeFOV(originator) && originator->IsSubclassOfProjectile()) {
         Projectile *proj          = static_cast<Projectile *>(originator);
         Entity     *projOwner     = NULL;
@@ -11340,7 +11346,7 @@ pvVel is changed.
 // HZM coop [anim-eng] why the stock kick test refused a disc soldier (developer 1 only; the straight kick film)
 static void CoopKickWhy(Actor *a, const char *why, const Vector& vFrom, const Vector& vTo)
 {
-    if (a->m_bCoopStraightKick && developer->integer) {
+    if (developer->integer) { // every actor (stock fix test)
         gi.Printf("^~^~^ EAGRKICKNO ent %d %s from(%.0f %.0f %.0f) to(%.0f %.0f %.0f) dist %.0f\n", a->entnum, why, vFrom.x, vFrom.y,
                   vFrom.z, vTo.x, vTo.y, vTo.z, (vTo - vFrom).lengthXY());
     }
