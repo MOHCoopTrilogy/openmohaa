@@ -58,6 +58,9 @@ bool Actor::Grenade_Acquire(eGrenadeState eNextState, const_str csReturnAnim)
             m_pGrenade->velocity = vec_zero;
             m_eGrenadeState      = eNextState;
             DesiredAnimation(ANIM_MODE_NORMAL, csReturnAnim);
+            if (m_bCoopStraightKick && eNextState == AI_GRENSTATE_KICK) {
+                SetDesiredYawDir(m_vKickDir); // HZM coop [anim-eng] square up for the straight kick
+            }
         }
     } else {
         Anim_RunToCasual(ANIM_MODE_PATH_GOAL);
@@ -212,6 +215,10 @@ void Actor::Grenade_KickAcquire(void)
 void Actor::Grenade_Kick(void)
 {
     ForwardLook();
+    // HZM coop [anim-eng] the disc soldier turns square to the kick line and kicks straight ahead
+    if (m_bCoopStraightKick) {
+        SetDesiredYawDir(m_vKickDir);
+    }
     ContinueAnimation();
 }
 
@@ -300,7 +307,14 @@ void Actor::Grenade_EventAttach(Event *ev)
     Vector           vVel;
     eGrenadeTossMode eMode;
 
-    tagnum = gi.Tag_NumForName(edict->tiki, "tag_weapon_right");
+    tagnum = -1;
+    if (m_bCoopGrenLeftHand) {
+        // HZM coop [anim-eng] the disc soldier takes it in his left hand; the gun stays in the right
+        tagnum = gi.Tag_NumForName(edict->tiki, "tag_weapon_left");
+    }
+    if (tagnum < 0) {
+        tagnum = gi.Tag_NumForName(edict->tiki, "tag_weapon_right");
+    }
     if (tagnum >= 0) {
         m_pGrenade->attach(entnum, tagnum, qtrue, vec3_origin);
     }
@@ -323,11 +337,41 @@ void Actor::Grenade_EventDetach(Event *ev)
 
     const_str csAnim;
 
-    m_pGrenade->detach();
-    csAnim = m_eGrenadeMode == AI_GREN_KICK ? STRING_ANIM_GRENADEKICK_SCR : STRING_ANIM_GRENADERETURN_SCR;
+    Vector vRelease;
+    bool   bHandRelease = false;
 
-    m_pGrenade->setOrigin(GrenadeThrowPoint(origin, orientation[0], csAnim));
+    csAnim = m_eGrenadeMode == AI_GREN_KICK ? STRING_ANIM_GRENADEKICK_SCR : STRING_ANIM_GRENADERETURN_SCR;
+    vRelease = GrenadeThrowPoint(origin, orientation[0], csAnim);
+
+    if (m_bCoopGrenLeftHand && csAnim == STRING_ANIM_GRENADERETURN_SCR && m_pGrenade->edict->s.parent == entnum) {
+        // HZM coop [anim-eng] let go where the left hand is (no pop to the stock right-hand release point); the
+        // stock point stays the fallback when the hand is far off it (a clip that never raised the arm)
+        int tagnum = gi.Tag_NumForName(edict->tiki, "tag_weapon_left");
+        if (tagnum >= 0) {
+            Vector vHand;
+            GetTag(tagnum, &vHand);
+            if ((vHand - vRelease).length() < 48.0f) {
+                vRelease     = vHand;
+                bHandRelease = true;
+            }
+        }
+    }
+
+    m_pGrenade->detach();
+    m_pGrenade->setOrigin(vRelease);
     m_pGrenade->velocity = m_vGrenadeVel;
+
+    if (m_bCoopStraightKick && m_eGrenadeMode == AI_GREN_KICK) {
+        // HZM coop [anim-eng] the disc's kick is straight ahead: the stock speed and lift, along the body's facing
+        float fSpeed2D = VectorLength2D(m_vGrenadeVel);
+        m_pGrenade->velocity.x = orientation[0][0] * fSpeed2D;
+        m_pGrenade->velocity.y = orientation[0][1] * fSpeed2D;
+    }
+    if (developer->integer) {
+        gi.Printf("^~^~^ EAGRENREL ent %d mode %d hand %d straight %d vel %.0f %.0f %.0f yaw %.0f\n", entnum,
+                  m_eGrenadeMode, bHandRelease ? 1 : 0, m_bCoopStraightKick ? 1 : 0, m_pGrenade->velocity.x,
+                  m_pGrenade->velocity.y, m_pGrenade->velocity.z, angles[1]);
+    }
 
     m_pGrenade->edict->r.ownerNum = edict->s.number;
     m_pGrenade->groundentity      = NULL;

@@ -664,6 +664,12 @@ public:
     void            EventCoopCoverSlide(Event *ev);
     void            EventGetCoopCoverSlide(Event *ev);
     void            EventCoopEaBurst(Event *ev);
+    /* [HZM coop anim-eng 2026-11-30] coop_discgrenade <lefthand> <straightkick>: a converted disc soldier (Dying Breath)
+       picks a live grenade up and throws it back with his LEFT hand (the gun stays in the right) and kicks one straight
+       along his own facing, as the original does (FIDELITY C77). Set only by the disc map script: stock actors unchanged */
+    bool            m_bCoopGrenLeftHand;
+    bool            m_bCoopStraightKick;
+    void            EventCoopDiscGrenade(Event *ev);
     /* [HZM coop 2026-08-15, bug-1813] when the CURRENT cover node was claimed. Cover_FindCover
        returns early whenever the held node is still valid, and State_Cover_Shoot only re-finds
        cover on reload, so a cover-think actor parks on one node for the whole engagement. This

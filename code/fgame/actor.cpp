@@ -1400,6 +1400,15 @@ Event EV_Actor_CoopEaBurst
     "HZM coop: rounds per burst and seconds between rounds for this man (0 0 = the gun's real-rate row)",
     EV_NORMAL
 );
+Event EV_Actor_CoopDiscGrenade
+(
+    "coop_discgrenade",
+    EV_DEFAULT,
+    "ii",
+    "lefthand straightkick",
+    "HZM coop: a disc soldier throws a grenade back from his left hand / kicks it straight ahead (0 0 = stock)",
+    EV_NORMAL
+);
 Event EV_Actor_GetCoopOrderState
 (
     "coop_orderstate",
@@ -2786,6 +2795,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_CoopCoverSlide,                &Actor::EventCoopCoverSlide                },
     {&EV_Actor_GetCoopCoverSlide,             &Actor::EventGetCoopCoverSlide             },
     {&EV_Actor_CoopEaBurst,                   &Actor::EventCoopEaBurst                   },
+    {&EV_Actor_CoopDiscGrenade,               &Actor::EventCoopDiscGrenade               },
     {&EV_Actor_GetCoopOrderState,             &Actor::EventGetCoopOrderState             },
     {&EV_Actor_CoopCountAsDead,               &Actor::EventCoopCountAsDead               },
     {&EV_Actor_SetAlarmNode,                  &Actor::EventSetAlarmNode                 },
@@ -3174,6 +3184,8 @@ Actor::Actor()
     m_vCoopSlideDir[0] = m_vCoopSlideDir[1] = 0.0f;
     m_fCoopSlideLeft   = 0.0f;
     m_fCoopSlideSpeed  = 0.0f;
+    m_bCoopGrenLeftHand = false; // HZM coop [anim-eng]
+    m_bCoopStraightKick = false;
 
     m_iGunPositionCheckTime   = 0;
     m_vLastEnemyPos           = vec3_origin;
@@ -9005,6 +9017,12 @@ void Actor::EventCoopEaBurst(Event *ev)
     }
     m_iCoopAiBurstOv = n > 16 ? 16 : n;
     m_fCoopAiDelayOv = t;
+}
+
+void Actor::EventCoopDiscGrenade(Event *ev)
+{
+    m_bCoopGrenLeftHand = ev->NumArgs() >= 1 && ev->GetInteger(1) != 0;
+    m_bCoopStraightKick = ev->NumArgs() >= 2 && ev->GetInteger(2) != 0;
 }
 
 void Actor::EventGetCoopOrderState(Event *ev)
