@@ -1409,6 +1409,15 @@ Event EV_Actor_CoopDiscGrenade
     "HZM coop: a disc soldier throws a grenade back from his left hand / kicks it straight ahead (0 0 = stock)",
     EV_NORMAL
 );
+Event EV_Actor_CoopFlStop
+(
+    "coop_flstop",
+    EV_DEFAULT,
+    "ff",
+    "dist secs",
+    "HZM coop: a disc soldier's path-goal stop starts dist units out, lasts secs and moves by the stop clip (0 0 = stock)",
+    EV_NORMAL
+);
 Event EV_Actor_CoopDevGrenade
 (
     "coop_devgrenade",
@@ -2805,6 +2814,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_GetCoopCoverSlide,             &Actor::EventGetCoopCoverSlide             },
     {&EV_Actor_CoopEaBurst,                   &Actor::EventCoopEaBurst                   },
     {&EV_Actor_CoopDiscGrenade,               &Actor::EventCoopDiscGrenade               },
+    {&EV_Actor_CoopFlStop,                    &Actor::EventCoopFlStop                    },
     {&EV_Actor_CoopDevGrenade,                &Actor::EventCoopDevGrenade                },
     {&EV_Actor_GetCoopOrderState,             &Actor::EventGetCoopOrderState             },
     {&EV_Actor_CoopCountAsDead,               &Actor::EventCoopCountAsDead               },
@@ -3196,6 +3206,8 @@ Actor::Actor()
     m_fCoopSlideSpeed  = 0.0f;
     m_bCoopGrenLeftHand = false; // HZM coop [anim-eng]
     m_bCoopStraightKick = false;
+    m_fCoopStopDist     = 0.0f; // HZM coop [animgaps-7]
+    m_fCoopStopTime     = 0.0f;
 
     m_iGunPositionCheckTime   = 0;
     m_vLastEnemyPos           = vec3_origin;
@@ -6466,6 +6478,29 @@ void Actor::MovePathGoal(float fMoveSpeed)
     fDeltaSquareLen = VectorLength2DSquared(vDelta);
     fTimeToGo       = m_fPathGoalTime - level.time;
 
+    // HZM coop [anim-eng animgaps-7] coop_flstop: a Frontline disc soldier's stop is his stop clip (FL FIDELITY AN1 c):
+    // the slowdown starts m_fCoopStopDist out (the clip's own travel), lasts its length, and the clip's frame deltas
+    // carry him - no distance-driven glide and no standing frame on the switch
+    if (m_fCoopStopDist > 0.0f) {
+        if (fTimeToGo > -0.001f) {
+            MovePath(fMoveSpeed);
+            if (level.time >= m_fPathGoalTime) {
+                m_eAnimMode = ANIM_MODE_NORMAL;
+            }
+        } else if (fDeltaSquareLen < Square(m_fCoopStopDist)) {
+            m_fPathGoalTime = level.time + m_fCoopStopTime;
+            if (m_csPathGoalEndAnimScript == STRING_EMPTY) {
+                m_csPathGoalEndAnimScript = STRING_ANIM_IDLE_SCR;
+            }
+            m_bStartPathGoalEndAnim = true;
+            MovePath(fMoveSpeed);
+        } else {
+            MovePath(fMoveSpeed);
+            m_fPathGoalTime = 0;
+        }
+        return;
+    }
+
     if (fTimeToGo > -0.001f) {
         fSlowdownSpeed = sqrt(fDeltaSquareLen) * (2.f / (fTimeToGo + level.frametime));
 
@@ -9033,6 +9068,15 @@ void Actor::EventCoopDiscGrenade(Event *ev)
 {
     m_bCoopGrenLeftHand = ev->NumArgs() >= 1 && ev->GetInteger(1) != 0;
     m_bCoopStraightKick = ev->NumArgs() >= 2 && ev->GetInteger(2) != 0;
+}
+
+void Actor::EventCoopFlStop(Event *ev)
+{
+    m_fCoopStopDist = ev->NumArgs() >= 1 ? ev->GetFloat(1) : 0.0f;
+    m_fCoopStopTime = ev->NumArgs() >= 2 ? ev->GetFloat(2) : 0.0f;
+    if (m_fCoopStopDist <= 0.0f || m_fCoopStopTime <= 0.0f) {
+        m_fCoopStopDist = m_fCoopStopTime = 0.0f;
+    }
 }
 
 void Actor::EventCoopDevGrenade(Event *ev)
