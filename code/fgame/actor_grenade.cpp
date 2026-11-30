@@ -474,6 +474,12 @@ void Actor::Begin_Grenade(void)
         }
 
         Vector vFace = vDelta;
+        if (m_bCoopStraightKick) {
+            // HZM coop [anim-eng] vDelta is a vec3_t filled by VectorSub2D: its z is uninitialised stack, and the kick test's
+            // DotProduct(enemy - kick point, vFace) took it in - with the enemy 8-16u below the kick point a positive garbage z
+            // read as "enemy behind" and the kick was refused every time (EAGRKICKNO enemy-behind). Disc soldiers only
+            vFace.z = 0;
+        }
         if (CanKickGrenade(m_vGrenadePos, m_vLastEnemyPos, vFace, &m_vGrenadeVel)) {
             m_eGrenadeMode = AI_GREN_KICK;
             CoopEaGrDec(this, "kick", m_vGrenadePos);

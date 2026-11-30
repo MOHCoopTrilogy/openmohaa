@@ -11337,6 +11337,15 @@ Or false if it's not possible.
 pvVel is changed.
 ===============
 */
+// HZM coop [anim-eng] why the stock kick test refused a disc soldier (developer 1 only; the straight kick film)
+static void CoopKickWhy(Actor *a, const char *why, const Vector& vFrom, const Vector& vTo)
+{
+    if (a->m_bCoopStraightKick && developer->integer) {
+        gi.Printf("^~^~^ EAGRKICKNO ent %d %s from(%.0f %.0f %.0f) to(%.0f %.0f %.0f) dist %.0f\n", a->entnum, why, vFrom.x, vFrom.y,
+                  vFrom.z, vTo.x, vTo.y, vTo.z, (vTo - vFrom).lengthXY());
+    }
+}
+
 bool Actor::CanKickGrenade(Vector& vFrom, Vector& vTo, Vector& vFace, Vector *pvVel)
 {
     Vector vDelta, vStart, vEnd;
@@ -11349,15 +11358,18 @@ bool Actor::CanKickGrenade(Vector& vFrom, Vector& vTo, Vector& vFace, Vector *pv
     vStart = GrenadeThrowPoint(vFrom, vFace, STRING_ANIM_GRENADEKICK_SCR);
     vDelta = vTo - vStart;
     if (vDelta.z >= 0) {
+        CoopKickWhy(this, "enemy-not-below", vFrom, vTo);
         return false;
     }
 
     if (DotProduct(vDelta, vFace) < 0) {
+        CoopKickWhy(this, "enemy-behind", vFrom, vTo);
         return false;
     }
 
     fDist = VectorLength2D(vDelta);
     if (fDist < 256 || fDist >= (255401.28f / sv_gravity->value * 0.8f + 192.f)) {
+        CoopKickWhy(this, "dist", vFrom, vTo);
         return false;
     }
 
@@ -11374,6 +11386,7 @@ bool Actor::CanKickGrenade(Vector& vFrom, Vector& vTo, Vector& vFace, Vector *pv
     *pvVel = CalcKickVelocity(vDelta, fDist);
 
     if (*pvVel == vec_zero || !ValidGrenadePath(vStart, vEnd, *pvVel)) {
+        CoopKickWhy(this, "path", vFrom, vTo);
         return false;
     }
 
