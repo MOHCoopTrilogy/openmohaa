@@ -2140,6 +2140,8 @@ typedef struct usercmd_s {
 #define	RF_VIEWLENSFLARE		(1<<3)		// View dependent lensflare
 #define	RF_FRAMELERP			(1<<4)		// interpolate between current and next state
 #define	RF_BEAM					(1<<5)		// draw a beam between origin and origin2
+#define RF_HZM_GRIDLIT			(1<<6)		// HZM coop [smoke&fire D7] render-local, tempmodel sprites only (never networked):
+										// light a BLENDED sprite from the lightgrid + dlights (tik keyword spritegridlighting)
 #define RF_DONTDRAW				(1<<7)		// don't draw this entity but send it over
 #define RF_LENSFLARE			(1<<8)		// add a lens flare to this
 #define RF_EXTRALIGHT			(1<<9)		// use good lighting on this entity

@@ -57,6 +57,85 @@ extern Event EV_Client_SwipeOff;
 // 0 = a lookup every frame (the old code), 1 = remembered, 2 = both, differences counted (^~^~^ TEMPLEAF).
 //=============
 static cvar_t *cg_hzmTempLeaf;
+
+// [smoke&fire Phase 1] SPRITE REMAP (cg_hzmSprRemap, flags 0, default 0 = off). Our own smoke art replaces a retail
+// smoke sprite EVERYWHERE it is drawn - the ~1,190 weapon muzzle-smoke blocks, every volumetric (VSS) plume, chimneys -
+// without editing those tiks. Table: scripts/coop_sprremap.txt in the fx pak ("from.spr to.spr" lines, "exclude <map
+// prefix>" lines: Omaha and the disc missions keep the retail look). Remapped by HANDLE after registration (an int
+// compare per particle), re-read on every map; live: flipping the cvar takes effect on the next frame.
+#define HZM_SPRREMAP_MAX 32
+static int s_hzmRemapFrom[HZM_SPRREMAP_MAX], s_hzmRemapTo[HZM_SPRREMAP_MAX], s_hzmRemapN = -1;
+static char s_hzmRemapMap[MAX_QPATH];
+static cvar_t *cg_hzmSprRemap;
+
+static void CG_HzmSprRemapLoad(void)
+{
+    char *buf = NULL;
+    char       *p;
+    const char *tok;
+    char  from[MAX_QPATH];
+    int   excluded = 0;
+
+    s_hzmRemapN = 0;
+    Q_strncpyz(s_hzmRemapMap, cgs.mapname, sizeof(s_hzmRemapMap));
+    if (cgi.FS_ReadFile("scripts/coop_sprremap.txt", (void **)&buf, qtrue) <= 0 || !buf) {
+        return;
+    }
+    p = buf;
+    for (;;) {
+        tok = COM_Parse(&p);
+        if (!tok || !tok[0]) {
+            break;
+        }
+        if (!Q_stricmp(tok, "exclude")) {
+            tok = COM_Parse(&p);
+            // map prefix, matched against "maps/<name>"
+            if (tok && tok[0] && !Q_stricmpn(cgs.mapname + 5, tok, strlen(tok))) {
+                excluded = 1;
+            }
+            continue;
+        }
+        Q_strncpyz(from, tok, sizeof(from));
+        tok = COM_Parse(&p);
+        if (!tok || !tok[0] || s_hzmRemapN >= HZM_SPRREMAP_MAX) {
+            break;
+        }
+        s_hzmRemapFrom[s_hzmRemapN] = cgi.R_RegisterModel(from);
+        s_hzmRemapTo[s_hzmRemapN]   = cgi.R_RegisterModel(tok);
+        if (s_hzmRemapFrom[s_hzmRemapN] && s_hzmRemapTo[s_hzmRemapN]) {
+            s_hzmRemapN++;
+        }
+    }
+    cgi.FS_FreeFile(buf);
+    if (excluded) {
+        s_hzmRemapN = 0;
+    }
+    cgi.Printf("^~^~^ SPRREMAP %s: %d entries%s\n", cgs.mapname, s_hzmRemapN, excluded ? " (map excluded)" : "");
+}
+
+int CG_HzmSprRemap(int hModel)
+{
+    int i;
+    if (!cg_hzmSprRemap) {
+        cg_hzmSprRemap = cgi.Cvar_Get("cg_hzmSprRemap", "0", 0);
+    }
+    if (!cg_hzmSprRemap->integer || !hModel) {
+        return hModel;
+    }
+    if (s_hzmRemapN < 0 || Q_stricmp(s_hzmRemapMap, cgs.mapname)) {
+        CG_HzmSprRemapLoad();
+    }
+    for (i = 0; i < s_hzmRemapN; i++) {
+        if (s_hzmRemapFrom[i] == hModel) {
+            return s_hzmRemapTo[i];
+        }
+    }
+    return hModel;
+}
+// [smoke&fire D7] the tik keyword `spritegridlighting` set T2_SPRITEGRIDLIGHTING and nothing read it (only `collision`
+// lit smoke). 1 = mark such particles RF_HZM_GRIDLIT; the gl2 renderer lights them if their shader is not additive.
+// Flags 0, default 0 (old look) until the user signs it off.
+static cvar_t *cg_hzmSmokeGridLight;
 static cvar_t *cg_hzmTempLeafMs;
 static cvar_t *cg_hzmTempLeafDist;
 static struct {
@@ -417,6 +496,7 @@ void ClientGameCommandManager::InitializeTempModelCvars(void)
     cg_cullTempModels = cgi.Cvar_Get("cg_cullTempModels", "1", CVAR_ARCHIVE);
     // HZM coop [perf1 A1] see CG_HzmTempModelInView. Tuning switches, not archived.
     cg_hzmTempLeaf     = cgi.Cvar_Get("cg_hzmTempLeaf", "1", 0);
+    cg_hzmSmokeGridLight = cgi.Cvar_Get("cg_hzmSmokeGridLight", "0", 0);
     cg_hzmTempLeafMs   = cgi.Cvar_Get("cg_hzmTempLeafMs", "100", 0);
     cg_hzmTempLeafDist = cgi.Cvar_Get("cg_hzmTempLeafDist", "24", 0);
 
@@ -695,6 +775,12 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
         p->ent.shaderRGBA[0] = tempColor[0];
         p->ent.shaderRGBA[1] = tempColor[1];
         p->ent.shaderRGBA[2] = tempColor[2];
+    }
+    // [smoke&fire D7] cleared every frame so the cvar is a live A/B; `collision` particles are already lit above
+    p->ent.renderfx &= ~RF_HZM_GRIDLIT;
+    if (!(p->cgd.flags & T_COLLISION) && (p->cgd.flags2 & T2_SPRITEGRIDLIGHTING) && cg_hzmSmokeGridLight
+        && cg_hzmSmokeGridLight->integer) {
+        p->ent.renderfx |= RF_HZM_GRIDLIT;
     }
 
     if (p->cgd.flags & T_FADEIN && (fadein < 1)) // Do the fadein effect
@@ -1524,6 +1610,15 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
 
     vUp = m_spawnthing->axis[2];
 
+    // HZM smoke&fire [convfx cluster]: one centre for the whole burst (fractions of the emit box per axis)
+    float hzmClu[3] = {0.5f, 0.5f, 0.5f};
+    const float hzmCluster = m_spawnthing->cgd.conv.cluster;
+    if (hzmCluster > 0.0f) {
+        hzmClu[0] = random();
+        hzmClu[1] = random();
+        hzmClu[2] = random();
+    }
+
     for (count = 0; count < mcount; count++) {
         p = AllocateTempModel();
 
@@ -1657,11 +1752,13 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
         p->lastEntValid = qfalse;
 
         if (p->modelname.length()) {
-            ent.hModel = cgi.R_RegisterModel(p->modelname.c_str());
+            ent.hModel = CG_HzmSprRemap(cgi.R_RegisterModel(p->modelname.c_str()));
         }
 
         // Initialize the refEntity
-        ent.shaderTime = cg.time / 1000.0f;
+        // [smoke&fire fire-smooth] + a sub-millisecond jitter, invisible on the clock: particles spawned in the same
+        // frame get distinct start times, which the gl2 flipbook hashes into a random start frame (r_hzmFlipRandPhase)
+        ent.shaderTime = cg.time / 1000.0f + crandom() * 0.0004f;
 
         // Get the tikihandle
         p->cgd.tiki = cgi.R_Model_GetHandle(ent.hModel);
@@ -1869,9 +1966,14 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
                     * ((m_spawnthing->axis_offset_amplitude[i] * random() + m_spawnthing->axis_offset_base[i])
                        * current_entity_scale);
             } else {
+                float hzmR = random();
+                if (hzmCluster > 0.0f) {
+                    hzmR = hzmClu[i] + (hzmR - 0.5f) * hzmCluster;   // around the burst's centre
+                    hzmR = hzmR < 0.0f ? 0.0f : (hzmR > 1.0f ? 1.0f : hzmR);
+                }
                 p->cgd.origin +=
                     Vector(m_spawnthing->tag_axis[i])
-                    * ((m_spawnthing->axis_offset_amplitude[i] * random() + m_spawnthing->axis_offset_base[i])
+                    * ((m_spawnthing->axis_offset_amplitude[i] * hzmR + m_spawnthing->axis_offset_base[i])
                        * current_entity_scale);
             }
         }
@@ -1890,12 +1992,26 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
             }
         }
 
+        // HZM coop [convfx entityaxis] the entity's angles turn the EMIT BOX only: the launch velocity stays in world
+        // axes, as the acceleration already does. EA's tilted roof / beam fires (1_11 gable, RoofFire_01: line, launch
+        // and acceleration all on the package's z) are spawned along the rafter and rise straight up in the original;
+        // with randvelaxis on the rafter too, every tongue slid along the beam and hugged it (it13 vs xemu).
+        // cg_hzmEntAxisVel 1 = the old behaviour (velocity follows the entity too), for an A/B.
+        static cvar_t *hzmEntAxisVel = NULL;
+        if (!hzmEntAxisVel) {
+            hzmEntAxisVel = cgi.Cvar_Get("cg_hzmEntAxisVel", "0", 0);
+        }
+        const qboolean worldVel =
+            (m_spawnthing->cgd.conv.entaxis && m_spawnthing->tagnum == -1 && !hzmEntAxisVel->integer) ? qtrue : qfalse;
+
         for (i = 0; i < 3; i++) {
             float fVel =
                 (m_spawnthing->randvel_base[i] + m_spawnthing->randvel_amplitude[i] * random()) * current_entity_scale;
 
             if (m_spawnthing->cgd.flags & T_RANDVELAXIS) {
-                if (p->cgd.flags2 & T2_NOTAGAXIS) {
+                if (worldVel) {
+                    p->cgd.velocity[i] += fVel;
+                } else if (p->cgd.flags2 & T2_NOTAGAXIS) {
                     p->cgd.velocity += fVel * Vector(m_spawnthing->axis[i]);
                 } else {
                     p->cgd.velocity += fVel * Vector(m_spawnthing->tag_axis[i]);

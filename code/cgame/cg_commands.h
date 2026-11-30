@@ -146,6 +146,9 @@ typedef struct hzmConvFx_s {
     float pc0[3], pc1[3], pa0;
     float v0[3];
     float baseZ;
+    int   entaxis;     // [smoke&fire] "convfx entityaxis": the emit box (offsetalongaxis) follows the ENTITY's angles
+    float pulseHz, pulseDepth; // [smoke&fire] "convfx pulse <hz> <depth>": burst size breathes slowly (fire flicker)
+    float cluster;     // [smoke&fire] "convfx cluster <frac>": one burst's particles share a centre in the emit box (0 = off)
 } hzmConvFx_t;
 
 class cg_common_data : public Class
@@ -922,6 +925,7 @@ private:
     void          DynamicLight(Event *ev);
     void          HazeBurst(Event *ev);   // HZM fx_1025: one-shot localized heat shimmer
     void          HazeSpot(Event *ev);
+    void          BlastShake(Event *ev);   // HZM smoke&fire Phase 2: distance-scaled camera shake
     void          FireLight(Event *ev);   // HZM fx_1025: emitter-form persistent FLICKERING light (distance-culled)    // HZM fx_1025: emitter-form persistent shimmer spot
     void          BlockDynamicLight(Event *ev);
     void          EndBlockDynamicLight();

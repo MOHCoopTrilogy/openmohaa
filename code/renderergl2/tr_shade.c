@@ -121,6 +121,66 @@ static void R_BindAnimatedImageToTMU( textureBundle_t *bundle, int tmu ) {
 
 /*
 ================
+RB_HzmFlipPair - HZM [smoke&fire fire-smooth]
+
+A sprite flipbook drawn as a CROSS-FADE between the frame it is on and the next one, so a 5 fps smoke puff or a
+30 fps flame no longer steps visibly. Frame A goes to TMU 0, frame B to TMU 1 (the generic program's u_LightMap,
+which the 'nextbundle' path already binds there), and the mix rides on u_Texture1Env: 3 + round(mix * 1000)
+(generic_fp.glsl). No new uniform, so the uniform table stays identical to volsmoke-eng's.
+A looping animMap (never animMapOnce, whose frame 0 must be the birth) also starts at a frame hashed from the
+particle's own birth time (r_hzmFlipRandPhase): flames born together no longer cycle in step.
+Returns qfalse when it did nothing (caller binds as before).
+================
+*/
+static qboolean RB_HzmFlipPair( shaderProgram_t *sp, textureBundle_t *bundle )
+{
+	double   pos;
+	int64_t  idx, nxt;
+	int      n = bundle->numImageAnimations;
+	float    mix;
+
+	if ( !backEnd.inSpriteList || !r_hzmFlipBlend || !r_hzmFlipBlend->integer || n <= 1 || bundle->isVideoMap ) {
+		return qfalse;
+	}
+
+	pos = ( (double)tess.shaderTime + bundle->imageAnimationPhase ) * bundle->imageAnimationSpeed;
+	if ( !( bundle->flags & BUNDLE_ANIMATE_ONCE ) && r_hzmFlipRandPhase && r_hzmFlipRandPhase->integer ) {
+		union { float f; unsigned int u; } bits;
+		unsigned int h;
+
+		bits.f = backEnd.shaderStartTime;
+		h  = bits.u * 2654435761u;
+		h ^= h >> 15;
+		h *= 2246822519u;
+		h ^= h >> 13;
+		pos += (double)( h >> 8 ) * ( 1.0 / 16777216.0 ) * n;
+	}
+	if ( pos < 0.0 ) {
+		pos = 0.0;
+	}
+	idx = (int64_t)pos;
+	mix = (float)( pos - (double)idx );
+
+	if ( bundle->flags & BUNDLE_ANIMATE_ONCE ) {
+		if ( idx >= n - 1 ) {
+			idx = n - 1;
+			mix = 0.0f;
+		}
+		nxt = idx + 1 < n ? idx + 1 : idx;
+	} else {
+		idx %= n;
+		nxt = ( idx + 1 ) % n;
+	}
+
+	GL_BindToTMU( bundle->image[ idx ], 0 );
+	GL_BindToTMU( bundle->image[ nxt ], 1 );
+	GLSL_SetUniformInt( sp, UNIFORM_TEXTURE1ENV, 3 + (int)( mix * 1000.0f + 0.5f ) );
+	return qtrue;
+}
+
+
+/*
+================
 DrawTris
 
 Draws triangle outlines for debugging
@@ -1808,7 +1868,10 @@ void RB_SetSoftParticleUniforms( shaderProgram_t *sp, int stateBits )
 		|| ( blendSrcBits == GLS_SRCBLEND_ZERO           && blendDstBits == GLS_DSTBLEND_SRC_COLOR ) ) {
 		mode = 3;	// modulate -> fade toward white
 	} else if ( ( blendSrcBits == GLS_SRCBLEND_SRC_ALPHA          && blendDstBits == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
-		|| ( blendSrcBits == GLS_SRCBLEND_ONE_MINUS_SRC_ALPHA && blendDstBits == GLS_DSTBLEND_SRC_ALPHA ) ) {
+		|| ( blendSrcBits == GLS_SRCBLEND_ONE_MINUS_SRC_ALPHA && blendDstBits == GLS_DSTBLEND_SRC_ALPHA )
+		// [smoke&fire round 26] a fire's darkening under-stage (dst * (1 - a): the flame reads on a bright day) fades like
+		// an alpha blend, so it never cuts a dark line where a tongue meets the ground or a beam
+		|| ( blendSrcBits == GLS_SRCBLEND_ZERO               && blendDstBits == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) ) {
 		mode = 1;	// alpha blend -> fade alpha
 	} else {
 		goto upload;	// unknown combination: leave it alone
@@ -1824,8 +1887,17 @@ void RB_SetSoftParticleUniforms( shaderProgram_t *sp, int stateBits )
 		mode = 4;
 	}
 
-	sp4[0] = 1.0f / ( ( softEdge > 0.0f ) ? softEdge : ( ( r_softParticleDistance && r_softParticleDistance->value > 0.0f )
-		? r_softParticleDistance->value : 24.0f ) );
+	{
+		float dist = ( r_softParticleDistance && r_softParticleDistance->value > 0.0f ) ? r_softParticleDistance->value : 24.0f;
+		// [smoke&fire Phase 1] per-shader sprite fade distance: a big fire / smoke sprite needs ~100u of fade or its base
+		// still reads as a straight cut where it meets the ground (measured: 40u still lined, 128u blends). The sprite's
+		// own `qer_hzmSoftEdge <dist>` wins when r_hzmSpriteSoftPer is 1 (flags 0, default 0 = the global distance).
+		if ( softEdge <= 0.0f && backEnd.inSpriteList && tess.shader && tess.shader->hzmSoftEdge > 0.0f
+			&& r_hzmSpriteSoftPer && r_hzmSpriteSoftPer->integer ) {
+			dist = tess.shader->hzmSoftEdge;
+		}
+		sp4[0] = 1.0f / ( ( softEdge > 0.0f ) ? softEdge : dist );
+	}
 	sp4[1] = m[10];
 	sp4[2] = m[14];
 	sp4[3] = (float)mode;
@@ -1921,6 +1993,61 @@ float RB_HZM_SkyFogFraction( void )
 	f = f < 0.0f ? 0.0f : ( f > 1.0f ? 1.0f : f );
 	f *= scale;
 	return f > 1.0f ? 1.0f : f;
+}
+
+/*
+=================
+RB_HZM_FireDarkenStage - HZM smoke&fire [round 28] the day-washout fix (PLAN 6c step 5)
+
+An additive flame over a bright wall or sky adds up to a pale cream (it1, m5l2b): before each additive stage of a
+qer_hzmFireMask shader, the same geometry first darkens what is behind it by its own alpha x r_hzmFireDarken
+(dst * (1 - a k): blend GL_ZERO GL_ONE_MINUS_SRC_ALPHA, the stage's colours recomputed for that blend with the alpha
+scaled by k, soft-particle faded like an alpha blend, unfogged as gl1 treats that blend). Then the flame adds its
+light on the darkened background and reads orange by day. r_hzmFireDarken (flags 0, 0..1, default 0) is written by
+cgame (cg_hzmFireDarken -1 = auto: 1 on a day map, 0 at night - the headlight manager's "dark" test), because on a
+night map the darkening turns the flames' dense cores a dirty brown (round 28, eaf9 A2). Not drawn into the fire
+mask. Engine-side so no shader changes and gl1 / older gl2 are untouched.
+=================
+*/
+static void RB_HZM_FireDarkenStage( shaderCommands_t *input, shaderProgram_t *sp, shaderStage_t *pStage )
+{
+	static cvar_t *r_hzmFireDarken = NULL;
+	int     bits = pStage->stateBits, dbits, prev = glState.glStateBits;
+	float   k;
+	vec4_t  baseColor, vertColor;
+
+	if ( !r_hzmFireDarken ) {
+		r_hzmFireDarken = ri.Cvar_Get( "r_hzmFireDarken", "0", 0 );
+	}
+	k = r_hzmFireDarken->value;
+	if ( k <= 0.0f || backEnd.depthFill || backEnd.projection2D || ( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) ) {
+		return;
+	}
+	if ( k > 1.0f ) {
+		k = 1.0f;
+	}
+	if ( ( bits & GLS_DSTBLEND_BITS ) != GLS_DSTBLEND_ONE ) {
+		return;		// additive flame stages only
+	}
+	dbits = ( bits & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) | GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA;
+
+	ComputeShaderColors( pStage, baseColor, vertColor, dbits );
+	baseColor[3] *= k;
+	vertColor[3] *= k;
+	GLSL_SetUniformVec4( sp, UNIFORM_BASECOLOR, baseColor );
+	GLSL_SetUniformVec4( sp, UNIFORM_VERTCOLOR, vertColor );
+	RB_SetGlobalFogUniforms( sp, dbits, qfalse );
+	RB_SetSoftParticleUniforms( sp, dbits );
+	GL_State( ( prev & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) | GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
+	R_DrawElements( input->numIndexes, input->firstIndex );
+
+	// back to the stage's own state, exactly as the stage set it up
+	ComputeShaderColors( pStage, baseColor, vertColor, bits );
+	GLSL_SetUniformVec4( sp, UNIFORM_BASECOLOR, baseColor );
+	GLSL_SetUniformVec4( sp, UNIFORM_VERTCOLOR, vertColor );
+	RB_SetGlobalFogUniforms( sp, bits, qfalse );
+	RB_SetSoftParticleUniforms( sp, bits );
+	GL_State( prev );
 }
 
 static qboolean hzmWaterMidDone;
@@ -2688,11 +2815,14 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 			//
 			// set state
 			//
-			R_BindAnimatedImageToTMU( &pStage->bundle[0], 0 );
+			// HZM [smoke&fire fire-smooth] a sprite flipbook cross-fades frame to frame (RB_HzmFlipPair)
+			if ( !RB_HzmFlipPair( sp, &pStage->bundle[0] ) ) {
+				R_BindAnimatedImageToTMU( &pStage->bundle[0], 0 );
 
-			// HZM gl2 re-port (bug-gl2-nextbundle2): switch the shared program's
-			// second bundle off for single-texture stages.
-			GLSL_SetUniformInt(sp, UNIFORM_TEXTURE1ENV, 0);
+				// HZM gl2 re-port (bug-gl2-nextbundle2): switch the shared program's
+				// second bundle off for single-texture stages.
+				GLSL_SetUniformInt(sp, UNIFORM_TEXTURE1ENV, 0);
+			}
 		}
 
 		//
@@ -2723,6 +2853,9 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 		//
 		// draw
 		//
+		if (input->shader->hzmFireMask)
+			RB_HZM_FireDarkenStage(input, sp, pStage);   // HZM smoke&fire: day-map darkening under the flame (r_hzmFireDarken)
+		RB_HZM_FireMaskUniform(sp, input->shader->hzmFireMask);   // HZM smoke&fire: this stage's share of the fire mask (MRT)
 		R_DrawElements(input->numIndexes, input->firstIndex);
 
 		// allow skipping out to show just lightmaps during development

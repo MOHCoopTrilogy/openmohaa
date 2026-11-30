@@ -778,6 +778,9 @@ typedef struct shader_s {
 	qboolean	hasAlphaTest;
 
 	fogPass_t	fogPass;				// draw a blended pass, possibly with depth test equals
+	qboolean	hzmFireMask;			// [HZM smoke&fire] "qer_hzmFireMask": a flame / fire sprite - every stage drawn in the
+										// main scene also writes its colour into the fire mask (tr_postprocess.c, r_hzmFireMask), which
+										// keeps it out of bloom and FXAA. gl1 and every older gl2 skip qer*.
 	qboolean	noGlobalFog;			// [HZM 2026-08-31] shader asked for "nofog". gl1 honours this
 										// (renderergl1/tr_shader.c:881 sets fogBits = GLS_FOG); gl2
 										// parsed the keyword and threw it away with a FIXME, so every
@@ -3595,6 +3598,11 @@ extern cvar_t  *r_renderScaleDebug; // CVAR_TEMP, 1 = print the resolved scene/d
 
 // HZM gl2 soft particles (r_softParticles)
 extern cvar_t  *r_softParticles;        // CVAR_ARCHIVE|CVAR_LATCH, default 1 (launch-only: widens the hdrDepth alloc gate)
+extern cvar_t  *r_hzmShadowSpriteSkip; // [smoke&fire D9] flags 0, default 1
+extern cvar_t  *r_hzmSpriteStats;
+extern cvar_t  *r_hzmSpriteSoftPer;   // [smoke&fire] flags 0, default 0      // flags 0, default 0
+extern cvar_t  *r_hzmFlipBlend;       // [smoke&fire fire-smooth] flags 0, default 1
+extern cvar_t  *r_hzmFlipRandPhase;   // [smoke&fire fire-smooth] flags 0, default 1
 extern cvar_t  *r_softParticleDistance; // CVAR_ARCHIVE, default 24 world units, live
 extern cvar_t  *r_softParticlesDebug;   // CVAR_TEMP, 1 = draw the fade factor k as greyscale on particles
 
@@ -3637,6 +3645,11 @@ typedef struct {
 } viewProjLatch_t;
 
 extern viewProjLatch_t	rb_viewProj;
+// HZM smoke&fire char light (tr_postprocess.c): negative-colour dlights become multiply-only darkening spots
+void R_HZM_CharAdd( const vec3_t org, float radius, float strength );
+void R_HZM_CharLatchScene( const refdef_t *fd );
+void RB_HZM_CharLatchView( const float *modelMatrix );
+void RB_HZM_CharPass( FBO_t *srcFbo, ivec4_t srcBox );
 
 void RB_SetupGlobalFog( void );
 
@@ -4998,6 +5011,12 @@ void        RB_MSAAResolveDepth(void);
 void        RB_MSAAResolveColor(qboolean withAO, int mode, const int *viewRect);
 int         R_MsaaToneResolveMode(void);
 FBO_t      *R_MsaaLinearSource(FBO_t *src);
+// HZM smoke&fire fire mask (tr_postprocess.c): fire sprites kept out of bloom / FXAA (r_hzmFireMask)
+void        R_HZM_FireMaskInit(void);                                  // FBO_Init end
+void        RB_HZM_FireMaskBeginView(FBO_t *fbo);                      // RB_BeginDrawingView
+void        RB_HZM_FireMaskSprites(qboolean begin);                   // RB_RenderSpriteSurfList start / end
+void        RB_HZM_FireMaskUniform(shaderProgram_t *sp, qboolean fire); // RB_IterateStagesGeneric, before a stage draw
+qboolean    RB_HZM_FireMaskResolve(void);                              // RB_PostProcess head: qtrue = fire in this view
 image_t    *R_MsaaDepthMinMaxOr(image_t *fallback);
 // renderer_reinit plan 6, rule 1: the flags-0 cvars tr_msaa.c reads ONLY at R_Init (NULL-terminated). A renderer
 // kept across map loads must snapshot their modificationCount. The ROM outputs (r_msaaActive, r_gpuVramMB,

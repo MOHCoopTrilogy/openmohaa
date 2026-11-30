@@ -35,6 +35,20 @@ uniform vec3      u_ToneMinAvgMaxLinear;
 varying vec2      var_TexCoords;
 varying float     var_InvWhite;  // from tonemap_vp: 1.0 / Hable(white point)
 
+// HZM smoke&fire fire mask (r_hzmFireMask, tr_postprocess.c): R = the fire sprites drawn this view, in the scene's own
+// pixels (depth-tested, so an occluded flame marks nothing). u_HzmParams.x = mask gain (0 = no mask: the pass is the
+// unchanged original), .y = 0 bloom everything EXCEPT the fire / 1 ONLY the fire (the optional own fire glow).
+uniform sampler2D u_DeluxeMap;
+uniform vec4      u_HzmParams;
+
+vec3 FireMaskWeigh(vec3 c)
+{
+	if (u_HzmParams.x <= 0.0)
+		return c;
+	float w = clamp(texture2D(u_DeluxeMap, var_TexCoords).r * u_HzmParams.x, 0.0, 1.0);
+	return c * (u_HzmParams.y > 0.5 ? w : 1.0 - w);
+}
+
 float FilmicTonemap(float x)
 {
 	const float SS  = 0.22; // Shoulder Strength
@@ -53,7 +67,7 @@ void main()
 
 	if (mode < 0.5) {
 		// MODE 0 - original clamped-LDR bright pass, unchanged.
-		vec3  c = clamp(texture2D(u_TextureMap, var_TexCoords).rgb, 0.0, 1.0);
+		vec3  c = FireMaskWeigh(clamp(texture2D(u_TextureMap, var_TexCoords).rgb, 0.0, 1.0));
 		float b = max(c.r, max(c.g, c.b));
 		float f = max(b - u_Color.x, 0.0) / max(b, 1e-4);
 
@@ -69,6 +83,7 @@ void main()
 		texture2D(u_TextureMap, var_TexCoords + vec2( o.x, -o.y)).rgb +
 		texture2D(u_TextureMap, var_TexCoords + vec2(-o.x,  o.y)).rgb +
 		texture2D(u_TextureMap, var_TexCoords + vec2(-o.x, -o.y)).rgb);
+	c = FireMaskWeigh(c);
 
 	float d;
 	if (mode < 1.5) {

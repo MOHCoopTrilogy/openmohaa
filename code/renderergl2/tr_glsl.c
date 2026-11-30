@@ -903,6 +903,13 @@ static int GLSL_InitGPUShader2(shaderProgram_t * program, const char *name, int 
 		qglBindFragDataLocation(program->program, 0, "out_Color");
 		qglBindFragDataLocation(program->program, 1, s_glslFragData1);
 	}
+	else if (qglBindFragDataLocation)
+	{
+		// HZM smoke&fire fire mask: generic_fp's out_Mask is draw buffer 1 while the sprite list writes the mask (MRT);
+		// out_Color stays 0. A name a program does not declare is ignored at link.
+		qglBindFragDataLocation(program->program, 0, "out_Color");
+		qglBindFragDataLocation(program->program, 1, "out_Mask");
+	}
 
 	if (!GLSL_LinkProgram(program->program))
 	{
@@ -1827,6 +1834,7 @@ void GLSL_InitGPUShaders(void)
 
 	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
 	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_LEVELSMAP,  TB_LEVELSMAP);
+	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_DELUXEMAP,  TB_DELUXEMAP);   // HZM smoke&fire fire tone (u_HzmParams.y)
 	// HZM volumetric clouds: the tone-pass dither's cloud (tent) and depth inputs (tr_hzm_clouds.c RB_HZM_CloudsToneDither)
 	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_VCLCLOUD, TB_NORMALMAP);
 	GLSL_SetUniformInt(&tr.tonemapShader, UNIFORM_SCREENDEPTHMAP, TB_SCREENDEPTH);
@@ -1849,6 +1857,7 @@ void GLSL_InitGPUShaders(void)
 
 	GLSL_InitUniforms(&tr.tonemapHzmShader);
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
+	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_DELUXEMAP, TB_DELUXEMAP);   // HZM smoke&fire fire tone (u_HzmParams.y)
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_VCLCLOUD, TB_NORMALMAP);        // HZM volumetric clouds dither
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_SCREENDEPTHMAP, TB_SCREENDEPTH);
 	GLSL_FinishGPUShader(&tr.tonemapHzmShader);
@@ -1872,6 +1881,7 @@ void GLSL_InitGPUShaders(void)
 	GLSL_InitUniforms(&tr.bloomBrightShader);
 	GLSL_SetUniformInt(&tr.bloomBrightShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
 	GLSL_SetUniformInt(&tr.bloomBrightShader, UNIFORM_LEVELSMAP,  TB_LEVELSMAP);   // HZM exposure-aware bloom: mode 2 (Hable) proxy reads calcLevels here
+	GLSL_SetUniformInt(&tr.bloomBrightShader, UNIFORM_DELUXEMAP,  TB_DELUXEMAP);   // HZM smoke&fire: the fire mask (r_hzmFireMask), read only when u_HzmParams.x > 0
 	GLSL_FinishGPUShader(&tr.bloomBrightShader);
 
 	numEtcShaders++;
@@ -1904,6 +1914,7 @@ void GLSL_InitGPUShaders(void)
 
 	GLSL_InitUniforms(&tr.fxaaShader);
 	GLSL_SetUniformInt(&tr.fxaaShader, UNIFORM_TEXTUREMAP, TB_COLORMAP);
+	GLSL_SetUniformInt(&tr.fxaaShader, UNIFORM_DELUXEMAP, TB_DELUXEMAP);   // HZM smoke&fire: the fire mask (r_hzmFireMask), read only when u_HzmParams.x > 0
 	GLSL_FinishGPUShader(&tr.fxaaShader);
 
 	numEtcShaders++;

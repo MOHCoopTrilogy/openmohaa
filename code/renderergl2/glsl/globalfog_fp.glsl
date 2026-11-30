@@ -28,6 +28,46 @@ void main()
 {
 	vec4  scene = texture2D(u_TextureMap, var_TexCoords);
 
+	// HZM smoke&fire CHAR LIGHT (6c stage 4, tr_postprocess.c RB_HZM_CharPass): u_ViewInfo.w = -1 selects it.
+	// u_FogColorMask = the burnt spot in EYE space (xyz) + radius, u_FogDistance.x = strength (0..1), u_FogDepth.xy =
+	// 1/projMat[0], 1/projMat[5]. The scene is MULTIPLIED by 1 - strength x falloff: it can only darken, never go
+	// negative (a negative dlight whitened a pine and drew a rainbow streak, round 55). Sky pixels are left alone.
+	if (u_ViewInfo.w < -0.5)
+	{
+#if defined(MSAA_DEPTH_MINMAX)
+		vec2  czmm = texture2D(u_LevelsMap, var_TexCoords).rg;
+		float czw  = (czmm.g > 0.0) ? czmm.g : czmm.r;
+#else
+		float czw  = texture2D(u_LevelsMap, var_TexCoords).r;
+#endif
+		if (czw >= 0.9999999)
+		{
+			gl_FragColor = vec4(1.0);
+			return;
+		}
+		float cd  = u_ViewInfo.y / min(u_ViewInfo.x + (2.0 * czw - 1.0), -1e-6);
+		vec2  cnd = var_TexCoords * 2.0 - 1.0;
+		vec3  cp  = vec3(cnd.x * cd * u_FogDepth.x, cnd.y * cd * u_FogDepth.y, -cd);
+		// [round 63] OBJECT char: the falloff is HORIZONTAL around the spot (u_FogDistance.yzw = world up in eye space) and
+		// strongest at the base (fades over 160 u of height), and upright faces (crates, hay, a bench, a wreck's side,
+		// a body) take the full strength where the flat ground takes 35 % (the ground has its burnt decal)
+		vec3  cup = normalize(u_FogDistance.yzw);
+		vec3  cdv = cp - u_FogColorMask.xyz;
+		float chh = dot(cdv, cup);
+		float cdh = length(cdv - cup * chh);
+		float cf  = clamp(1.0 - cdh / max(u_FogColorMask.w, 1.0), 0.0, 1.0);
+		cf = cf * cf * (3.0 - 2.0 * cf);
+		cf *= 1.0 - smoothstep(0.0, 160.0, chh) * 0.75;
+		cf *= step(-48.0, chh);
+		vec3  cn  = cross(dFdx(cp), dFdy(cp));
+		float cup2 = (dot(cn, cn) > 1e-12) ? abs(dot(normalize(cn), cup)) : 1.0;
+		cf *= mix(1.0, 0.35, cup2);
+		// written as a FACTOR into the HDR scene with blend GL_DST_COLOR GL_ZERO (the scratch FBO is RGBA8: a copy
+		// through it would clamp the HDR flames)
+		gl_FragColor = vec4(vec3(1.0 - clamp(u_FogDistance.x, 0.0, 1.0) * cf), 1.0);
+		return;
+	}
+
 #if defined(MSAA_DEPTH_MINMAX)
 	// HZM gl2 MSAA (plan P2b, ME-F11): the farthest surface of an edge pixel (g), so a silhouette against distant
 	// fog takes the fog of what is behind it; g is 0 on a single-sample depth (the HOME bypass): today's r.

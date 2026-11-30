@@ -799,6 +799,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     void  CG_HudFadeTouch(void); // HZM coop - HUD fade: mark HUD-relevant activity (objective updates, suppression, ...)
     void  CG_AddSuppression(float amount); // HZM coop - bump the under-fire suppression FX (near-miss zings / hits)
     void  CG_AddHeat(float amount); // HZM coop - bump the heat-haze shimmer FX (nearby explosions)
+    void  CG_HzmBlastShake(const vec3_t org, float mag, float radius, float dur); // HZM smoke&fire Phase 2: distance-scaled camera shake (tik cmd blastshake)
     void  CG_HazeSpotAdd(const vec3_t origin, float radius, float strength); // HZM fx_1025: register a localized heat-shimmer spot this frame (tik cmds hazeburst/hazespot)
     void  CG_CoopNoteOtherShot(const vec3_t org); // HZM coop - a shot was fired at this barrel position: the nearest OTHER player's gun plays its fire clip locally
     qboolean CG_CoopMuzzleHazePoint(float *u, float *v, float *r); // HZM coop [haze-muzzle] projected barrel UV + radius, this frame only
@@ -1244,6 +1245,8 @@ qboolean CG_LightStyleColor(int style, int realtime, vec4_t color, qboolean clam
     extern cvar_t *vss_default_g;
     extern cvar_t *vss_default_b;
     extern cvar_t *vss_lighting_fps;
+
+int CG_HzmSprRemap(int hModel);   // [smoke&fire] cg_tempmodels.cpp
 
 #ifdef __cplusplus
 }

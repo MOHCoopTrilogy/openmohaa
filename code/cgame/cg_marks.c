@@ -846,6 +846,11 @@ void CG_AssembleFinalMarks(
     } while (iFirstNewGroup);
 }
 
+static int CG_IsScorchShader(int shader);
+static int s_hzmScorchVar[4];   // [smoke&fire Phase 1] coop_scorch_a..d (0 = not in the paks)
+static int CG_IsCharShader(int shader);
+static int s_hzmCharVar[4];     // [smoke&fire 6c stage 4] coop_char_a..d: burnt ground under a spread / map fire
+
 void CG_ImpactMarkSimple(
     qhandle_t    markShader,
     const vec3_t origin,
@@ -862,6 +867,50 @@ void CG_ImpactMarkSimple(
     qboolean     fadein
 )
 {
+    // [smoke&fire Phase 1] blast scorch variation (user 2026-11-24: "perfectly lined on the ground", a neat identical
+    // stamp): one of four ragged variants, random rotation, size 0.8-1.25x and +-8 % colour per blast. The tik's
+    // decalradius still sets the class size (grenade small, shell large). cg_hzmScorchVar 0 = the single fx_1025 scorch.
+    static cvar_t *pVar = NULL;
+    if (!pVar) {
+        pVar = cgi.Cvar_Get("cg_hzmScorchVar", "0", 0);
+    }
+    if (pVar->integer && CG_IsScorchShader(markShader)) {
+        static int reg = 0;
+        int        n = 0, k;
+        if (!reg) {
+            reg = 1;
+            for (k = 0; k < 4; k++) {
+                s_hzmScorchVar[k] = cgi.R_RegisterShader(va("coop_scorch_%c", 'a' + k));
+            }
+        }
+        for (k = 0; k < 4; k++) {
+            n += s_hzmScorchVar[k] > 0;
+        }
+        if (n == 4) {
+            float c = 0.92f + 0.16f * random();
+            markShader  = s_hzmScorchVar[rand() & 3];
+            orientation = 360.0f * random();
+            fRadius *= 0.8f + 0.45f * random();
+            red *= c;
+            green *= c;
+            blue *= c;
+        }
+    }
+    // [smoke&fire 6c stage 4] BURNT GROUND (coop_char*, a fire's decal drop - coop_fs_char*.tik): always one of the four
+    // procedural variants (gen_char.py), any rotation, 0.85-1.2x size, +-6 % tone; it fades in over the mark fade time
+    if (CG_IsCharShader(markShader)) {
+        float c = 0.94f + 0.12f * random();
+        if (s_hzmCharVar[0] > 0 && s_hzmCharVar[1] > 0 && s_hzmCharVar[2] > 0 && s_hzmCharVar[3] > 0) {
+            markShader = s_hzmCharVar[rand() & 3];
+        }
+        orientation = 360.0f * random();
+        fRadius *= 0.85f + 0.35f * random();
+        red *= c;
+        green *= c;
+        blue *= c;
+        fadein = qtrue;
+        alphaFade = qtrue;
+    }
     if (cg_bMarksInitialized) {
         CG_ImpactMark(
             markShader,
@@ -898,11 +947,47 @@ CG_AddMarks
 static int CG_IsScorchShader(int shader)
 {
     static int s_h = -1, s_reg = 0;
+    int        k;
     if (!s_reg) {
         s_reg = 1;
         s_h = cgi.R_RegisterShader("coop_scorch");
     }
-    return s_h > 0 && shader == s_h;
+    if (s_h > 0 && shader == s_h) {
+        return 1;
+    }
+    for (k = 0; k < 4; k++) {   // the Phase 1 variants share the scorch lifetime / cap / fade-in rules
+        if (s_hzmScorchVar[k] > 0 && shader == s_hzmScorchVar[k]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// [smoke&fire 6c stage 4] burnt-ground marks: their own life (coop_charTime, default 300 s) and cap (coop_charMax, 24; the
+// oldest over the cap fade out over 2 s), so a burnt field outlasts the 90 s blast scorches without crowding them out
+static int CG_IsCharShader(int shader)
+{
+    static int s_c = -1, s_reg = 0;
+    int        k;
+    if (!s_reg) {
+        s_reg = 1;
+        s_c   = cgi.R_RegisterShader("coop_char");
+        for (k = 0; k < 4; k++) {
+            s_hzmCharVar[k] = cgi.R_RegisterShader(va("coop_char_%c", 'a' + k));
+        }
+    }
+    if (shader <= 0) {
+        return 0;
+    }
+    if (shader == s_c) {
+        return 1;
+    }
+    for (k = 0; k < 4; k++) {
+        if (s_hzmCharVar[k] > 0 && shader == s_hzmCharVar[k]) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 void CG_AddMarks(void)
@@ -926,15 +1011,21 @@ void CG_AddMarks(void)
     }
 
     int scorchSeen = 0, scorchMax, scorchTotal, lastScorchTime = -1;
+    int charSeen = 0, charMax, charTotal, lastCharTime = -1, markTotal;
     {
-        static cvar_t *pMax = NULL, *pTime = NULL;
+        static cvar_t *pMax = NULL, *pTime = NULL, *pCMax = NULL, *pCTime = NULL;
         if (!pMax) {
             pMax  = cgi.Cvar_Get("coop_scorchMax", "14", CVAR_ARCHIVE);
             pTime = cgi.Cvar_Get("coop_scorchTime", "90", CVAR_ARCHIVE);
+            pCMax  = cgi.Cvar_Get("coop_charMax", "24", CVAR_ARCHIVE);
+            pCTime = cgi.Cvar_Get("coop_charTime", "300", CVAR_ARCHIVE);
         }
         scorchMax   = pMax->integer < 1 ? 1 : pMax->integer;
         scorchTotal = (int)(pTime->value * 1000.0f);
         if (scorchTotal < 5000) { scorchTotal = 5000; }
+        charMax   = pCMax->integer < 1 ? 1 : pCMax->integer;
+        charTotal = (int)(pCTime->value * 1000.0f);
+        if (charTotal < 5000) { charTotal = 5000; }
     }
     viewleafnum = cgi.CM_PointLeafnum(cg.refdef.vieworg);
     for (pMark = cg_activeMarkObjs.nextMark; pMark != &cg_activeMarkObjs; pMark = pNext) {
@@ -945,7 +1036,20 @@ void CG_AddMarks(void)
         // see if it is time to completely remove it
         {
             int total = MARK_TOTAL_TIME;
-            if (CG_IsScorchShader(pMark->markShader)) {
+            if (CG_IsCharShader(pMark->markShader)) {
+                total = charTotal;
+                if (pMark->time != lastCharTime) {
+                    lastCharTime = pMark->time;
+                    charSeen++;
+                }
+                if (charSeen > charMax && !pMark->killTime) {
+                    pMark->killTime = cg.time;
+                }
+                if (pMark->killTime && cg.time > pMark->killTime + 2000) {
+                    CG_FreeMarkObj(pMark);
+                    continue;
+                }
+            } else if (CG_IsScorchShader(pMark->markShader)) {
                 total = scorchTotal;
                 if (pMark->time != lastScorchTime) {   // one decal can be several mark objects (one per surface fragment group): count decals
                     lastScorchTime = pMark->time;
@@ -1012,7 +1116,9 @@ void CG_AddMarks(void)
                 }
             }
         } else if (pMark->alphaFade) {
-            t = pMark->time + (CG_IsScorchShader(pMark->markShader) ? scorchTotal : MARK_TOTAL_TIME) - cg.time;
+            markTotal = CG_IsCharShader(pMark->markShader) ? charTotal
+                      : (CG_IsScorchShader(pMark->markShader) ? scorchTotal : MARK_TOTAL_TIME);
+            t = pMark->time + markTotal - cg.time;
             if (t < MARK_FADE_TIME) {
                 fade = 255 * t / MARK_FADE_TIME;
                 for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {

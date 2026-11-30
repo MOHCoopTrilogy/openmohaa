@@ -2753,6 +2753,11 @@ static qboolean ParseShader( char **text )
 
 			continue;
 		}
+		// HZM smoke&fire [2026-11-29]: qer_hzmFireMask - see shader_t.hzmFireMask (fire kept out of bloom / FXAA).
+		else if ( !Q_stricmp( token, "qer_hzmFireMask" ) ) {
+			shader.hzmFireMask = qtrue;
+			continue;
+		}
 		// HZM gl2 [2026-09-26] S3b: qer_hzmSoftEdge <dist> - see shader_t.hzmSoftEdge. Parsed BEFORE the generic qer
 		// skip below, which is exactly what keeps it invisible to gl1 and to every older gl2.
 		else if ( !Q_stricmp( token, "qer_hzmSoftEdge" ) ) {

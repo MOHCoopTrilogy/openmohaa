@@ -14,6 +14,14 @@ varying vec2      var_Tex2;
 
 varying vec4      var_Color;
 
+// HZM smoke&fire fire mask (tr_postprocess.c, r_hzmFireMask): while the sprite list draws, the scene FBO also writes an R8
+// COLOR1 from out_Mask. u_HzmParams.x = 1 on a qer_hzmFireMask stage, 0 on any other sprite (the CPU sets it only then;
+// out_Mask is not a draw buffer at any other time). Bound to location 1 in tr_glsl.c.
+uniform vec4      u_HzmParams;
+#if __VERSION__ >= 130 && !defined(GL_ES)
+out vec4 out_Mask;
+#endif
+
 #if defined(USE_HZM_REFLECT)
 // HZM real reflections (tr_hzm_reflect.c). The stage's fixed `tcGen environment` picture is replaced by what is really
 // there: the surface's cubemap probe along the mirror direction (parallax-corrected, the lightall_fp recipe), and on
@@ -377,7 +385,16 @@ void main()
 	// HZM gl2 re-port (bug-gl2-nextbundle2): apply the second bundle exactly
 	// like gl1's fixed-function unit 1 (after the unit 0 modulate-by-color):
 	// MODULATE multiplies rgb+alpha, ADD adds rgb and multiplies alpha.
-	if (u_Texture1Env != 0)
+	if (u_Texture1Env >= 3)
+	{
+		// HZM [smoke&fire fire-smooth] sprite flipbook cross-fade (tr_shade.c RB_HzmFlipPair): u_LightMap holds the
+		// NEXT frame at the same coordinates, the mix is (u_Texture1Env - 3) / 1000
+		vec4 hzmNext = mix(color, texture2D(u_LightMap, var_DiffuseTex), float(u_Texture1Env - 3) * 0.001);
+
+		alpha = hzmNext.a * var_Color.a;
+		rgb   = hzmNext.rgb * var_Color.rgb;
+	}
+	else if (u_Texture1Env != 0)
 	{
 		vec4 color2 = texture2D(u_LightMap, var_Tex2);
 
@@ -427,4 +444,7 @@ void main()
 
 	gl_FragColor.rgb = ApplyGlobalFog(rgb);
 	gl_FragColor.a = alpha;
+#if __VERSION__ >= 130 && !defined(GL_ES)
+	out_Mask = vec4(gl_FragColor.rgb * u_HzmParams.x, gl_FragColor.a);
+#endif
 }

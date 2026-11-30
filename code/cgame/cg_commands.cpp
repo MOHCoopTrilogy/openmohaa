@@ -713,6 +713,14 @@ Event EV_Client_HazeBurst(
     "radius strength life",
     "HZM fx_1025: localized heat shimmer at the model origin. radius in world units, strength 0..1, life in seconds. Shown by the gl2 heat-haze pass; hidden without line of sight."
 );
+Event EV_Client_BlastShake(
+    "blastshake",
+    EV_DEFAULT,
+    "fff",
+    "magnitude radius duration",
+    "HZM smoke&fire Phase 2: one-shot camera shake at the model origin. magnitude in degrees at the centre, falling "
+    "off with (1 - d/radius)^2 to 0 at radius; duration in seconds. Scaled by coop_blastShake (0 = off)."
+);
 Event EV_Client_HazeSpot(
     "hazespot",
     EV_DEFAULT,
@@ -1337,6 +1345,7 @@ CLASS_DECLARATION(Listener, ClientGameCommandManager, NULL) {
     {&EV_Client_BlockDynamicLight,          &ClientGameCommandManager::BlockDynamicLight         },
                 {&EV_Client_HazeBurst,                  &ClientGameCommandManager::HazeBurst                 },
     {&EV_Client_HazeSpot,                   &ClientGameCommandManager::HazeSpot                  },
+    {&EV_Client_BlastShake,                 &ClientGameCommandManager::BlastShake                },
     {&EV_Client_FireLight,                  &ClientGameCommandManager::FireLight                 },
     {&EV_Client_SetEntityColor,             &ClientGameCommandManager::SetEntityColor            },
     {&EV_Client_SetGlobalFade,              &ClientGameCommandManager::SetGlobalFade             },
@@ -2521,7 +2530,14 @@ void ClientGameCommandManager::SetConvFx(Event *ev)
     float        v[6];
     int          i, n;
 
-    if (!m_spawnthing || !CG_HzmConvFxMap()) {
+    // [smoke&fire fire-smooth] the life curves are the European Assault fire recipe for EVERY fire, so the mod's own
+    // fire / smoke tiks may carry them on any map (cg_hzmConvFxAll 1). No retail tik says "convfx"; 0 = converted maps
+    // only, as before (the A/B).
+    static cvar_t *hzmConvAll;
+    if (!hzmConvAll) {
+        hzmConvAll = cgi.Cvar_Get("cg_hzmConvFxAll", "1", 0);
+    }
+    if (!m_spawnthing || (!CG_HzmConvFxMap() && !hzmConvAll->integer)) {
         return;
     }
     c    = &m_spawnthing->cgd.conv;
@@ -2575,6 +2591,22 @@ void ClientGameCommandManager::SetConvFx(Event *ev)
         c->on |= 16;
     } else if (what == "preroll") {
         c->preroll = 1;
+    } else if (what == "entityaxis") {
+        // [smoke&fire fire-smooth] a tagless originemitter's offsetalongaxis / randvelaxis run along tag_axis, which
+        // stays the identity: the entity's angles never turned the emit box. EA places its beam / roof-edge fires with
+        // the beam's angles (1_11 gable rafters: pitch -33), so converted, their flame line stood world-vertical as one
+        // column instead of hugging the rafter. With this, UpdateEmitter copies the entity axis into tag_axis (the emit
+        // box; the launch velocity stays in world axes - SpawnTempModel, cg_hzmEntAxisVel).
+        c->entaxis = 1;
+    } else if (what == "pulse" && n >= 2) {
+        // [smoke&fire fire-smooth] the slow breathing of a big fire (xemu 1_11 gable: ~0.75 Hz, amplitude 0.066 of its
+        // light): each burst's size follows a smooth two-sine noise, phase per entity, 1 + depth * noise
+        c->pulseHz    = v[0] < 0.0f ? 0.0f : v[0];
+        c->pulseDepth = v[1] < 0.0f ? 0.0f : (v[1] > 1.0f ? 1.0f : v[1]);
+    } else if (what == "cluster" && n >= 1) {
+        // [smoke&fire round 36] a burst gathers into ONE flame body: its particles share a random centre in the emit
+        // box and spread only <frac> of the box's extent around it (xemu's gable: fewer, solid flames, not strands)
+        c->cluster = v[0] < 0.0f ? 0.0f : (v[0] > 1.0f ? 1.0f : v[0]);
     } else if (what == "emit" && n >= 2 && v[0] > 0.0f) {
         // an emission is a burst of particles; the first one comes the moment the system starts
         m_spawnthing->spawnRate = 1000.0f / v[0];
@@ -4858,6 +4890,18 @@ void ClientGameCommandManager::HazeBurst(Event *ev)
 }
 
 //===============
+// BlastShake  (HZM smoke&fire Phase 2) - immediate, at the current entity's origin (one-shot: use as sfx / delayedsfx /
+// an animation's enter frame). No entity (the load-time pass) = nothing.
+//===============
+void ClientGameCommandManager::BlastShake(Event *ev)
+{
+    if (!current_entity || ev->NumArgs() < 3) {
+        return;
+    }
+    CG_HzmBlastShake(current_entity->origin, ev->GetFloat(1), ev->GetFloat(2), ev->GetFloat(3));
+}
+
+//===============
 // HazeSpot  (HZM fx_1025) - emitter form: like `dlight`, UpdateEmitter registers the spot each frame instead of spawning particles
 //===============
 void ClientGameCommandManager::HazeSpot(Event *ev)
@@ -5139,6 +5183,31 @@ void ClientGameCommandManager::UpdateBeam(dtiki_t *tiki, int entity_number, spaw
 //===============
 // UpdateEmitter
 //===============
+// HZM coop [convfx pulse] a converted burst's size: burst * (1 + depth * a smooth noise), rounded at random so the
+// mean stays right; 0 or no pulse = the plain burst
+static int CG_HzmConvBurst(const spawnthing_t *sp, int entnum)
+{
+    const hzmConvFx_t *c = &sp->cgd.conv;
+    int                b = c->burst > 0 ? c->burst : 1;
+    float              t, ph, f;
+
+    if (c->pulseDepth <= 0.0f || c->pulseHz <= 0.0f) {
+        return b;
+    }
+    t  = (cg.time - cgs.levelStartTime) * 0.001f * c->pulseHz * 6.2831853f;
+    ph = entnum * 1.7310f;
+    f  = 1.0f + c->pulseDepth * (0.62f * sinf(t + ph) + 0.38f * sinf(t * 2.173f + ph * 2.31f));
+    f *= b;
+    if (f <= 0.0f) {
+        return 0;
+    }
+    b = (int)f;
+    if (random() < f - b) {
+        b++;
+    }
+    return b;
+}
+
 void ClientGameCommandManager::UpdateEmitter(
     dtiki_t *tiki, vec3_t axis[3], int entity_number, int parent_number, Vector entity_origin
 )
@@ -5251,6 +5320,14 @@ void ClientGameCommandManager::UpdateEmitter(
             AxisCopy(axis, m_spawnthing->axis);
         } else {
             AxisClear(m_spawnthing->axis);
+        }
+        if (m_spawnthing->tagnum == -1 && m_spawnthing->cgd.conv.entaxis) {
+            // HZM coop [convfx entityaxis]: the emit box and randvelaxis follow the entity's own angles
+            if (axis) {
+                AxisCopy(axis, m_spawnthing->tag_axis);
+            } else {
+                AxisClear(m_spawnthing->tag_axis);
+            }
         }
 
         // If we are HARDLINKed then subtract off the parent's origin
@@ -5366,7 +5443,7 @@ void ClientGameCommandManager::UpdateEmitter(
             if (!count) {
                 continue;
             } else if (count == 1) {
-                SpawnEffect(m_spawnthing->cgd.conv.burst > 0 ? m_spawnthing->cgd.conv.burst : 1, 0); // HZM coop [convfx]
+                { const int hzmB = CG_HzmConvBurst(m_spawnthing, entity_number); if (hzmB > 0) { SpawnEffect(hzmB, 0); } } // HZM coop [convfx pulse]
                 et = m_spawnthing->GetEmitTime(entity_number);
                 if (!et) {
                     break;
@@ -5385,7 +5462,7 @@ void ClientGameCommandManager::UpdateEmitter(
                         m_spawnthing->cgd.origin = et->oldorigin + (delta * lerp);
                     }
 
-                    SpawnEffect(m_spawnthing->cgd.conv.burst > 0 ? m_spawnthing->cgd.conv.burst : 1, dtime); // HZM coop [convfx]
+                    { const int hzmB = CG_HzmConvBurst(m_spawnthing, entity_number); if (hzmB > 0) { SpawnEffect(hzmB, dtime); } } // HZM coop [convfx pulse]
 
                     et = m_spawnthing->GetEmitTime(entity_number);
                     if (!et) {

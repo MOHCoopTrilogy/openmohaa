@@ -4064,6 +4064,8 @@ void R_AdjustVisBoundsForSprite(refSprite_t* ent, viewParms_t* viewParms, orient
 R_AddSpriteSurf
 =================
 */
+static int hzmSprMax, hzmSprRefused;   // [smoke&fire D9] r_hzmSpriteStats: peak surfs / refused sprites per frame
+
 void R_AddSpriteSurf(surfaceType_t* surface, shader_t* shader, float zDistance)
 {
 	int index;
@@ -4087,6 +4089,8 @@ void R_AddSpriteSurf(surfaceType_t* surface, shader_t* shader, float zDistance)
 	if (tr.refdef.numSpriteSurfs >= MAX_SPRITESURFS) {
 		static qboolean overflowWarned = qfalse;
 
+		hzmSprRefused++;
+
 		if (!overflowWarned) {
 			overflowWarned = qtrue;
 			ri.Printf(
@@ -4103,14 +4107,48 @@ void R_AddSpriteSurf(surfaceType_t* surface, shader_t* shader, float zDistance)
     tr.refdef.spriteSurfs[index].sort = (int)(MAX_SPRITE_DIST_SQUARED - zDistance) | (shader->sortedIndex << QSORT_SHADERNUM_SHIFT);
     tr.refdef.spriteSurfs[index].surface = surface;
     tr.refdef.numSpriteSurfs++;
+	if (tr.refdef.numSpriteSurfs > hzmSprMax) {
+		hzmSprMax = tr.refdef.numSpriteSurfs;
+	}
 }
 
 void R_AddSpriteSurfaces()
 {
 	refSprite_t* sprite;
 	vec3_t delta;
+	// [smoke&fire D9] per-frame sprite-surf accounting for r_hzmSpriteStats (main views vs shadow views)
+	static int statT, statFrame = -1, statShadowViews, statShadowSkipped, statMainViews;
 
 	if (!r_drawsprites->integer) {
+		return;
+	}
+
+	if (r_hzmSpriteStats && r_hzmSpriteStats->integer) {
+		if (statFrame != tr.frameCount) {
+			int now = ri.Milliseconds();
+			statFrame = tr.frameCount;
+			if (now - statT >= 2000) {
+				ri.Printf(PRINT_ALL, "^~^~^ SPRSTAT sprites %d surfs %d/%d refused %d main_views %d shadow_views %d shadow_sprites_%s %d skip %d\n",
+					tr.refdef.num_sprites, hzmSprMax, MAX_SPRITESURFS, hzmSprRefused, statMainViews, statShadowViews,
+					r_hzmShadowSpriteSkip->integer ? "skipped" : "added", statShadowSkipped, r_hzmShadowSpriteSkip->integer);
+				statT = now;
+			}
+			statShadowViews = statShadowSkipped = statMainViews = 0;
+			hzmSprMax = hzmSprRefused = 0;
+		}
+		if (tr.viewParms.flags & (VPF_SHADOWMAP | VPF_DEPTHSHADOW)) {
+			statShadowViews++;
+			statShadowSkipped += tr.refdef.num_sprites;
+		} else {
+			statMainViews++;
+		}
+	}
+
+	// [smoke&fire D9] a shadow / depth-only view discards its sprites (R_SortDrawSurfs returns before the sprite
+	// command), but every such view - dlight cubemaps / shadow maps and up to 4 sun cascades, all BEFORE the main
+	// view - used to append every sprite first: about 7 views x 4,700 sprites fill MAX_SPRITESURFS and the MAIN
+	// view's sprites are refused (R_AddSpriteSurf). Skip them here; r_hzmShadowSpriteSkip 0 restores the old path.
+	if ((tr.viewParms.flags & (VPF_SHADOWMAP | VPF_DEPTHSHADOW)) && r_hzmShadowSpriteSkip && r_hzmShadowSpriteSkip->integer) {
 		return;
 	}
 

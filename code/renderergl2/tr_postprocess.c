@@ -22,6 +22,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "tr_local.h"
 #include "../renderercommon/hzm_storm.h" // HZM coop [2026-09-28] storm darkness
+#include "tr_fbo.h"   // HZM smoke&fire fire mask: FBO_Create / R_CheckFBO
+#include "tr_dsa.h"   // HZM smoke&fire fire mask: GL_BindFramebuffer
+#ifdef USE_INTERNAL_SDL_HEADERS
+#	include "SDL.h"
+#else
+#	include <SDL.h>
+#endif
 
 // HZM: does the active tone pass run the ACES grade (tonemap_hzm) rather than rend2's Hable curve?
 // The bloom bright pass needs this to choose its display-domain proxy, and RB_ToneMap uses it to gate
@@ -231,6 +238,9 @@ void RB_ToneMapMeasureLevels(FBO_t *hdrFbo, ivec4_t hdrBox)
 	FBO_Blit(tr.targetLevelsFbo, srcBox, NULL, tr.calcLevelsFbo, NULL,  NULL, color, GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA);
 }
 
+float RB_HZM_FireToneGain(void);   // HZM smoke&fire: fire-mask gain for the tone pass (binds the mask), 0 = off
+float RB_HZM_FireToneLdr(void);    // HZM smoke&fire [round 45]: r_hzmFireTone 2's fire display gain, 0 = mode 1 / off
+
 void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, int autoExposure, qboolean skipLevels)
 {
 	vec4_t color;
@@ -328,16 +338,15 @@ void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, in
 
 			// HZM coop [2026-09-28] storm darkness: the display-referred gain rides u_HzmParams.x (0 = none, every
 			// other user of that spare vec4 sets and clears its own)
-			if (R_HZM_Storm()->active) {
+			{
+				// .x storm darkness (0 = none), .y the fire tone (HZM smoke&fire, 0 = off); cleared after
 				vec4_t hp;
-				VectorSet4(hp, 1.0f - R_HZM_Storm()->gain, 0.0f, 0.0f, 0.0f);
+				VectorSet4(hp, R_HZM_Storm()->active ? 1.0f - R_HZM_Storm()->gain : 0.0f, RB_HZM_FireToneGain(), RB_HZM_FireToneLdr(), 0.0f);
 				FBO_SetHzmParams(hp);
 				FBO_Blit(hdrFbo, hdrBox, NULL, ldrFbo, ldrBox, &tr.tonemapHzmShader, grade, 0);
 				FBO_SetHzmParams(NULL);
 				return;
 			}
-			FBO_Blit(hdrFbo, hdrBox, NULL, ldrFbo, ldrBox, &tr.tonemapHzmShader, grade, 0);
-			return;
 		}
 	}
 
@@ -356,7 +365,13 @@ void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, in
 	if (RB_HZM_CloudsToneDither(&tr.tonemapShader) && ldrFbo == tr.screenScratchFbo)
 		ldrFbo = tr.globalFogFbo;
 
-	FBO_Blit(hdrFbo, hdrBox, NULL, ldrFbo, ldrBox, &tr.tonemapShader, color, 0);
+	{
+		vec4_t hp;
+		VectorSet4(hp, 0.0f, RB_HZM_FireToneGain(), RB_HZM_FireToneLdr(), 0.0f);   // HZM smoke&fire fire tone
+		FBO_SetHzmParams(hp);
+		FBO_Blit(hdrFbo, hdrBox, NULL, ldrFbo, ldrBox, &tr.tonemapShader, color, 0);
+		FBO_SetHzmParams(NULL);
+	}
 }
 
 /*
@@ -463,6 +478,111 @@ void RB_GlobalFog(FBO_t *srcFbo, ivec4_t srcBox, FBO_t *dstFbo, ivec4_t dstBox)
 	GLSL_SetUniformVec4(&tr.globalFogShader, UNIFORM_FOGDEPTH,     fogDepth);
 
 	FBO_Blit(srcFbo, srcBox, NULL, dstFbo, dstBox, &tr.globalFogShader, fogColor, 0);
+}
+
+// ===================================================================== HZM smoke&fire CHAR LIGHT (6c stage 4)
+// A burnt-out fire leaves a char spot (cgame: an emitter `dlight` with an all-negative colour, coop_fs_charlt.tik). The
+// front end collects them instead of lighting with a negative colour (round 55: that whitened a pine trunk and drew a
+// rainbow streak); the main world view latches the frame's list; the backend multiplies the HDR scene by
+// 1 - strength x smoothstep falloff around each spot, from the depth buffer, before fog / bloom / tone. Only darkens.
+// Everything opaque near the spot - ground, walls, crates, hay, wrecks, bodies - reads soot-dark; sky never.
+// r_hzmCharLight 0 = off, r_hzmCharGain scales the strength. One full-screen MULTIPLY pass (GL_DST_COLOR GL_ZERO) of
+// the global-fog program per spot, straight into the HDR scene.
+#define HZM_CHAR_MAX 8
+typedef struct { vec3_t org; float radius, strength; } hzmCharSpot_t;
+static hzmCharSpot_t s_charFront[HZM_CHAR_MAX], s_charLatched[HZM_CHAR_MAX];
+static int s_charFrontN, s_charLatchedN;
+static float s_charView[16];
+static qboolean s_charViewValid;
+
+void R_HZM_CharAdd( const vec3_t org, float radius, float strength )
+{
+	if ( s_charFrontN >= HZM_CHAR_MAX || radius <= 0.0f || strength <= 0.0f )
+		return;
+	VectorCopy( org, s_charFront[s_charFrontN].org );
+	s_charFront[s_charFrontN].radius = radius;
+	s_charFront[s_charFrontN].strength = strength > 1.0f ? 1.0f : strength;
+	s_charFrontN++;
+}
+
+void R_HZM_CharLatchScene( const refdef_t *fd )
+{
+	if ( fd->rdflags & RDF_NOWORLDMODEL )
+		return;
+	memcpy( s_charLatched, s_charFront, sizeof( s_charFront ) );
+	s_charLatchedN = s_charFrontN;
+	s_charFrontN = 0;
+}
+
+void RB_HZM_CharLatchView( const float *modelMatrix )
+{
+	memcpy( s_charView, modelMatrix, sizeof( s_charView ) );
+	s_charViewValid = qtrue;
+}
+
+void RB_HZM_CharPass( FBO_t *srcFbo, ivec4_t srcBox )
+{
+	static cvar_t *r_hzmCharLight = NULL, *r_hzmCharGain = NULL;
+	vec4_t viewInfo, spot, str, depth;
+	int i, k;
+
+	if ( !r_hzmCharLight ) {
+		r_hzmCharLight = ri.Cvar_Get( "r_hzmCharLight", "1", CVAR_ARCHIVE );
+		r_hzmCharGain = ri.Cvar_Get( "r_hzmCharGain", "1", CVAR_ARCHIVE );
+	}
+	if ( !r_hzmCharLight->integer || s_charLatchedN <= 0 || !srcFbo || !s_charViewValid
+		|| !rb_viewProj.valid || !tr.globalFogShader.program ) {
+		return;
+	}
+	VectorSet4( viewInfo, rb_viewProj.projMat10, rb_viewProj.projMat14, 1.0f, -1.0f );
+	VectorSet4( depth, rb_viewProj.projMat0 != 0.0f ? 1.0f / rb_viewProj.projMat0 : 0.0f,
+		rb_viewProj.projMat5 != 0.0f ? 1.0f / rb_viewProj.projMat5 : 0.0f, 0.0f, 1.0f );
+	// [round 63] no stacking: spots closer than 0.8 radius MERGE into one (centre averaged, radius grown to cover, the
+	// strongest strength) - six overlapping spots on the m5l2b verge multiplied into one near-black field (it60)
+	{
+		hzmCharSpot_t c[HZM_CHAR_MAX];
+		int n = 0, j, merged;
+		for ( i = 0; i < s_charLatchedN; i++ ) {
+			const hzmCharSpot_t *q = &s_charLatched[i];
+			merged = 0;
+			for ( j = 0; j < n && !merged; j++ ) {
+				vec3_t d;
+				float l;
+				VectorSubtract( q->org, c[j].org, d );
+				l = VectorLength( d );
+				if ( l < 0.8f * ( c[j].radius > q->radius ? c[j].radius : q->radius ) ) {
+					VectorMA( c[j].org, 0.5f, d, c[j].org );
+					c[j].radius = ( c[j].radius > q->radius ? c[j].radius : q->radius ) + 0.5f * l;
+					if ( c[j].radius > 1.6f * q->radius )
+						c[j].radius = 1.6f * q->radius;
+					if ( q->strength > c[j].strength )
+						c[j].strength = q->strength;
+					merged = 1;
+				}
+			}
+			if ( !merged )
+				c[n++] = *q;
+		}
+		memcpy( s_charLatched, c, sizeof( c[0] ) * n );
+		s_charLatchedN = n;
+	}
+	for ( i = 0; i < s_charLatchedN; i++ ) {
+		const float *p = s_charLatched[i].org, *m = s_charView;
+		for ( k = 0; k < 3; k++ ) {
+			spot[k] = m[k] * p[0] + m[4 + k] * p[1] + m[8 + k] * p[2] + m[12 + k];
+		}
+		spot[3] = s_charLatched[i].radius;
+		// .yzw = world up (0 0 1) in eye space: the view matrix's third column
+		VectorSet4( str, s_charLatched[i].strength * r_hzmCharGain->value, m[8], m[9], m[10] );
+		GL_BindToTMU( R_MsaaDepthMinMaxOr( tr.renderDepthImage ), TB_LEVELSMAP );
+		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_VIEWINFO, viewInfo );
+		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_FOGCOLORMASK, spot );
+		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_FOGDISTANCE, str );
+		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_FOGDEPTH, depth );
+		FBO_BlitFromTexture( tr.whiteImage, NULL, NULL, srcFbo, srcBox, &tr.globalFogShader, NULL,
+			GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO );
+	}
+	backEnd.msaaLinearValid = qfalse;
 }
 
 /*
@@ -878,6 +998,313 @@ void RB_GaussianBlur(FBO_t *srcFbo, FBO_t *dstFbo, float blur)
 }
 
 /*
+=============================================================================================================================
+HZM smoke&fire [2026-11-29] FIRE MASK - fire and flame sprites kept out of bloom and FXAA (bug-11705)
+
+Round 23 of the fire-smooth work (docs/proposals/smokefire_2026-11-24/PLAN.md 6c) measured the post chain as the thing
+that softens every additive flame: the flames are the brightest pixels on screen, so the bloom haloes every tongue, and
+FXAA smears the fine detail inside it (crispness 0.39 with both, 0.72 without, xemu 0.77).
+
+Design (a mask, not a second pass after post): a shader marked `qer_hzmFireMask` draws as before - same sort position,
+same fog, same tone curve, same occlusion by smoke in front of it. While the sprite list draws, the scene FBO writes
+COLOR0 and an R8 COLOR1 in the same pass (MRT, generic_fp out_Mask = colour x u_HzmParams.x: 1 for a fire stage,
+0 for any other sprite), so the mask has the scene's own samples and depth and costs no extra draw.
+At the head of the post chain the mask is resolved to a single-sample image; then
+  * the bloom bright pass weighs its input by (1 - mask): everything but the fire blooms exactly as before;
+  * FXAA returns the untouched source pixel where the mask is set;
+  * r_hzmFireGlow > 0 adds a separate glow from the fire pixels only (default 0: xemu shows no halo).
+Drawing the fire after the post chain instead was rejected: it loses the fog, the tone curve's exposure and the
+smoke-in-front ordering, all of which the mask keeps for free.
+
+Nothing changes where no `qer_hzmFireMask` shader drew in the view: no mask clear, no resolve, and both passes get
+u_HzmParams.x = 0, which is the unchanged shader path. r_hzmFireMask 0 after a run with it on: the attachment stays
+allocated until the next vid_restart and is never drawn or read. The legacy MSAA path (renderbuffer scene) is not
+covered: the mask stays off there, with one line.
+
+Cvars: r_hzmFireMask 1 (ARCHIVE; read at FBO_Init to allocate, live to use), r_hzmFireMaskGain 4 (mask R x gain,
+clamped to 1 = full weight), r_hzmFireGlow 0 (intensity of the fire-only glow), r_hzmFireGlowBlur 1 (0 = no blur:
+a tight glow from the half-res bright pass alone).
+=============================================================================================================================
+*/
+
+FBO_t    *FBO_Create(const char *name, int width, int height);   // tr_fbo.c defines these without a header prototype (as tr_msaa.c declares them)
+qboolean  R_CheckFBO(const FBO_t *fbo);
+
+#ifndef GL_R8
+#define GL_R8 0x8229
+#endif
+
+static struct {
+	cvar_t   *enable, *gain, *glow, *glowBlur;
+	image_t  *ssImage;      // the single-sample mask bloom / FXAA read (TB_DELUXEMAP)
+	image_t  *msImage;      // its multisample twin when the scene is multisampled (new MSAA path)
+	FBO_t    *sceneFbo;     // the scene FBO the mask is COLOR1 of
+	FBO_t    *ssFbo;        // ssImage as COLOR0: the resolve target
+	qboolean  needClear;    // a new world view began in sceneFbo: clear the mask when its sprite list starts
+	qboolean  inList;       // the sprite list is drawing into COLOR0 + COLOR1 right now
+	qboolean  drawn;        // a fire stage drew in this view
+	qboolean  ready;        // resolved for this post chain
+} s_fm;
+
+static void R_HZM_FireMaskCvars(void)
+{
+	if (s_fm.enable)
+		return;
+	s_fm.enable   = ri.Cvar_Get("r_hzmFireMask",     "1", CVAR_ARCHIVE);
+	s_fm.gain     = ri.Cvar_Get("r_hzmFireMaskGain", "4", 0);
+	s_fm.glow     = ri.Cvar_Get("r_hzmFireGlow",     "0", 0);
+	s_fm.glowBlur = ri.Cvar_Get("r_hzmFireGlowBlur", "1", 0);
+}
+
+void R_HZM_FireMaskInit(void)
+{
+	FBO_t   *scene = tr.sceneFbo;
+	int      w, h;
+	qboolean ms;
+
+	R_HZM_FireMaskCvars();
+	// every pointer from the previous init died with FBO_Shutdown / R_DeleteTextures
+	s_fm.ssImage = s_fm.msImage = NULL;
+	s_fm.sceneFbo = s_fm.ssFbo = NULL;
+	s_fm.needClear = qtrue;
+	s_fm.inList = s_fm.drawn = s_fm.ready = qfalse;
+
+	if (!s_fm.enable->integer || !scene || !tr.renderImage || !glRefConfig.framebufferObject || !glRefConfig.framebufferBlit
+	    || !qglDrawBuffers || !qglBindFragDataLocation || qglesMajorVersion >= 1
+	    || !(glRefConfig.glslMajorVersion > 1 || (glRefConfig.glslMajorVersion == 1 && glRefConfig.glslMinorVersion >= 30)))
+		return;   // generic_fp writes out_Mask on desktop GLSL 1.30+ only; elsewhere COLOR1 would take undefined values
+
+	ms = (qboolean)(tr.msaaSceneFbo && scene == tr.msaaSceneFbo && tr.msaaSamples >= 2);
+	if (!ms && tr.msaaResolveFbo)
+	{
+		ri.Printf(PRINT_ALL, "^~^~^ FIREMASK off: legacy MSAA scene (renderbuffers) is not covered\n");
+		return;
+	}
+	if (tr.numFBOs >= MAX_FBOS - 1)
+	{
+		ri.Printf(PRINT_ALL, "^~^~^ FIREMASK off: no FBO slot (%d of %d)\n", tr.numFBOs, MAX_FBOS);
+		return;
+	}
+
+	w = tr.renderImage->width;
+	h = tr.renderImage->height;
+
+	s_fm.ssImage = R_CreateImage("*hzmFireMask", NULL, w, h, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_R8);
+	s_fm.ssFbo = FBO_Create("_hzmFireMask", w, h);
+	FBO_AttachImage(s_fm.ssFbo, s_fm.ssImage, GL_COLOR_ATTACHMENT0, 0);
+	if (!R_CheckFBO(s_fm.ssFbo))
+	{
+		ri.Printf(PRINT_ALL, "^~^~^ FIREMASK off: the single-sample mask FBO is incomplete\n");
+		s_fm.ssFbo = NULL;
+		return;
+	}
+
+	if (ms)
+	{
+		GLint prev = 0;
+
+		s_fm.msImage = R_CreateImageMS("*hzmFireMaskMS", w, h, GL_R8);
+		qglGetIntegerv(GL_TEXTURE_BINDING_2D_MULTISAMPLE, &prev);
+		qglBindTexture(GL_TEXTURE_2D_MULTISAMPLE, s_fm.msImage->texnum);
+		qglTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, tr.msaaSamples, GL_R8, w, h, GL_TRUE);
+		qglBindTexture(GL_TEXTURE_2D_MULTISAMPLE, (GLuint)prev);
+		FBO_AttachImage(scene, s_fm.msImage, GL_COLOR_ATTACHMENT1, 0);
+	}
+	else
+	{
+		FBO_AttachImage(scene, s_fm.ssImage, GL_COLOR_ATTACHMENT1, 0);
+	}
+
+	if (!R_CheckFBO(scene))
+	{
+		// put the scene target back exactly as it was
+		qglNamedFramebufferTexture2DEXT(scene->frameBuffer, GL_COLOR_ATTACHMENT1, ms ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_2D, 0, 0);
+		R_CheckFBO(scene);
+		ri.Printf(PRINT_ALL, "^~^~^ FIREMASK off: the scene FBO is incomplete with the mask attached\n");
+		s_fm.ssFbo = NULL;
+		return;
+	}
+
+	s_fm.sceneFbo = scene;
+	ri.Printf(PRINT_ALL, "^~^~^ FIREMASK on %dx%d R8 samples=%d (%d FBOs)\n", w, h, ms ? tr.msaaSamples : 0, tr.numFBOs);
+}
+
+void RB_HZM_FireMaskBeginView(FBO_t *fbo)
+{
+	if (!s_fm.sceneFbo || fbo != s_fm.sceneFbo || (backEnd.refdef.rdflags & RDF_NOWORLDMODEL))
+		return;
+	s_fm.needClear = qtrue;
+	s_fm.drawn = qfalse;
+}
+
+/*
+[round 33] The sprite list draws COLOR0 + COLOR1 in ONE pass (MRT): the generic fragment shader writes out_Mask = its
+colour x u_HzmParams.x, which RB_HZM_FireMaskUniform sets to 1 for a qer_hzmFireMask stage and 0 for any other sprite
+(additive: + 0; alpha-blended smoke over a flame: mask x (1 - a)). Two draw-buffer changes per view. The first two
+designs drew every fire batch a second time - switching glDrawBuffer on the scene FBO (re-validated per batch: a batch
+per particle when the three tongue flipbooks alternate; 132 -> 72 fps on the close gable), then binding a mask FBO that
+shared the scene depth (worse, 123 -> 43: the shared multisample depth lost its compression on every switch).
+*/
+void RB_HZM_FireMaskSprites(qboolean begin)
+{
+	static const GLenum two[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+	static const GLenum one[1] = { GL_COLOR_ATTACHMENT0 };
+
+	if (!begin)
+	{
+		if (s_fm.inList)
+		{
+			if (glState.currentFBO != s_fm.sceneFbo)
+				FBO_Bind(s_fm.sceneFbo);
+			qglDrawBuffers(1, one);
+			s_fm.inList = qfalse;
+		}
+		return;
+	}
+
+	if (!s_fm.sceneFbo || glState.currentFBO != s_fm.sceneFbo || !s_fm.enable->integer || s_fm.inList
+	    || backEnd.depthFill || backEnd.projection2D || (backEnd.refdef.rdflags & RDF_NOWORLDMODEL))
+		return;
+
+	qglDrawBuffers(2, two);
+	if (s_fm.needClear)
+	{
+		// glClearBufferfv (GL 3.0, not in the qgl table) clears draw buffer 1 alone and leaves the shared clear colour;
+		// it honours the scissor (the view's own rectangle - all the post chain reads)
+		typedef void (APIENTRY *hzmClearBufferfv_t)(GLenum buffer, GLint drawbuffer, const GLfloat *value);
+		static hzmClearBufferfv_t clearBufferfv;
+		static qboolean tried;
+		static const GLfloat zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+		if (!tried)
+		{
+			clearBufferfv = (hzmClearBufferfv_t)SDL_GL_GetProcAddress("glClearBufferfv");
+			tried = qtrue;
+		}
+		if (!clearBufferfv)
+		{
+			qglDrawBuffers(1, one);
+			return;   // no clear = no mask (never reached on a GL 3 context)
+		}
+		clearBufferfv(GL_COLOR, 1, zero);
+		s_fm.needClear = qfalse;
+	}
+	s_fm.inList = qtrue;
+}
+
+void RB_HZM_FireMaskUniform(shaderProgram_t *sp, qboolean fire)
+{
+	vec4_t p;
+
+	if (!s_fm.inList)
+		return;
+	VectorSet4(p, fire ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+	GLSL_SetUniformVec4(sp, UNIFORM_HZMPARAMS, p);
+	if (fire)
+		s_fm.drawn = qtrue;
+}
+
+qboolean RB_HZM_FireMaskResolve(void)
+{
+	s_fm.ready = qfalse;
+	if (!s_fm.sceneFbo || !s_fm.drawn || !s_fm.enable->integer)
+		return qfalse;
+
+	if (s_fm.msImage)
+	{
+		int x = backEnd.viewParms.viewportX, y = backEnd.viewParms.viewportY;
+		int x1 = x + backEnd.viewParms.viewportWidth, y1 = y + backEnd.viewParms.viewportHeight;
+
+		qglScissor(x, y, x1 - x, y1 - y);
+		GL_BindFramebuffer(GL_READ_FRAMEBUFFER, s_fm.sceneFbo->frameBuffer);
+		GL_BindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fm.ssFbo->frameBuffer);
+		R_GfxReadBuffer(GL_COLOR_ATTACHMENT1);
+		qglBlitFramebuffer(x, y, x1, y1, x, y, x1, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		R_GfxReadBuffer(GL_COLOR_ATTACHMENT0);   // read-buffer state is per FBO: the scene's back to its default
+		GL_BindFramebuffer(GL_FRAMEBUFFER, 0);
+		glState.currentFBO = NULL;
+	}
+	s_fm.ready = qtrue;
+	return qtrue;
+}
+
+// [round 43] the tone pass: the fire-mask gain for u_HzmParams.y (0 = off) with the mask bound on TB_DELUXEMAP.
+// r_hzmFireTone (flags 0): 1 = masked fire pixels keep their hue through the tone curve; 2 (default, round 45) = shown as the
+// console showed additive fire (RB_HZM_FireToneLdr below); 0 = off
+float RB_HZM_FireToneGain(void)
+{
+	static cvar_t *r_hzmFireTone = NULL;
+
+	if (!r_hzmFireTone)
+		r_hzmFireTone = ri.Cvar_Get("r_hzmFireTone", "2", 0);
+	if (!r_hzmFireTone->integer || !s_fm.ready || !s_fm.ssImage || !s_fm.gain || s_fm.gain->value <= 0.0f)
+		return 0.0f;
+	GL_BindToTMU(s_fm.ssImage, TB_DELUXEMAP);
+	return s_fm.gain->value;
+}
+
+// [round 45] r_hzmFireTone 2: masked fire pixels are shown as the console showed additive fire - the raw sum clamped per
+// channel at r_hzmFireToneGain (no tone curve, no auto exposure). Returns that gain, 0 in mode 0 / 1.
+float RB_HZM_FireToneLdr(void)
+{
+	static cvar_t *r_hzmFireTone = NULL, *r_hzmFireToneGain = NULL;
+
+	if (!r_hzmFireTone)
+	{
+		r_hzmFireTone = ri.Cvar_Get("r_hzmFireTone", "2", 0);
+		r_hzmFireToneGain = ri.Cvar_Get("r_hzmFireToneGain", "1.15", 0);
+	}
+	if (r_hzmFireTone->integer != 2 || r_hzmFireToneGain->value <= 0.0f)
+		return 0.0f;
+	return r_hzmFireToneGain->value;
+}
+
+// for one post pass: bind the mask and set u_HzmParams (x = gain, y = mode). x = 0 (the unchanged pass) when no fire
+// drew. The caller restores the spare vec4 with FBO_SetHzmParams(saved).
+static qboolean RB_HZM_FireMaskBindPass(float mode, vec4_t saved)
+{
+	vec4_t p;
+
+	FBO_GetHzmParams(saved);
+	VectorSet4(p, 0.0f, mode, 0.0f, 0.0f);
+	if (s_fm.ready && s_fm.ssImage && s_fm.gain && s_fm.gain->value > 0.0f)
+	{
+		p[0] = s_fm.gain->value;
+		GL_BindToTMU(s_fm.ssImage, TB_DELUXEMAP);
+	}
+	FBO_SetHzmParams(p);
+	return (qboolean)(p[0] > 0.0f);
+}
+
+// the optional fire-only glow (r_hzmFireGlow > 0): the bloom chain once more on the fire pixels alone, through the same
+// bright pass (same threshold / mode in thresh), at its own intensity; r_hzmFireGlowBlur 0 skips the blur (tight glow)
+static void RB_HZM_FireGlow(FBO_t *srcFbo, ivec4_t srcBox, FBO_t *f0, FBO_t *f1, ivec4_t box, vec4_t thresh)
+{
+	vec4_t saved, color;
+	vec2_t dir;
+
+	if (!s_fm.ready || !s_fm.glow || s_fm.glow->value <= 0.0f)
+		return;
+	if (!RB_HZM_FireMaskBindPass(1.0f, saved))
+	{
+		FBO_SetHzmParams(saved);
+		return;
+	}
+	GL_BindToTMU(tr.calcLevelsImage, TB_LEVELSMAP);
+	FBO_Blit(R_MsaaLinearSource(srcFbo), srcBox, NULL, f0, box, &tr.bloomBrightShader, thresh, 0);
+	FBO_SetHzmParams(saved);
+	if (s_fm.glowBlur->integer)
+	{
+		VectorSet2(dir, 1.0f, 0.0f);
+		FBO_Blit(f0, box, dir, f1, box, &tr.bloomBlurShader, NULL, 0);
+		VectorSet2(dir, 0.0f, 1.0f);
+		FBO_Blit(f1, box, dir, f0, box, &tr.bloomBlurShader, NULL, 0);
+	}
+	VectorSet4(color, s_fm.glow->value, s_fm.glow->value, s_fm.glow->value, 1.0f);
+	FBO_Blit(f0, box, NULL, srcFbo, srcBox, NULL, color, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE);
+}
+
+/*
 =============
 RB_HZMBloom
 
@@ -914,6 +1341,7 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 	vec4_t  color;
 	int     mode;
 	FBO_t  *b0, *b1;
+	vec4_t  fmSaved, threshColor;   // HZM smoke&fire fire mask
 
 	if (!r_ppBloom) {
 		// same names and same defaults as renderergl1 tr_init.c, so one set of levers drives both
@@ -950,7 +1378,10 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 
 		// 1) bright-pass the scene into the half-res target (threshold rides u_Color.x; u_Color.z 0 = mode 0)
 		VectorSet4(color, r_ppBloomThreshold->value, 0.0f, 0.0f, 1.0f);
+		VectorCopy4(color, threshColor);
+		RB_HZM_FireMaskBindPass(0.0f, fmSaved);   // HZM smoke&fire: the fire stays out of the bloom (no-op without fire)
 		FBO_Blit(R_MsaaLinearSource(srcFbo), srcBox, NULL, tr.quarterFbo[0], quarterBox, &tr.bloomBrightShader, color, 0);   // HZM MSAA P2b
+		FBO_SetHzmParams(fmSaved);
 
 		// 2) horizontal then vertical 9-tap Gaussian, ping-ponging between the two half-res targets
 		VectorSet2(dir, 1.0f, 0.0f);
@@ -966,6 +1397,7 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 		color[3] = 1.0f;
 		FBO_Blit(tr.quarterFbo[0], quarterBox, NULL, srcFbo, srcBox, NULL, color,
 			GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE);
+		RB_HZM_FireGlow(srcFbo, srcBox, tr.quarterFbo[0], tr.quarterFbo[1], quarterBox, threshColor);
 		return;
 	}
 
@@ -986,7 +1418,10 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 	// the Hable-domain proxy reads the smoothed auto-exposure luminance; FBO_Blit does not touch
 	// TB_LEVELSMAP, so this bind survives into the bright pass. Harmless on the grade domain.
 	GL_BindToTMU(tr.calcLevelsImage, TB_LEVELSMAP);
+	VectorCopy4(color, threshColor);
+	RB_HZM_FireMaskBindPass(0.0f, fmSaved);   // HZM smoke&fire: the fire stays out of the bloom (no-op without fire)
 	FBO_Blit(R_MsaaLinearSource(srcFbo), srcBox, NULL, b0, bloomBox, &tr.bloomBrightShader, color, 0);   // HZM MSAA P2b
+	FBO_SetHzmParams(fmSaved);
 
 	// separable blur on the 16F pair (u_dir rides u_InvTexRes via FBO_Blit's srcTexScale, as in mode 0)
 	VectorSet2(dir, 1.0f, 0.0f);
@@ -1002,6 +1437,7 @@ void RB_HZMBloom(FBO_t *srcFbo, ivec4_t srcBox)
 	color[3] = 1.0f;
 	FBO_Blit(b0, bloomBox, NULL, srcFbo, srcBox, NULL, color,
 		GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE);
+	RB_HZM_FireGlow(srcFbo, srcBox, b0, b1, bloomBox, threshColor);
 }
 
 /*
@@ -1332,7 +1768,11 @@ void RB_HZMScreenFx(FBO_t *srcFbo, ivec4_t srcBox)
 	// FXAA stays ON: it anti-aliases the scene before EASU (which expects AA input).
 	if (r_ppFXAA->integer && !(tr.renderScaleActive && tr.renderScale > 1.0f))
 	{
+		vec4_t fmSaved;
+
+		RB_HZM_FireMaskBindPass(0.0f, fmSaved);   // HZM smoke&fire: fire pixels keep the un-smeared source (no-op without fire)
 		FBO_Blit(srcFbo, srcBox, texScale, tr.screenScratchFbo, srcBox, &tr.fxaaShader, NULL, 0);
+		FBO_SetHzmParams(fmSaved);
 		FBO_FastBlit(tr.screenScratchFbo, srcBox, srcFbo, srcBox, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 	}
 

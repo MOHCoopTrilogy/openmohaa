@@ -325,6 +325,12 @@ static void R_AddDynamicLightTyped( const vec3_t org, float intensity, float r, 
 	if ( R_HZM_SpotIntake( org, intensity, r, g, b, type, &hzmVerdict ) ) {
 		return;
 	}
+	// HZM smoke&fire char light (6c stage 4): an all-negative colour is a CHAR spot - darkening by multiply in the post
+	// pass (tr_postprocess.c RB_HZM_CharPass), never a negative light. r_hzmCharLight 0 = drop it.
+	if ( r < 0.0f && g < 0.0f && b < 0.0f ) {
+		R_HZM_CharAdd( org, intensity, -( r + g + b ) / 3.0f );
+		return;
+	}
 	if ( r_numdlights >= MAX_DLIGHTS ) {
 		return;
 	}
@@ -653,6 +659,7 @@ void RE_RenderScene( const refdef_t *fd ) {
 		return;
 	}
 	GLimp_LogComment( "====== RE_RenderScene =====\n" );
+	R_HZM_CharLatchScene( fd );   // HZM smoke&fire char light: the main world view takes this frame's char spots
 
 	if ( r_norefresh->integer ) {
 		return;
@@ -1082,6 +1089,19 @@ void RE_AddRefSpriteToScene(const refEntity_t* ent) {
 
 	for (i = 0; i < 4; ++i) {
 		spr->shaderRGBA[i] = ent->shaderRGBA[i];
+	}
+
+	// [smoke&fire D7] cgame asks for grid lighting (tik `spritegridlighting`, cg_hzmSmokeGridLight 1). Lit only when
+	// the sprite's first stage is NOT additive (dst ONE): an additive fire/glow is self-lit and would go dark at night.
+	if ( ( ent->renderfx & RF_HZM_GRIDLIT ) && ent->hModel > 0 && ent->hModel < tr.numModels
+	     && tr.models[ent->hModel]->type == MOD_SPRITE && tr.models[ent->hModel]->d.sprite
+	     && tr.models[ent->hModel]->d.sprite->shader && tr.models[ent->hModel]->d.sprite->shader->stages[0]
+	     && ( tr.models[ent->hModel]->d.sprite->shader->stages[0]->stateBits & GLS_DSTBLEND_BITS ) != GLS_DSTBLEND_ONE ) {
+		vec3_t vLight;
+		R_GetLightingForSmoke( vLight, ent->origin );
+		for (i = 0; i < 3; ++i) {
+			spr->shaderRGBA[i] = (byte)( (float)ent->shaderRGBA[i] * vLight[i] );
+		}
 	}
 
     ++r_numsprites;

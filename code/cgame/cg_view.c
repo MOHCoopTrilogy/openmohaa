@@ -2816,6 +2816,104 @@ void CG_AddHeat(float amount)
     }
 }
 
+// HZM smoke & fire Phase 2 - BLAST CAMERA SHAKE (docs/proposals/smokefire_2026-11-24/PLAN.md, Phase 2 design P2-E).
+// A render-only view offset: it never touches cg.viewkick (weapon recoil state) or the usercmd angles, so the aim
+// point does not move. Fed by the tik command `blastshake <mag deg> <radius u> <dur s>` (every blast / vehicle death
+// tik carries one; the explosion-message path plays those tiks too, so there is ONE source per blast, no double).
+// Strength = mag * (1 - d/radius)^2 * coop_blastShake; ADS / scope x0.35; the summed offset is capped at 2.5 deg so a
+// barrage never stacks into a spin. coop_blastShake: 0 = off (the A/B key), 1 = the approved light default; flags 0,
+// never archived (TRAPS T7: the code default is what players get).
+#define HZM_SHAKE_MAX 8
+static struct {
+    int   start;
+    int   dur;
+    float amp;
+    float ph;
+} s_hzmShake[HZM_SHAKE_MAX];
+
+void CG_HzmBlastShake(const vec3_t org, float mag, float radius, float dur)
+{
+    static cvar_t *pBS = NULL;
+    vec3_t         vd;
+    float          d, f, amp, weakest;
+    int            i, slot;
+
+    if (!pBS) {
+        pBS = cgi.Cvar_Get("coop_blastShake", "1", 0);
+    }
+    if (!pBS || pBS->value <= 0.0f || radius < 1.0f || dur <= 0.0f || mag <= 0.0f) {
+        return;
+    }
+    VectorSubtract(org, cg.refdef.vieworg, vd);
+    d = VectorLength(vd);
+    if (d >= radius) {
+        return;
+    }
+    f   = 1.0f - d / radius;
+    amp = mag * f * f * pBS->value;
+    if (amp < 0.02f) {
+        return;
+    }
+    slot    = 0;
+    weakest = 1e9f;
+    for (i = 0; i < HZM_SHAKE_MAX; i++) {
+        float left = (float)(s_hzmShake[i].start + s_hzmShake[i].dur - cg.time);
+        float w    = left > 0.0f ? s_hzmShake[i].amp * left / (float)(s_hzmShake[i].dur > 0 ? s_hzmShake[i].dur : 1) : 0.0f;
+        if (w < weakest) {
+            weakest = w;
+            slot    = i;
+        }
+    }
+    s_hzmShake[slot].start = cg.time;
+    s_hzmShake[slot].dur   = (int)(dur * 1000.0f);
+    s_hzmShake[slot].amp   = amp;
+    s_hzmShake[slot].ph    = (float)(cg.time % 9973) * 0.37f + d * 0.01f;
+    if (cgi.Cvar_Get("coop_blastShakeDbg", "0", 0)->integer) {
+        cgi.Printf("^~^~^ BLASTSHAKE mag %.2f rad %.0f dist %.0f amp %.3f dur %.2f\n", mag, radius, d, amp, dur);
+    }
+}
+
+static void CG_HzmBlastShakeApply(vec3_t ang)
+{
+    float p = 0.0f, y = 0.0f, r = 0.0f, tot, sc;
+    int   i;
+
+    for (i = 0; i < HZM_SHAKE_MAX; i++) {
+        float t, e, a, s;
+        if (s_hzmShake[i].dur <= 0) {
+            continue;
+        }
+        t = (float)(cg.time - s_hzmShake[i].start);
+        if (t < 0.0f || t >= (float)s_hzmShake[i].dur) {
+            s_hzmShake[i].dur = 0;
+            continue;
+        }
+        // fast attack (40 ms), quadratic decay; three detuned sines per axis = a jolt, not a wobble
+        e = t < 40.0f ? t / 40.0f : 1.0f;
+        a = 1.0f - t / (float)s_hzmShake[i].dur;
+        e *= a * a;
+        a = s_hzmShake[i].amp * e;
+        s = t * 0.001f;
+        p += a * (float)(0.60 * sin(s * 2.0 * M_PI * 17.0 + s_hzmShake[i].ph) + 0.40 * sin(s * 2.0 * M_PI * 29.0 + 1.3 * s_hzmShake[i].ph));
+        y += a * 0.55f * (float)(0.65 * sin(s * 2.0 * M_PI * 13.0 + 2.1 * s_hzmShake[i].ph) + 0.35 * sin(s * 2.0 * M_PI * 23.0 + 0.7 * s_hzmShake[i].ph));
+        r += a * 0.70f * (float)sin(s * 2.0 * M_PI * 11.0 + 1.7 * s_hzmShake[i].ph);
+    }
+    tot = (float)sqrt(p * p + y * y + r * r);
+    if (tot <= 0.0f) {
+        return;
+    }
+    sc = 1.0f;
+    if (tot > 2.5f) {
+        sc = 2.5f / tot;
+    }
+    if (CG_AimingDownSights() || cg.snap->ps.stats[STAT_INZOOM]) {
+        sc *= 0.35f;
+    }
+    ang[0] += p * sc;
+    ang[1] += y * sc;
+    ang[2] += r * sc;
+}
+
 // HZM coop - LOCALIZED MUZZLE HEAT 0..1. A SEPARATE channel from s_coopHeat: gunfire bumps THIS (via
 // CG_AddMuzzleHeat from cg_parsemsg.cpp), and it's published as r_ppMuzzleHeat to drive the tight,
 // gun-anchored heat shimmer in the renderer (NOT the fullscreen explosion warp). Decays on the same fade.
@@ -8250,6 +8348,25 @@ static void CG_HL_UpdateFrame(void)
     // or the coop day/night cycle below half light. A map with no fog and no cycle is never "dark" - no beam there.
     dark = ((fp > 0.0f && lum <= s_hlDarkFog->value) || s_hlDaylight->value < 0.5f) ? qtrue : qfalse;
     rain = (CG_CoopPrecipType() == PRECIP_RAIN) ? qtrue : qfalse;
+    // HZM smoke&fire [round 28] the fire's day-map darkening under the flame (renderer r_hzmFireDarken, PLAN 6c step 5):
+    // on by day, off at night (the darkening dirties the cores on a dark map). cg_hzmFireDarken -1 auto / 0 off / 1 on.
+    {
+        static cvar_t *cg_hzmFireDarken = NULL, *cg_hzmFireDarkenK = NULL;
+        static int     lastDarken = -2;
+        static float   lastK = -1.0f;
+        int            want;
+
+        if (!cg_hzmFireDarken) {
+            cg_hzmFireDarken  = cgi.Cvar_Get("cg_hzmFireDarken", "-1", 0);
+            cg_hzmFireDarkenK = cgi.Cvar_Get("cg_hzmFireDarkenK", "0.5", 0);   // strength by day (round 31: 0.5 orange, 0.7-1 rusty)
+        }
+        want = cg_hzmFireDarken->integer < 0 ? (dark ? 0 : 1) : (cg_hzmFireDarken->integer ? 1 : 0);
+        if (want != lastDarken || cg_hzmFireDarkenK->value != lastK) {
+            cgi.Cvar_Set("r_hzmFireDarken", want ? cg_hzmFireDarkenK->string : "0");
+            lastDarken = want;
+            lastK = cg_hzmFireDarkenK->value;
+        }
+    }
 
     s_hl.fogDist  = fp;
     s_hl.fogLum   = lum;
@@ -10089,6 +10206,7 @@ static int CG_CalcViewValues(void)
         }
         cg.refdefViewAngles[0] += cg.viewkick[0];
         cg.refdefViewAngles[1] += cg.viewkick[1];
+        CG_HzmBlastShakeApply(cg.refdefViewAngles);   // HZM smoke&fire Phase 2: render-only blast shake (not recoil)
 
         if (cg.viewkick[0] || cg.viewkick[1]) {
             int   i;
