@@ -377,6 +377,16 @@ void Actor::Grenade_EventDetach(Event *ev)
     m_pGrenade->groundentity      = NULL;
 }
 
+// HZM coop [anim-eng] why a disc soldier chose what he did with a live grenade (developer 1 only)
+static void CoopEaGrDec(Actor *a, const char *what, const Vector& g)
+{
+    if ((a->m_bCoopGrenLeftHand || a->m_bCoopStraightKick) && developer->integer) {
+        gi.Printf("^~^~^ EAGRDEC ent %d %s gren(%.0f %.0f %.0f) dist %.0f enemypos(%.0f %.0f %.0f)\n", a->entnum, what,
+                  g.x, g.y, g.z, (g - a->origin).lengthXY(), a->m_vLastEnemyPos.x, a->m_vLastEnemyPos.y,
+                  a->m_vLastEnemyPos.z);
+    }
+}
+
 void Actor::Begin_Grenade(void)
 {
     DoForceActivate();
@@ -426,6 +436,7 @@ void Actor::Begin_Grenade(void)
         }
 
         if (!bHasThrowTarget) {
+            CoopEaGrDec(this, "flee-notarget", m_vGrenadePos);
             m_eGrenadeState = AI_GRENSTATE_FLEE;
             Grenade_Flee();
             return;
@@ -435,6 +446,7 @@ void Actor::Begin_Grenade(void)
         fDistSquared = VectorLength2DSquared(vDelta);
 
         if (fDistSquared >= Square(256)) {
+            CoopEaGrDec(this, "flee-far", m_vGrenadePos);
             m_eGrenadeState = AI_GRENSTATE_FLEE;
             Grenade_Flee();
             return;
@@ -449,6 +461,7 @@ void Actor::Begin_Grenade(void)
         }
 
         if (GrenadeWillHurtTeamAt(m_vLastEnemyPos)) {
+            CoopEaGrDec(this, "flee-team", m_vGrenadePos);
             m_eGrenadeState = AI_GRENSTATE_FLEE;
             Grenade_Flee();
             return;
@@ -457,6 +470,7 @@ void Actor::Begin_Grenade(void)
         Vector vFace = vDelta;
         if (CanKickGrenade(m_vGrenadePos, m_vLastEnemyPos, vFace, &m_vGrenadeVel)) {
             m_eGrenadeMode = AI_GREN_KICK;
+            CoopEaGrDec(this, "kick", m_vGrenadePos);
 
             m_vKickDir   = m_vGrenadeVel;
             m_vKickDir.z = 0;
@@ -471,6 +485,7 @@ void Actor::Begin_Grenade(void)
         }
 
         if (!CanGetGrenadeFromAToB(m_vGrenadePos, m_vLastEnemyPos, true, &m_vGrenadeVel, &m_eGrenadeMode)) {
+            CoopEaGrDec(this, "flee-nothrow", m_vGrenadePos);
             m_eGrenadeState = AI_GRENSTATE_FLEE;
             Grenade_Flee();
             return;
@@ -478,6 +493,7 @@ void Actor::Begin_Grenade(void)
 
         m_pGrenade->enemy = this;
 
+        CoopEaGrDec(this, "throw", m_vGrenadePos);
         m_eGrenadeState = AI_GRENSTATE_THROW_ACQUIRE;
         PostponeEvent(EV_Projectile_Explode, 0.75);
 
