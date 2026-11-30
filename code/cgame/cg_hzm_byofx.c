@@ -401,6 +401,29 @@ int CG_HzmByoDlight(const char *tikiName, int firstPerson, float *rgb, float *ra
 }
 
 /*
+CG_HzmByoFxSetEffect - a special effect (cg_specialfx.cpp: explosions, impacts) runs its commands with no current tiki;
+it names its model here while they run, so fxlight / fxlightoff can match it (NULL = none running).
+*/
+static const char *s_effName;
+static const void *s_effKey;
+
+void CG_HzmByoFxSetEffect(const char *model, const void *key)
+{
+    s_effName = model;
+    s_effKey  = key;
+}
+
+const char *CG_HzmByoFxEffectName(void)
+{
+    return s_effName;
+}
+
+const void *CG_HzmByoFxEffectKey(void)
+{
+    return s_effKey;
+}
+
+/*
 CG_HzmByoGunLightsOwned - 1 when this map's fxmap sets the gun lights (any dlight / dlightoff line): the engine's own
 per-bullet coop muzzle light (cg_parsemsg, coop_muzzleLight) is then skipped, so a disc gun with no light shows none and
 a disc gun with a light shows only its own. The bullet message names no gun, so this is per map, not per gun.

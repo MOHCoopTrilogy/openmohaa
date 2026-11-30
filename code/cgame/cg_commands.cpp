@@ -36,6 +36,18 @@ int          current_entity_number = -1;
 centity_t   *current_centity       = NULL;
 float        current_scale         = -1;
 dtiki_t     *current_tiki          = nullptr;
+
+// HZM coop [standins r8c] the byofx light hooks' tiki: the running tiki, or - for a special effect (the SFX table:
+// explosions, impacts), which runs with current_tiki NULL - the effect's own model (cg_specialfx.cpp)
+static const char *ByoFxName(void)
+{
+    return current_tiki ? current_tiki->name : CG_HzmByoFxEffectName();
+}
+
+static const void *ByoFxKey(void)
+{
+    return current_tiki ? (const void *)current_tiki : CG_HzmByoFxEffectKey();
+}
 cvar_t      *cg_showemitters;
 cvar_t      *cg_physics_fps;
 
@@ -4822,9 +4834,9 @@ void ClientGameCommandManager::TagDynamicLight(Event *ev)
         m_spawnthing->cgd.lightType = 0;
     }
     // HZM coop [standins r8] a converted disc map lights a gun's shot with the disc's own muzzle light values
-    if (current_tiki) {
+    if (ByoFxName()) {
         float rgb[3], radius, life;
-        int   r = CG_HzmByoDlight(
+        int   r = !current_tiki ? 0 : CG_HzmByoDlight(
             current_tiki->name,
             current_entity && (current_entity->renderfx & RF_FIRST_PERSON) ? 1 : 0,
             rgb,
@@ -4833,7 +4845,7 @@ void ClientGameCommandManager::TagDynamicLight(Event *ev)
         );
 
         if (r == 0) {
-            r = CG_HzmByoFxLight(current_tiki->name, current_tiki, rgb, &radius, &life);
+            r = CG_HzmByoFxLight(ByoFxName(), ByoFxKey(), rgb, &radius, &life);
         }
         if (r == 2) {
             return;
@@ -4882,9 +4894,9 @@ void ClientGameCommandManager::OriginDynamicLight(Event *ev)
         m_spawnthing->cgd.lightType = 0;
     }
     // HZM coop [standins r8] a converted disc map gives an effect's light the disc's own values (cg_hzm_byofx.c)
-    if (current_tiki) {
+    if (ByoFxName()) {
         float rgb[3], radius, life;
-        int   r = CG_HzmByoFxLight(current_tiki->name, current_tiki, rgb, &radius, &life);
+        int   r = CG_HzmByoFxLight(ByoFxName(), ByoFxKey(), rgb, &radius, &life);
 
         if (r == 2) {
             return;
@@ -5034,9 +5046,9 @@ void ClientGameCommandManager::EndBlockDynamicLight()
     }
 
     // HZM coop [standins r8] a converted disc map gives an effect's light the disc's own values (cg_hzm_byofx.c)
-    if (current_tiki) {
+    if (ByoFxName()) {
         float rgb[3], radius, life;
-        int   r = CG_HzmByoFxLight(current_tiki->name, current_tiki, rgb, &radius, &life);
+        int   r = CG_HzmByoFxLight(ByoFxName(), ByoFxKey(), rgb, &radius, &life);
 
         if (r == 2) {
             return;
