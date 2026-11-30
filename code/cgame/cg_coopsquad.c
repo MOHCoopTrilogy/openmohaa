@@ -52,6 +52,14 @@ static cvar_t   *s_cvStars, *s_cvMark, *s_cvSess, *s_cvHud;
    to a cover spot of its own: the ghosts show the cover, and the order is centred where the player aims. */
 static cvar_t   *s_cvGhostOn, *s_cvGhost;
 static int       s_sqHoldSent;
+static int       s_ghMove, s_ghAtk; // [squadghost] the server's ghosts in this snapshot, by kind (CG_DrawCoopSquad)
+
+// [squadghost] the marker names a soldier (PM_ATTACK) but the server, whose call it is (squadcmd.scr isFoe), previews a
+// MOVE there (a friendly, a man the server's trace does not reach): show the server's verdict, not the client's guess
+static qboolean CG_SqAttackShown(void)
+{
+    return !(s_ghMove > 0 && s_ghAtk == 0);
+}
 static qhandle_t s_hWhite;
 
 // the placement marker (only while the key is held past SQ_HOLD_MS)
@@ -555,6 +563,10 @@ void CG_CoopSquadAddScene(void)
         col[0] = col[1] = col[2] = 0.62f;
         break;
     case PM_ATTACK: // [sqattack] orange: fire on him
+        if (!CG_SqAttackShown()) { // [squadghost] the server previews a move there
+            col[0] = 0.95f; col[1] = 0.92f; col[2] = 0.78f;
+            break;
+        }
         col[0] = 1.0f; col[1] = 0.55f; col[2] = 0.10f;
         break;
     default:
@@ -865,6 +877,7 @@ void CG_DrawCoopSquad(qboolean draw)
         static qhandle_t wh;
         int              k;
         float            H2 = (float)cgs.glconfig.vidHeight;
+        int              nMove = 0, nAtk = 0;
         if (!wh) {
             wh = cgi.R_RegisterShaderNoMip("*white");
         }
@@ -886,6 +899,11 @@ void CG_DrawCoopSquad(qboolean draw)
             vec4_t               c;
             if (es->modelindex != modIdx[0] && es->modelindex != modIdx[1]) {
                 continue;
+            }
+            if (Q_stristr(CG_ConfigString(CS_MODELS + es->modelindex), "atk")) {
+                nAtk++;
+            } else {
+                nMove++;
             }
             VectorCopy(cg_entities[es->number].lerpOrigin, hp);
             {
@@ -925,6 +943,10 @@ void CG_DrawCoopSquad(qboolean draw)
             }
         }
         cgi.R_SetColor(NULL);
+        s_ghMove = nMove;
+        s_ghAtk  = nAtk;
+    } else {
+        s_ghMove = s_ghAtk = 0;
     }
     if (draw && s_pmOn && cg.snap) {
         // [bug-11337] the ring's outline in 2D as well, over everything: the ground polys can sink under terrain the
@@ -988,12 +1010,12 @@ void CG_DrawCoopSquad(qboolean draw)
             if (s_pmState == PM_CANCEL) {
                 lc[0] = lc[1] = lc[2] = 0.75f;
             }
-            if (s_pmState == PM_ATTACK) {
+            if (s_pmState == PM_ATTACK && CG_SqAttackShown()) {
                 lc[0] = 1.0f; lc[1] = 0.62f; lc[2] = 0.22f;
             }
             lc[3] = 0.95f;
             if (s_pmState == PM_OPEN || s_pmState == PM_COVER || s_pmState == PM_ATTACK) {
-                Com_sprintf(txt, sizeof(txt), "%s  %i m", s_pmWhy, m);
+                Com_sprintf(txt, sizeof(txt), "%s  %i m", (s_pmState == PM_ATTACK && !CG_SqAttackShown()) ? "MOVE" : s_pmWhy, m);
             } else {
                 Com_sprintf(txt, sizeof(txt), "%s", s_pmWhy);
             }
