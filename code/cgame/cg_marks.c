@@ -1174,7 +1174,7 @@ static int CG_IsWallBloodShader(int shader)
 //             temporary polys each frame (no mark-pool churn, no multiply stacking); when a run stops they are laid once as
 //             ordinary marks that carry the spatter's time, so they live, fade and are capped with it (coop_wallBloodTime /
 //             coop_wallBloodMax). The same multiply stain as the spatter: the wall's light carries, dark in shadow.
-//   speed   - eases out over ~1.3-3.6 s (longer runs take longer), with a slight stutter; it starts 0.15-1 s after the hit.
+//   speed   - eases out over ~2-6 s (longer runs take longer), with a slight stutter; it starts 0.15-1 s after the hit.
 // Off with com_blood 0, coop_wallBlood 0, coop_wallBloodRun 0 or cg_addMarks 0 (a growing run is dropped at once).
 #include "cg_wallblood_runs.h"
 
@@ -1537,7 +1537,7 @@ void CG_WallBloodRunsStart(
         r->active     = 1;
         r->parentTime = cg.time;
         r->startTime  = cg.time + 150 + k * 250 + (int)(rd * 350.0f);
-        r->dur        = (int)((900.0f + r->len * 45.0f) * (0.8f + 0.4f * rs));
+        r->dur        = (int)((1500.0f + r->len * 70.0f) * (0.8f + 0.4f * rs)); // QA r3: 900 + 45 L read as a flick
         r->quadW      = tw / 0.36f;
         r->stall      = rs * 6.28f;
         r->var        = (int)(rv * 3.999f);
@@ -1591,7 +1591,7 @@ static void CG_WallBloodRunsUpdate(void)
             r->active = 0;
             continue;
         }
-        e = 1.0f - (float)pow(1.0f - u, 2.2f);                     // fast off the drop, slowing to a stop
+        e = 1.0f - (float)pow(1.0f - u, 1.5f);                     // off the drop at 1.5x, slowing to a stop
         e += 0.025f * (float)sin(u * 18.85f + r->stall) * u * (1.0f - u); // a slight stutter
         e = e < 0.0f ? 0.0f : (e > 1.0f ? 1.0f : e);
         l = r->len * e;
