@@ -527,6 +527,13 @@ void CG_Decal(centity_t *cent)
         if (pTriMarks) {
             cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
         }
+        // HZM coop [user 2026-11-30] RUNNING WALL BLOOD: game.dll asked for surfaces[3] runs off this spatter, seeded by
+        // surfaces[4] (0 from an older server = none); cg_marks.c grows them down the wall
+        if (bWallBlood && s1->surfaces[3] > 0) {
+            CG_WallBloodRunsStart(
+                decalName, s1->origin, dir, s1->angles[2], fRadius, fAspect, s1->surfaces[3], s1->surfaces[4], s1->number
+            );
+        }
     }
 }
 

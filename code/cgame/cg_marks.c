@@ -618,6 +618,63 @@ passed to the renderer.
 */
 
 static int CG_IsWallBloodShader(int shader); // HZM coop wall blood (defined with CG_AddMarks)
+static int CG_IsWallBloodRunShader(int shader); // HZM coop running wall blood (defined with CG_AddMarks)
+
+// HZM coop wall blood (QA 2026-11-29, bug-11753): keep only the fragments of a wall-blood mark that lie on the wall - drop
+// every world fragment whose face is more than ~45 degrees off the mark's normal (the 32 u projection smeared the part of a
+// spatter that reaches a floor or ledge into long streaks there) and duplicate fragments (a multiply stain laid twice on one
+// plane squares its darkening into a hard-edged block). Shared by CG_ImpactMark and the growing runs. Returns the count kept.
+static int CG_WallBloodFilterFragments(vec3_t *markPoints, markFragment_t *markFragments, int numFragments, const vec3_t normal)
+{
+    int i;
+    int keep = 0;
+    for (i = 0; i < numFragments; i++) {
+        markFragment_t *f = &markFragments[i];
+        qboolean        ok = qtrue;
+        if (f->iIndex >= 0 && f->numPoints >= 3) {
+            vec3_t e1, e2, n;
+            VectorSubtract(markPoints[f->firstPoint + 1], markPoints[f->firstPoint], e1);
+            VectorSubtract(markPoints[f->firstPoint + 2], markPoints[f->firstPoint], e2);
+            CrossProduct(e1, e2, n);
+            if (VectorNormalize(n) > 0.001f && fabs(DotProduct(n, normal)) < 0.7f) {
+                ok = qfalse;
+            }
+        }
+        // a multiply stain laid twice on the same plane squares its darkening into a hard-edged block (QA: a black
+        // rectangle where a wall has two coplanar faces, or the same face came back twice): keep one fragment per
+        // plane + area - same face normal, same plane distance and the same centre within 1 u = a duplicate
+        if (ok && f->numPoints >= 3) {
+            vec3_t c0, n0;
+            int    k, m;
+            VectorClear(c0);
+            for (m = 0; m < f->numPoints; m++) {
+                VectorAdd(c0, markPoints[f->firstPoint + m], c0);
+            }
+            VectorScale(c0, 1.0f / f->numPoints, c0);
+            for (k = 0; k < keep && ok; k++) {
+                markFragment_t *g = &markFragments[k];
+                vec3_t          c1;
+                if (g->iIndex != f->iIndex || g->numPoints != f->numPoints) {
+                    continue;
+                }
+                VectorClear(c1);
+                for (m = 0; m < g->numPoints; m++) {
+                    VectorAdd(c1, markPoints[g->firstPoint + m], c1);
+                }
+                VectorScale(c1, 1.0f / g->numPoints, c1);
+                VectorSubtract(c1, c0, n0);
+                if (VectorLength(n0) < 1.0f) {
+                    ok = qfalse;
+                }
+            }
+        }
+        if (ok) {
+            markFragments[keep++] = *f;
+        }
+    }
+    return keep;
+}
+
 
 // HZM coop - the mod's blood marks (see CG_ImpactMark): wall blood + the blood decal shaders the game and the gore tikis lay
 static int CG_IsModBloodShader(int shader)
@@ -636,7 +693,7 @@ static int CG_IsModBloodShader(int shader)
             return 1;
         }
     }
-    return CG_IsWallBloodShader(shader);
+    return CG_IsWallBloodShader(shader) || CG_IsWallBloodRunShader(shader);
 }
 
 void CG_ImpactMark(
@@ -800,52 +857,7 @@ void CG_ImpactMark(
     // stretched into long smears there (Frontline wood: the lower half of a splash smeared across the floor). Blood on
     // the wall does not land on the floor below it: drop every world fragment whose face is more than ~45 degrees off.
     if (CG_IsWallBloodShader(markShader)) {
-        int keep = 0;
-        for (i = 0; i < numFragments; i++) {
-            markFragment_t *f = &markFragments[i];
-            qboolean        ok = qtrue;
-            if (f->iIndex >= 0 && f->numPoints >= 3) {
-                vec3_t e1, e2, n;
-                VectorSubtract(markPoints[f->firstPoint + 1], markPoints[f->firstPoint], e1);
-                VectorSubtract(markPoints[f->firstPoint + 2], markPoints[f->firstPoint], e2);
-                CrossProduct(e1, e2, n);
-                if (VectorNormalize(n) > 0.001f && fabs(DotProduct(n, info.axis[0])) < 0.7f) {
-                    ok = qfalse;
-                }
-            }
-            // a multiply stain laid twice on the same plane squares its darkening into a hard-edged block (QA: a black
-            // rectangle where a wall has two coplanar faces, or the same face came back twice): keep one fragment per
-            // plane + area - same face normal, same plane distance and the same centre within 1 u = a duplicate
-            if (ok && f->numPoints >= 3) {
-                vec3_t c0, n0;
-                int    k, m;
-                VectorClear(c0);
-                for (m = 0; m < f->numPoints; m++) {
-                    VectorAdd(c0, markPoints[f->firstPoint + m], c0);
-                }
-                VectorScale(c0, 1.0f / f->numPoints, c0);
-                for (k = 0; k < keep && ok; k++) {
-                    markFragment_t *g = &markFragments[k];
-                    vec3_t          c1;
-                    if (g->iIndex != f->iIndex || g->numPoints != f->numPoints) {
-                        continue;
-                    }
-                    VectorClear(c1);
-                    for (m = 0; m < g->numPoints; m++) {
-                        VectorAdd(c1, markPoints[g->firstPoint + m], c1);
-                    }
-                    VectorScale(c1, 1.0f / g->numPoints, c1);
-                    VectorSubtract(c1, c0, n0);
-                    if (VectorLength(n0) < 1.0f) {
-                        ok = qfalse;
-                    }
-                }
-            }
-            if (ok) {
-                markFragments[keep++] = *f;
-            }
-        }
-        numFragments = keep;
+        numFragments = CG_WallBloodFilterFragments(markPoints, markFragments, numFragments, info.axis[0]);
         if (!numFragments) {
             return;
         }
@@ -1146,6 +1158,454 @@ static int CG_IsWallBloodShader(int shader)
     return 0;
 }
 
+// ---- HZM coop [user 2026-11-30] RUNNING WALL BLOOD -----------------------------------------------------------------------
+// "blood seems to work on walls, if we could have it sometimes run down the wall too that would be dope". game.dll
+// (Sentient::CoopWallBloodFx) gives some heavy splashes / streaks on a vertical wall a RUN COUNT (Decal surfaces[3], 1-3) and
+// a SEED (surfaces[4]); nothing else goes on the wire. Every client grows the same runs from them: the seed picks lengths,
+// timing and texture variants, and the walk down the wall is a world trace, the same on every client.
+//   where   - the bottom of the spatter texture's heaviest drops (cg_wallblood_runs.h, written by gen_wallblood.py from the
+//             same draw as the textures), mapped through the decal's own axes / radius / stretch exactly as CG_ImpactMark
+//   how far - 10-60 u by seed and drop size, then walked down the wall in 2 u steps: it stops above a ledge or floor (a
+//             trace 1 u off the wall along the run is blocked) and where the wall face ends (doorway, corner, recess: a
+//             trace into the wall under the run's centre or either edge misses, turns, or lands off the plane)
+//   drawn   - the TRAIL (coop_wallblood_run<n>: a narrow quad from the drop down to the final length, its texture mapped over
+//             that final length and revealed from the top, so what has run stays put and only the tip moves) and the BEAD
+//             (coop_wallblood_bead<n>) riding the tip on the trail's wobbling centre line. While growing both are drawn as
+//             temporary polys each frame (no mark-pool churn, no multiply stacking); when a run stops they are laid once as
+//             ordinary marks that carry the spatter's time, so they live, fade and are capped with it (coop_wallBloodTime /
+//             coop_wallBloodMax). The same multiply stain as the spatter: the wall's light carries, dark in shadow.
+//   speed   - eases out over ~1.3-3.6 s (longer runs take longer), with a slight stutter; it starts 0.15-1 s after the hit.
+// Off with com_blood 0, coop_wallBlood 0, coop_wallBloodRun 0 or cg_addMarks 0 (a growing run is dropped at once).
+#include "cg_wallblood_runs.h"
+
+#define WB_MAX_RUNS    12
+#define WB_KILLED_RING 32
+
+typedef struct {
+    int    active;
+    int    parentTime; // cg.time the spatter was laid (its marks' time): the run lives, fades and is culled with it
+    int    startTime;  // cg.time it starts to flow
+    int    dur;        // ms to its full length
+    vec3_t top;        // where it leaves the drop, 0.2 u off the wall plane
+    vec3_t n, down, side;
+    float  len;        // final length (u)
+    float  quadW;      // trail quad width; the trail itself is wb_runWidth of it
+    float  stall;      // phase of the speed stutter
+    int    var, bead;
+} wbRun_t;
+
+static wbRun_t      s_wbRuns[WB_MAX_RUNS];
+static int          s_wbKilled[WB_KILLED_RING]; // times of spatters the cap culled: their runs go with them
+static int          s_wbKilledNext;
+static unsigned int s_wbRand;
+
+static int CG_IsWallBloodRunShader(int shader)
+{
+    static int s_h[WB_RUN_VARIANTS + WB_BEAD_VARIANTS], s_reg = 0;
+    int        i;
+    if (!s_reg) {
+        s_reg = 1;
+        for (i = 0; i < WB_RUN_VARIANTS; i++) {
+            s_h[i] = cgi.R_RegisterShader(va("coop_wallblood_run%d", i + 1));
+        }
+        for (i = 0; i < WB_BEAD_VARIANTS; i++) {
+            s_h[WB_RUN_VARIANTS + i] = cgi.R_RegisterShader(va("coop_wallblood_bead%d", i + 1));
+        }
+    }
+    for (i = 0; i < WB_RUN_VARIANTS + WB_BEAD_VARIANTS; i++) {
+        if (s_h[i] > 0 && shader == s_h[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static float CG_WbRand(void)
+{
+    s_wbRand = s_wbRand * 1103515245u + 12345u;
+    return (float)((s_wbRand >> 8) & 0xffff) / 65535.0f;
+}
+
+static float CG_WbTable(const float *tab, float t)
+{
+    float f;
+    int   i;
+    if (t <= 0.0f) {
+        return tab[0];
+    }
+    if (t >= 1.0f) {
+        return tab[WB_RUN_SAMPLES - 1];
+    }
+    f = t * (WB_RUN_SAMPLES - 1);
+    i = (int)f;
+    f -= i;
+    return tab[i] + (tab[i + 1] - tab[i]) * f;
+}
+
+static void CG_WbKilledPush(int time)
+{
+    if (s_wbKilled[(s_wbKilledNext + WB_KILLED_RING - 1) % WB_KILLED_RING] == time) {
+        return;
+    }
+    s_wbKilled[s_wbKilledNext] = time;
+    s_wbKilledNext             = (s_wbKilledNext + 1) % WB_KILLED_RING;
+}
+
+static qboolean CG_WbParentKilled(int time)
+{
+    int i;
+    for (i = 0; i < WB_KILLED_RING; i++) {
+        if (s_wbKilled[i] && s_wbKilled[i] == time) {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
+static qboolean CG_WbGatesOpen(void)
+{
+    static cvar_t *pBlood = NULL, *pOn = NULL, *pRun = NULL;
+    if (!pBlood) {
+        pBlood = cgi.Cvar_Get("com_blood", "1", 0);
+        pOn    = cgi.Cvar_Get("coop_wallBlood", "1", CVAR_ARCHIVE);
+        pRun   = cgi.Cvar_Get("coop_wallBloodRun", "0.3", CVAR_ARCHIVE);
+    }
+    return (qboolean)(cg_addMarks->integer && pBlood->integer && pOn->integer && pRun->value > 0.0f);
+}
+
+// is p on the wall: a world trace into it from 4 u out lands on the same plane (within 2 u), facing the same way
+static qboolean CG_WbOnWall(const vec3_t p, const vec3_t n, float dist)
+{
+    vec3_t  a, b;
+    trace_t tr;
+    VectorMA(p, 4.0f, n, a);
+    VectorMA(p, -8.0f, n, b);
+    CG_Trace(&tr, a, vec3_origin, vec3_origin, b, ENTITYNUM_NONE, CONTENTS_SOLID, qfalse, qfalse, "CG_WbOnWall");
+    if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f) {
+        return qfalse;
+    }
+    if (DotProduct(tr.plane.normal, n) < 0.95f || fabs(DotProduct(tr.endpos, n) - dist) > 2.0f) {
+        return qfalse;
+    }
+    if (tr.surfaceFlags & (SURF_SKY | SURF_NOMARKS | SURF_NOIMPACT)) {
+        return qfalse;
+    }
+    return qtrue;
+}
+
+// one quad on a run's wall: corners org + side * (-hw..hw) + down * (t0..t1); texture s = 0.5 + side / (2 hw),
+// t = tBase + down * tScale. Temporary = drawn this frame only; else ordinary marks that carry the spatter's time.
+static void CG_WbQuad(
+    const wbRun_t *r, qhandle_t shader, const vec3_t org, float hw, float t0, float t1, float tBase, float tScale,
+    qboolean temporary
+)
+{
+    vec3_t              pts[4], proj, v;
+    vec3_t              markPoints[MAX_MARK_POINTS];
+    markFragment_t      markFragments[MAX_MARK_FRAGMENTS];
+    cg_impactmarkinfo_t info;
+    polyVert_t          verts[8];
+    int                 i, num, keep;
+
+    if (hw <= 0.05f || t1 - t0 <= 0.05f) {
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        pts[0][i] = org[i] - hw * r->side[i] + t0 * r->down[i];
+        pts[1][i] = org[i] + hw * r->side[i] + t0 * r->down[i];
+        pts[2][i] = org[i] + hw * r->side[i] + t1 * r->down[i];
+        pts[3][i] = org[i] - hw * r->side[i] + t1 * r->down[i];
+    }
+    VectorScale(r->n, -32.0f, proj);
+    num = CG_GetMarkFragments(4, pts, proj, markPoints, markFragments, hw * hw + t1 * t1 + t0 * t0);
+    num = CG_WallBloodFilterFragments(markPoints, markFragments, num, r->n);
+    keep = 0;
+    for (i = 0; i < num; i++) {
+        if (markFragments[i].iIndex >= 0) { // the world only: a run never rides a door or a moving brush
+            markFragments[keep++] = markFragments[i];
+        }
+    }
+    if (!keep) {
+        return;
+    }
+
+    VectorCopy(r->n, info.axis[0]);
+    VectorCopy(r->side, info.axis[1]);
+    VectorCopy(r->down, info.axis[2]);
+    VectorCopy(org, info.origin);
+    info.fSCenter       = 0.5f;
+    info.fTCenter       = tBase;
+    info.texCoordScaleS = 0.5f / hw;
+    info.texCoordScaleT = tScale;
+    info.colors[0] = info.colors[1] = info.colors[2] = info.colors[3] = 255;
+    VectorAdd(org, r->n, v);
+    info.leafnum = cgi.CM_PointLeafnum(v);
+
+    if (temporary) {
+        for (i = 0; i < keep; i++) {
+            if (markFragments[i].numPoints > 8) {
+                markFragments[i].numPoints = 8;
+            }
+            if (CG_ImpactMark_PerPolyCallback(markPoints, &markFragments[i], verts, (void *)&info)) {
+                CG_AddFragmentToScene(markFragments[i].iIndex, shader, markFragments[i].numPoints, verts);
+            }
+        }
+    } else {
+        markObj_t *pMark;
+        float      rad = sqrt(hw * hw + (t1 - t0) * (t1 - t0) * 0.25f);
+        vec3_t     mid;
+        VectorMA(org, (t0 + t1) * 0.5f, r->down, mid);
+        CG_AssembleFinalMarks(
+            markPoints,
+            markFragments,
+            keep,
+            &CG_ImpactMark_PerPolyCallback,
+            &CG_ImpactMark_GetLeafCallback,
+            (void *)&info,
+            mid,
+            rad,
+            shader,
+            qfalse,
+            qtrue
+        );
+        // the new marks (linked in at the head, stamped cg.time) take the spatter's time: same lifetime, same fade, culled
+        // with it. Matched by time + shader, not by the old head: CG_AllocMark may free the old head to make room.
+        for (pMark = cg_activeMarkObjs.nextMark; pMark != &cg_activeMarkObjs; pMark = pMark->nextMark) {
+            if (pMark->time != cg.time || pMark->markShader != shader) {
+                break;
+            }
+            pMark->time = r->parentTime;
+        }
+    }
+}
+
+// the run drawn down to length l: the trail revealed to l, the bead on the trail's centre line at the tip
+static void CG_WbDraw(const wbRun_t *r, float l, qboolean temporary)
+{
+    static qhandle_t s_hRun[WB_RUN_VARIANTS], s_hBead[WB_BEAD_VARIANTS];
+    float            tt, tw, bq, grow;
+    vec3_t           c;
+
+    if (!s_hRun[0]) {
+        int i;
+        for (i = 0; i < WB_RUN_VARIANTS; i++) {
+            s_hRun[i] = cgi.R_RegisterShader(va("coop_wallblood_run%d", i + 1));
+        }
+        for (i = 0; i < WB_BEAD_VARIANTS; i++) {
+            s_hBead[i] = cgi.R_RegisterShader(va("coop_wallblood_bead%d", i + 1));
+        }
+    }
+    CG_WbQuad(r, s_hRun[r->var], r->top, r->quadW * 0.5f, 0.0f, l, 0.0f, 1.0f / r->len, temporary);
+
+    tt   = l / r->len;
+    // the trail's width at the tip (not its swollen top: QA r2 drew a black blob under the drop as the run left it)
+    tw   = CG_WbTable(wb_runWidth[r->var], tt < 0.25f ? 0.25f : tt) * r->quadW;
+    grow = 0.35f + 0.65f * (l < 5.0f ? l / 5.0f : 1.0f);       // a bead gathers as it leaves the drop: no pop
+    bq   = tw * 1.45f / 0.6f * grow;                           // bead texture: the drop is 0.6 of the quad wide
+    VectorMA(r->top, l + 0.1f * bq, r->down, c);
+    VectorMA(c, (CG_WbTable(wb_runCenter[r->var], tt) - 0.5f) * r->quadW, r->side, c);
+    CG_WbQuad(r, s_hBead[r->bead], c, bq * 0.5f, -bq * 0.5f, bq * 0.5f, 0.5f, 1.0f / bq, temporary);
+}
+
+// game.dll asked for `count` runs off this spatter (CG_Decal: a coop_wallblood_* decal with surfaces[3] > 0)
+void CG_WallBloodRunsStart(
+    const char *decalName, const vec3_t origin, const vec3_t dir, float orientation, float radius, float aspect, int count,
+    int seed, int number
+)
+{
+    static const char *types[4] = {"mist", "streak", "splash", "drip"};
+    static cvar_t     *pDbg     = NULL;
+    vec3_t             axis[3], n, down, side, a, b;
+    trace_t            tr;
+    float              dist;
+    int                tex = -1, k, i, j;
+
+    if (!pDbg) {
+        pDbg = cgi.Cvar_Get("coop_goreDebug", "0", 0);
+    }
+    if (count <= 0 || !decalName || !CG_WbGatesOpen()) {
+        return;
+    }
+    for (i = 0; i < 4 && tex < 0; i++) {
+        int l = strlen(types[i]);
+        if (!Q_stricmpn(decalName + 15, types[i], l) && decalName[15 + l] >= '1' && decalName[15 + l] <= '4') {
+            tex = i * 4 + (decalName[15 + l] - '1');
+        }
+    }
+    if (tex < 0) {
+        return;
+    }
+    VectorNormalize2(dir, n);
+    if (fabs(n[2]) >= 0.3f) {
+        return; // runs on walls only
+    }
+    // the decal's axes exactly as CG_ImpactMark builds them (orientation is never 0 for wall blood)
+    VectorCopy(n, axis[0]);
+    PerpendicularVector(axis[1], axis[0]);
+    RotatePointAroundVector(axis[2], axis[0], axis[1], orientation);
+    CrossProduct(axis[0], axis[2], axis[1]);
+    VectorSet(down, 0, 0, -1);
+    VectorMA(down, -DotProduct(down, n), n, down);
+    VectorNormalize(down);
+    CrossProduct(n, down, side); // = CG_ImpactMark's axis[1] for axis[2] = down: R_MarkFragments needs that winding (the reverse clips everything away)
+
+    // the wall plane, from the world (the decal origin sits 0.2 u off the trace that laid it)
+    VectorMA(origin, 4.0f, n, a);
+    VectorMA(origin, -8.0f, n, b);
+    CG_Trace(&tr, a, vec3_origin, vec3_origin, b, ENTITYNUM_NONE, CONTENTS_SOLID, qfalse, qfalse, "CG_WallBloodRuns");
+    if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || DotProduct(tr.plane.normal, n) < 0.95f) {
+        return;
+    }
+    dist = DotProduct(tr.endpos, n);
+
+    s_wbRand = (unsigned int)seed * 2654435761u ^ (unsigned int)((int)origin[0] * 73856093)
+             ^ (unsigned int)((int)origin[1] * 19349663) ^ (unsigned int)((int)origin[2] * 83492791) ^ (unsigned int)number;
+    CG_WbRand();
+
+    for (k = 0; k < count && k < 3; k++) {
+        const float *an = wb_anchor[tex][k];
+        wbRun_t     *r  = NULL;
+        vec3_t       p, prev, nx, e1, e2;
+        float        rw, tw, target, walked, step = 2.0f, edge;
+        float        rl = CG_WbRand(), rv = CG_WbRand(), rb = CG_WbRand(), rd = CG_WbRand(), rs = CG_WbRand();
+
+        if (an[2] <= 0.0f) {
+            break;
+        }
+        for (j = 0; j < WB_MAX_RUNS; j++) {
+            if (!s_wbRuns[j].active) {
+                r = &s_wbRuns[j];
+                break;
+            }
+        }
+        if (!r) {
+            break;
+        }
+        // the drop's centre on the wall (texture s along axis[1] over 2 radius, t along axis[2] over 2 radius * stretch)
+        VectorMA(origin, (an[0] - 0.5f) * 2.0f * radius, axis[1], p);
+        VectorMA(p, (an[1] - 0.5f) * 2.0f * radius * aspect, axis[2], p);
+        rw = an[2] * 2.0f * radius;                                 // its radius in units
+        VectorMA(p, 0.3f * rw, down, p);                           // the run leaves from its lower part (its fade-in hidden in it)
+        VectorMA(p, dist + 0.2f - DotProduct(p, n), n, p);         // on the plane, as the spatter is
+        tw = rw * 0.5f;
+        tw = tw < 0.9f ? 0.9f : (tw > 2.2f ? 2.2f : tw);           // trail width (QA r2: 0.75 rw read as a paint stroke)
+        target = 10.0f + 50.0f * (float)pow(rl, 1.4) * (rw / 3.0f < 0.45f ? 0.45f : (rw / 3.0f > 1.0f ? 1.0f : rw / 3.0f));
+        edge   = tw / 0.36f * 0.32f;                               // centre + wobble + half width, from the trail's centre
+
+        if (!CG_WbOnWall(p, n, dist)) {
+            continue;
+        }
+        // walk down the wall
+        VectorCopy(p, prev);
+        for (walked = 0.0f; walked < target + tw * 1.5f; walked += step) {
+            VectorMA(p, walked + step, down, nx);
+            VectorMA(prev, 1.0f, n, e1);
+            VectorMA(nx, 1.0f, n, e2);
+            CG_Trace(&tr, e1, vec3_origin, vec3_origin, e2, ENTITYNUM_NONE, CONTENTS_SOLID, qfalse, qfalse, "CG_WbWalk");
+            if (tr.fraction < 1.0f || tr.startsolid) {
+                break; // a ledge, a sill, the floor
+            }
+            if (!CG_WbOnWall(nx, n, dist)) {
+                break;
+            }
+            VectorMA(nx, edge, side, e1);
+            VectorMA(nx, -edge, side, e2);
+            if (!CG_WbOnWall(e1, n, dist) || !CG_WbOnWall(e2, n, dist)) {
+                break; // the wall face ends under one edge: a corner, a doorway, a recess
+            }
+            VectorCopy(nx, prev);
+        }
+        // stop with the bead clear of whatever stopped it
+        r->len = walked - tw * 1.1f;
+        if (r->len > target) {
+            r->len = target;
+        }
+        if (pDbg->integer) {
+            cgi.Printf(
+                "^~^~^ WALLBLOOD-RUN %s k=%d drop=%.1f target=%.0f walked=%.0f len=%.0f at (%.0f %.0f %.0f)\n",
+                decalName, k, rw, target, walked, r->len, p[0], p[1], p[2]
+            );
+        }
+        if (r->len < 5.0f) {
+            continue;
+        }
+        memset(r, 0, sizeof(*r));
+        r->len = walked - tw * 1.1f;
+        if (r->len > target) {
+            r->len = target;
+        }
+        r->active     = 1;
+        r->parentTime = cg.time;
+        r->startTime  = cg.time + 150 + k * 250 + (int)(rd * 350.0f);
+        r->dur        = (int)((900.0f + r->len * 45.0f) * (0.8f + 0.4f * rs));
+        r->quadW      = tw / 0.36f;
+        r->stall      = rs * 6.28f;
+        r->var        = (int)(rv * 3.999f);
+        r->bead       = (int)(rb * 1.999f);
+        VectorCopy(p, r->top);
+        VectorCopy(n, r->n);
+        VectorCopy(down, r->down);
+        VectorCopy(side, r->side);
+    }
+}
+
+// every frame (CG_AddMarks): grow the runs, lay the ones that stopped
+static void CG_WallBloodRunsUpdate(void)
+{
+    cvar_t *pTri = NULL;
+    int     i;
+
+    if (!CG_WbGatesOpen()) {
+        for (i = 0; i < WB_MAX_RUNS; i++) {
+            s_wbRuns[i].active = 0;
+        }
+        return;
+    }
+    for (i = 0; i < WB_MAX_RUNS; i++) {
+        wbRun_t *r = &s_wbRuns[i];
+        float    u, e, l;
+        vec3_t   mid;
+
+        if (!r->active) {
+            continue;
+        }
+        if (r->parentTime > cg.time || cg.time - r->parentTime > 20000 || CG_WbParentKilled(r->parentTime)) {
+            r->active = 0; // a new map (time went back), stale, or its spatter was culled by coop_wallBloodMax
+            continue;
+        }
+        if (cg.time < r->startTime) {
+            continue;
+        }
+        if (!pTri) {
+            // the disc maps' walls are triangle soups: raise the renderer's triangle-mesh marks around ours (bug-11748)
+            pTri = cgi.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
+            if (pTri->integer) {
+                pTri = (cvar_t *)-1;
+            } else {
+                cgi.Cvar_Set("r_marksOnTriangleMeshes", "1");
+            }
+        }
+        u = (float)(cg.time - r->startTime) / (float)r->dur;
+        if (u >= 1.0f) {
+            CG_WbDraw(r, r->len, qfalse); // stopped: laid once as marks that live with the spatter
+            r->active = 0;
+            continue;
+        }
+        e = 1.0f - (float)pow(1.0f - u, 2.2f);                     // fast off the drop, slowing to a stop
+        e += 0.025f * (float)sin(u * 18.85f + r->stall) * u * (1.0f - u); // a slight stutter
+        e = e < 0.0f ? 0.0f : (e > 1.0f ? 1.0f : e);
+        l = r->len * e;
+        VectorMA(r->top, r->len * 0.5f, r->down, mid);
+        if (CG_FrustumCullSphere(mid, r->len * 0.5f + r->quadW)) {
+            continue;
+        }
+        CG_WbDraw(r, l, qtrue);
+    }
+    if (pTri && pTri != (cvar_t *)-1) {
+        cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
+    }
+}
+
 void CG_AddMarks(void)
 {
     int         j;
@@ -1242,6 +1702,21 @@ void CG_AddMarks(void)
                 if (wbSeen > wbMax && !pMark->killTime) {
                     pMark->killTime = cg.time;
                 }
+                if (pMark->killTime) {
+                    CG_WbKilledPush(pMark->time); // its runs (and any still growing) go with it
+                }
+                if (pMark->killTime && cg.time > pMark->killTime + 2000) {
+                    CG_FreeMarkObj(pMark);
+                    continue;
+                }
+            }
+            if (CG_IsWallBloodRunShader(pMark->markShader)) {
+                // a run carries its spatter's time: the same lifetime; not counted toward coop_wallBloodMax on its own,
+                // but culled when its spatter is (the spatter is older in the list, so this lands a frame later)
+                total = wbTotal;
+                if (!pMark->killTime && CG_WbParentKilled(pMark->time)) {
+                    pMark->killTime = cg.time;
+                }
                 if (pMark->killTime && cg.time > pMark->killTime + 2000) {
                     CG_FreeMarkObj(pMark);
                     continue;
@@ -1304,7 +1779,7 @@ void CG_AddMarks(void)
             markTotal = CG_IsCharShader(pMark->markShader)       ? charTotal
                       : byoLife                                    ? byoLife
                       : CG_IsScorchShader(pMark->markShader)      ? scorchTotal
-                      : CG_IsWallBloodShader(pMark->markShader)   ? wbTotal
+                      : CG_IsWallBloodShader(pMark->markShader) || CG_IsWallBloodRunShader(pMark->markShader) ? wbTotal
                                                                    : MARK_TOTAL_TIME;
             t = pMark->time + markTotal - cg.time;
             if (t < MARK_FADE_TIME) {
@@ -1319,7 +1794,7 @@ void CG_AddMarks(void)
 
         // wall blood is a multiply STAIN with a premultiplied texture (GL_DST_COLOR GL_ONE_MINUS_SRC_ALPHA): its fade must
         // scale rgb with alpha, or a fading mark would brighten the wall instead of letting go of it
-        if (CG_IsWallBloodShader(pMark->markShader)) {
+        if (CG_IsWallBloodShader(pMark->markShader) || CG_IsWallBloodRunShader(pMark->markShader)) {
             for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {
                 for (j = 0; j < pPoly->numVerts; j++) {
                     pPoly->verts[j].modulate[0] = pPoly->verts[j].modulate[1] = pPoly->verts[j].modulate[2] =
@@ -1340,6 +1815,7 @@ void CG_AddMarks(void)
         }
     }
 
+    CG_WallBloodRunsUpdate();
     CG_AddTreadMarks();
 }
 
