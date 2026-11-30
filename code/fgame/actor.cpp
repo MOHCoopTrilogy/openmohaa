@@ -1409,6 +1409,15 @@ Event EV_Actor_CoopDiscGrenade
     "HZM coop: a disc soldier throws a grenade back from his left hand / kicks it straight ahead (0 0 = stock)",
     EV_NORMAL
 );
+Event EV_Actor_CoopDevGrenade
+(
+    "coop_devgrenade",
+    EV_DEFAULT,
+    "v",
+    "pos",
+    "HZM coop TEST ONLY (developer 1): this actor's live grenade appears at pos, nearly still",
+    EV_NORMAL
+);
 Event EV_Actor_GetCoopOrderState
 (
     "coop_orderstate",
@@ -2796,6 +2805,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_GetCoopCoverSlide,             &Actor::EventGetCoopCoverSlide             },
     {&EV_Actor_CoopEaBurst,                   &Actor::EventCoopEaBurst                   },
     {&EV_Actor_CoopDiscGrenade,               &Actor::EventCoopDiscGrenade               },
+    {&EV_Actor_CoopDevGrenade,                &Actor::EventCoopDevGrenade                },
     {&EV_Actor_GetCoopOrderState,             &Actor::EventGetCoopOrderState             },
     {&EV_Actor_CoopCountAsDead,               &Actor::EventCoopCountAsDead               },
     {&EV_Actor_SetAlarmNode,                  &Actor::EventSetAlarmNode                 },
@@ -9023,6 +9033,23 @@ void Actor::EventCoopDiscGrenade(Event *ev)
 {
     m_bCoopGrenLeftHand = ev->NumArgs() >= 1 && ev->GetInteger(1) != 0;
     m_bCoopStraightKick = ev->NumArgs() >= 2 && ev->GetInteger(2) != 0;
+}
+
+void Actor::EventCoopDevGrenade(Event *ev)
+{
+    if (!developer->integer) {
+        return;
+    }
+    Vector pos = ev->GetVector(1) + Vector(0, 0, 8);
+    str    strGrenade = m_Team == TEAM_GERMAN ? "models/projectiles/steilhandgranate_ai.tik"
+                                              : "models/projectiles/M2FGrenade_ai.tik";
+    Projectile *proj = ProjectileAttack(pos, Vector(0, 0, -1), this, strGrenade, 0, 20);
+    if (proj) {
+        // a 4 s fuse, as a thrown one has by the time it lies still (the low launch speed gave a ~1 s one)
+        proj->CancelEventsOfType(EV_Projectile_Explode);
+        proj->PostEvent(EV_Projectile_Explode, 4.0f);
+    }
+    gi.Printf("^~^~^ EADEVGREN ent %d at (%.0f %.0f %.0f)\n", entnum, pos.x, pos.y, pos.z);
 }
 
 void Actor::EventGetCoopOrderState(Event *ev)

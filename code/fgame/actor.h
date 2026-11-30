@@ -670,6 +670,7 @@ public:
     bool            m_bCoopGrenLeftHand;
     bool            m_bCoopStraightKick;
     void            EventCoopDiscGrenade(Event *ev);
+    void            EventCoopDevGrenade(Event *ev);
     /* [HZM coop 2026-08-15, bug-1813] when the CURRENT cover node was claimed. Cover_FindCover
        returns early whenever the held node is still valid, and State_Cover_Shoot only re-finds
        cover on reload, so a cover-think actor parks on one node for the whole engagement. This

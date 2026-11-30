@@ -57,6 +57,12 @@ bool Actor::Grenade_Acquire(eGrenadeState eNextState, const_str csReturnAnim)
         } else {
             m_pGrenade->velocity = vec_zero;
             m_eGrenadeState      = eNextState;
+            if (m_bCoopGrenLeftHand && csReturnAnim == STRING_ANIM_GRENADERETURN_SCR) {
+                // HZM coop [anim-eng] the const string table names this script "anim/grenadeturn.scr" (scriptmaster.cpp,
+                // since upstream) - a file no pak has (retail: anim/grenadereturn.scr), so a throw-back never played and the
+                // man froze with the live grenade at his feet. A disc soldier gets the real file; stock actors unchanged
+                csReturnAnim = Director.AddString("anim/grenadereturn.scr");
+            }
             DesiredAnimation(ANIM_MODE_NORMAL, csReturnAnim);
             if (m_bCoopStraightKick && eNextState == AI_GRENSTATE_KICK) {
                 SetDesiredYawDir(m_vKickDir); // HZM coop [anim-eng] square up for the straight kick
