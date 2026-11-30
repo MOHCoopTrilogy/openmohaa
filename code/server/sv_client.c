@@ -361,9 +361,7 @@ static const char *SV_ByoBase( const char *map ) {
 }
 
 qboolean SV_ByoIsMap( const char *map ) {
-	const char *b = SV_ByoBase( map );
-	return !Q_stricmpn( b, "coop_fl_", 8 ) || !Q_stricmpn( b, "coop_ea_", 8 ) || !Q_stricmpn( b, "briefingfl", 10 )
-		|| !Q_stricmpn( b, "briefingea", 10 );
+	return Com_ByoMission( map, NULL, NULL ); // HZM coop [bug-11617] the shared own-disc table (common.c)
 }
 
 qboolean SV_ByoUserHas( const char *userinfo, const char *map ) {
@@ -394,22 +392,22 @@ qboolean SV_ByoUserHas( const char *userinfo, const char *map ) {
 	return qfalse;
 }
 
+// HZM coop [bug-11617] names and game from Com_ByoMission (common.c), the table the client's join box reads too. The
+// text is unchanged for the three named missions; a briefingea* map now says European Assault (it said Frontline).
+// The client recognises this refusal by its wording (CL_ByoJoinFromRefusal): keep "own Medal of Honor: <game> disc".
 const char *SV_ByoMissionText( const char *map ) {
-	const char *b = SV_ByoBase( map );
-	if ( !Q_stricmpn( b, "coop_fl_1_1", 11 ) ) {
-		return "SEALED ORDERS, a mission from your own Medal of Honor: Frontline disc";
+	static char text[160];
+	const char *title, *game;
+	Com_ByoMission( map, &title, &game );
+	if ( !game ) {
+		game = "Frontline";
 	}
-	// HZM coop [v1.10.91, bug-11523] the second Frontline level (converter 1.10.91.2): named, not the generic Frontline line
-	if ( !Q_stricmpn( b, "coop_fl_1_3", 11 ) ) {
-		return "ANCHOR & ANVIL, a mission from your own Medal of Honor: Frontline disc";
+	if ( title ) {
+		Com_sprintf( text, sizeof( text ), "%s, a mission from your own Medal of Honor: %s disc", title, game );
+	} else {
+		Com_sprintf( text, sizeof( text ), "a mission from your own Medal of Honor: %s disc", game );
 	}
-	if ( !Q_stricmpn( b, "coop_ea_1_11", 12 ) ) {
-		return "THEIR DYING BREATH, a mission from your own Medal of Honor: European Assault disc";
-	}
-	if ( !Q_stricmpn( b, "coop_ea_", 8 ) ) {
-		return "a mission from your own Medal of Honor: European Assault disc";
-	}
-	return "a mission from your own Medal of Honor: Frontline disc";
+	return text;
 }
 
 

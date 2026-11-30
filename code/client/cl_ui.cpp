@@ -1541,6 +1541,12 @@ void UI_UpdateContinueGame(void)
     menuManager.PassEventToWidget("new game", event);
 }
 
+// HZM coop [bug-11617] a menu by this name is loaded (the mod's coop_byojoin, else the caller falls back to stock)
+qboolean UI_MenuExists(const char *name)
+{
+    return menuManager.FindMenu(name) ? qtrue : qfalse;
+}
+
 /*
 ====================
 UI_MenuActive

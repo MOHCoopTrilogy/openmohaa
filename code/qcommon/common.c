@@ -1084,6 +1084,59 @@ void Com_ByoTokens( char *out, int size ) {
 
 /*
 ==================
+HZM coop [bug-11617] the own-disc missions, by map: qtrue for any own-disc map (coop_fl_*, coop_ea_*, briefingfl*,
+briefingea*; a path and ".bsp" are ignored), with the mission's name (NULL when this table does not know it yet) and
+the disc's game ("Frontline" / "European Assault"). ONE table for the server's refusal (SV_ByoMissionText), the
+client's join box (CL_ByoJoinBox) and the server browser's "(own disc needed)" tag. A new converted level gets a row.
+==================
+*/
+static const struct {
+	const char *map;
+	const char *title;
+} com_byoMissions[] = {
+	{ "coop_fl_1_1", "SEALED ORDERS" },
+	{ "coop_fl_1_3", "ANCHOR & ANVIL" },
+	{ "coop_ea_1_11", "THEIR DYING BREATH" },
+};
+
+qboolean Com_ByoMission( const char *map, const char **title, const char **game ) {
+	const char *b;
+	qboolean    ea;
+	if ( title ) {
+		*title = NULL;
+	}
+	if ( game ) {
+		*game = NULL;
+	}
+	if ( !map || !*map ) {
+		return qfalse;
+	}
+	b = strrchr( map, '/' );
+	b = b ? b + 1 : map;
+	if ( !Q_stricmpn( b, "coop_fl_", 8 ) || !Q_stricmpn( b, "briefingfl", 10 ) ) {
+		ea = qfalse;
+	} else if ( !Q_stricmpn( b, "coop_ea_", 8 ) || !Q_stricmpn( b, "briefingea", 10 ) ) {
+		ea = qtrue;
+	} else {
+		return qfalse;
+	}
+	if ( game ) {
+		*game = ea ? "European Assault" : "Frontline";
+	}
+	for ( int i = 0; title && i < (int)ARRAY_LEN( com_byoMissions ); i++ ) {
+		const int n = (int)strlen( com_byoMissions[i].map );
+		const char c = b[n];
+		// the whole base name: coop_fl_1_1 must not name coop_fl_1_13 (".bsp" / a "$spawn" suffix may follow)
+		if ( !Q_stricmpn( b, com_byoMissions[i].map, n ) && !( isalnum( (unsigned char)c ) || c == '_' ) ) {
+			*title = com_byoMissions[i].title;
+			break;
+		}
+	}
+	return qtrue;
+}
+
+/*
+==================
 HZM coop [discguns 2026-11-16] own-disc GUN tokens: "guns_fl" / "guns_ea" when this PC converted that disc's guns. The
 marker is the converted guns pak's sight-row file scripts/hzm_adssights_byo_<g>.txt, which exists only inside
 zzzzzzzzzzzzzzzzzzzz_byo_guns_<g>.pk3 (flguns.py / the EA twin) - and it must come from a PAK (a loose file is not a

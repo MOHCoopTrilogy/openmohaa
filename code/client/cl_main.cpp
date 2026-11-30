@@ -2643,6 +2643,112 @@ void CL_ServersResponsePacket( const netadr_t* from, msg_t *msg, qboolean extend
 
 /*
 =================
+HZM coop [bug-11617] the own-disc join box (ui/coop_byojoin.urc, mod). A mission converted from a player's own
+Medal of Honor: Frontline / European Assault disc exists only on a PC that converted it; nothing of it is ever served.
+A player who has not converted it gets this box - the mission's name, its game, where to convert it, and a button that
+opens the OWN DISCS sheet - instead of the raw text box or a load error. Three ways in, one box:
+  1. the server refuses the connect (sv_client.c SV_DirectConnect "droperror"): recognised by its wording, so every
+     server since v1.10.69 is covered with no protocol change (CL_ByoJoinFromRefusal);
+  2. a server that lets the player in anyway (older, or a stale userinfo "byo"): the gamestate names an own-disc map
+     whose bsp this PC cannot open - stopped before the downloads / map load (CL_ParseGamestate -> CL_ByoJoinMissing);
+  3. the server refuses an own-disc pak download (sv_client.c SV_WriteDownloadToClient) - the map from the gamestate.
+2 and 3 end the connection with Com_Error and show the box on the next client frame (CL_ByoJoinFrame), once the
+disconnect has settled. Mission names come from the shared table Com_ByoMission (common.c).
+=================
+*/
+static qboolean s_byoJoinPending;
+static char     s_byoJoinMap[MAX_QPATH];
+
+qboolean UI_MenuExists(const char *name); // cl_ui.cpp
+
+static void CL_ByoJoinBox(const char *title, const char *game)
+{
+    char mission[96];
+
+    if (!game || !*game) {
+        game = "Frontline";
+    }
+    if (title && *title) {
+        Q_strncpyz(mission, title, sizeof(mission));
+    } else {
+        Com_sprintf(mission, sizeof(mission), "A %s MISSION", game);
+        Q_strupr(mission);
+    }
+    Cvar_Set("ui_byoJoinMission", mission);
+    Cvar_Set("ui_byoJoinGame", va("from Medal of Honor: %s", game));
+    // the stock text box's text too, should the mod's menu be missing
+    Cvar_Set("com_errorMessage", va("This server is playing %s from Medal of Honor: %s.\n\n"
+                                    "Convert your own disc first: Settings > Own Discs > Add.", title && *title ? title : "a mission", game));
+    Com_Printf("^~^~^ BYOJOIN box mission=\"%s\" game=\"%s\"\n", mission, game);
+    HzmDiag_Event("client: own-disc join box: %s (%s)", mission, game);
+    UI_ForceMenuOff(qtrue);
+    // alone on the menu stack: CLOSE / ESC empties it and the main menu comes back by itself. Pushed over "main" (even
+    // 0.5 s later, uiafter) the attic main menu's load buried the box.
+    UI_PushMenu(UI_MenuExists("coop_byojoin") ? "coop_byojoin" : "errormessage");
+}
+
+// path 1: "This server is playing <NAME>, a mission from your own Medal of Honor: <game> disc." (or without <NAME>)
+static qboolean CL_ByoJoinFromRefusal(const char *reason)
+{
+    static const char *lead = "This server is playing ";
+    const char        *game, *p, *e;
+    char               title[96];
+
+    if (!reason || !(p = Q_stristr(reason, lead))) {
+        return qfalse;
+    }
+    if (Q_stristr(reason, "own Medal of Honor: European Assault disc")) {
+        game = "European Assault";
+    } else if (Q_stristr(reason, "own Medal of Honor: Frontline disc")) {
+        game = "Frontline";
+    } else {
+        return qfalse;
+    }
+    title[0] = 0;
+    p += strlen(lead);
+    e = Q_stristr(p, ", a mission from your own");
+    if (e && e > p && e - p < (int)sizeof(title)) {
+        Q_strncpyz(title, p, (int)(e - p) + 1);
+    }
+    CL_ByoJoinBox(title, game);
+    return qtrue;
+}
+
+// path 2: an own-disc map this PC cannot open. qtrue -> the caller ends the connection (CL_ByoJoinDefer + Com_Error)
+qboolean CL_ByoJoinMissing(const char *map)
+{
+    char base[MAX_QPATH], *dollar;
+
+    if (!Com_ByoMission(map, NULL, NULL)) {
+        return qfalse;
+    }
+    Q_strncpyz(base, map, sizeof(base));
+    if ((dollar = strchr(base, '$')) != NULL) {
+        *dollar = 0;
+    }
+    return FS_ReadFile(va("maps/%s.bsp", base), NULL) > 0 ? qfalse : qtrue;
+}
+
+void CL_ByoJoinDefer(const char *map)
+{
+    Q_strncpyz(s_byoJoinMap, map ? map : "", sizeof(s_byoJoinMap));
+    s_byoJoinPending = qtrue;
+}
+
+static void CL_ByoJoinFrame(void)
+{
+    const char *title, *game;
+
+    if (!s_byoJoinPending || clc.state > CA_DISCONNECTED) {
+        return;
+    }
+    s_byoJoinPending = qfalse;
+    Com_ByoMission(s_byoJoinMap, &title, &game);
+    CL_ByoJoinBox(title, game);
+}
+
+/*
+=================
 CL_ConnectionlessPacket
 
 Responses to broadcasts, etc
@@ -2780,6 +2886,10 @@ void CL_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
         HzmDiag_Event( "client: the server refused the connection: %s", reason ); // HZM coop [bug-3486]
 		Cvar_Set("com_errorMessage", reason);
         CL_Disconnect_f();
+        // HZM coop [bug-11617] a refused own-disc mission gets its own box (name, game, OPEN OWN DISCS)
+        if (CL_ByoJoinFromRefusal(reason)) {
+            return;
+        }
         UI_ForceMenuOff(qtrue);
         UI_PushMenu("errormessage");
 		return;
@@ -3028,6 +3138,7 @@ void UI_SceneAmbienceTick(void);     // cl_uiscene.cpp [v1.10.67]: stop the atti
 
 void CL_Frame ( int msec ) {
 	UI_SceneAmbienceTick();
+	CL_ByoJoinFrame(); // HZM coop [bug-11617] the own-disc join box, once a refused load has disconnected
 
 
 	if ( !com_cl_running->integer ) {

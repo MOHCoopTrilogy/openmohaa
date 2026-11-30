@@ -186,6 +186,35 @@ str HzmMapName(const str& raw)
     return o ? str(out) : raw;
 }
 
+// HZM coop [bug-11617] the MAP column: an own-disc mission this PC has not converted is tagged "(own disc) ..." in front, and
+// a converted one shows the mission's name (Com_ByoMission, common.c) - joining the first one shows the own-disc join box
+static str HzmBrowserMap(const char *raw)
+{
+    const char *title;
+    str         name;
+
+    if (!raw || !Com_ByoMission(raw, &title, NULL)) {
+        return HzmMapName(raw ? raw : "");
+    }
+    if (title) {
+        char out[96];
+        bool up = true;
+        int  o  = 0;
+        for (const char *c = title; *c && o < (int)sizeof(out) - 1; c++) {
+            out[o++] = up ? *c : (char)tolower((unsigned char)*c);   // "ANCHOR & ANVIL" -> "Anchor & Anvil"
+            up       = *c == ' ';
+        }
+        out[o] = 0;
+        name   = out;
+    } else {
+        name = HzmMapName(raw);
+    }
+    if (CL_ByoJoinMissing(raw)) {
+        name = str("(own disc) ") + name;   // in front: the MAP column cuts a suffix off ("Sealed Orders (own")
+    }
+    return name;
+}
+
 str HzmModeName(const char *gt)
 {
     if (!gt || !*gt || !Q_stricmp(gt, "0")) {
@@ -1500,7 +1529,7 @@ void UIFAKKServerList::UpdateServerListCallBack(
             pNewServerItem->m_hzmSH      = com_target_game->integer >= target_game_e::TG_MOHTT && iServerType == target_game_e::TG_MOHTA;
             pNewServerItem->setListItemString(0, HzmCleanName(pszHostName));
             pNewServerItem->setListItemString(4, pNewServerItem->m_hzmCoop ? str("Co-op") : HzmModeName(gt));
-            pNewServerItem->setListItemString(5, HzmMapName(pNewServerItem->m_hzmRawMap));
+            pNewServerItem->setListItemString(5, HzmBrowserMap(pNewServerItem->m_hzmRawMap.c_str()));
             pNewServerItem->SetFavorite(HzmIsFav(pNewServerItem->m_sIP, iGameSpyPort));
             uiServerList->m_iServerQueryCount = uiServerList->m_hzmPool.NumObjects();
             uiServerList->HzmRefilter();
@@ -2056,7 +2085,7 @@ void UIFAKKServerList::HzmSyncLocal(void)
         it->setListItemString(2, va("%d", si->ping));
         it->setListItemString(3, va("%d/%d", si->clients, si->maxClients));
         it->setListItemString(4, it->m_hzmCoop ? str("Co-op") : HzmModeName(si->gameTypeString));
-        it->setListItemString(5, HzmMapName(si->mapName));
+        it->setListItemString(5, HzmBrowserMap(si->mapName));
         it->SetNumPlayers(si->clients);
         it->SetQueried(true);
         it->SetFavorite(HzmIsFav(it->m_sIP, it->m_iGameSpyPort));
