@@ -96,6 +96,10 @@ static const unsigned int DEAD_VIEWHEIGHT       = 8;
 // (g_main.cpp G_HzmLtPublish), read by cgame (cg_hzmlightning.c); a cgame without the case ignores it.
 //   "v1 <seq> <serverTimeMs> <kind c|i> <yawDeg> <distM> <nStrokes> <seed>"
 #define CS_HZM_LIGHTNING   28
+// HZM coop [2026-11-24] the map's wind (docs/proposals/smokefire_2026-11-24/PLAN.md 6b): "v1 <x> <y>" u/s, written by
+// game.dll (g_main.cpp G_HzmWindPublish) from the server cvar coop_wind "<x> <y>" (a map / firespread script sets it),
+// read by cgame into vss_wind_x/y (the sprite wind and the gl2 volume pass). 29 passes both protocols unchanged.
+#define CS_HZM_WIND        29
 
 #define CS_MODELS          32
 #define CS_OBJECTIVES      (CS_MODELS + MAX_MODELS)         // 1056

@@ -612,6 +612,36 @@ the cvar, so with coop_ltMode unset this is inert: no configstring is ever set, 
 All state is reset per map in G_HzmLtInit (called from G_InitGame).
 ================
 */
+/*
+G_HzmWindPublish - HZM coop [2026-11-24] the map's wind (PLAN 6b). A script writes coop_wind "<x> <y>" (u/s); each
+change is clamped (+-120 u/s) and published on CS_HZM_WIND as "v1 x y"; an empty cvar clears it (clients fall back
+to their own vss_wind cvars). G_HzmLtInit resets both per map, so a map without a wind script carries nothing.
+*/
+static cvar_t *g_hzmWind        = NULL;
+static int     g_hzmWindLastMod = -1;
+
+static void G_HzmWindPublish(void)
+{
+    float x = 0, y = 0;
+
+    if (!g_hzmWind || g_hzmWind->modificationCount == g_hzmWindLastMod) {
+        return;
+    }
+    g_hzmWindLastMod = g_hzmWind->modificationCount;
+    if (!g_hzmWind->string[0]) {
+        gi.setConfigstring(CS_HZM_WIND, "");
+        return;
+    }
+    if (sscanf(g_hzmWind->string, " %f %f", &x, &y) != 2) {
+        gi.Printf("^~^~^ HZMWIND bad \"%s\"\n", g_hzmWind->string);
+        return;
+    }
+    x = x < -120.0f ? -120.0f : (x > 120.0f ? 120.0f : x);
+    y = y < -120.0f ? -120.0f : (y > 120.0f ? 120.0f : y);
+    gi.setConfigstring(CS_HZM_WIND, va("v1 %.1f %.1f", x, y));
+    gi.Printf("^~^~^ HZMWIND %.1f %.1f\n", x, y);
+}
+
 static cvar_t *g_hzmLtStrike   = NULL;
 static int     g_hzmLtLastMod  = -1;
 static int     g_hzmLtSeq      = 0;
@@ -621,6 +651,11 @@ void G_HzmLtInit(void)
     g_hzmLtStrike  = gi.Cvar_Get("coop_ltStrike", "", 0);
     g_hzmLtLastMod = g_hzmLtStrike ? g_hzmLtStrike->modificationCount : -1;
     g_hzmLtSeq     = 0;
+    // the map's wind (G_HzmWindPublish). Nothing is written here: a configstring or cvar write inside InitGame
+    // crashed the server at map load (bug-11611). The map change clears every configstring; the first frame
+    // republishes coop_wind as it stands, so each map's script must set it ("" = calm, the clients' own cvars).
+    g_hzmWind        = gi.Cvar_Get("coop_wind", "", 0);
+    g_hzmWindLastMod = -1;
     // T10/T14e: proves which game.dll loaded (grep -a -c LTBUILD in the DLL finds the literal)
     gi.Printf("^~^~^ LTBUILD game %s %s\n", __DATE__, __TIME__);
 }
@@ -754,6 +789,7 @@ void G_RunFrame(int levelTime, int frameTime)
 
         // HZM coop [2026-09-27] realistic lightning: publish a strike the script handed over (inert when none)
         G_HzmLtPublish(levelTime);
+        G_HzmWindPublish(); // HZM coop [2026-11-24] the map's wind (PLAN 6b)
 
         if (level.intermissiontime || level.died_already) {
             L_ProcessPendingEvents();

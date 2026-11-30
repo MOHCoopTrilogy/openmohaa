@@ -2763,6 +2763,28 @@ static qboolean ParseShader( char **text )
 			}
 			continue;
 		}
+		// HZM volsmoke [2026-11-23]: qer_hzmVolSmoke <kind 0 column|1 bank> <radius> <height> <density> <rise> and
+		// qer_hzmVolSmokeAlt (shader_t.hzmVolSmokeKind / hzmVolSmokeAlt). Exact matches, before the generic qer skip, which
+		// keeps both invisible to gl1 and every older gl2.
+		else if ( !Q_stricmp( token, "qer_hzmVolSmoke" ) ) {
+			int k;
+			token = COM_ParseExt( text, qfalse );
+			// 0 column, 1 bank, 2 rising bank (a bank whose middle climbs into a column: smoke grenades)
+			shader.hzmVolSmokeKind = !token[0] ? 1 : ( atoi( token ) == 3 ? 4 : ( atoi( token ) == 2 ? 3 : ( atoi( token ) == 1 ? 2 : 1 ) ) );
+			for ( k = 0; k < 5; k++ ) {	// the 5th (build-up seconds) is optional
+				token = COM_ParseExt( text, qfalse );
+				shader.hzmVolSmoke[k] = token[0] ? atof( token ) : 0.0f;
+			}
+			if ( !( shader.hzmVolSmoke[0] > 0.0f ) || !( shader.hzmVolSmoke[1] > 0.0f ) || !( shader.hzmVolSmoke[2] > 0.0f ) ) {
+				ri.Printf( PRINT_WARNING, "^~^~^ VOLSMOKE bad qer_hzmVolSmoke in %s (radius, height, density must be > 0)\n", shader.name );
+				shader.hzmVolSmokeKind = 0;
+			}
+			continue;
+		}
+		else if ( !Q_stricmp( token, "qer_hzmVolSmokeAlt" ) ) {
+			shader.hzmVolSmokeAlt = qtrue;
+			continue;
+		}
 		// skip stuff that only the QuakeEdRadient needs
 		else if ( !Q_stricmpn( token, "qer", 3 ) ) {
 			SkipRestOfLine( text );

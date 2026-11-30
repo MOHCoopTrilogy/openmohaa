@@ -2173,6 +2173,7 @@ void R_Register( void )
 	// ROM r_msaaActive/r_gpuVramMB/r_msaaForcedOff, and the V3-C1 archived-switch check.
 	R_Msaa_Register();
 	R_HZM_Clouds_Register();	// HZM gl2 volumetric clouds: r_hzmClouds* (flags 0, never archived)
+	R_HZM_VolSmoke_Register();	// HZM volumetric smoke: r_hzmVolSmoke* (flags 0, never archived, default off)
 	R_HzmVramRegister();   // HZM gl2: the video-memory block's cvars (tr_hzm_vram.c)
 	ri.Cmd_AddCommand( "hzmtlprobe", R_HZM_TerrainLProbe_f ); // HZM [bug-3064] diagnostic, inert unless typed
 
@@ -2483,6 +2484,7 @@ void R_Init( void ) {
 	// HZM gl2 volumetric clouds (plan 2.4 Resources): every permanent GPU object of the feature, try-built, and the
 	// ^~^~^ VCLBUILD line that proves which DLL loaded. A failure turns the feature off with a reason, never ri.Error.
 	R_HZM_Clouds_InitGL();
+	R_HZM_VolSmoke_InitGL();	// HZM volumetric smoke: try-built like the clouds; a failure = off + one reason line
 
 	R_InitVaos();
 
@@ -2575,6 +2577,7 @@ void RE_Shutdown( qboolean destroyWindow ) {
 			FBO_Shutdown();
 		R_GoreShutdown();		// HZM coop - gore tier 4 (UV wounds): forget instance images before deletion
 		R_HZM_Clouds_Shutdown();	// HZM volumetric clouds: its raw GL textures + programs (targets go with the lists)
+		R_HZM_VolSmoke_Shutdown();	// HZM volumetric smoke: the same contract
 		R_DeleteTextures();
 		R_ShutdownVaos();
 		GLSL_ShutdownGPUShaders();
