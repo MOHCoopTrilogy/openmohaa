@@ -480,6 +480,81 @@ void RB_GlobalFog(FBO_t *srcFbo, ivec4_t srcBox, FBO_t *dstFbo, ivec4_t dstBox)
 	FBO_Blit(srcFbo, srcBox, NULL, dstFbo, dstBox, &tr.globalFogShader, fogColor, 0);
 }
 
+// ===================================================================== HZM smoke&fire CHAR LIGHT (6c stage 4)
+// A burnt-out fire leaves a char spot (cgame: an emitter `dlight` with an all-negative colour, coop_fs_charlt.tik). The
+// front end collects them instead of lighting with a negative colour (round 55: that whitened a pine trunk and drew a
+// rainbow streak); the main world view latches the frame's list; the backend multiplies the HDR scene by
+// 1 - strength x smoothstep falloff around each spot, from the depth buffer, before fog / bloom / tone. Only darkens.
+// Everything opaque near the spot - ground, walls, crates, hay, wrecks, bodies - reads soot-dark; sky never.
+// r_hzmCharLight 0 = off, r_hzmCharGain scales the strength. One full-screen MULTIPLY pass (GL_DST_COLOR GL_ZERO) of
+// the global-fog program per spot, straight into the HDR scene.
+#define HZM_CHAR_MAX 8
+typedef struct { vec3_t org; float radius, strength; } hzmCharSpot_t;
+static hzmCharSpot_t s_charFront[HZM_CHAR_MAX], s_charLatched[HZM_CHAR_MAX];
+static int s_charFrontN, s_charLatchedN;
+static float s_charView[16];
+static qboolean s_charViewValid;
+
+void R_HZM_CharAdd( const vec3_t org, float radius, float strength )
+{
+	if ( s_charFrontN >= HZM_CHAR_MAX || radius <= 0.0f || strength <= 0.0f )
+		return;
+	VectorCopy( org, s_charFront[s_charFrontN].org );
+	s_charFront[s_charFrontN].radius = radius;
+	s_charFront[s_charFrontN].strength = strength > 1.0f ? 1.0f : strength;
+	s_charFrontN++;
+}
+
+void R_HZM_CharLatchScene( const refdef_t *fd )
+{
+	if ( fd->rdflags & RDF_NOWORLDMODEL )
+		return;
+	memcpy( s_charLatched, s_charFront, sizeof( s_charFront ) );
+	s_charLatchedN = s_charFrontN;
+	s_charFrontN = 0;
+}
+
+void RB_HZM_CharLatchView( const float *modelMatrix )
+{
+	memcpy( s_charView, modelMatrix, sizeof( s_charView ) );
+	s_charViewValid = qtrue;
+}
+
+void RB_HZM_CharPass( FBO_t *srcFbo, ivec4_t srcBox )
+{
+	static cvar_t *r_hzmCharLight = NULL, *r_hzmCharGain = NULL;
+	vec4_t viewInfo, spot, str, depth;
+	int i, k;
+
+	if ( !r_hzmCharLight ) {
+		r_hzmCharLight = ri.Cvar_Get( "r_hzmCharLight", "1", CVAR_ARCHIVE );
+		r_hzmCharGain = ri.Cvar_Get( "r_hzmCharGain", "1", CVAR_ARCHIVE );
+	}
+	if ( !r_hzmCharLight->integer || s_charLatchedN <= 0 || !srcFbo || !s_charViewValid
+		|| !rb_viewProj.valid || !tr.globalFogShader.program ) {
+		return;
+	}
+	VectorSet4( viewInfo, rb_viewProj.projMat10, rb_viewProj.projMat14, 1.0f, -1.0f );
+	VectorSet4( depth, rb_viewProj.projMat0 != 0.0f ? 1.0f / rb_viewProj.projMat0 : 0.0f,
+		rb_viewProj.projMat5 != 0.0f ? 1.0f / rb_viewProj.projMat5 : 0.0f, 0.0f, 1.0f );
+	for ( i = 0; i < s_charLatchedN; i++ ) {
+		const float *p = s_charLatched[i].org, *m = s_charView;
+		for ( k = 0; k < 3; k++ ) {
+			spot[k] = m[k] * p[0] + m[4 + k] * p[1] + m[8 + k] * p[2] + m[12 + k];
+		}
+		spot[3] = s_charLatched[i].radius;
+		VectorSet4( str, s_charLatched[i].strength * r_hzmCharGain->value, 0.0f, 0.0f, 0.0f );
+		GL_BindToTMU( R_MsaaDepthMinMaxOr( tr.renderDepthImage ), TB_LEVELSMAP );
+		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_VIEWINFO, viewInfo );
+		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_FOGCOLORMASK, spot );
+		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_FOGDISTANCE, str );
+		GLSL_SetUniformVec4( &tr.globalFogShader, UNIFORM_FOGDEPTH, depth );
+		FBO_BlitFromTexture( tr.whiteImage, NULL, NULL, srcFbo, srcBox, &tr.globalFogShader, NULL,
+			GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO );
+	}
+	backEnd.msaaLinearValid = qfalse;
+}
+
 /*
 =============
 RB_BokehBlur

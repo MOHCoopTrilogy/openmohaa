@@ -1597,6 +1597,7 @@ void RB_SetupGlobalFog( void ) {
 	if ( R_FG_Wanted() ) {
 		R_FG_LatchView( &backEnd.viewParms );   // HZM frame generation: the same latch, for the same reason
 	}
+	RB_HZM_CharLatchView( backEnd.viewParms.world.modelMatrix );   // HZM smoke&fire char light
 	{
 		const float *pm = backEnd.viewParms.projectionMatrix;
 
@@ -2579,6 +2580,8 @@ const void *RB_PostProcess(const void *data)
 			r_globalFogPreTone = ri.Cvar_Get("r_globalFogPreTone", "0", CVAR_ARCHIVE);   // legacy A/B for the SCREEN-SPACE pass only; ignored when the forward path is active
 		}
 		fogFirst = (qboolean)(r_globalFogPreTone->integer != 0);
+
+		RB_HZM_CharPass(srcFbo, srcBox);   // HZM smoke&fire char light: before fog, bloom and tone
 
 		if (fogFirst && !R_UseForwardGlobalFog() && srcFbo && rb_globalFog.active && tr.globalFogFbo)
 		{

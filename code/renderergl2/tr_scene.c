@@ -325,6 +325,12 @@ static void R_AddDynamicLightTyped( const vec3_t org, float intensity, float r, 
 	if ( R_HZM_SpotIntake( org, intensity, r, g, b, type, &hzmVerdict ) ) {
 		return;
 	}
+	// HZM smoke&fire char light (6c stage 4): an all-negative colour is a CHAR spot - darkening by multiply in the post
+	// pass (tr_postprocess.c RB_HZM_CharPass), never a negative light. r_hzmCharLight 0 = drop it.
+	if ( r < 0.0f && g < 0.0f && b < 0.0f ) {
+		R_HZM_CharAdd( org, intensity, -( r + g + b ) / 3.0f );
+		return;
+	}
 	if ( r_numdlights >= MAX_DLIGHTS ) {
 		return;
 	}
@@ -653,6 +659,7 @@ void RE_RenderScene( const refdef_t *fd ) {
 		return;
 	}
 	GLimp_LogComment( "====== RE_RenderScene =====\n" );
+	R_HZM_CharLatchScene( fd );   // HZM smoke&fire char light: the main world view takes this frame's char spots
 
 	if ( r_norefresh->integer ) {
 		return;

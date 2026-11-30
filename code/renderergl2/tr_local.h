@@ -3633,6 +3633,11 @@ typedef struct {
 } viewProjLatch_t;
 
 extern viewProjLatch_t	rb_viewProj;
+// HZM smoke&fire char light (tr_postprocess.c): negative-colour dlights become multiply-only darkening spots
+void R_HZM_CharAdd( const vec3_t org, float radius, float strength );
+void R_HZM_CharLatchScene( const refdef_t *fd );
+void RB_HZM_CharLatchView( const float *modelMatrix );
+void RB_HZM_CharPass( FBO_t *srcFbo, ivec4_t srcBox );
 
 void RB_SetupGlobalFog( void );
 
