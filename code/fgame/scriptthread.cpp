@@ -40,6 +40,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "lightstyleclass.h"
 #include "g_hzmdiag.h" // HZM coop [bug-3486]
 #include "debuglines.h"
+#include "navigate.h" // HZM coop [sqcover]
 
 #include "scriptflags.h"
 
@@ -2287,6 +2288,21 @@ Event EV_ScriptThread_FS_ReadContent
 // engine parser and print one machine line per file. A parse-killed file otherwise ships silently
 // (the map runs with no script at all) - the walker cannot see it because a dead file starts no
 // threads and the manifest diff reads as coverage of nothing.
+// HZM coop [sqcover 2026-11-24] the level's cover path nodes round a point, for the squad commands
+// (coop_mod/squadcmd.scr): the disc missions' converted cover rigs and every stock map's cover nodes. Returns an
+// array 1..n (nearest first, at most 'max', default 24) of {"origin" vector, "yaw" float (the node's facing, toward
+// the threat it covers from), "flags" int (AI_COVER 4, AI_CORNER_LEFT 16, AI_CORNER_RIGHT 32, AI_CRATE 128, ...),
+// "claimer" entity or NIL, "dist" float}. Nodes more than 'maxdz' (default 72) above or below the point are skipped.
+// The cvar sv_hzmCoverNodes (ROM, "1") tells a script this game.dll has the command.
+Event EV_ScriptThread_CoopCoverNodes
+(
+    "coop_covernodes",
+    EV_DEFAULT,
+    "vfFI",
+    "center radius maxdz max",
+    "HZM coop: the cover path nodes within radius of center, nearest first.",
+    EV_RETURN
+);
 Event EV_ScriptThread_ForceAllTriggers
 (
     "forcealltriggers",
@@ -2575,6 +2591,7 @@ CLASS_DECLARATION(Listener, ScriptThread, NULL) {
     {&EV_ScriptThread_TeamGetScore,            &ScriptThread::TeamGetScore            },
     {&EV_ScriptThread_TeamSetScore,            &ScriptThread::TeamSetScore            },
     {&EV_ScriptThread_TraceDetails,            &ScriptThread::TraceDetails            },
+    {&EV_ScriptThread_CoopCoverNodes,          &ScriptThread::CoopCoverNodes          },
     {&EV_ScriptThread_VisionGetNaked,          &ScriptThread::VisionGetNaked          },
     {&EV_ScriptThread_VisionSetNaked,          &ScriptThread::VisionSetNaked          },
     {&EV_ScriptThread_IsBot,                   &ScriptThread::IsPlayerBot             },
@@ -7551,6 +7568,80 @@ void ScriptThread::GetTime(Event *ev)
     Com_sprintf(buff, sizeof(buff), "%02i:%02i:%02i", (int)timearray[0], (int)timearray[1], (int)timearray[2]);
 
     ev->AddString(buff);
+}
+
+// HZM coop [sqcover 2026-11-24] see EV_ScriptThread_CoopCoverNodes
+void ScriptThread::CoopCoverNodes(Event *ev)
+{
+    const int numArgs = ev->NumArgs();
+    Vector    center  = ev->GetVector(1);
+    float     radius  = ev->GetFloat(2);
+    float     maxdz   = numArgs >= 3 ? ev->GetFloat(3) : 72.0f;
+    int       maxn    = numArgs >= 4 ? ev->GetInteger(4) : 24;
+    if (maxn < 1) {
+        maxn = 1;
+    }
+    if (maxn > 64) {
+        maxn = 64;
+    }
+
+    PathNode *best[64];
+    float     bestd[64];
+    int       n = 0;
+
+    for (int i = 0; i < PathSearch::nodecount; i++) {
+        PathNode *node = PathSearch::pathnodes[i];
+        if (!node || !(node->nodeflags & AI_COVER_MASK)) {
+            continue;
+        }
+        Vector d = node->origin - center;
+        if (fabs(d[2]) > maxdz) {
+            continue;
+        }
+        d[2]       = 0;
+        float dist = d.length();
+        if (dist > radius) {
+            continue;
+        }
+        // insertion into the nearest-first list
+        if (n == maxn && dist >= bestd[n - 1]) {
+            continue;
+        }
+        int k = n < maxn ? n++ : maxn - 1;
+        while (k > 0 && bestd[k - 1] > dist) {
+            best[k]  = best[k - 1];
+            bestd[k] = bestd[k - 1];
+            k--;
+        }
+        best[k]  = node;
+        bestd[k] = dist;
+    }
+
+    ScriptVariable array;
+    for (int j = 0; j < n; j++) {
+        ScriptVariable sub, index, key, val;
+        key.setStringValue("origin");
+        val.setVectorValue(best[j]->origin);
+        sub.setArrayAtRef(key, val);
+        key.setStringValue("yaw");
+        val.setFloatValue(best[j]->angles[1]);
+        sub.setArrayAtRef(key, val);
+        key.setStringValue("flags");
+        val.setIntValue(best[j]->nodeflags);
+        sub.setArrayAtRef(key, val);
+        key.setStringValue("dist");
+        val.setFloatValue(bestd[j]);
+        sub.setArrayAtRef(key, val);
+        Entity *c = best[j]->GetClaimHolder();
+        if (c) {
+            key.setStringValue("claimer");
+            val.setListenerValue(c);
+            sub.setArrayAtRef(key, val);
+        }
+        index.setIntValue(j + 1);
+        array.setArrayAtRef(index, sub);
+    }
+    ev->AddValue(array);
 }
 
 void ScriptThread::TraceDetails(Event *ev)

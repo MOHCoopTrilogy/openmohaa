@@ -388,6 +388,12 @@ void Actor::Turret_NextRetarget(void)
 
 void Actor::Turret_SideStep(int iStepSize, vec3_t vDir)
 {
+    // [HZM coop eatactic 2026-11-24] the Dying Breath FixedFire stand-in (coop_fixedfire): no side-step, no
+    // face-step - the original's soldier out of cover holds his spot and turns to fire (coop_mod/eatactic.scr)
+    if (m_bCoopFixedFire) {
+        Turret_NextRetarget();
+        return;
+    }
     AimAtEnemyBehavior();
     StrafeToAttack(iStepSize, vDir);
 
@@ -759,6 +765,47 @@ void Actor::State_Turret_Wait(void)
     }
 }
 
+// HZM coop [sqattack 2026-11-24] see EV_Actor_CoopAttackOrder. true = this think was the order's (he fires at the
+// hidden target's spot); m_iCoopOrderShots carries the state for script (coop_orderstate).
+bool Actor::Turret_CoopOrderSuppress(void)
+{
+    if (!m_iCoopOrderUntil) {
+        return false;
+    }
+    Entity *t = m_pCoopOrderTarget;
+    if (!t || level.inttime >= m_iCoopOrderUntil || t->health <= 0 || !t->IsSubclassOfSentient()) {
+        m_pCoopOrderTarget = NULL;
+        m_iCoopOrderUntil  = 0;
+        m_iCoopOrderShots  = 0;
+        return false;
+    }
+    Sentient *s = static_cast<Sentient *>(t);
+    if (m_Enemy != s) {
+        m_PotentialEnemies.ConfirmEnemy(this, s);
+        SetEnemy(s, true);
+    }
+    if (m_Enemy != s) {
+        return false;
+    }
+    if (CanSeeEnemy(200)) {
+        m_iCoopOrderShots = 1;
+        return false; // the turret think's own combat shoots him
+    }
+    SetEnemyPos(s->origin);
+    Vector  eye   = origin + Vector(0, 0, 64);
+    trace_t trace = G_Trace(eye, vec_zero, vec_zero, s->EyePosition(), this, MASK_CANSEE, qfalse, "Actor::Turret_CoopOrderSuppress");
+    if (trace.fraction <= 0.5f || FriendlyInLineOfFire(m_Enemy)) {
+        m_iCoopOrderShots = 3;
+        return false;
+    }
+    m_iCoopOrderShots = 2;
+    m_pszDebugState   = "CoopSuppress";
+    ClearPath();
+    Anim_Attack();
+    AimAtTargetPos();
+    return true;
+}
+
 void Actor::Think_Turret(void)
 {
     if (!RequireThink()) {
@@ -835,6 +882,12 @@ void Actor::Think_Turret(void)
 
     if (m_Enemy && m_State == ACTOR_STATE_TURRET_FAKE_ENEMY) {
         Turret_BeginRetarget();
+    }
+
+    // HZM coop [sqattack] a squad attack order on a hidden target: keep firing at its spot
+    if (m_Enemy && Turret_CoopOrderSuppress()) {
+        PostThink(true);
+        return;
     }
 
     if (Turret_DecideToSelectState()) {

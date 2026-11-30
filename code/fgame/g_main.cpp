@@ -288,6 +288,8 @@ void G_InitGame(int levelTime, int randomSeed)
     G_Printf("gamedate: %s\n", __DATE__);
     // HZM coop [EA decode 2026-11-23] scripts may event_subscribe "projectile_exploded" (weaputils.cpp)
     gi.Cvar_Get("g_hzmProjDelegate", "1", CVAR_ROM);
+    gi.Cvar_Get("sv_hzmCoverNodes", "1", CVAR_ROM); // HZM coop [sqcover]: coop_covernodes exists
+    gi.Cvar_Get("sv_hzmEaTactic", "2", CVAR_ROM); // HZM coop [eatactic]: 1 coop_fixedfire, 2 + coop_coverslide / coop_eaburst
 
     // HZM 2026-08-05 - deploy-truth fingerprint (sweep detector rank 4): one line proving which
     // build and which protocol constants THIS module carries. The sweep harness asserts every

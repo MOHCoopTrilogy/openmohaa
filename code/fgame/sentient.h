@@ -225,6 +225,8 @@ public:
     float             m_fCoopAiFireLast;  // HZM coop [real rof] level.time of the last animation 'fire' command
     int               m_iCoopAiBurstN;    // rounds fired (or queued) in the current AI burst
     float             m_fCoopAiRofCredit; // trigger time not yet spent on a round (carried between anim fires)
+    int               m_iCoopAiBurstOv;   // HZM coop [eatactic] rounds per burst for this man (0 = the gun's row)
+    float             m_fCoopAiDelayOv;   // HZM coop [eatactic] seconds between his rounds (0 = the gun's row)
     int               m_ShowPapersTime;
     int               m_iLastHitTime;
     int               m_iThreatBias;

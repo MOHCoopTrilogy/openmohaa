@@ -346,6 +346,7 @@ public:
     void TeamGetScore(Event *ev);
     void TeamSetScore(Event *ev);
     void TraceDetails(Event *ev);
+    void CoopCoverNodes(Event *ev); // HZM coop [sqcover]
     void TypeOfVariable(Event *ev);
     void UnregisterEvent(Event *ev);
     void VisionGetNaked(Event *ev);

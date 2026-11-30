@@ -1348,6 +1348,67 @@ Event EV_Actor_AttackEntity
    random phase, so a squad can relocate all at once - leaving a lull with nobody firing - or a
    man can break cover while the player has the angle. With coop_aiBound on, the engine relocates
    only inside a granted window, so the SQUAD decides who moves and who keeps shooting. */
+// HZM coop [sqattack 2026-11-24] the squad ATTACK command (coop_mod/squadcmd.scr): fight this target for N seconds
+// (0 or no target = clear). While it lasts the target is his enemy; when it is out of sight but he has a line to the
+// cover in front of it (a standing eye's trace reaches over half way), he stays in the attack and fires at its spot -
+// suppression - instead of the turret think's retarget / reposition. Never set by anything else: behaviour unchanged.
+Event EV_Actor_CoopAttackOrder
+(
+    "coop_attackorder",
+    EV_DEFAULT,
+    "eF",
+    "target seconds",
+    "HZM coop: squad attack order on target for seconds (default 20; 0 clears)",
+    EV_NORMAL
+);
+// HZM coop [eatactic 2026-11-24] Dying Breath FixedFire: 1 = the turret think never side-steps (coop_mod/eatactic.scr)
+Event EV_Actor_CoopFixedFire
+(
+    "coop_fixedfire",
+    EV_DEFAULT,
+    "i",
+    "on",
+    "HZM coop: 1 = no turret side-steps (the EA disc FixedFire soldier holds his spot); 0 = stock",
+    EV_NORMAL
+);
+// HZM coop [eatactic 2026-11-24] the original's cover side-step and NPC burst (coop_mod/eatactic.scr, anim/ea_cover.scr);
+// both only on a man with coop_fixedfire set (the EA disc map's soldiers)
+Event EV_Actor_CoopCoverSlide
+(
+    "coop_coverslide",
+    EV_DEFAULT,
+    "vff",
+    "dir dist speed",
+    "HZM coop: slide dist units along dir at speed u/s under the playing animation (EA disc cover side-step)",
+    EV_NORMAL
+);
+Event EV_Actor_GetCoopCoverSlide
+(
+    "coop_coverslide",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: units of the current cover slide still to go (0 = none)",
+    EV_GETTER
+);
+Event EV_Actor_CoopEaBurst
+(
+    "coop_eaburst",
+    EV_DEFAULT,
+    "if",
+    "rounds interval",
+    "HZM coop: rounds per burst and seconds between rounds for this man (0 0 = the gun's real-rate row)",
+    EV_NORMAL
+);
+Event EV_Actor_GetCoopOrderState
+(
+    "coop_orderstate",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: 0 no attack order, 1 fighting the target in sight, 2 suppressing its spot, 3 no line to it",
+    EV_GETTER
+);
 Event EV_Actor_CoopRelocateOk
 (
     "coop_relocateok",
@@ -2720,6 +2781,12 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_AttackPlayer,                  &Actor::EventAttackPlayer                 },
     {&EV_Actor_AttackEntity,                  &Actor::EventAttackEntity                 },
     {&EV_Actor_CoopRelocateOk,                &Actor::EventCoopRelocateOk                },
+    {&EV_Actor_CoopAttackOrder,               &Actor::EventCoopAttackOrder               },
+    {&EV_Actor_CoopFixedFire,                 &Actor::EventCoopFixedFire                 },
+    {&EV_Actor_CoopCoverSlide,                &Actor::EventCoopCoverSlide                },
+    {&EV_Actor_GetCoopCoverSlide,             &Actor::EventGetCoopCoverSlide             },
+    {&EV_Actor_CoopEaBurst,                   &Actor::EventCoopEaBurst                   },
+    {&EV_Actor_GetCoopOrderState,             &Actor::EventGetCoopOrderState             },
     {&EV_Actor_CoopCountAsDead,               &Actor::EventCoopCountAsDead               },
     {&EV_Actor_SetAlarmNode,                  &Actor::EventSetAlarmNode                 },
     {&EV_Actor_SetAlarmNode2,                 &Actor::EventSetAlarmNode                 },
@@ -3100,6 +3167,13 @@ Actor::Actor()
     m_State      = -1;
     m_iStateTime = 0;
     m_iCoopJinkTime = 0;
+    m_pCoopOrderTarget = NULL; // HZM coop [sqattack]
+    m_iCoopOrderUntil  = 0;
+    m_iCoopOrderShots  = 0;
+    m_bCoopFixedFire   = false; // HZM coop [eatactic]
+    m_vCoopSlideDir[0] = m_vCoopSlideDir[1] = 0.0f;
+    m_fCoopSlideLeft   = 0.0f;
+    m_fCoopSlideSpeed  = 0.0f;
 
     m_iGunPositionCheckTime   = 0;
     m_vLastEnemyPos           = vec3_origin;
@@ -4175,6 +4249,16 @@ void Actor::DoMove(void)
     case ANIM_MODE_NORMAL:
         SetMoveInfo(&mm);
 
+        // HZM coop [eatactic] coop_coverslide: the original's cover side-step under the hide pose
+        if (m_fCoopSlideLeft > 0.0f) {
+            float step = m_fCoopSlideSpeed * level.frametime;
+            if (step > m_fCoopSlideLeft) {
+                step = m_fCoopSlideLeft;
+            }
+            m_fCoopSlideLeft -= step;
+            frame_delta[0] += m_vCoopSlideDir[0] * step;
+            frame_delta[1] += m_vCoopSlideDir[1] * step;
+        }
         VectorCopy2D(frame_delta, mm.desired_dir);
         mm.desired_speed = VectorNormalize2D(mm.desired_dir) / level.frametime;
 
@@ -4233,6 +4317,9 @@ void Actor::DoMove(void)
         break;
     }
 
+    if (m_eAnimMode != ANIM_MODE_NORMAL) {
+        m_fCoopSlideLeft = 0.0f; // HZM coop [eatactic] a slide only rides the cover idle
+    }
     m_maxspeed = 1000000.0f;
 }
 
@@ -7385,6 +7472,22 @@ void Actor::UpdateEnemy(int iMaxDirtyTime)
     if (level.inttime > iMaxDirtyTime + m_iEnemyCheckTime) {
         UpdateEnemyInternal();
     }
+    // HZM coop [sqattack 2026-11-24] a squad attack order holds the ordered target as the enemy, seen or not, in every
+    // think (turret, cover, runandshoot...). Only coop_attackorder sets it.
+    if (m_iCoopOrderUntil) {
+        Entity *ct = m_pCoopOrderTarget;
+        if (!ct || level.inttime >= m_iCoopOrderUntil || ct->health <= 0 || !ct->IsSubclassOfSentient()) {
+            m_pCoopOrderTarget = NULL;
+            m_iCoopOrderUntil  = 0;
+            m_iCoopOrderShots  = 0;
+        } else if (m_Enemy != ct) {
+            m_PotentialEnemies.ConfirmEnemy(this, static_cast<Sentient *>(ct));
+            SetEnemy(static_cast<Sentient *>(ct), true);
+            if (!m_iCoopOrderShots) {
+                m_iCoopOrderShots = 1;
+            }
+        }
+    }
 }
 
 /*
@@ -8846,6 +8949,69 @@ driving this actor just as much as one that says "move", and the engine has to b
 from "nobody is bounding this actor at all".
 ===============
 */
+void Actor::EventCoopAttackOrder(Event *ev)
+{
+    Entity *t    = ev->NumArgs() >= 1 ? ev->GetEntity(1) : NULL;
+    float   secs = ev->NumArgs() >= 2 ? ev->GetFloat(2) : 20.0f;
+    if (!t || !t->IsSubclassOfSentient() || secs <= 0.0f || t->health <= 0) {
+        m_pCoopOrderTarget = NULL;
+        m_iCoopOrderUntil  = 0;
+        m_iCoopOrderShots  = 0;
+        return;
+    }
+    m_pCoopOrderTarget = t;
+    m_iCoopOrderUntil  = level.inttime + (int)(secs * 1000.0f);
+    m_iCoopOrderShots  = 0;
+    m_PotentialEnemies.ConfirmEnemy(this, static_cast<Sentient *>(t));
+}
+
+void Actor::EventCoopFixedFire(Event *ev)
+{
+    m_bCoopFixedFire = ev->NumArgs() >= 1 && ev->GetInteger(1) != 0;
+}
+
+void Actor::EventCoopCoverSlide(Event *ev)
+{
+    Vector d     = ev->GetVector(1);
+    float  dist  = ev->GetFloat(2);
+    float  speed = ev->GetFloat(3);
+    m_fCoopSlideLeft = 0.0f;
+    if (!m_bCoopFixedFire || dist <= 0.0f || speed <= 0.0f) {
+        return; // only the EA disc soldiers (coop_fixedfire)
+    }
+    d[2] = 0;
+    if (d.normalize() <= 0.0f) {
+        return;
+    }
+    m_vCoopSlideDir[0] = d[0];
+    m_vCoopSlideDir[1] = d[1];
+    m_fCoopSlideLeft   = dist > 256.0f ? 256.0f : dist;
+    m_fCoopSlideSpeed  = speed > 200.0f ? 200.0f : speed;
+}
+
+void Actor::EventGetCoopCoverSlide(Event *ev)
+{
+    ev->AddFloat(m_fCoopSlideLeft);
+}
+
+void Actor::EventCoopEaBurst(Event *ev)
+{
+    int   n = ev->NumArgs() >= 1 ? ev->GetInteger(1) : 0;
+    float t = ev->NumArgs() >= 2 ? ev->GetFloat(2) : 0.0f;
+    if (!m_bCoopFixedFire || n <= 0 || t < 0.03f || t > 2.0f) {
+        m_iCoopAiBurstOv = 0;
+        m_fCoopAiDelayOv = 0.0f;
+        return;
+    }
+    m_iCoopAiBurstOv = n > 16 ? 16 : n;
+    m_fCoopAiDelayOv = t;
+}
+
+void Actor::EventGetCoopOrderState(Event *ev)
+{
+    ev->AddInteger(m_iCoopOrderShots);
+}
+
 void Actor::EventCoopRelocateOk(Event *ev)
 {
     float secs = ev->GetFloat(1);
