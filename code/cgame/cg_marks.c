@@ -690,6 +690,9 @@ void CG_ImpactMark(
         if (CG_HzmByoDecalLife(markShader)) {
             alphaFade = qtrue; // the disc decal's own life (cg_hzm_byofx.c): fade out and free it
         }
+        if (markShader != hStock && CG_HzmByoDecalUnlit(markShader)) {
+            dolighting = qfalse; // [fidsmall] a markshader "unlit" decal keeps its texture's own colour
+        }
     }
 
     if (!cg_addMarks->integer && markShader != cgs.media.shadowMarkShader

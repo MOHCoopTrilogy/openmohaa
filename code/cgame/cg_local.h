@@ -970,6 +970,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     int       CG_HzmByoFxLight(const char *tikiName, const void *tiki, float *rgb, float *radius, float *lifeSeconds);
     int       CG_HzmByoEntLight(const char *tikiName, float *rgb, float *radius);
     int       CG_HzmByoDecalLife(qhandle_t shader);
+    int       CG_HzmByoDecalUnlit(qhandle_t shader); // [fidsmall] markshader ... unlit
     void      CG_HzmByoSetHitShader(int shaderNum); // [collide6] markshader key for the next CG_ImpactMark
     void      CG_HzmByoHoleLog(
              const char *stage, int shaderNum, int surfaceFlags, int contents, int entityNum, const float *endpos, const char *hole,

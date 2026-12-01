@@ -34,11 +34,13 @@ Lines, '//' comments, first matching line wins (put gun-specific lines before ge
         "dlight") shows this light instead; with a curve the radius is scaled by i[step], stepping every
         <step-seconds>: mode 0 once, 1 loop, 2 ping-pong (up to 48 steps).
     decal    <stock-shader> <disc-shader|-> [<size-mult> [<life-seconds>]]
-    markshader <hit-shader> <disc-shader> [<size-mult> [<life-seconds>]]
+    markshader <hit-shader> <disc-shader> [<size-mult> [<life-seconds> [unlit]]]
         [collide6] a bullet hole whose trace hit a brush / surface of <hit-shader> (the BSP shader name, e.g. a converted
         map's textures/common/fl_coll_m5s_mark) is drawn with <disc-shader> instead of its surface's bhole_* (or that
         bhole's decal line): the disc's own per-material impact decal where one material's class differs from the
-        class its surface family elected. Checked before the decal lines.
+        class its surface family elected. Checked before the decal lines. [fidsmall] "unlit": the mark keeps its
+        texture's own colour instead of the light grid's (CG_ImpactMark dolighting off) - the Anchor & Anvil m5
+        cracked-glass star is light grey on the disc, and lit by our night grid it vanished on the dark glass.
         an impact mark (CG_ImpactMark: bullet holes bhole_*, blood, blastmark, bounce decals) drawn with
         <stock-shader> draws <disc-shader> at <size-mult> x the size; "-" draws nothing. <life-seconds> > 0: the
         mark fades out and is freed after that long (the disc decal's own life; stock bullet holes never fade).
@@ -304,6 +306,8 @@ void CG_HzmByoFxInit(void)
             f->scale = tok[0] ? atof(tok) : 1.0f;
             tok = NEXT();
             f->life = tok[0] ? atof(tok) : 0;
+            tok     = NEXT();
+            f->mode = !Q_stricmp(tok, "unlit"); // [fidsmall] 1 = drawn unlit (CG_HzmByoDecalUnlit)
             if (!f->key[0] || !f->repl[0] || !strcmp(f->repl, "-") || f->scale <= 0) {
                 f->kind = 0;
                 break;
@@ -622,6 +626,24 @@ int CG_HzmByoDecalLife(qhandle_t shader)
     for (i = 0; i < s_numFx; i++) {
         if ((s_fx[i].kind == 4 || s_fx[i].kind == 9) && s_fx[i].hTo == shader && s_fx[i].life > 0) {
             return (int)(s_fx[i].life * 1000.0f);
+        }
+    }
+    return 0;
+}
+
+/*
+CG_HzmByoDecalUnlit - [fidsmall] 1 when the markshader line that drew this (already remapped) shader says "unlit".
+*/
+int CG_HzmByoDecalUnlit(qhandle_t shader)
+{
+    int i;
+
+    if (!s_numMarkShader || !shader) {
+        return 0;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        if (s_fx[i].kind == 9 && s_fx[i].hTo == shader && s_fx[i].mode == 1) {
+            return 1;
         }
     }
     return 0;
