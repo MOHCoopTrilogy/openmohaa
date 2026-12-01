@@ -1797,7 +1797,13 @@ typedef enum
 //   4. MAX_GAMESTATE_CHARS (98304) - the text pool, already ~75% of msgBuffer[MAX_MSGLEN]; +320
 //      sound paths is ~13KB, still inside it. Going to the 2048 wire cap would need this raised,
 //      which in turn needs MAX_MSGLEN raised. Not attempted.
-#define	MAX_SOUNDS			2048	// raised 512->1024->1280->1600->2048 (HZM coop). 2048 is the HARD ceiling:
+// [sndcap 2026-11-30, user: "You can increase the max sounds"] 2048 -> 4096 with sound_index 11 -> 12 bits (below).
+// Dying Breath registered ~2,330 sounds (281 never played). Constraint chain at 4096: (1) CS layout CS_AXIS =
+// MAX_SOUNDS + 2393 = 6489 < MAX_CONFIGSTRINGS 8192; (2) reliable commands 1024 - unchanged, late registrations
+// are spread over play; (3) WIRE 12 bits = HZM_WIRE 2, refused cleanly both ways (HZM_WIRE below); (4)
+// MAX_GAMESTATE_CHARS 196608 / MAX_MSGLEN 262144 hold ~2,500 sound paths with the rest (guarded, ERR_DROP);
+// (5) the client's sfx table MAX_SFX 4096 -> 8192 (snd_local_new.h, #error-tied to this).
+#define	MAX_SOUNDS			4096	// raised 512->1024->1280->1600->2048->4096 (HZM coop). History of the 2048 ceiling:
                                     // sound_index is 11 bits in MSG_*Sounds, so anything above this
                                     // needs a wire change. [2026-08-21] raised because the live log
                                     // showed 151 SV_FindIndex overflows across 58 distinct sounds -
@@ -1818,9 +1824,21 @@ typedef enum
 // this whole audit exists to kill. Name the wire width, have msg.cpp use it instead of a bare
 // literal 11, and make the coupling a build break instead of a code-review hope.
 // Raising this is a PROTOCOL change: openmohaa.exe + cgame.dll + game.dll must ship together.
-#define	SOUND_INDEX_BITS	11
+#define	SOUND_INDEX_BITS	12	// [sndcap] 11 -> 12 with MAX_SOUNDS 4096: a WIRE change, stamped by HZM_WIRE
 #if MAX_SOUNDS > (1 << SOUND_INDEX_BITS)
 	#error "MAX_SOUNDS exceeds what sound_index can carry in MSG_WriteSounds/MSG_ReadSounds - widen SOUND_INDEX_BITS (protocol change: exe + cgame.dll + game.dll together)"
+#endif
+
+// HZM coop [sndcap 2026-11-30] THE WIRE STAMP. com_protocol stays 17 (the retail Breakthrough number every HZM build
+// shares), so a wire-format change was invisible at connect: an old client on a 12-bit server reads every sound record
+// one bit short and the snapshot desyncs. HZM_WIRE names the wire revision (1 = sound_index 11 bits, implied when the
+// key is missing; 2 = 12 bits). The client sends it in userinfo "hzmwire", the server in serverinfo "sv_hzmwire";
+// SV_DirectConnect refuses a different client with a droperror, CL_ParseGamestate drops from a different server before
+// any snapshot. Raise it with EVERY future wire change (SOUND_INDEX_BITS, GENTITYNUM_BITS, a netfield width, the CS
+// layout) - old builds then refuse new ones instead of misreading them.
+#define	HZM_WIRE			2
+#if SOUND_INDEX_BITS != 12 && HZM_WIRE == 2
+	#error "SOUND_INDEX_BITS changed: raise HZM_WIRE"
 #endif
 
 // HZM coop [user 2026-09-04, bug-2449] THE SAME AUDIT, FOR THE OTHER FIELD IN THE SAME RECORD.

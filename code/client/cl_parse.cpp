@@ -626,6 +626,18 @@ void CL_ParseGamestate( msg_t *msg ) {
             // the gamestate carries before any baseline (qcommon/msg.cpp MSG_SetWideCoords)
             if (csNum == CS_SERVERINFO) {
                 MSG_SetWideCoords(atoi(Info_ValueForKey(s, "sv_wideCoords")));
+                // HZM coop [sndcap] wire stamp (q_shared.h HZM_WIRE): an older / newer server would send sound records
+                // of another width - drop here, before any snapshot, with the reason. No key = before the stamp = 1.
+                {
+                    const char *w  = Info_ValueForKey(s, "sv_hzmwire");
+                    int         sw = (w && *w) ? atoi(w) : 1;
+                    if (sw != HZM_WIRE) {
+                        Com_Error(ERR_DROP, "%s %s HaZardModding Coop build (network revision %i, yours is %i).\n\n"
+                                  "Update %s.", clc.demoplaying ? "This demo was recorded on" : "This server runs",
+                                  sw < HZM_WIRE ? "an older" : "a newer", sw, HZM_WIRE,
+                                  sw < HZM_WIRE ? "the server (or play it with the matching build)" : "your game");
+                    }
+                }
             }
 		} else if ( cmd == svc_baseline ) {
 			newnum = MSG_ReadEntityNum(msg);

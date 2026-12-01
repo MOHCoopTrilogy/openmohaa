@@ -1154,6 +1154,8 @@ void SV_Init (void)
 	RDV_Init();
 
 	// serverinfo vars
+	// HZM coop [sndcap] the wire stamp (q_shared.h HZM_WIRE): clients refuse a server whose wire differs
+	Cvar_Get ("sv_hzmwire", va("%i", HZM_WIRE), CVAR_SERVERINFO | CVAR_ROM);
 	Cvar_Get ("dmflags", "0", CVAR_SERVERINFO);
 	Cvar_Get ("fraglimit", "20", CVAR_SERVERINFO);
 	Cvar_Get ("timelimit", "0", CVAR_SERVERINFO);

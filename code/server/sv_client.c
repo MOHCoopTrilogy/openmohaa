@@ -543,6 +543,20 @@ void SV_DirectConnect( netadr_t from ) {
 		}
 	}
 
+	// HZM coop [sndcap] wire stamp (q_shared.h HZM_WIRE): a client of another wire revision would misread every sound
+	// record (sound_index width) - refuse it with a reason instead. No key = a build before the stamp = wire 1.
+	{
+		const char *w = Info_ValueForKey( userinfo, "hzmwire" );
+		int cw = ( w && *w ) ? atoi( w ) : 1;
+		if ( cw != HZM_WIRE ) {
+			SV_NET_OutOfBandPrint( &svs.netprofile, from, "droperror\nThis server runs %s HaZardModding Coop build "
+				"(network revision %i, yours is %i).\n\nUpdate %s, then join again.\n",
+				cw < HZM_WIRE ? "a newer" : "an older", HZM_WIRE, cw, cw < HZM_WIRE ? "your game" : "the server" );
+			Com_Printf( "    rejected connect: client wire %i, server wire %i\n", cw, HZM_WIRE );
+			return;
+		}
+	}
+
 	// HZM coop [v1.10.69] a bring-your-own-disc map is running and this player has not converted it: say where to get it
 	if ( com_sv_running->integer && SV_ByoIsMap( sv_mapname->string ) && !NET_IsLocalAddress( from )
 		 && !SV_ByoUserHas( userinfo, sv_mapname->string ) ) {

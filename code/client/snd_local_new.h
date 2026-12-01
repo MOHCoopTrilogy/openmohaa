@@ -239,7 +239,10 @@ enum loopsound_flags_t {
     LOOPSOUND_FLAG_NO_PAN = 1
 };
 
-#define MAX_SFX         4096
+#define MAX_SFX         8192 // [sndcap] 4096 -> 8192: every server sound index (MAX_SOUNDS 4096) + the client's own
+#if MAX_SFX < MAX_SOUNDS
+#error "MAX_SFX must hold every server sound index (MAX_SOUNDS)"
+#endif
 #define MAX_SFX_INFOS   1000
 #define MAX_LOOP_SOUNDS 64
 #define DEFAULT_SFX_NUMBER_PLAYING 10 //5
