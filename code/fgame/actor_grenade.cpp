@@ -57,7 +57,15 @@ bool Actor::Grenade_Acquire(eGrenadeState eNextState, const_str csReturnAnim)
         } else {
             m_pGrenade->velocity = vec_zero;
             m_eGrenadeState      = eNextState;
+            if (m_bCoopGrenLeftHand && csReturnAnim == STRING_ANIM_GRENADERETURN_SCR) {
+                // HZM coop [anim-eng] the const string table named this script "anim/grenadeturn.scr" upstream (no pak has it);
+                // scriptmaster.cpp now has the retail name for every actor. Kept as a guard for the disc soldier: a no-op now
+                csReturnAnim = Director.AddString("anim/grenadereturn.scr");
+            }
             DesiredAnimation(ANIM_MODE_NORMAL, csReturnAnim);
+            if (m_bCoopStraightKick && eNextState == AI_GRENSTATE_KICK) {
+                SetDesiredYawDir(m_vKickDir); // HZM coop [anim-eng] square up for the straight kick
+            }
         }
     } else {
         Anim_RunToCasual(ANIM_MODE_PATH_GOAL);
@@ -212,6 +220,10 @@ void Actor::Grenade_KickAcquire(void)
 void Actor::Grenade_Kick(void)
 {
     ForwardLook();
+    // HZM coop [anim-eng] the disc soldier turns square to the kick line and kicks straight ahead
+    if (m_bCoopStraightKick) {
+        SetDesiredYawDir(m_vKickDir);
+    }
     ContinueAnimation();
 }
 
@@ -300,7 +312,14 @@ void Actor::Grenade_EventAttach(Event *ev)
     Vector           vVel;
     eGrenadeTossMode eMode;
 
-    tagnum = gi.Tag_NumForName(edict->tiki, "tag_weapon_right");
+    tagnum = -1;
+    if (m_bCoopGrenLeftHand) {
+        // HZM coop [anim-eng] the disc soldier takes it in his left hand; the gun stays in the right
+        tagnum = gi.Tag_NumForName(edict->tiki, "tag_weapon_left");
+    }
+    if (tagnum < 0) {
+        tagnum = gi.Tag_NumForName(edict->tiki, "tag_weapon_right");
+    }
     if (tagnum >= 0) {
         m_pGrenade->attach(entnum, tagnum, qtrue, vec3_origin);
     }
@@ -323,14 +342,54 @@ void Actor::Grenade_EventDetach(Event *ev)
 
     const_str csAnim;
 
-    m_pGrenade->detach();
-    csAnim = m_eGrenadeMode == AI_GREN_KICK ? STRING_ANIM_GRENADEKICK_SCR : STRING_ANIM_GRENADERETURN_SCR;
+    Vector vRelease;
+    bool   bHandRelease = false;
 
-    m_pGrenade->setOrigin(GrenadeThrowPoint(origin, orientation[0], csAnim));
+    csAnim = m_eGrenadeMode == AI_GREN_KICK ? STRING_ANIM_GRENADEKICK_SCR : STRING_ANIM_GRENADERETURN_SCR;
+    vRelease = GrenadeThrowPoint(origin, orientation[0], csAnim);
+
+    if (m_bCoopGrenLeftHand && csAnim == STRING_ANIM_GRENADERETURN_SCR && m_pGrenade->edict->s.parent == entnum) {
+        // HZM coop [anim-eng] let go where the left hand is (no pop to the stock right-hand release point); the
+        // stock point stays the fallback when the hand is far off it (a clip that never raised the arm)
+        int tagnum = gi.Tag_NumForName(edict->tiki, "tag_weapon_left");
+        if (tagnum >= 0) {
+            Vector vHand;
+            GetTag(tagnum, &vHand);
+            if ((vHand - vRelease).length() < 48.0f) {
+                vRelease     = vHand;
+                bHandRelease = true;
+            }
+        }
+    }
+
+    m_pGrenade->detach();
+    m_pGrenade->setOrigin(vRelease);
     m_pGrenade->velocity = m_vGrenadeVel;
+
+    if (m_bCoopStraightKick && m_eGrenadeMode == AI_GREN_KICK) {
+        // HZM coop [anim-eng] the disc's kick is straight ahead: the stock speed and lift, along the body's facing
+        float fSpeed2D = VectorLength2D(m_vGrenadeVel);
+        m_pGrenade->velocity.x = orientation[0][0] * fSpeed2D;
+        m_pGrenade->velocity.y = orientation[0][1] * fSpeed2D;
+    }
+    if (developer->integer) {
+        gi.Printf("^~^~^ EAGRENREL ent %d mode %d hand %d straight %d vel %.0f %.0f %.0f yaw %.0f\n", entnum,
+                  m_eGrenadeMode, bHandRelease ? 1 : 0, m_bCoopStraightKick ? 1 : 0, m_pGrenade->velocity.x,
+                  m_pGrenade->velocity.y, m_pGrenade->velocity.z, angles[1]);
+    }
 
     m_pGrenade->edict->r.ownerNum = edict->s.number;
     m_pGrenade->groundentity      = NULL;
+}
+
+// HZM coop [anim-eng] why a disc soldier chose what he did with a live grenade (developer 1 only)
+static void CoopEaGrDec(Actor *a, const char *what, const Vector& g)
+{
+    if (developer->integer) { // every actor (the stock grenade fix is tested on stock Germans too)
+        gi.Printf("^~^~^ EAGRDEC ent %d %s gren(%.0f %.0f %.0f) dist %.0f enemypos(%.0f %.0f %.0f)\n", a->entnum, what,
+                  g.x, g.y, g.z, (g - a->origin).lengthXY(), a->m_vLastEnemyPos.x, a->m_vLastEnemyPos.y,
+                  a->m_vLastEnemyPos.z);
+    }
 }
 
 void Actor::Begin_Grenade(void)
@@ -382,6 +441,7 @@ void Actor::Begin_Grenade(void)
         }
 
         if (!bHasThrowTarget) {
+            CoopEaGrDec(this, "flee-notarget", m_vGrenadePos);
             m_eGrenadeState = AI_GRENSTATE_FLEE;
             Grenade_Flee();
             return;
@@ -391,6 +451,7 @@ void Actor::Begin_Grenade(void)
         fDistSquared = VectorLength2DSquared(vDelta);
 
         if (fDistSquared >= Square(256)) {
+            CoopEaGrDec(this, "flee-far", m_vGrenadePos);
             m_eGrenadeState = AI_GRENSTATE_FLEE;
             Grenade_Flee();
             return;
@@ -405,14 +466,21 @@ void Actor::Begin_Grenade(void)
         }
 
         if (GrenadeWillHurtTeamAt(m_vLastEnemyPos)) {
+            CoopEaGrDec(this, "flee-team", m_vGrenadePos);
             m_eGrenadeState = AI_GRENSTATE_FLEE;
             Grenade_Flee();
             return;
         }
 
         Vector vFace = vDelta;
+        // HZM coop [anim-eng] vDelta is a vec3_t filled by VectorSub2D: its z is uninitialised stack, and the kick test's
+        // DotProduct(enemy - kick point, vFace) took it in - with the enemy 8-16u below the kick point a positive garbage z
+        // read as "enemy behind" and the kick was refused every time (EAGRKICKNO enemy-behind). Zeroed for ALL actors
+        // (stock AI never kicked a grenade back on this engine; user-approved stock fix, bug-11852)
+        vFace.z = 0;
         if (CanKickGrenade(m_vGrenadePos, m_vLastEnemyPos, vFace, &m_vGrenadeVel)) {
             m_eGrenadeMode = AI_GREN_KICK;
+            CoopEaGrDec(this, "kick", m_vGrenadePos);
 
             m_vKickDir   = m_vGrenadeVel;
             m_vKickDir.z = 0;
@@ -427,6 +495,7 @@ void Actor::Begin_Grenade(void)
         }
 
         if (!CanGetGrenadeFromAToB(m_vGrenadePos, m_vLastEnemyPos, true, &m_vGrenadeVel, &m_eGrenadeMode)) {
+            CoopEaGrDec(this, "flee-nothrow", m_vGrenadePos);
             m_eGrenadeState = AI_GRENSTATE_FLEE;
             Grenade_Flee();
             return;
@@ -434,6 +503,7 @@ void Actor::Begin_Grenade(void)
 
         m_pGrenade->enemy = this;
 
+        CoopEaGrDec(this, "throw", m_vGrenadePos);
         m_eGrenadeState = AI_GRENSTATE_THROW_ACQUIRE;
         PostponeEvent(EV_Projectile_Explode, 0.75);
 

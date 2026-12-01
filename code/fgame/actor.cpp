@@ -1400,6 +1400,33 @@ Event EV_Actor_CoopEaBurst
     "HZM coop: rounds per burst and seconds between rounds for this man (0 0 = the gun's real-rate row)",
     EV_NORMAL
 );
+Event EV_Actor_CoopDiscGrenade
+(
+    "coop_discgrenade",
+    EV_DEFAULT,
+    "ii",
+    "lefthand straightkick",
+    "HZM coop: a disc soldier throws a grenade back from his left hand / kicks it straight ahead (0 0 = stock)",
+    EV_NORMAL
+);
+Event EV_Actor_CoopFlStop
+(
+    "coop_flstop",
+    EV_DEFAULT,
+    "ff",
+    "dist secs",
+    "HZM coop: a disc soldier's path-goal stop starts dist units out, lasts secs and moves by the stop clip (0 0 = stock)",
+    EV_NORMAL
+);
+Event EV_Actor_CoopDevGrenade
+(
+    "coop_devgrenade",
+    EV_DEFAULT,
+    "v",
+    "pos",
+    "HZM coop TEST ONLY (developer 1): this actor's live grenade appears at pos, nearly still",
+    EV_NORMAL
+);
 Event EV_Actor_GetCoopOrderState
 (
     "coop_orderstate",
@@ -2786,6 +2813,9 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_CoopCoverSlide,                &Actor::EventCoopCoverSlide                },
     {&EV_Actor_GetCoopCoverSlide,             &Actor::EventGetCoopCoverSlide             },
     {&EV_Actor_CoopEaBurst,                   &Actor::EventCoopEaBurst                   },
+    {&EV_Actor_CoopDiscGrenade,               &Actor::EventCoopDiscGrenade               },
+    {&EV_Actor_CoopFlStop,                    &Actor::EventCoopFlStop                    },
+    {&EV_Actor_CoopDevGrenade,                &Actor::EventCoopDevGrenade                },
     {&EV_Actor_GetCoopOrderState,             &Actor::EventGetCoopOrderState             },
     {&EV_Actor_CoopCountAsDead,               &Actor::EventCoopCountAsDead               },
     {&EV_Actor_SetAlarmNode,                  &Actor::EventSetAlarmNode                 },
@@ -3174,6 +3204,10 @@ Actor::Actor()
     m_vCoopSlideDir[0] = m_vCoopSlideDir[1] = 0.0f;
     m_fCoopSlideLeft   = 0.0f;
     m_fCoopSlideSpeed  = 0.0f;
+    m_bCoopGrenLeftHand = false; // HZM coop [anim-eng]
+    m_bCoopStraightKick = false;
+    m_fCoopStopDist     = 0.0f; // HZM coop [animgaps-7]
+    m_fCoopStopTime     = 0.0f;
 
     m_iGunPositionCheckTime   = 0;
     m_vLastEnemyPos           = vec3_origin;
@@ -6444,6 +6478,29 @@ void Actor::MovePathGoal(float fMoveSpeed)
     fDeltaSquareLen = VectorLength2DSquared(vDelta);
     fTimeToGo       = m_fPathGoalTime - level.time;
 
+    // HZM coop [anim-eng animgaps-7] coop_flstop: a Frontline disc soldier's stop is his stop clip (FL FIDELITY AN1 c):
+    // the slowdown starts m_fCoopStopDist out (the clip's own travel), lasts its length, and the clip's frame deltas
+    // carry him - no distance-driven glide and no standing frame on the switch
+    if (m_fCoopStopDist > 0.0f) {
+        if (fTimeToGo > -0.001f) {
+            MovePath(fMoveSpeed);
+            if (level.time >= m_fPathGoalTime) {
+                m_eAnimMode = ANIM_MODE_NORMAL;
+            }
+        } else if (fDeltaSquareLen < Square(m_fCoopStopDist)) {
+            m_fPathGoalTime = level.time + m_fCoopStopTime;
+            if (m_csPathGoalEndAnimScript == STRING_EMPTY) {
+                m_csPathGoalEndAnimScript = STRING_ANIM_IDLE_SCR;
+            }
+            m_bStartPathGoalEndAnim = true;
+            MovePath(fMoveSpeed);
+        } else {
+            MovePath(fMoveSpeed);
+            m_fPathGoalTime = 0;
+        }
+        return;
+    }
+
     if (fTimeToGo > -0.001f) {
         fSlowdownSpeed = sqrt(fDeltaSquareLen) * (2.f / (fTimeToGo + level.frametime));
 
@@ -9007,6 +9064,40 @@ void Actor::EventCoopEaBurst(Event *ev)
     m_fCoopAiDelayOv = t;
 }
 
+void Actor::EventCoopDiscGrenade(Event *ev)
+{
+    m_bCoopGrenLeftHand = ev->NumArgs() >= 1 && ev->GetInteger(1) != 0;
+    m_bCoopStraightKick = ev->NumArgs() >= 2 && ev->GetInteger(2) != 0;
+}
+
+void Actor::EventCoopFlStop(Event *ev)
+{
+    m_fCoopStopDist = ev->NumArgs() >= 1 ? ev->GetFloat(1) : 0.0f;
+    m_fCoopStopTime = ev->NumArgs() >= 2 ? ev->GetFloat(2) : 0.0f;
+    if (m_fCoopStopDist <= 0.0f || m_fCoopStopTime <= 0.0f) {
+        m_fCoopStopDist = m_fCoopStopTime = 0.0f;
+    }
+    // [animgaps-8] on his walk set: an ended start clip blending out adds no weight (animate.cpp, the start dip)
+    m_bCoopNoEndedWeight = m_fCoopStopDist > 0.0f;
+}
+
+void Actor::EventCoopDevGrenade(Event *ev)
+{
+    if (!developer->integer) {
+        return;
+    }
+    Vector pos = ev->GetVector(1) + Vector(0, 0, 8);
+    str    strGrenade = m_Team == TEAM_GERMAN ? "models/projectiles/steilhandgranate_ai.tik"
+                                              : "models/projectiles/M2FGrenade_ai.tik";
+    Projectile *proj = ProjectileAttack(pos, Vector(0, 0, -1), this, strGrenade, 0, 20);
+    if (proj) {
+        // a 4 s fuse, as a thrown one has by the time it lies still (the low launch speed gave a ~1 s one)
+        proj->CancelEventsOfType(EV_Projectile_Explode);
+        proj->PostEvent(EV_Projectile_Explode, 4.0f);
+    }
+    gi.Printf("^~^~^ EADEVGREN ent %d at (%.0f %.0f %.0f)\n", entnum, pos.x, pos.y, pos.z);
+}
+
 void Actor::EventGetCoopOrderState(Event *ev)
 {
     ev->AddInteger(m_iCoopOrderShots);
@@ -10661,6 +10752,12 @@ Handles grenade notification.
 */
 void Actor::GrenadeNotification(Entity *originator)
 {
+    // HZM coop [anim-eng] developer 1: why an actor did or did not take a grenade it was told about (the stock grenade test)
+    if (developer->integer && originator && originator->IsSubclassOfProjectile() && !m_pGrenade) {
+        gi.Printf("^~^~^ EAGRNOTE ent %d fov %d areas %d see %d curious %d enemyok %d lock %d think %d\n", entnum,
+                  InFOV(originator) ? 1 : 0, AreasConnected(originator) ? 1 : 0, CanSee(originator, 0, 0, false) ? 1 : 0,
+                  m_bIsCurious ? 1 : 0, m_bEnableEnemy ? 1 : 0, m_bLockThinkState ? 1 : 0, (int)CurrentThink());
+    }
     if (!m_pGrenade && CanSeeFOV(originator) && originator->IsSubclassOfProjectile()) {
         Projectile *proj          = static_cast<Projectile *>(originator);
         Entity     *projOwner     = NULL;
@@ -11292,6 +11389,15 @@ Or false if it's not possible.
 pvVel is changed.
 ===============
 */
+// HZM coop [anim-eng] why the stock kick test refused a disc soldier (developer 1 only; the straight kick film)
+static void CoopKickWhy(Actor *a, const char *why, const Vector& vFrom, const Vector& vTo)
+{
+    if (developer->integer) { // every actor (stock fix test)
+        gi.Printf("^~^~^ EAGRKICKNO ent %d %s from(%.0f %.0f %.0f) to(%.0f %.0f %.0f) dist %.0f\n", a->entnum, why, vFrom.x, vFrom.y,
+                  vFrom.z, vTo.x, vTo.y, vTo.z, (vTo - vFrom).lengthXY());
+    }
+}
+
 bool Actor::CanKickGrenade(Vector& vFrom, Vector& vTo, Vector& vFace, Vector *pvVel)
 {
     Vector vDelta, vStart, vEnd;
@@ -11304,15 +11410,18 @@ bool Actor::CanKickGrenade(Vector& vFrom, Vector& vTo, Vector& vFace, Vector *pv
     vStart = GrenadeThrowPoint(vFrom, vFace, STRING_ANIM_GRENADEKICK_SCR);
     vDelta = vTo - vStart;
     if (vDelta.z >= 0) {
+        CoopKickWhy(this, "enemy-not-below", vFrom, vTo);
         return false;
     }
 
     if (DotProduct(vDelta, vFace) < 0) {
+        CoopKickWhy(this, "enemy-behind", vFrom, vTo);
         return false;
     }
 
     fDist = VectorLength2D(vDelta);
     if (fDist < 256 || fDist >= (255401.28f / sv_gravity->value * 0.8f + 192.f)) {
+        CoopKickWhy(this, "dist", vFrom, vTo);
         return false;
     }
 
@@ -11329,6 +11438,7 @@ bool Actor::CanKickGrenade(Vector& vFrom, Vector& vTo, Vector& vFace, Vector *pv
     *pvVel = CalcKickVelocity(vDelta, fDist);
 
     if (*pvVel == vec_zero || !ValidGrenadePath(vStart, vEnd, *pvVel)) {
+        CoopKickWhy(this, "path", vFrom, vTo);
         return false;
     }
 
