@@ -10790,6 +10790,22 @@ void Actor::GrenadeNotification(Entity *originator)
                   InFOV(originator) ? 1 : 0, AreasConnected(originator) ? 1 : 0, CanSee(originator, 0, 0, false) ? 1 : 0,
                   m_bIsCurious ? 1 : 0, m_bEnableEnemy ? 1 : 0, m_bLockThinkState ? 1 : 0, (int)CurrentThink());
     }
+    // HZM coop [bug-11947] only an ENEMY's grenade (or an ownerless one) is noticed. Stock had no owner test: the
+    // thrower saw his OWN grenade after fire_grenade and took the grenade-avoid think, which cut the release clip's
+    // tail and the rearm clip (disc 2277 / 2278, stock grenade_weapon_rearm) every throw. A teammate's grenade is
+    // skipped too: the coop same-team damage filter (Sentient::ArmorDamage) makes it harmless to him, and a
+    // squadmate who took it would hand it back to the thrower through EventShareGrenade 0.5 s later.
+    if (!m_pGrenade && originator && originator->IsSubclassOfProjectile()) {
+        Projectile *ownProj = static_cast<Projectile *>(originator);
+        Entity     *ownEnt  = (ownProj->owner != ENTITYNUM_NONE) ? G_GetEntity(ownProj->owner) : NULL;
+        if (ownEnt && (ownEnt == this
+                       || (ownEnt->IsSubclassOfSentient() && static_cast<Sentient *>(ownEnt)->m_Team == m_Team))) {
+            if (developer->integer) {
+                gi.Printf("^~^~^ EAGRNOTE ent %d skip friendly grenade owner %d\n", entnum, ownEnt->entnum);
+            }
+            return;
+        }
+    }
     if (!m_pGrenade && CanSeeFOV(originator) && originator->IsSubclassOfProjectile()) {
         Projectile *proj          = static_cast<Projectile *>(originator);
         Entity     *projOwner     = NULL;
