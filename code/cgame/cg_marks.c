@@ -726,6 +726,7 @@ void CG_ImpactMark(
     vec3_t              v;
     float               fRadiusSquared;
     cg_impactmarkinfo_t info;
+    qhandle_t           hStockMark = markShader; // [fidsmall] for CG_HzmByoMarkLog
 
     if (!cg_bMarksInitialized) {
         return;
@@ -745,6 +746,9 @@ void CG_ImpactMark(
         fTScale *= fByoSize;
         if (CG_HzmByoDecalLife(markShader)) {
             alphaFade = qtrue; // the disc decal's own life (cg_hzm_byofx.c): fade out and free it
+        }
+        if (markShader != hStock && CG_HzmByoDecalUnlit(markShader)) {
+            dolighting = qfalse; // [fidsmall] a markshader "unlit" decal keeps its texture's own colour
         }
     }
 
@@ -826,6 +830,7 @@ void CG_ImpactMark(
             cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
         }
     }
+    CG_HzmByoMarkLog(hStockMark, markShader, numFragments, origin); // [fidsmall, bug-11905] cg_hzmByoFx 3
 
     if (dolighting) {
         vec3_t vLight;
