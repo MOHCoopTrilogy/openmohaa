@@ -1072,7 +1072,8 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 	Q_strncpyz(svs.gameName, "current", sizeof(svs.gameName) );
 
 	iEnd = Sys_Milliseconds();
-	Com_Printf( "------ Server Initialization Complete ------ %5.2f seconds\n", ( float )iEnd / 1000.0f );
+	// HZM [bug-11791] the load's own time: stock printed iEnd alone, the time since the process started (1591.76 s)
+	Com_Printf( "------ Server Initialization Complete ------ %5.2f seconds\n", ( float )( iEnd - iStart ) / 1000.0f );
 
 	UI_LoadResource( "*143" );
 

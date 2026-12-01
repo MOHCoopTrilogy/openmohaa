@@ -856,6 +856,11 @@ void SV_DropClient( client_t *drop, const char *reason ) {
 	HzmDiag_Event( "host: client %d (%s) dropped: %s [was %s, ping %d, %d s since its last packet]", (int)( drop - svs.clients ),
 		drop->name, reason ? reason : "?", drop->state == CS_ACTIVE ? "in game" : drop->state == CS_PRIMED ? "loading" : "connecting",
 		drop->ping, ( svs.time - drop->lastPacketTime ) / 1000 );
+	// HZM [bug-11792] the same in the host's console log: a "timed out" whose last packet came sv_timeout seconds ago with
+	// one command in flight is a client that died (crash, kill) - not one that was flooded. Grahn's log could not say which.
+	Com_Printf( "^~^~^ SVDROP client=%d reason=%s state=%d ping=%d last_packet=%d s ago in_flight=%d\n", (int)( drop - svs.clients ),
+		reason ? reason : "?", (int)drop->state, drop->ping, ( svs.time - drop->lastPacketTime ) / 1000,
+		drop->reliableSequence - drop->reliableAcknowledge );
 
 	if ( !isBot ) {
 		// see if we already have a challenge for this ip

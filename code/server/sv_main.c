@@ -323,6 +323,9 @@ static void SV_CmdQueueReport( client_t *client, int pending ) {
 	const char	*c;
 	char		tok[28];
 	char		line[640];
+	char		setNames[32][40];
+	int			setCounts[32];
+	int			nSet = 0;
 	svPark_t	*pk = SV_ParkFor( client );
 	svParkNode_t *pn = pk ? pk->head : NULL;
 	int			ringEnd = client->reliableSequence;
@@ -352,6 +355,30 @@ static void SV_CmdQueueReport( client_t *client, int pending ) {
 				tok[len++] = c[j++];
 			}
 			tok[len] = 0;
+			// HZM [bug-11792] which cvars the stuffed set/seta lines carry (second line below): the first line only
+			// said "stufftext:set=326", so a host's log could not name what was flooding a client
+			if ( !strcmp( tok, "stufftext:set" ) || !strcmp( tok, "stufftext:seta" ) ) {
+				char	cv[40];
+				int		cl = 0, m;
+				while ( c[j] == ' ' ) {
+					j++;
+				}
+				while ( c[j] && c[j] != ' ' && c[j] != '"' && c[j] != '\n' && c[j] != ';' && cl < (int)sizeof( cv ) - 1 ) {
+					cv[cl++] = c[j++];
+				}
+				cv[cl] = 0;
+				for ( m = 0 ; m < nSet ; m++ ) {
+					if ( !strcmp( setNames[m], cv ) ) {
+						break;
+					}
+				}
+				if ( m < nSet ) {
+					setCounts[m]++;
+				} else if ( nSet < 32 ) {
+					Q_strncpyz( setNames[nSet], cv, sizeof( setNames[nSet] ) );
+					setCounts[nSet++] = 1;
+				}
+			}
 		}
 		for ( k = 0 ; k < n ; k++ ) {
 			if ( !strcmp( names[k], tok ) ) {
@@ -378,6 +405,24 @@ static void SV_CmdQueueReport( client_t *client, int pending ) {
 	HzmDiag_Event( "host: SVCMDQ client=%d state=%d waiting=%d (in flight %d, parked %d):%s other=%d",
 		(int)( client - svs.clients ), (int)client->state, pending,
 		client->reliableSequence - client->reliableAcknowledge, pk ? pk->count : 0, line, other ); // [bug-3486]
+	if ( nSet ) {
+		// the 12 busiest, most first
+		line[0] = 0;
+		for ( k = 0 ; k < 12 ; k++ ) {
+			int best = -1, m;
+			for ( m = 0 ; m < nSet ; m++ ) {
+				if ( setCounts[m] > 0 && ( best < 0 || setCounts[m] > setCounts[best] ) ) {
+					best = m;
+				}
+			}
+			if ( best < 0 ) {
+				break;
+			}
+			Q_strcat( line, sizeof( line ), va( " %s=%d", setNames[best], setCounts[best] ) );
+			setCounts[best] = -setCounts[best];
+		}
+		Com_Printf( "^~^~^ SVCMDQSET client=%d cvars:%s (of %d distinct)\n", (int)( client - svs.clients ), line, nSet );
+	}
 }
 
 /*
