@@ -6309,6 +6309,16 @@ void Actor::MovePath(float fMoveSpeed)
         mm.desired_speed = m_maxspeed;
     }
 
+    // HZM coop [bug-11952] ANIM_MODE_PATH with no path (stock Think_BadPlace asked for it after FindPathAway failed):
+    // everything below walks m_Path's nodes. Stand in place for this frame instead of reading a NULL path
+    if (!PathExists()) {
+        mm.desired_speed = 0;
+        VectorClear2D(mm.desired_dir);
+        MmoveSingle(&mm);
+        GetMoveInfo(&mm);
+        return;
+    }
+
     m_Path.UpdatePos(origin);
 
     if (ai_debugpath->integer) {

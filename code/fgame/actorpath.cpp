@@ -275,6 +275,13 @@ void ActorPath::UpdatePos(float *origin, float fNodeRadius)
     vec2_t    delta2;
     vec2_t    dir2;
 
+    // HZM coop [bug-11952] no path (Clear() after a failed FindPath / FindPathAway): every branch below reads m_pathpos.
+    // A think that asks for ANIM_MODE_PATH without a path (stock Think_BadPlace) crashed in PathLookAhead here
+    if (!m_pathpos || !m_path) {
+        VectorClear2D(m_delta);
+        return;
+    }
+
     if (m_pathpos == m_path) {
         end                    = m_pathpos->point;
         m_bChangeLookAhead     = true;
