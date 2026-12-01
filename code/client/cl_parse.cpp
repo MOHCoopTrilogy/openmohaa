@@ -633,7 +633,7 @@ void CL_ParseGamestate( msg_t *msg ) {
                     int         sw = (w && *w) ? atoi(w) : 1;
                     if (sw != HZM_WIRE) {
                         Com_Error(ERR_DROP, "%s %s HaZardModding Coop build (network revision %i, yours is %i).\n\n"
-                                  "Update %s.", clc.demoplaying ? "This demo was recorded on" : "This server",
+                                  "Update %s.", clc.demoplaying ? "This demo was recorded on" : "This server runs",
                                   sw < HZM_WIRE ? "an older" : "a newer", sw, HZM_WIRE,
                                   sw < HZM_WIRE ? "the server (or play it with the matching build)" : "your game");
                     }
