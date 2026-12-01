@@ -669,6 +669,7 @@ void CG_ImpactMark(
     vec3_t              v;
     float               fRadiusSquared;
     cg_impactmarkinfo_t info;
+    qhandle_t           hStockMark = markShader; // [fidsmall] for CG_HzmByoMarkLog
 
     if (!cg_bMarksInitialized) {
         return;
@@ -769,6 +770,7 @@ void CG_ImpactMark(
             cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
         }
     }
+    CG_HzmByoMarkLog(hStockMark, markShader, numFragments, origin); // [fidsmall, bug-11905] cg_hzmByoFx 3
 
     if (dolighting) {
         vec3_t vLight;

@@ -635,3 +635,57 @@ void CG_HzmByoSetHitShader(int shaderNum)
 {
     s_hitShader = shaderNum;
 }
+
+/*
+CG_HzmByoHoleLog - [fidsmall, bug-11905] cg_hzmByoFx 3 (developer aid, unthrottled): one line per bullet hole - the
+BSP shader its trace hit, the surface / content flags, the entity, the hole family and what happened to it
+(stage: "skip" = no mark tried, "mark" = CG_ImpactMark called). CG_HzmByoMarkLog: the decal CG_ImpactMark drew
+and how many surface fragments it landed on (0 = projected onto nothing).
+*/
+void CG_HzmByoHoleLog(
+    const char *stage, int shaderNum, int surfaceFlags, int contents, int entityNum, const float *endpos, const char *hole,
+    float radius
+)
+{
+    const char *name = "-";
+
+    if (!cg_hzmByoFx || cg_hzmByoFx->integer < 3) {
+        return;
+    }
+    if (shaderNum >= 0) {
+        baseshader_t *bs = cgi.GetShader(shaderNum);
+        if (bs && bs->shader[0]) {
+            name = bs->shader;
+        }
+    }
+    cgi.Printf(
+        "^~^~^ BYOHIT %s shader %s surf 0x%x cont 0x%x ent %d at ( %.1f %.1f %.1f ) hole %s r %.2f\n",
+        stage,
+        name,
+        surfaceFlags,
+        contents,
+        entityNum,
+        endpos[0],
+        endpos[1],
+        endpos[2],
+        hole,
+        radius
+    );
+}
+
+void CG_HzmByoMarkLog(qhandle_t stock, qhandle_t drawn, int numFragments, const float *origin)
+{
+    if (!cg_hzmByoFx || cg_hzmByoFx->integer < 3) {
+        return;
+    }
+    cgi.Printf(
+        "^~^~^ BYOMARK stock %d drawn %d%s fragments %d at ( %.1f %.1f %.1f )\n",
+        stock,
+        drawn,
+        drawn != stock ? " (disc decal)" : "",
+        numFragments,
+        origin[0],
+        origin[1],
+        origin[2]
+    );
+}

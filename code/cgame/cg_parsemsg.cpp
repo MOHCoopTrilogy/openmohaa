@@ -280,6 +280,8 @@ CG_MakeBulletHole(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarge, trace_t
     }
 
     if (trace.fraction == 1.0f || trace.startsolid) {
+        CG_HzmByoHoleLog(trace.startsolid ? "skip-startsolid" : "skip-nohit", trace.shaderNum, trace.surfaceFlags,
+                         trace.contents, trace.entityNum, trace.endpos, "-", 0.f); // [fidsmall] cg_hzmByoFx 3
         return;
     }
 
@@ -360,6 +362,11 @@ CG_MakeBulletHole(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarge, trace_t
         break;
     }
 
+    // [fidsmall, bug-11905] cg_hzmByoFx 3: the shader this hole's trace hit and whether a mark is tried
+    CG_HzmByoHoleLog(
+        (fRadius && CG_CheckMakeMarkOnEntity(trace.entityNum)) ? "mark" : (fRadius ? "skip-entity" : "skip-surftype"),
+        trace.shaderNum, trace.surfaceFlags, trace.contents, trace.entityNum, trace.endpos, sBulletHole.c_str(), fRadius
+    );
     if (fRadius && CG_CheckMakeMarkOnEntity(trace.entityNum)) {
         fRadius *= 1.f + crandom() * 0.2f;
 

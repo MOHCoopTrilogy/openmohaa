@@ -971,6 +971,11 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     int       CG_HzmByoEntLight(const char *tikiName, float *rgb, float *radius);
     int       CG_HzmByoDecalLife(qhandle_t shader);
     void      CG_HzmByoSetHitShader(int shaderNum); // [collide6] markshader key for the next CG_ImpactMark
+    void      CG_HzmByoHoleLog(
+             const char *stage, int shaderNum, int surfaceFlags, int contents, int entityNum, const float *endpos, const char *hole,
+             float radius
+         ); // [fidsmall] cg_hzmByoFx 3: the shader each bullet hole hit
+    void CG_HzmByoMarkLog(qhandle_t stock, qhandle_t drawn, int numFragments, const float *origin);
     int       CG_HzmByoGunLightsOwned(void);
     int       CG_HzmByoBlastLightsOwned(void);
     void        CG_HzmByoFxSetEffect(const char *model, const void *key);
