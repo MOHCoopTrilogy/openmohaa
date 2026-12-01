@@ -289,6 +289,7 @@ void G_InitGame(int levelTime, int randomSeed)
     // HZM coop [EA decode 2026-11-23] scripts may event_subscribe "projectile_exploded" (weaputils.cpp)
     gi.Cvar_Get("g_hzmProjDelegate", "1", CVAR_ROM);
     gi.Cvar_Get("sv_hzmCoverNodes", "1", CVAR_ROM); // HZM coop [sqcover]: coop_covernodes exists
+    gi.Cvar_Get("sv_hzmSqGhost", "1", CVAR_ROM); // HZM coop [squadghost]: Actor coop_pathlen exists (the squad preview)
     gi.Cvar_Get("sv_hzmEaTactic", "2", CVAR_ROM); // HZM coop [eatactic]: 1 coop_fixedfire, 2 + coop_coverslide / coop_eaburst
     gi.Cvar_Get("sv_hzmDiscAnim", "1", CVAR_ROM); // HZM coop [anim-eng]: 1 coop_discgrenade (disc left-hand throw-back, straight kick)
     gi.Cvar_Get("sv_hzmFlStop", "1", CVAR_ROM); // HZM coop [anim-eng animgaps-7]: 1 coop_flstop (FL disc soldier stop clip)

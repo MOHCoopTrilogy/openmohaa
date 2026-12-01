@@ -41,6 +41,25 @@ static qboolean  s_sqMarkOn;
 static vec3_t    s_sqMark;
 static int       s_sqMarkT;
 static cvar_t   *s_cvStars, *s_cvMark, *s_cvSess, *s_cvHud;
+/* [squadghost 2026-11-30] THE ORDER PREVIEW (user: "like an rts ... when you command cover while holding it down it
+   silhouettes where your soldiers will move for cover"). While the marker is up, userinfo sq_h 1 tells the server the
+   key is held; coop_mod/squadcmd.scr then runs the order's own cover picker on the player's aim every ~0.2 s and puts
+   one ghost per man (models/coop/sqghost*.tik: the soldier skeleton in the stance he will take, every surface on a
+   see-through glow shader) and a thin line to it, visible to this client alone (svflags +singleclient). Release
+   commits exactly that plan. All of it is snapshot entities - no reliable command per update, no stufftext.
+   The server says it can (coop_sqGhostOn 1, stuffed once a second while it holds: game.dll with sv_hzmSqGhost and
+   coop_squadGhost not 0); the player can say no (coop_sqGhost 0, archived). With ghosts on, the marker no longer snaps
+   to a cover spot of its own: the ghosts show the cover, and the order is centred where the player aims. */
+static cvar_t   *s_cvGhostOn, *s_cvGhost;
+static int       s_sqHoldSent;
+static int       s_ghMove, s_ghAtk; // [squadghost] the server's ghosts in this snapshot, by kind (CG_DrawCoopSquad)
+
+// [squadghost] the marker names a soldier (PM_ATTACK) but the server, whose call it is (squadcmd.scr isFoe), previews a
+// MOVE there (a friendly, a man the server's trace does not reach): show the server's verdict, not the client's guess
+static qboolean CG_SqAttackShown(void)
+{
+    return !(s_ghMove > 0 && s_ghAtk == 0);
+}
 static qhandle_t s_hWhite;
 
 // the placement marker (only while the key is held past SQ_HOLD_MS)
@@ -69,7 +88,40 @@ static void CG_SquadCvars(void)
         cgi.Cvar_Get("sq_x", "0", CVAR_USERINFO);
         cgi.Cvar_Get("sq_y", "0", CVAR_USERINFO);
         cgi.Cvar_Get("sq_z", "0", CVAR_USERINFO);
+        cgi.Cvar_Get("sq_h", "0", CVAR_USERINFO); // [squadghost] 1 while the placement marker is up
+        s_cvGhostOn = cgi.Cvar_Get("coop_sqGhostOn", "0", 0);
+        s_cvGhost   = cgi.Cvar_Get("coop_sqGhost", "1", CVAR_ARCHIVE);
     }
+}
+
+// [squadghost] the order preview is live: the server has it and the player has not turned it off
+static qboolean CG_SqGhostMode(void)
+{
+    CG_SquadCvars();
+    return s_cvGhostOn->integer == 1 && s_cvGhost->integer != 0 && s_cvSess->integer;
+}
+
+// [squadghost] tell the server the key is (no longer) held; a no-op when unchanged, so one userinfo update per edge
+// on: 0 = released, 1 = the marker on the ground (a MOVE), 1000 + n = the marker names soldier n (an ATTACK on him):
+// sq_h "0" / "1" / "a<n>" - the server previews exactly what the release will send (verb 'a' carries the same n), so
+// the client's own target pick drives the attack ghosts. A target change goes up at most every 250 ms.
+static void CG_SqHoldState(int on)
+{
+    static int lastT;
+
+    CG_SquadCvars();
+    if (on && !CG_SqGhostMode()) {
+        on = 0;
+    }
+    if (on == s_sqHoldSent) {
+        return;
+    }
+    if (on && s_sqHoldSent && cg.time - lastT < 250 && cg.time >= lastT) {
+        return; // rate limit while held (the release itself is never held back)
+    }
+    lastT        = cg.time;
+    s_sqHoldSent = on;
+    cgi.Cvar_Set("sq_h", on >= 1000 ? va("a%i", on - 1000) : (on ? "1" : "0"));
 }
 
 static qboolean CG_SquadHave(void)
@@ -116,6 +168,7 @@ void CG_CoopSquadUp_f(void)
         return;
     }
     s_sqDown = 0;
+    CG_SqHoldState(0); // [squadghost] the preview ends (the order below rides the same userinfo update)
     if (s_sqCancelled) {
         s_pmOn = qfalse;
         return;
@@ -383,6 +436,9 @@ static void CG_SqPlaceUpdate(void)
     }
     s_pmState = PM_OPEN;
     s_pmWhy   = "MOVE";
+    if (CG_SqGhostMode()) {
+        return; // [squadghost] the server's ghosts show the cover each man takes; the order is centred on the aim
+    }
     // the nearest cover round the aim, facing the way the player looks
     for (ring = 0; ring <= 3; ring++) {
         int n = ring ? 12 : 1;
@@ -516,6 +572,10 @@ void CG_CoopSquadAddScene(void)
         col[0] = col[1] = col[2] = 0.62f;
         break;
     case PM_ATTACK: // [sqattack] orange: fire on him
+        if (!CG_SqAttackShown()) { // [squadghost] the server previews a move there
+            col[0] = 0.95f; col[1] = 0.92f; col[2] = 0.78f;
+            break;
+        }
         col[0] = 1.0f; col[1] = 0.55f; col[2] = 0.10f;
         break;
     default:
@@ -587,10 +647,13 @@ static void CG_SqKeyTick(void)
         if (cgi.GetUserCmd(cgi.GetCurrentCmdNumber(), &uc) && (uc.buttons & BUTTON_ATTACKLEFT)) {
             s_sqCancelled = 1; // firing cancels the order
             s_pmOn        = qfalse;
+            CG_SqHoldState(0);
             return;
         }
     }
     CG_SqPlaceUpdate();
+    // [squadghost] (re-checked every frame: the server's coop_sqGhostOn may arrive mid-hold)
+    CG_SqHoldState((s_pmState == PM_ATTACK && s_pmEnt >= 0) ? 1000 + s_pmEnt : 1);
     if (cgi.Cvar_Get("coop_sqDebug", "0", 0)->integer) {
         static int next;
         if (cg.time >= next || cg.time < next - 1000) {
@@ -799,6 +862,102 @@ void CG_DrawCoopSquad(qboolean draw)
 
     CG_SquadParse();
     CG_SqKeyTick();
+    if (cg.snap && cgi.Cvar_Get("coop_sqDebug", "0", 0)->integer) {
+        // [squadghost] proof line: how many preview ghosts this client is being sent (0 on every client but the commander's)
+        static int next;
+        if (cg.time >= next || cg.time < next - 3000) {
+            int k, n = 0;
+            next = cg.time + 1000;
+            for (k = 0; k < cg.snap->numEntities; k++) {
+                const entityState_t *es = &cg.snap->entities[k];
+                const char          *nm = es->modelindex > 0 ? CG_ConfigString(CS_MODELS + es->modelindex) : NULL;
+                if (nm && Q_stristr(nm, "coop/sqghost")) {
+                    n++;
+                }
+            }
+            cgi.Printf("^~^~^ SQGHOSTCL client %d ghosts %d hold %d mode %d\n", cg.snap->ps.clientNum, n, s_sqHoldSent, (int)CG_SqGhostMode());
+        }
+    }
+    if (draw && s_pmOn && cg.snap && CG_SqGhostMode()) {
+        // [squadghost] a small diamond over each ghost's head, drawn over the world: a ghost behind foliage or a low
+        // wall still reads. The ghosts are this client's alone (svflags +singleclient), so every one in the snapshot
+        // is one of my previews; told apart by model name (models/coop/sqghost*.tik)
+        static int       modIdx[2] = {-1, -1};
+        static int       modSeen;
+        static qhandle_t wh;
+        int              k;
+        float            H2 = (float)cgs.glconfig.vidHeight;
+        int              nMove = 0, nAtk = 0;
+        if (!wh) {
+            wh = cgi.R_RegisterShaderNoMip("*white");
+        }
+        if (modSeen != cg.snap->serverTime / 1000) { // re-resolve the model indices once a second (a map can reorder them)
+            int m, n = 0;
+            modSeen   = cg.snap->serverTime / 1000;
+            modIdx[0] = modIdx[1] = -1;
+            for (m = 1; m < MAX_MODELS && n < 2; m++) {
+                const char *nm = CG_ConfigString(CS_MODELS + m);
+                if (nm && nm[0] && Q_stristr(nm, "coop/sqghost")) {
+                    modIdx[n++] = m;
+                }
+            }
+        }
+        for (k = 0; modIdx[0] > 0 && k < cg.snap->numEntities; k++) {
+            const entityState_t *es = &cg.snap->entities[k];
+            vec3_t               hp;
+            float                px, py, r;
+            vec4_t               c;
+            if (es->modelindex != modIdx[0] && es->modelindex != modIdx[1]) {
+                continue;
+            }
+            if (Q_stristr(CG_ConfigString(CS_MODELS + es->modelindex), "atk")) {
+                nAtk++;
+            } else {
+                nMove++;
+            }
+            VectorCopy(cg_entities[es->number].lerpOrigin, hp);
+            {
+                // over the head: lower for the crouch / prone poses (the tiki's anim names say which)
+                dtiki_t    *tk = cgi.R_Model_GetHandle(cgs.model_draw[es->modelindex]);
+                const char *an = tk ? cgi.Anim_NameForNum(tk, es->frameInfo[0].index) : NULL;
+                hp[2] += (an && Q_stristr(an, "prone")) ? 26.0f : ((an && Q_stristr(an, "crouch")) ? 54.0f : 78.0f);
+            }
+            if (!CG_SquadProject(hp, &px, &py)) {
+                continue;
+            }
+            r = H2 * 0.0065f;
+            if (r < 3.0f) {
+                r = 3.0f;
+            }
+            {
+                int row;
+                c[0] = c[1] = c[2] = 0.0f;
+                c[3]               = 0.55f;
+                for (row = 0; row < 2; row++) {
+                    float rr = row ? r : r + 1.5f, y;
+                    if (row) {
+                        if (Q_stristr(CG_ConfigString(CS_MODELS + es->modelindex), "atk")) {
+                            c[0] = 1.0f; c[1] = 0.62f; c[2] = 0.22f; // the ATTACK ghost: the attack marker's orange
+                        } else {
+                            c[0] = 0.55f; c[1] = 0.95f; c[2] = 0.70f;
+                        }
+                        c[3] = 0.9f;
+                    }
+                    cgi.R_SetColor(c);
+                    // a diamond, one quad per pixel row
+                    for (y = -rr; y <= rr; y += 1.0f) {
+                        float w = rr - (float)fabs(y);
+                        cgi.R_DrawStretchPic(floor(px - w + 0.5f), floor(py + y + 0.5f), floor(2.0f * w + 1.5f), 1.0f, 0, 0, 1, 1, wh);
+                    }
+                }
+            }
+        }
+        cgi.R_SetColor(NULL);
+        s_ghMove = nMove;
+        s_ghAtk  = nAtk;
+    } else {
+        s_ghMove = s_ghAtk = 0;
+    }
     if (draw && s_pmOn && cg.snap) {
         // [bug-11337] the ring's outline in 2D as well, over everything: the ground polys can sink under terrain the
         // client cannot trace, or hide behind the very wall the cover spot hugs; this outline cannot
@@ -861,12 +1020,12 @@ void CG_DrawCoopSquad(qboolean draw)
             if (s_pmState == PM_CANCEL) {
                 lc[0] = lc[1] = lc[2] = 0.75f;
             }
-            if (s_pmState == PM_ATTACK) {
+            if (s_pmState == PM_ATTACK && CG_SqAttackShown()) {
                 lc[0] = 1.0f; lc[1] = 0.62f; lc[2] = 0.22f;
             }
             lc[3] = 0.95f;
             if (s_pmState == PM_OPEN || s_pmState == PM_COVER || s_pmState == PM_ATTACK) {
-                Com_sprintf(txt, sizeof(txt), "%s  %i m", s_pmWhy, m);
+                Com_sprintf(txt, sizeof(txt), "%s  %i m", (s_pmState == PM_ATTACK && !CG_SqAttackShown()) ? "MOVE" : s_pmWhy, m);
             } else {
                 Com_sprintf(txt, sizeof(txt), "%s", s_pmWhy);
             }
@@ -932,11 +1091,14 @@ void CG_CoopSquadReset(void)
 {
     s_sqDown = s_sqCancelled = 0;
     s_pmOn   = qfalse;
+    s_sqHoldSent = 0;
     s_sqN      = 0;
     s_sqMarkOn = qfalse;
     s_sqStarMod = s_sqMarkMod = -1;
     CG_SquadCvars();
     cgi.Cvar_Set("sq_n", "0"); // userinfo: no order carried over (squadcmd.scr records the first value it sees as seen)
+    cgi.Cvar_Set("sq_h", "0");
+    cgi.Cvar_Set("coop_sqGhostOn", "0"); // [squadghost] until this map's server says so
     cgi.Cvar_Set("coop_sqStars", "none");
     cgi.Cvar_Set("coop_sqMark", "none");
     cgi.Cvar_Set("coop_hudSquad", ""); // no squad icon until this map's squadcmd.scr publishes one
