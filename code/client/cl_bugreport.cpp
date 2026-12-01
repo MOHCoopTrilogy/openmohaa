@@ -3872,6 +3872,8 @@ void CL_ByoInit( void )
             Q_strcat( have, sizeof( have ), have[0] ? " " : "" );
             Q_strcat( have, sizeof( have ), guns );
         }
+        // [sndcap] the wire stamp (q_shared.h HZM_WIRE), read by SV_DirectConnect
+        Cvar_Get( "hzmwire", va( "%i", HZM_WIRE ), CVAR_USERINFO | CVAR_ROM );
         Cvar_Get( "byo", "", CVAR_USERINFO | CVAR_ROM );
         Cvar_Set2( "byo", have, qtrue );
         Com_Printf( "coop byo: own-disc maps here: %s\n", have[0] ? have : "(none)" );
