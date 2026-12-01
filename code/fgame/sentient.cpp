@@ -2512,6 +2512,7 @@ void Sentient::CoopHeadshotKillFx(const Vector &pos, const Vector &dir)
 void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath, const Vector &pos, const Vector &dir, float damage)
 {
     static cvar_t     *pOn = NULL, *pDist = NULL, *pSize = NULL, *pChance = NULL, *pIvl = NULL, *pForce = NULL, *pDbg = NULL;
+    static cvar_t     *pRun = NULL;
     static float       s_fNext[MAX_GENTITIES];
     static float       fFrameTime = -1.0f;
     static int         iFrameCount;
@@ -2529,6 +2530,7 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
         pIvl    = gi.Cvar_Get("coop_wallBloodInterval", "0.2", CVAR_ARCHIVE);
         pForce  = gi.Cvar_Get("coop_wallBloodForce", "-1", 0);
         pDbg    = gi.Cvar_Get("coop_goreDebug", "0", 0);
+        pRun    = gi.Cvar_Get("coop_wallBloodRun", "0.3", CVAR_ARCHIVE);
     }
 #define WB_WHY(w) do { if (pDbg->integer > 1) { gi.Printf("^~^~^ WALLBLOOD skip ent=%d %s\n", entnum, (w)); } } while (0)
     if (!com_blood->integer || !pOn->integer || pDist->value < 8.0f) {
@@ -2683,6 +2685,7 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
         }
         return d;
     };
+    int runs = 0, lastRuns = 0;
     auto layDecal = [&](int t, float r, float d, float aspect) {
         if (d < 0.0f) {
             d += 360.0f;
@@ -2698,6 +2701,10 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
         decal->setRadius(r);
         // stretch along t (axis[2]): surfaces[2] = aspect * 32 (CG_Decal; 0 = an old server = round)
         decal->edict->s.surfaces[2] = (int)(aspect * 32.0f + 0.5f);
+        // [user 2026-11-30] RUNNING BLOOD: surfaces[3] = how many runs cgame grows down the wall from this spatter's
+        // heaviest drops, surfaces[4] = their seed (every client grows the same runs; cg_marks.c CG_WallBloodRunsStart)
+        decal->edict->s.surfaces[3] = runs;
+        decal->edict->s.surfaces[4] = runs ? 1 + (int)(G_Random() * 254.0f) : 0;
         // [QA 2026-11-29] a one-server-frame Decal is sometimes never in any snapshot the client gets (the first
         // mist of a QA row never reached cgame). Kept 0.15 s; CG_Decal lays a coop_wallblood_* decal once per entity.
         decal->CancelEventsOfType(EV_Remove);
@@ -2713,9 +2720,18 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
             aspect = 7.5f;
         }
         deg = (type == 3) ? axisDeg(Vector(0, 0, -1), 90.0f) : axisDeg(vDir, G_Random() * 360.0f);
+        // [user 2026-11-30] "if we could have it sometimes run down the wall too that would be dope": a heavier hit's
+        // splash or streak on a vertical wall grows 1-3 runs (coop_wallBloodRun = the chance, 0 = off)
+        if (pRun->value > 0.0f && (type == 1 || type == 2) && fabs(nq[2]) < 0.3f && power >= 0.4f
+            && G_Random() < pRun->value) {
+            runs = 1 + (int)(G_Random() * (power >= 0.75f ? 2.999f : 1.999f));
+        }
         layDecal(type, radius, deg, aspect);
-        // a heavy splash on a wall sheds runs: a drip from the same point (the runs start in the heaviest drops)
-        if (type == 2 && fabs(nq[2]) < 0.3f && power >= 0.6f && G_Random() < 0.5f) {
+        lastRuns = runs;
+        runs     = 0;
+        // a heavy splash on a wall sheds runs: a drip from the same point (the runs start in the heaviest drops). With
+        // growing runs on (coop_wallBloodRun > 0) those replace this static drip.
+        if (pRun->value <= 0.0f && type == 2 && fabs(nq[2]) < 0.3f && power >= 0.6f && G_Random() < 0.5f) {
             layDecal(3, radius * 0.9f, axisDeg(Vector(0, 0, -1), 90.0f), 1.0f + 0.2f * G_Random());
         }
     }
@@ -2723,9 +2739,9 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
     if (pDbg->integer) {
         gi.Printf(
             "^~^~^ WALLBLOOD ent=%d type=%s power=%.2f frac=%.2f cos=%.2f r=%.1f deg=%.0f at (%.0f %.0f %.0f) n=(%.2f %.2f "
-            "%.2f)\n",
+            "%.2f) runs=%d\n",
             entnum, s_types[type], power, frac, cosi, radius, deg, tr.endpos[0], tr.endpos[1], tr.endpos[2], nq[0], nq[1],
-            nq[2]
+            nq[2], lastRuns
         );
     }
 }

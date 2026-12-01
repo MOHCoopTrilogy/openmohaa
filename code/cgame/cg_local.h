@@ -980,6 +980,10 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     void CG_FootprintFill_f(void);
     void CG_FootprintStep(const char *szTagName, centity_t *ent, refEntity_t *pREnt, int iRunning, const trace_t *trace);
     void CG_AddMarks(void);
+    void CG_WallBloodRunsStart(
+        const char *decalName, const vec3_t origin, const vec3_t dir, float orientation, float radius, float aspect,
+        int count, int seed, int number
+    ); // HZM coop running wall blood (cg_marks.c)
     void CG_ImpactMark(
         qhandle_t    markShader,
         const vec3_t origin,
