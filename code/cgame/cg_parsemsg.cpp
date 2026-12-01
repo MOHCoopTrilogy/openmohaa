@@ -363,6 +363,7 @@ CG_MakeBulletHole(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarge, trace_t
     if (fRadius && CG_CheckMakeMarkOnEntity(trace.entityNum)) {
         fRadius *= 1.f + crandom() * 0.2f;
 
+        CG_HzmByoSetHitShader(trace.shaderNum); // [collide6] a byofx markshader line may key on the hit shader
         CG_ImpactMarkSimple(
             cgi.R_RegisterShader(sBulletHole.c_str()),
             trace.endpos,
@@ -378,6 +379,7 @@ CG_MakeBulletHole(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarge, trace_t
             qtrue,
             qfalse
         );
+        CG_HzmByoSetHitShader(-1);
     }
 
     CG_MakeBulletHoleType(vFrom, i_vNorm, iLarge, iEffect, fRadius, bMakeSound);
