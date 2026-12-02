@@ -53,6 +53,8 @@ public:
     InitSkelCache();
 };
 
+// HZM: m_aliases (dtikianim_t, short) holds a cache index - the cache can never outgrow a short
+static_assert(MAX_TIKI_ALIASES <= 32767, "MAX_TIKI_ALIASES must fit dtikianim_t::m_aliases (short)");
 static int                  m_cachedDataLookup[MAX_TIKI_ALIASES];
 static skeletorCacheEntry_t m_cachedData[MAX_TIKI_ALIASES];
 InitSkelCache               InitSkelCache::init;
