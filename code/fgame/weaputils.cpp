@@ -2652,6 +2652,7 @@ float BulletAttack(
 
     lastSurfaceFlags = 0;
     iNumHit          = 0;
+    int iCoopFoeHits = 0; // [squadatk] hits on a sentient of the other side (coop_aiShotLog)
 
     // HZM coop [aircraft 2026-10-05] shootable coop aircraft: a ray-vs-sphere test that does not stop at the sky
     // brush and does not depend on the scaled-down model's tiny link box (scriptslave.cpp).
@@ -2989,6 +2990,10 @@ float BulletAttack(
                         }
 
                         iNumHit++;
+                        if (owner && ent->IsSubclassOfSentient() && owner->IsSubclassOfSentient()
+                            && static_cast<Sentient *>(ent)->m_Team != static_cast<Sentient *>(owner)->m_Team) {
+                            iCoopFoeHits++;
+                        }
 
                         // HZM coop - wallbang XP: flag the target when this PLAYER round reached it THROUGH a
                         // solid (bPenetratedAny), so xp.scr::xp_ai_killed can pay the through-wall kill bonus.
@@ -3354,6 +3359,33 @@ float BulletAttack(
             gi.Printf(
                 "^~^~^ ALLYFIRE owner=%d '%s' hits=%d dmg=%.0f t=%.1f\n",
                 owner->entnum, owner->TargetName().c_str(), iNumHit, damage_total, level.time
+            );
+        }
+    }
+
+    // HZM coop [squadatk 2026-12-01] AISHOT: every AI fire event, both sides, for the squad accuracy measurement
+    // (H:\hzm_work\squadatk): rays, hits on the other side, damage, his enemy, whether he sees him, the order flag,
+    // the miss distance of the shot line from the enemy's centre, accuracy and think. coop_aiShotLog 1 = on (off: silent)
+    if (owner && owner->IsSubclassOfActor()) {
+        static cvar_t *pShotLog = gi.Cvar_Get("coop_aiShotLog", "0", 0);
+        if (pShotLog->integer) {
+            Actor *ac  = static_cast<Actor *>(owner);
+            Sentient *en = ac->m_Enemy;
+            float  miss = -1.0f, edist = -1.0f;
+            if (en) {
+                Vector vd = dir;
+                Vector to = en->centroid - start;
+                vd.normalize();
+                float  along = to * vd;
+                Vector perp  = to - vd * along;
+                miss  = along > 0.0f ? perp.length() : -2.0f;
+                edist = to.length();
+            }
+            gi.Printf(
+                "^~^~^ AISHOT ent %d team %d rays %d foehits %d dmg %.0f enemy %d edist %.0f miss %.1f see %d order %d acc %.0f think %d st %d t %.2f\n",
+                owner->entnum, ac->m_Team, count, iCoopFoeHits, damage_total, en ? en->entnum : -1, edist, miss,
+                en ? (int)ac->CanSeeEnemy(0) : -1, ac->m_iCoopOrderUntil ? 1 : 0, ac->mAccuracy * 100.0f,
+                (int)ac->CurrentThink(), (int)ac->m_State, level.time
             );
         }
     }
