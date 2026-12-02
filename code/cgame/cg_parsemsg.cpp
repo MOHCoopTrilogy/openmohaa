@@ -610,7 +610,8 @@ static void CG_MakeBulletTracerInternal(
             sfxManager.MakeEffect_Angles(iHzmMuzzleSfx, i_vBarrel, vMuzAng);
         }
         swMuzzle = 0.0f;
-        swImpact = 0.0f;
+        // [user 2026-12-02 "default to the mods"] the disc's bullet impacts are off (flnativefx HIT_DISC), so the mod's own
+        // impact wisps stay on disc maps too (swImpact kept)
     }
 
     // muzzle smoke: once per bullet volley, at the barrel, drifting down the bullet line
