@@ -586,8 +586,19 @@ static void CG_MakeBulletTracerInternal(
     // [discfx 2026-12-01] a disc map's fxmap muzzlesfx: the disc's own muzzle puff every volley, at the barrel down the
     // bullet line (its game code spawns one per shot), instead of the mod's chance-based wisps below
     const int iHzmMuzzleSfx = CG_HzmByoMuzzleSfx();
+    // [user 2026-12-02 "practically covers my entire view"] our own first-person volley starts ~24 u in front of the
+    // eye (coop_tracerFromMuzzle), so the disc's puff grows over the whole screen at the full-auto rate: own shots in
+    // first person skip it (coop_discMuzzleOwn 1 = puff them too). Other shooters keep the disc's puff (FL FIDELITY FX3c).
+    qboolean bHzmOwnFp = qfalse;
+    if (iHzmMuzzleSfx >= 0 && !cg.renderingThirdPerson) {
+        vec3_t vOwn;
+        VectorSubtract(i_vBarrel, cg.refdef.vieworg, vOwn);
+        if (VectorLength(vOwn) < 64.0f && !cgi.Cvar_Get("coop_discMuzzleOwn", "0", CVAR_ARCHIVE)->integer) {
+            bHzmOwnFp = qtrue;
+        }
+    }
     if (iHzmMuzzleSfx >= 0) {
-        if (i_iNumBullets > 0) {
+        if (i_iNumBullets > 0 && !bHzmOwnFp) {
             vec3_t vMuzAng, vMuzDir;
             VectorSubtract(i_vEnd[0], i_vStart, vMuzDir);
             vectoangles(vMuzDir, vMuzAng);
