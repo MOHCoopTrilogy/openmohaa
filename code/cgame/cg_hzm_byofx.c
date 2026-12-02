@@ -88,6 +88,7 @@ static int     s_numFx;
 static int     s_numDecal;
 static int     s_numMarkShader;     // [collide6] markshader lines
 static int     s_numHitSfx;         // [discfx] hitsfx lines
+static int     s_hits;              // [discfx] hitsfx impacts played
 static int     s_hitShader = -1;    // [collide6] the BSP shader the bullet-hole trace hit (CG_HzmByoSetHitShader)
 static char    s_map[MAX_QPATH];
 static cvar_t *cg_hzmByoFx;
@@ -833,7 +834,12 @@ int CG_HzmByoHitSfx(int shaderNum)
             return -1;
         }
         if (f->mode >= 0) {
-            ByoFx_Log("hitsfx", f->key, f->repl);
+            static int s_hitLogTime = -100000; // [discfx] its own rate limit: the hole's decal line logs in the same frame
+            s_hits++;
+            if (cg_hzmByoFx->integer >= 2 && cg.time - s_hitLogTime >= 500) {
+                s_hitLogTime = cg.time;
+                cgi.Printf("^~^~^ BYOFX hitsfx %s -> %s | hits %d\n", bs->shader, f->repl, s_hits);
+            }
             return f->mode;
         }
         return -2;
