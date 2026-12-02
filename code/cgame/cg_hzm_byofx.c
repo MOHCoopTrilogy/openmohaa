@@ -89,6 +89,26 @@ static int     s_numDecal;
 static int     s_numMarkShader;     // [collide6] markshader lines
 static int     s_numHitSfx;         // [discfx] hitsfx lines
 static int     s_hits;              // [discfx] hitsfx impacts played
+// [discfx] model -> special-effect slot, kept across CG_HzmByoFxInit: the effects are loaded ONCE per cgame init
+// (LoadEffects), but CG_ServerRestarted re-reads the fxmap afterwards, which reset every line's slot to -1 and
+// silently turned every hitsfx / muzzlesfx off (first in-game test, 2026-12-01)
+static struct {
+    char model[MAX_QPATH];
+    int  slot;
+} s_slotMap[BYOFX_HITSFX_MAX];
+static int     s_numSlotMap;
+
+static int ByoFx_SlotOf(const char *model)
+{
+    int i;
+
+    for (i = 0; i < s_numSlotMap; i++) {
+        if (!Q_stricmp(s_slotMap[i].model, model)) {
+            return s_slotMap[i].slot;
+        }
+    }
+    return -1;
+}
 static int     s_hitShader = -1;    // [collide6] the BSP shader the bullet-hole trace hit (CG_HzmByoSetHitShader)
 static char    s_map[MAX_QPATH];
 static cvar_t *cg_hzmByoFx;
@@ -356,6 +376,7 @@ void CG_HzmByoFxInit(void)
                 f->kind = 0;
             } else if (f->kind == 11 || f->kind == 12) {
                 s_numHitSfx++;
+                f->mode = ByoFx_SlotOf(f->repl); // [discfx] a re-read keeps the slot LoadEffects gave this model
             }
             break;
         case 4:
@@ -798,6 +819,10 @@ void CG_HzmByoHitSfxSetSlot(int n, int slot)
     for (i = 0; i < s_numFx; i++) {
         if ((s_fx[i].kind == 11 || s_fx[i].kind == 12) && n-- == 0) {
             s_fx[i].mode = slot;
+            if (ByoFx_SlotOf(s_fx[i].repl) < 0 && s_numSlotMap < BYOFX_HITSFX_MAX) {
+                Q_strncpyz(s_slotMap[s_numSlotMap].model, s_fx[i].repl, sizeof(s_slotMap[0].model));
+                s_slotMap[s_numSlotMap++].slot = slot;
+            }
             return;
         }
     }
