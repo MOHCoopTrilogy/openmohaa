@@ -988,7 +988,17 @@ static void CG_SqDrawAtkMark(void)
     bh = Hs * 0.050f * k * sc;
     bw = bh * 0.8f;
     dd = Hs * 0.021f * k * sd;
-    if (cy - hy < bh * 0.2f + dd * 0.5f) {
+    {
+        // [user 2026-12-02 night still] the disc is "on him": when someone else (a squadmate) or the world stands
+        // between us and his chest, the disc would sit on that body instead - hide it, the badge still names him
+        trace_t tr;
+        CG_Trace(&tr, cg.refdef.vieworg, vec3_origin, vec3_origin, ch, cg.snap->ps.clientNum, MASK_SHOT, qfalse, qfalse,
+                 "sqatkdisc");
+        if (tr.fraction < 1.0f && tr.entityNum != s_pmEnt) {
+            dd = 0.0f;
+        }
+    }
+    if (dd >= 1.0f && cy - hy < bh * 0.2f + dd * 0.5f) {
         // far off the badge and the disc would overlap: the badge rides up (the disc stays on him)
         hy = cy - bh * 0.2f - dd * 0.5f;
     }
