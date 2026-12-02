@@ -82,7 +82,7 @@ ClientSpecialEffectsManager::ClientSpecialEffectsManager()
 }
 
 // HZM coop [standins r8c] each special effect's model, so the byofx light hooks can name it while it runs
-static char s_sfxModel[SFX_COUNT][MAX_QPATH];
+static char s_sfxModel[SFX_COUNT + SFX_HZM_EXTRA][MAX_QPATH]; // [discfx] + the hitsfx slots
 
 void ClientSpecialEffectsManager::LoadEffects()
 {
@@ -94,6 +94,7 @@ void ClientSpecialEffectsManager::LoadEffects()
     if (m_bEffectsLoaded) {
         return;
     }
+    int iHzmSwaps = 0, iHzmSlots = 0; // [discfx]
 
     cgi.DPrintf("Loading Special Effects...\n");
     AxisClear(axis);
@@ -433,6 +434,16 @@ void ClientSpecialEffectsManager::LoadEffects()
             }
         }
 
+        // [discfx 2026-12-01] a converted disc map's fxmap "sfx" line loads the disc's own effect in place of this one
+        // (cg_hzm_byofx.c; read once per cgame init = per map load, so no other map sees it)
+        {
+            const char *szDisc = CG_HzmByoSfxModel(szEffectModel);
+            if (szDisc) {
+                szEffectModel = szDisc;
+                iHzmSwaps++;
+            }
+        }
+
         pEffect = &m_effects[i];
         Q_strncpyz(s_sfxModel[i], szEffectModel, sizeof(s_sfxModel[i])); // [standins r8c] byofx
         commandManager.SetCurrentSFX(pEffect);
@@ -448,6 +459,40 @@ void ClientSpecialEffectsManager::LoadEffects()
                 }
             }
         }
+    }
+
+    // [discfx] the disc map's hitsfx models (a bullet hit on one disc collision material plays its own effect) go into
+    // the extra slots after SFX_COUNT; cg_parsemsg CG_MakeBulletHole plays the slot CG_HzmByoHitSfx names
+    {
+        int n, nHit = CG_HzmByoHitSfxNum();
+
+        for (n = 0; n < nHit && n < SFX_HZM_EXTRA; n++) {
+            szEffectModel = CG_HzmByoHitSfxModel(n);
+            if (!szEffectModel || !strcmp(szEffectModel, "-")) {
+                continue;
+            }
+            i       = SFX_COUNT + n;
+            pEffect = &m_effects[i];
+            Q_strncpyz(s_sfxModel[i], szEffectModel, sizeof(s_sfxModel[i]));
+            commandManager.SetCurrentSFX(pEffect);
+            cgi.R_SpawnEffectModel(szEffectModel, vec_zero, axis);
+            commandManager.ClearCurrentSFX();
+            for (j = 0; j < pEffect->m_iCommandCount - 1; j++) {
+                for (k = 0; k < j; k++) {
+                    if (pEffect->m_commands[k]->fCommandTime > pEffect->m_commands[k + 1]->fCommandTime) {
+                        specialeffectcommand_t *pCur = pEffect->m_commands[k];
+                        pEffect->m_commands[k]       = pEffect->m_commands[k + 1];
+                        pEffect->m_commands[k + 1]   = pCur;
+                    }
+                }
+            }
+            CG_HzmByoHitSfxSetSlot(n, i);
+            iHzmSlots++;
+        }
+    }
+    if (iHzmSwaps || iHzmSlots) {
+        cgi.Printf("^~^~^ BYOFX special effects: %d swapped to the disc's own, %d disc slots (hitsfx / muzzlesfx)\n",
+                   iHzmSwaps, iHzmSlots);
     }
 
     m_bEffectsLoaded = qtrue;
