@@ -46,6 +46,18 @@ Lines, '//' comments, first matching line wins (put gun-specific lines before ge
         mark fades out and is freed after that long (the disc decal's own life; stock bullet holes never fade).
     fxlightoff <tiki>
         every dynamic light an effect tiki whose path contains <tiki> makes is dropped (the disc effect has none).
+    sfx <stock-model> <disc-model>
+        [discfx 2026-12-01] the special-effect table (cg_specialfx LoadEffects: bullet hits bh_*, grenade / bazooka
+        blasts grenexp_* / bazookaexp_*, ...) loads <disc-model> in place of <stock-model> (exact path or a path ending
+        in "/<stock-model>") on this map. Read once per cgame init = per map load, so no other map sees it.
+    hitsfx <hit-shader-prefix> <disc-model|->
+        [discfx] a bullet hole whose trace hit a BSP shader whose name starts with <hit-shader-prefix> (and does not go
+        on with a digit, so "..._m5" never takes "..._m50") plays <disc-model> instead of its surface's bh_* effect;
+        "-" plays no effect (the disc material has none). The hole's sound and decal are unchanged. Up to 32 models.
+    muzzlesfx <disc-model>
+        [discfx] every gun volley on this map plays <disc-model> at the barrel along the shot (the disc's own muzzle
+        puff, which its game code spawns each shot), and the mod's own chance-based smoke wisps (coop_smokeWhip*,
+        coop_barrelSmoke) are not drawn here. Shares the 32 extra slots with hitsfx.
 
 A "gun" = an emitter whose tiki path starts with models/weapons/ or models/statweapons/.
 cg_hzmByoFx 0 = off (stock look), 1 = on (default), 2 = on + a ^~^~^ BYOFX line for each swap (rate-limited).
@@ -54,8 +66,9 @@ cg_hzmByoFx 0 = off (stock look), 1 = on (default), 2 = on + a ^~^~^ BYOFX line 
 
 #include "cg_local.h"
 
-#define BYOFX_MAX   64
+#define BYOFX_MAX   192 // [discfx] 64 -> 192: per-material hitsfx lines + the sfx swaps
 #define BYOFX_CURVE 48
+#define BYOFX_HITSFX_MAX 32 // [discfx] extra special-effect slots (cg_specialfx SFX_HZM_EXTRA)
 
 typedef struct {
     int       kind; // 1 flash, 2 flashoff, 3 dlight, 4 decal, 5 dlightoff
@@ -74,6 +87,28 @@ static byofx_t s_fx[BYOFX_MAX];
 static int     s_numFx;
 static int     s_numDecal;
 static int     s_numMarkShader;     // [collide6] markshader lines
+static int     s_numHitSfx;         // [discfx] hitsfx lines
+static int     s_hits;              // [discfx] hitsfx impacts played
+// [discfx] model -> special-effect slot, kept across CG_HzmByoFxInit: the effects are loaded ONCE per cgame init
+// (LoadEffects), but CG_ServerRestarted re-reads the fxmap afterwards, which reset every line's slot to -1 and
+// silently turned every hitsfx / muzzlesfx off (first in-game test, 2026-12-01)
+static struct {
+    char model[MAX_QPATH];
+    int  slot;
+} s_slotMap[BYOFX_HITSFX_MAX];
+static int     s_numSlotMap;
+
+static int ByoFx_SlotOf(const char *model)
+{
+    int i;
+
+    for (i = 0; i < s_numSlotMap; i++) {
+        if (!Q_stricmp(s_slotMap[i].model, model)) {
+            return s_slotMap[i].slot;
+        }
+    }
+    return -1;
+}
 static int     s_hitShader = -1;    // [collide6] the BSP shader the bullet-hole trace hit (CG_HzmByoSetHitShader)
 static char    s_map[MAX_QPATH];
 static cvar_t *cg_hzmByoFx;
@@ -152,7 +187,7 @@ void CG_HzmByoFxInit(void)
     const char *tok;
     long        len;
 
-    s_numFx = s_numDecal = s_numMarkShader = 0;
+    s_numFx = s_numDecal = s_numMarkShader = s_numHitSfx = 0;
     s_hitShader = -1;
     s_lastEnt = -2;
     s_lastTime = -1;
@@ -218,6 +253,12 @@ void CG_HzmByoFxInit(void)
             f->kind = 8;
         } else if (!Q_stricmp(tok, "markshader")) {
             f->kind = 9;
+        } else if (!Q_stricmp(tok, "sfx")) {
+            f->kind = 10; // [discfx]
+        } else if (!Q_stricmp(tok, "hitsfx")) {
+            f->kind = 11; // [discfx]
+        } else if (!Q_stricmp(tok, "muzzlesfx")) {
+            f->kind = 12; // [discfx]
         } else {
             cgi.Printf("^~^~^ BYOFX %s: unknown directive '%s' (line skipped)\n", path, tok);
             
@@ -318,6 +359,24 @@ void CG_HzmByoFxInit(void)
             } else {
                 s_numDecal++;
                 s_numMarkShader++;
+            }
+            break;
+        case 10:
+        case 11:
+        case 12:
+            // [discfx] sfx <stock-model> <disc-model> / hitsfx <hit-shader-prefix> <disc-model|-> / muzzlesfx <disc-model>
+            if (f->kind != 12) {
+                Q_strncpyz(f->key, NEXT(), sizeof(f->key));
+            } else {
+                Q_strncpyz(f->key, "muzzle", sizeof(f->key));
+            }
+            Q_strncpyz(f->repl, NEXT(), sizeof(f->repl));
+            f->mode = -1; // hitsfx: the special-effect slot, set by cg_specialfx LoadEffects
+            if (!f->key[0] || !f->repl[0] || (f->kind == 10 && !strcmp(f->repl, "-"))) {
+                f->kind = 0;
+            } else if (f->kind == 11 || f->kind == 12) {
+                s_numHitSfx++;
+                f->mode = ByoFx_SlotOf(f->repl); // [discfx] a re-read keeps the slot LoadEffects gave this model
             }
             break;
         case 4:
@@ -710,4 +769,124 @@ void CG_HzmByoMarkLog(qhandle_t stock, qhandle_t drawn, int numFragments, const 
         origin[1],
         origin[2]
     );
+}
+
+/*
+[discfx 2026-12-01] CG_HzmByoSfxModel - called by cg_specialfx LoadEffects for each special effect's model:
+-> the disc model an "sfx" line names for it on this map, or NULL (keep the stock one).
+*/
+const char *CG_HzmByoSfxModel(const char *model)
+{
+    int i;
+
+    if (!ByoFx_On() || !model) {
+        return NULL;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        if (s_fx[i].kind == 10 && ByoFx_ModelMatch(model, s_fx[i].key)) {
+            ByoFx_Log("sfx", model, s_fx[i].repl);
+            return s_fx[i].repl;
+        }
+    }
+    return NULL;
+}
+
+/*
+[discfx] the hitsfx models, in line order: LoadEffects loads model n ("-" = none) into an extra special-effect slot
+and names the slot back (CG_HzmByoHitSfxSetSlot).
+*/
+int CG_HzmByoHitSfxNum(void)
+{
+    return ByoFx_On() ? s_numHitSfx : 0;
+}
+
+const char *CG_HzmByoHitSfxModel(int n)
+{
+    int i;
+
+    for (i = 0; i < s_numFx; i++) {
+        if ((s_fx[i].kind == 11 || s_fx[i].kind == 12) && n-- == 0) {
+            return s_fx[i].repl;
+        }
+    }
+    return NULL;
+}
+
+void CG_HzmByoHitSfxSetSlot(int n, int slot)
+{
+    int i;
+
+    for (i = 0; i < s_numFx; i++) {
+        if ((s_fx[i].kind == 11 || s_fx[i].kind == 12) && n-- == 0) {
+            s_fx[i].mode = slot;
+            if (ByoFx_SlotOf(s_fx[i].repl) < 0 && s_numSlotMap < BYOFX_HITSFX_MAX) {
+                Q_strncpyz(s_slotMap[s_numSlotMap].model, s_fx[i].repl, sizeof(s_slotMap[0].model));
+                s_slotMap[s_numSlotMap++].slot = slot;
+            }
+            return;
+        }
+    }
+}
+
+/*
+[discfx] CG_HzmByoHitSfx - CG_MakeBulletHole asks, for the BSP shader its trace hit: -> -2 = no hitsfx line (the
+surface's own bh_* effect), -1 = the disc material plays no effect, >= 0 = the special-effect slot to play instead.
+*/
+int CG_HzmByoHitSfx(int shaderNum)
+{
+    baseshader_t *bs;
+    int           i;
+
+    if (!s_numHitSfx || shaderNum < 0 || !ByoFx_On()) {
+        return -2;
+    }
+    bs = cgi.GetShader(shaderNum);
+    if (!bs || !bs->shader[0]) {
+        return -2;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        const byofx_t *f = &s_fx[i];
+        size_t         lk;
+
+        if (f->kind != 11) {
+            continue;
+        }
+        lk = strlen(f->key);
+        if (Q_stricmpn(bs->shader, f->key, lk) || (bs->shader[lk] >= '0' && bs->shader[lk] <= '9')) {
+            continue;
+        }
+        if (!strcmp(f->repl, "-")) {
+            return -1;
+        }
+        if (f->mode >= 0) {
+            static int s_hitLogTime = -100000; // [discfx] its own rate limit: the hole's decal line logs in the same frame
+            s_hits++;
+            if (cg_hzmByoFx->integer >= 2 && cg.time - s_hitLogTime >= 500) {
+                s_hitLogTime = cg.time;
+                cgi.Printf("^~^~^ BYOFX hitsfx %s -> %s | hits %d\n", bs->shader, f->repl, s_hits);
+            }
+            return f->mode;
+        }
+        return -2;
+    }
+    return -2;
+}
+
+/*
+[discfx] CG_HzmByoMuzzleSfx - the gun-volley code asks: -> -2 = no muzzlesfx line (the mod's own smoke wisps), >= 0 =
+the special-effect slot of the disc's muzzle puff (played every volley; the wisps are then skipped).
+*/
+int CG_HzmByoMuzzleSfx(void)
+{
+    int i;
+
+    if (!s_numHitSfx || !ByoFx_On()) {
+        return -2;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        if (s_fx[i].kind == 12) {
+            return s_fx[i].mode >= 0 ? s_fx[i].mode : -2;
+        }
+    }
+    return -2;
 }

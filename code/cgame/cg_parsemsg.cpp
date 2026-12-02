@@ -178,6 +178,9 @@ void CG_MakeBulletHoleSound(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarg
     commandManager.PlaySound(sSoundName, vFrom, -1, fVolume, -1.f, -1.f, 1);
 }
 
+// [discfx] the hitsfx slot of the hole being made: -2 none (stock), -1 no effect, >= 0 the slot (cg_hzm_byofx.c)
+static int s_iHzmHitSfx = -2;
+
 static void CG_MakeBulletHoleType(
     const vec3_t i_vPos, const vec3_t i_vNorm, int iLarge, int iEffectNum, float fRadius, qboolean bMakeSound
 )
@@ -244,6 +247,15 @@ static void CG_MakeBulletHoleType(
         }
 
         commandManager.PlaySound(sBulletHole, i_vPos, -1, fVolume, -1.f, -1.f, 1);
+    }
+
+    // [discfx 2026-12-01] a disc map's hitsfx line for the material this hole's trace hit (CG_MakeBulletHole sets it)
+    // plays the disc's own impact effect, or none; the sound above stays the surface's
+    if (s_iHzmHitSfx != -2) {
+        if (s_iHzmHitSfx >= 0) {
+            sfxManager.MakeEffect_Normal(s_iHzmHitSfx, i_vPos, i_vNorm);
+        }
+        return;
     }
 
     if (iLarge) {
@@ -389,7 +401,9 @@ CG_MakeBulletHole(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarge, trace_t
         CG_HzmByoSetHitShader(-1);
     }
 
+    s_iHzmHitSfx = CG_HzmByoHitSfx(trace.shaderNum); // [discfx] the disc material's own impact effect
     CG_MakeBulletHoleType(vFrom, i_vNorm, iLarge, iEffect, fRadius, bMakeSound);
+    s_iHzmHitSfx = -2;
 }
 
 static void CG_MakeBubbleTrail(const vec3_t i_vStart, const vec3_t i_vEnd, int iLarge, float alpha = 1.0f)
@@ -569,6 +583,20 @@ static void CG_MakeBulletTracerInternal(
         }
     }
 
+    // [discfx 2026-12-01] a disc map's fxmap muzzlesfx: the disc's own muzzle puff every volley, at the barrel down the
+    // bullet line (its game code spawns one per shot), instead of the mod's chance-based wisps below
+    const int iHzmMuzzleSfx = CG_HzmByoMuzzleSfx();
+    if (iHzmMuzzleSfx >= 0) {
+        if (i_iNumBullets > 0) {
+            vec3_t vMuzAng, vMuzDir;
+            VectorSubtract(i_vEnd[0], i_vStart, vMuzDir);
+            vectoangles(vMuzDir, vMuzAng);
+            sfxManager.MakeEffect_Angles(iHzmMuzzleSfx, i_vBarrel, vMuzAng);
+        }
+        swMuzzle = 0.0f;
+        swImpact = 0.0f;
+    }
+
     // muzzle smoke: once per bullet volley, at the barrel, drifting down the bullet line
     if (swMuzzle > 0.0f && i_iNumBullets > 0 && random() < swMuzzle) {
         vec3_t vMuzAng, vMuzDir, vMuzPos;
@@ -584,7 +612,7 @@ static void CG_MakeBulletTracerInternal(
     // spawn chance (0 = off). The look (short/thin) is baked in models/fx/coop_barrelsmoke.tik.
     {
         cvar_t *pBS = cgi.Cvar_Get("coop_barrelSmoke", "0.25", CVAR_ARCHIVE);
-        if (pBS->value > 0.0f && i_iNumBullets > 0 && random() < pBS->value) {
+        if (pBS->value > 0.0f && iHzmMuzzleSfx < 0 && i_iNumBullets > 0 && random() < pBS->value) {
             vec3_t vBackDir, vBackAng, vBPos;
             VectorSubtract(i_vStart, i_vEnd[0], vBackDir); // reverse of the bullet line = back toward the shooter
             vectoangles(vBackDir, vBackAng);

@@ -148,6 +148,8 @@ typedef enum {
     SFX_COUNT
 } SpecialEffects;
 
+#define SFX_HZM_EXTRA 32 // [discfx] extra slots after SFX_COUNT: a disc map's hitsfx models (cg_hzm_byofx.c)
+
 class specialeffectcommand_t : public Class
 {
 public:
@@ -174,7 +176,7 @@ public:
 
 class ClientSpecialEffectsManager : public Listener
 {
-    specialeffect_t m_effects[SFX_COUNT];
+    specialeffect_t m_effects[SFX_COUNT + SFX_HZM_EXTRA]; // [discfx] + the disc map's hitsfx slots
     qboolean        m_bEffectsLoaded;
     int             m_iNumPendingEvents;
 

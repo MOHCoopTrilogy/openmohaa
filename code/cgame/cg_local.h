@@ -977,6 +977,12 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
              float radius
          ); // [fidsmall] cg_hzmByoFx 3: the shader each bullet hole hit
     void CG_HzmByoMarkLog(qhandle_t stock, qhandle_t drawn, int numFragments, const float *origin);
+    const char *CG_HzmByoSfxModel(const char *model); // [discfx] sfx <stock-model> <disc-model>
+    int         CG_HzmByoHitSfxNum(void);             // [discfx] hitsfx <hit-shader-prefix> <disc-model|->
+    const char *CG_HzmByoHitSfxModel(int n);
+    void        CG_HzmByoHitSfxSetSlot(int n, int slot);
+    int         CG_HzmByoHitSfx(int shaderNum);
+    int         CG_HzmByoMuzzleSfx(void); // [discfx] muzzlesfx <disc-model>
     int       CG_HzmByoGunLightsOwned(void);
     int       CG_HzmByoBlastLightsOwned(void);
     void        CG_HzmByoFxSetEffect(const char *model, const void *key);
