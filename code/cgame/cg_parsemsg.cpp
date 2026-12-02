@@ -593,11 +593,17 @@ static void CG_MakeBulletTracerInternal(
     if (iHzmMuzzleSfx >= 0 && !cg.renderingThirdPerson) {
         // own = fired from near our eye along our view (hand guns ~24 u out, a mounted gun's barrel - the jeep .30 cal,
         // user 2026-12-02 - further): within 160 u and the bullet line within ~18 deg of the view axis
-        vec3_t vOwn, vShot;
+        // [bug-12034] a volley that starts within 48 u of the eye is ours whatever its direction (the tracer code's own
+        // test): right after a fast turn the shot line lags the view (dot 0.45 / -0.05 seen), and every such volley put
+        // the full puff 26 u in front of the eye. The direction test is kept only for mounted guns further out.
+        vec3_t vOwn, vShot, vSt;
         VectorSubtract(i_vBarrel, cg.refdef.vieworg, vOwn);
+        VectorSubtract(i_vStart, cg.refdef.vieworg, vSt);
         VectorSubtract(i_vEnd[0], i_vStart, vShot);
         VectorNormalize(vShot);
-        if (i_iNumBullets > 0 && VectorLength(vOwn) < 160.0f && DotProduct(vShot, cg.refdef.viewaxis[0]) > 0.95f
+        if (i_iNumBullets > 0
+            && (VectorLength(vSt) < 48.0f || VectorLength(vOwn) < 48.0f
+                || (VectorLength(vOwn) < 160.0f && DotProduct(vShot, cg.refdef.viewaxis[0]) > 0.95f))
             && !cgi.Cvar_Get("coop_discMuzzleOwn", "0", CVAR_ARCHIVE)->integer) {
             bHzmOwnFp = qtrue;
         }
