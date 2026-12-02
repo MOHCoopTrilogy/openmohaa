@@ -363,6 +363,19 @@ Event EV_Player_Dead
     "Called when the player is dead.",
     EV_NORMAL
 );
+// HZM coop [squadatk 2026-12-01, user: "Preferably your character's lips move to these commands too"] the player's
+// squad-order shouts move his mouth: a face-only clip (JAW / VISEME / MOUTH morphs, the stock dialogue clips' channels;
+// models/player/base/anims_shared.txt coop_talk_*) in the free slot 12, as the actor's say slot does. Server-side entity
+// animation: every client sees it; the first-person model has no head. coop_mod/sqlip.scr is the only caller.
+Event EV_Player_CoopTalk
+(
+    "coop_playertalk",
+    EV_DEFAULT,
+    "S",
+    "anim",
+    "HZM coop: play a face clip in the player's talk slot (no argument = stop).",
+    EV_NORMAL
+);
 Event EV_Player_SpawnEntity
 (
     "spawn",
@@ -2089,6 +2102,7 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Kill,                            &Player::Kill                         },
     {&EV_Player_Dead,                     &Player::Dead                         },
     {&EV_Player_SpawnEntity,              &Player::SpawnEntity                  },
+    {&EV_Player_CoopTalk,                 &Player::EventCoopTalk                },
     {&EV_Player_SpawnActor,               &Player::SpawnActor                   },
     {&EV_Player_Respawn,                  &Player::Respawn                      },
     {&EV_Player_DoUse,                    &Player::DoUse                        },
@@ -14712,6 +14726,22 @@ bool Player::BlocksAIMovement()
 void Player::EventSetPerferredWeapon(Event *ev)
 {
     m_sPerferredWeaponOverride = ev->GetString(1);
+}
+
+// HZM coop [squadatk 2026-12-01] see EV_Player_CoopTalk
+void Player::EventCoopTalk(Event *ev)
+{
+    const int slot = 12;
+    str       a    = ev->NumArgs() >= 1 ? ev->GetString(1) : str("");
+    int       n    = (a.length() && edict->tiki) ? gi.Anim_NumForName(edict->tiki, a.c_str()) : -1;
+
+    if (n < 0) {
+        StopAnimating(slot);
+        return;
+    }
+    NewAnim(n, slot, 1.0f);
+    animFlags[slot] |= ANIM_NOACTION;
+    RestartAnimSlot(slot);
 }
 
 void Player::SetMouthAngle(Event *ev)
