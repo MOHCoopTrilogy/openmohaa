@@ -40,9 +40,18 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "smokegrenade.h"
 #include "scriptmaster.h"
 
+#include <chrono> // HZM coop [shrapnel] coop_shrapnelDbg burst cost
+
 constexpr unsigned long MAX_TRAVEL_DIST = 16216;
 
 static void FlashPlayers(Vector org, float r, float g, float b, float a, float rad, float time, int type);
+
+// HZM coop [shrapnel] see CoopShrapnelBurst (defined next to RadiusDamage)
+static bool g_bHzmShrapnelRepeat = false;
+static void CoopShrapnelBurst(
+    const Vector& origin, Entity *inflictor, Entity *attacker, float damage, Entity *ignore, int mod, float radius,
+    bool hurtOwnerOnly
+);
 
 qboolean MeleeAttack(
     Vector               pos,
@@ -1705,7 +1714,9 @@ void Explosion::DamageAgain(Event *ev)
         rad = radius_damage + 60.0f;
     }
 
+    g_bHzmShrapnelRepeat = true; // HZM coop [shrapnel] a damage-every-frame repeat throws no new fragments
     RadiusDamage(origin, this, owner_ent, dmg, NULL, meansofdeath, rad, knockback, constant_damage, weapon, false);
+    g_bHzmShrapnelRepeat = false;
 
     PostEvent(EV_Explosion_DamageAgain, level.frametime);
 }
@@ -3766,6 +3777,469 @@ static int radiusdamage_compare(const void *elem1, const void *elem2)
 
 Entity *g_pHzmSpareSplash = NULL; // HZM coop [bug-3416] see weaputils.h
 
+// ==========================================================================================================
+// HZM coop - SHRAPNEL (coop_shrapnel, host cvar; 0 off, 1 on). [shrapnel 2026-12-01]
+//
+// Every blast funnels through RadiusDamage; after the stock damage loop has run, unchanged, this throws a burst
+// of fragment TRACES from the blast. Server-side line traces only: no fragment entities, nothing new on the
+// wire. Each fragment is stopped by the first thing it meets (wall, crate, cover, another man), so a man behind
+// solid cover is safe, and a man in the open can be hit beyond the stock blast radius.
+//
+// Two kinds of fragment, both real traces:
+//  * the SPRAY - a fixed number of rays outward, leaning low and upward from a ground burst (fragments driven
+//    into the ground do nothing), stratified in yaw so the pocks ring the blast. It hits whatever it meets.
+//  * the AIMED fragments - a burst sends hundreds of real fragments and a 24-ray spray would almost never meet a
+//    man past ~150 u, so for each live Sentient in reach the expected number of hits is worked out from the
+//    solid angle he fills (neff * w*h/d^2 / 6.9 sr, the spray's sphere share), drawn as a Poisson count, and that
+//    many traces are fired at random points on his box. A trace that meets cover first marks the cover.
+// Damage falls off with distance, lands on the struck hit location with the blast's own means of death, and
+// goes through Entity::Damage - so the coop same-team filter, the PvP / MP team rules, pain, death and the AI
+// health buffer all apply exactly as they do to a bullet. Dead bodies stop a fragment and take nothing.
+// World / object hits send CGM_BULLET_6 (the stock "bullet hit a wall" message: the surface's own puff, sound
+// and a small mark), flesh hits CGM_BULLET_8 (blood), under a per-blast cap. Every client since retail knows
+// both messages, so an older client sees exactly the same pocks and blood.
+//
+// Left out: the own-disc missions (coop_fl_* / coop_ea_*: they match the original game), Omaha Beach
+// (m3l1a / m3l1b: stock), damage-every-frame repeats, and repeated world-attributed blasts on one spot (script
+// fire / damage loops). Capped per server frame (COOP_SHRAP_FRAME_TRACES) so a barrage cannot spike a frame.
+// coop_shrapnelDbg 1 prints one ^~^~^ SHRAP line per burst with its trace count and cost.
+// ==========================================================================================================
+struct coopShrapClass_t {
+    const char *name;
+    int         spray;     // spray rays
+    float       reachK;    // reach = stock radius * reachK, clamped to [reachMin, reachMax]
+    float       reachMin;
+    float       reachMax;
+    float       fragDmg;   // one fragment at the blast, before falloff
+    float       neff;      // effective fragment count for the aimed fragments
+    int         marks;     // wall / object impact effects per burst
+    int         perTarget; // aimed fragments per man, at most
+};
+
+static const coopShrapClass_t s_coopShrapClass[2] = {
+    // hand / rifle grenade, bazooka / Panzerschreck rocket (their explosion tiks carry meansofdeath explosion)
+    {"grenade", 24, 1.6f, 400.0f, 700.0f, 38.0f, 200.0f, 10, 3},
+    // artillery / mortar / tank shell, big script blasts, vehicle wrecks
+    {"shell",   36, 2.1f, 600.0f, 1200.0f, 55.0f, 420.0f, 16, 4},
+};
+
+#define COOP_SHRAP_FRAME_TRACES 320 // all bursts in one server frame together
+#define COOP_SHRAP_AIMED_MAX    40  // aimed traces in one burst
+#define COOP_SHRAP_FLESH_MAX    8   // blood messages in one burst
+#define COOP_SHRAP_MASK         (MASK_SHOT & ~CONTENTS_TRIGGER)
+
+static int s_iShrapFrame  = -1;
+static int s_iShrapTraces = 0;
+
+struct coopShrapBurst_t {
+    const coopShrapClass_t *cls;
+    Entity                 *inflictor;
+    Entity                 *attacker;
+    Entity                 *ignore;
+    Entity                 *pass;
+    int                     mod;
+    float                   reach;
+    Vector                  start;
+    int                     marks;
+    int                     ncand;
+    Vector                  candPos[64];
+    Vector                  candNorm[64];
+    float                   candDist[64];
+    int                     flesh;
+    int                     hits;
+    int                     traces;
+    float                   dmg;
+    int                     dbg;
+};
+
+static void CoopShrapFx(int cgm, Vector pos, Vector dir, Vector from)
+{
+    int    bits = (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) ? 2 : 1;
+    Vector vis  = pos + (from - pos) * (2.0f / ((from - pos).length() + 0.01f));
+
+    // the PVS test point is 2 u back toward the blast: a point ON a wall can sit in a solid leaf (cluster -1) and
+    // then no client gets the message (seen: marks=10 sent, nothing drawn). The blast point is the second test.
+    gi.SetBroadcastVisible(vis, from);
+    gi.MSG_StartCGM(BG_MapCGMToProtocol(g_protocol, cgm));
+    gi.MSG_WriteCoord(pos[0]);
+    gi.MSG_WriteCoord(pos[1]);
+    gi.MSG_WriteCoord(pos[2]);
+    gi.MSG_WriteDir(dir);
+    gi.MSG_WriteBits(0, bits); // small: a fragment pock, not a rifle hole
+    gi.MSG_EndCGM();
+}
+
+// Wall / object pocks are queued and sent at most COOP_SHRAP_MARKS_FRAME per server frame (CoopShrapnelFlush, from
+// G_RunFrame). Every cgame since retail, our v1.10.95 one included, handles a frame with MORE than 4 CGM_BULLET_6 wall
+// impacts on a "loud" path that plays a couple of sounds and draws no hole for an impact of unknown surface type
+// (cg_parsemsg.cpp CG_AddBulletImpacts: wall_impact_type -1 is passed to MakeEffect_Normal) - seen as marks=10 sent,
+// nothing on the wall. Four a frame takes the per-impact path (surface puff, sound and mark each), so a burst's
+// pocks land over 2-4 frames, which reads as a spray.
+#define COOP_SHRAP_MARKS_FRAME 4
+#define COOP_SHRAP_QUEUE       64
+struct coopShrapMark_t {
+    Vector pos;
+    Vector normal;
+    Vector from;
+    int    frame;
+};
+static coopShrapMark_t s_shrapQ[COOP_SHRAP_QUEUE];
+static int             s_iShrapQHead  = 0;
+static int             s_iShrapQCount = 0;
+
+static void CoopShrapQueueMark(const Vector& pos, const Vector& normal, const Vector& from)
+{
+    if (s_iShrapQCount >= COOP_SHRAP_QUEUE) {
+        return; // a barrage: the oldest pocks are still waiting, drop this one
+    }
+    coopShrapMark_t& m = s_shrapQ[(s_iShrapQHead + s_iShrapQCount) % COOP_SHRAP_QUEUE];
+    m.pos              = pos;
+    m.normal           = normal;
+    m.from             = from;
+    m.frame            = level.framenum;
+    s_iShrapQCount++;
+}
+
+void CoopShrapnelFlush(void)
+{
+    int sent = 0;
+
+    while (s_iShrapQCount > 0 && sent < COOP_SHRAP_MARKS_FRAME) {
+        coopShrapMark_t& m = s_shrapQ[s_iShrapQHead];
+        s_iShrapQHead      = (s_iShrapQHead + 1) % COOP_SHRAP_QUEUE;
+        s_iShrapQCount--;
+        if (m.frame > level.framenum || level.framenum - m.frame > 20) {
+            continue; // left over from another map, or a backlog older than a second
+        }
+        CoopShrapFx(CGM_BULLET_6, m.pos, m.normal, m.from);
+        sent++;
+    }
+}
+
+// a pock candidate; after the burst the NEAREST ones are queued (CoopShrapQueueNearest), so the per-burst cap goes to
+// the walls round the blast, where the player is looking, not to whichever rays happened to be traced first
+static void CoopShrapCandidate(coopShrapBurst_t& b, const Vector& pos, const Vector& normal, float dist)
+{
+    if (b.ncand < 64) {
+        b.candPos[b.ncand]  = pos;
+        b.candNorm[b.ncand] = normal;
+        b.candDist[b.ncand] = dist;
+        b.ncand++;
+    }
+}
+
+static void CoopShrapQueueNearest(coopShrapBurst_t& b)
+{
+    while (b.marks < b.cls->marks && b.ncand > 0) {
+        int best = 0;
+        for (int i = 1; i < b.ncand; i++) {
+            if (b.candDist[i] < b.candDist[best]) {
+                best = i;
+            }
+        }
+        CoopShrapQueueMark(b.candPos[best], b.candNorm[best], b.start);
+        b.marks++;
+        b.ncand--;
+        b.candPos[best]  = b.candPos[b.ncand];
+        b.candNorm[best] = b.candNorm[b.ncand];
+        b.candDist[best] = b.candDist[b.ncand];
+    }
+}
+
+// one fragment: trace (through foliage, at most twice), then damage / mark what it met
+static void CoopShrapFragment(coopShrapBurst_t& b, const Vector& dir, float len)
+{
+    trace_t tr;
+    Vector  s   = b.start;
+    Vector  end = b.start + dir * len;
+    Entity *ent;
+    int     k;
+
+    for (k = 0; k < 3; k++) {
+        tr = G_Trace(s, vec_zero, vec_zero, end, b.pass, COOP_SHRAP_MASK, qfalse, "Shrapnel", qtrue);
+        b.traces++;
+        s_iShrapTraces++;
+        if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f) {
+            return;
+        }
+        ent = tr.ent ? tr.ent->entity : NULL;
+        if ((tr.surfaceFlags & SURF_FOLIAGE) && (!ent || ent == world || !ent->takedamage) && k < 2) {
+            s = Vector(tr.endpos) + dir * 4.0f; // leaves and grass do not stop a fragment
+            continue;
+        }
+        break;
+    }
+    if (k >= 3 || (tr.surfaceFlags & SURF_SKY)) {
+        return;
+    }
+
+    Vector pos(tr.endpos);
+    Vector normal(tr.plane.normal);
+    float  dist = (pos - b.start).length();
+
+    ent = tr.ent ? tr.ent->entity : NULL;
+    if (ent && ent != world
+        && (ent->IsSubclassOfVehicle() || ent->IsSubclassOfVehicleTank() || ent->isSubclassOf(VehicleCollisionEntity))) {
+        // armour: a fragment pings off a tank or truck and does nothing (vehicle health drives map objectives)
+        CoopShrapCandidate(b, pos, normal, dist);
+        return;
+    }
+    if (ent && ent != world && ent->takedamage) {
+        bool bSentient = ent->IsSubclassOfSentient();
+
+        if (b.dbg >= 2) {
+            gi.Printf(
+                "^~^~^ SHRAPHIT ent=%d class=%s tn='%s' hp=%.0f loc=%d dist=%.0f\n",
+                ent->entnum, ent->getClassname(), ent->TargetName().c_str(), ent->health, tr.location, dist
+            );
+        }
+
+        if (bSentient && (ent->health <= 0 || ent->deadflag != DEAD_NO)) {
+            return; // a body stops the fragment and takes nothing (no extra gibbing)
+        }
+        if (ent == b.ignore || (g_pHzmSpareSplash && ent == g_pHzmSpareSplash)) {
+            return;
+        }
+
+        float pts = b.cls->fragDmg * (1.0f - 0.7f * (dist / b.reach));
+        if (pts < 1.0f) {
+            pts = 1.0f;
+        }
+        if (ent == b.attacker) {
+            pts *= 0.9f; // as RadiusDamage: a little less for self-damage
+        }
+
+        int loc = tr.location;
+        ent->Damage(
+            b.inflictor ? b.inflictor : world,
+            b.attacker ? b.attacker : world,
+            pts,
+            pos,
+            dir,
+            normal,
+            0,
+            0,
+            b.mod,
+            loc
+        );
+        b.hits++;
+        b.dmg += pts;
+
+        if (bSentient) {
+            if (loc >= 0 && b.flesh < COOP_SHRAP_FLESH_MAX) {
+                b.flesh++;
+                CoopShrapFx(CGM_BULLET_8, pos, dir * -1.0f, b.start); // wound back toward the blast, as BulletAttack sends
+            }
+        } else {
+            CoopShrapCandidate(b, pos, normal, dist);
+        }
+        return;
+    }
+
+    CoopShrapCandidate(b, pos, normal, dist);
+}
+
+static int CoopShrapPoisson(float lam, int cap)
+{
+    float L = expf(-lam);
+    float p = 1.0f;
+    int   k = 0;
+
+    do {
+        k++;
+        p *= random();
+    } while (p > L && k <= cap);
+    k--;
+    return k < cap ? k : cap;
+}
+
+static void CoopShrapnelBurst(
+    const Vector& origin, Entity *inflictor, Entity *attacker, float damage, Entity *ignore, int mod, float radius,
+    bool hurtOwnerOnly
+)
+{
+    static cvar_t *pOn  = NULL;
+    static cvar_t *pDbg = NULL;
+    static Vector  s_vRecent[8];
+    static float   s_fRecent[8];
+    static int     s_iRecent = 0;
+
+    if (!pOn) {
+        pOn  = gi.Cvar_Get("coop_shrapnel", "1", CVAR_ARCHIVE);
+        pDbg = gi.Cvar_Get("coop_shrapnelDbg", "0", 0);
+    }
+    if (!pOn->integer || g_bHzmShrapnelRepeat || hurtOwnerOnly) {
+        return;
+    }
+    if (mod != MOD_EXPLOSION && mod != MOD_EXPLODEWALL && mod != MOD_GRENADE && mod != MOD_ROCKET
+        && mod != MOD_LANDMINE) {
+        return;
+    }
+    if (damage < 60.0f || radius < 96.0f) {
+        return; // fires, small script pokes
+    }
+    {
+        const char *m = level.mapname.c_str();
+        if (!Q_stricmpn(m, "coop_fl_", 8) || !Q_stricmpn(m, "coop_ea_", 8) || !Q_stricmp(m, "m3l1a")
+            || !Q_stricmp(m, "m3l1b")) {
+            return;
+        }
+    }
+
+    bool bWorldBlast = (!attacker || attacker == world);
+    if (bWorldBlast) {
+        // script damage loops call radiusdamage on one spot over and over: one burst per spot per second
+        for (int r = 0; r < 8; r++) {
+            float age = level.time - s_fRecent[r]; // negative = left over from an earlier map
+            if (age >= 0.0f && age < 1.0f && (s_vRecent[r] - origin).lengthSquared() < 48.0f * 48.0f) {
+                return;
+            }
+        }
+        s_vRecent[s_iRecent] = origin;
+        s_fRecent[s_iRecent] = level.time;
+        s_iRecent            = (s_iRecent + 1) & 7;
+    }
+
+    if (level.framenum != s_iShrapFrame) {
+        s_iShrapFrame  = level.framenum;
+        s_iShrapTraces = 0;
+    }
+    if (s_iShrapTraces >= COOP_SHRAP_FRAME_TRACES - 8) {
+        return; // this frame's fragment budget is spent: the stock blast above still did its damage
+    }
+
+    auto tStart = std::chrono::steady_clock::now();
+
+    int iClass;
+    if (mod == MOD_GRENADE || mod == MOD_LANDMINE || mod == MOD_ROCKET) {
+        iClass = (damage >= 400.0f) ? 1 : 0;
+    } else {
+        iClass = (damage >= 250.0f || radius >= 450.0f) ? 1 : 0;
+    }
+
+    coopShrapBurst_t b;
+    b.cls       = &s_coopShrapClass[iClass];
+    b.inflictor = inflictor;
+    b.attacker  = attacker;
+    b.ignore    = ignore;
+    b.pass      = (inflictor && inflictor != world) ? inflictor : NULL;
+    b.mod       = mod;
+    b.reach     = radius * b.cls->reachK;
+    if (b.reach < b.cls->reachMin) {
+        b.reach = b.cls->reachMin;
+    } else if (b.reach > b.cls->reachMax) {
+        b.reach = b.cls->reachMax;
+    }
+    b.marks = b.flesh = b.hits = b.traces = b.ncand = 0;
+    b.dmg                                 = 0;
+    b.dbg                                 = pDbg->integer;
+
+    // start a little above the blast (a grenade at rest sits on the floor); under a low ceiling, half way up
+    trace_t tr = G_Trace(origin, vec_zero, vec_zero, origin + Vector(0, 0, 12), b.pass, MASK_SOLID, qfalse,
+                         "ShrapnelLift", qfalse);
+    b.start    = origin + (Vector(tr.endpos) - origin) * 0.75f;
+    tr = G_Trace(b.start, vec_zero, vec_zero, b.start - Vector(0, 0, 40), b.pass, MASK_SOLID, qfalse,
+                 "ShrapnelGround", qfalse);
+    bool bGround = tr.fraction < 1.0f;
+    s_iShrapTraces += 2;
+
+    // ---- aimed fragments: the men in reach
+    int aimed = 0;
+    {
+        Container<EntityPtr> men;
+        Entity              *e;
+
+        for (e = findradius(NULL, b.start, b.reach); e; e = findradius(e, b.start, b.reach)) {
+            if (!e->takedamage || !e->IsSubclassOfSentient() || e->health <= 0 || e->deadflag != DEAD_NO
+                || e == ignore || e == inflictor || (g_pHzmSpareSplash && e == g_pHzmSpareSplash)) {
+                continue;
+            }
+            men.AddObject(EntityPtr(e));
+        }
+
+        aimed = 0;
+        for (int i = 1; i <= men.NumObjects() && aimed < COOP_SHRAP_AIMED_MAX; i++) {
+            e = men.ObjectAt(i);
+            if (!e || e->health <= 0 || e->deadflag != DEAD_NO) {
+                continue; // an earlier fragment finished him
+            }
+            Vector d    = e->centroid - b.start;
+            float  dist = d.length();
+            if (dist > b.reach) {
+                continue;
+            }
+            if (dist < 16.0f) {
+                dist = 16.0f;
+            }
+            float w = e->maxs[0] - e->mins[0];
+            if (w < e->maxs[1] - e->mins[1]) {
+                w = e->maxs[1] - e->mins[1];
+            }
+            float h   = e->maxs[2] - e->mins[2];
+            float sa  = (w * h) / (dist * dist);
+            if (sa > 2.0f) {
+                sa = 2.0f;
+            }
+            float lam = b.cls->neff * sa / 6.9f;
+            if (bGround && d[2] < -0.35f * dist) {
+                lam *= 0.3f; // below a ground burst: most of that cone went into the ground
+            }
+            int n = CoopShrapPoisson(lam, b.cls->perTarget);
+            for (int f = 0; f < n && aimed < COOP_SHRAP_AIMED_MAX; f++) {
+                if (s_iShrapTraces >= COOP_SHRAP_FRAME_TRACES) {
+                    break;
+                }
+                e = men.ObjectAt(i);
+                if (!e) {
+                    break;
+                }
+                Vector p;
+                p[0] = e->absmin[0] + (e->absmax[0] - e->absmin[0]) * (0.3f + 0.4f * random());
+                p[1] = e->absmin[1] + (e->absmax[1] - e->absmin[1]) * (0.3f + 0.4f * random());
+                p[2] = e->absmin[2] + (e->absmax[2] - e->absmin[2]) * (0.15f + 0.75f * random()); // the body, not the empty corners of his box (a deep trace misses those)
+                Vector dir = p - b.start;
+                float  pl  = dir.normalize();
+                CoopShrapFragment(b, dir, pl + 48.0f);
+                aimed++;
+            }
+        }
+    }
+
+    // ---- the spray: what it meets (walls, crates, objects, anyone the aimed pass left out)
+    {
+        int n      = b.cls->spray;
+        int budget = COOP_SHRAP_FRAME_TRACES - s_iShrapTraces;
+        if (n > budget) {
+            n = budget;
+        }
+        for (int i = 0; i < n; i++) {
+            float yaw = DEG2RAD((360.0f / b.cls->spray) * (i + random()));
+            float el;
+            if (bGround) {
+                el = -8.0f + 63.0f * powf(random(), 1.5f); // low and upward, most of them near flat
+            } else {
+                el = -60.0f + 120.0f * random(); // an air burst throws all round
+            }
+            el = DEG2RAD(el);
+            Vector dir(cosf(el) * cosf(yaw), cosf(el) * sinf(yaw), sinf(el));
+            CoopShrapFragment(b, dir, b.reach);
+        }
+    }
+
+    CoopShrapQueueNearest(b);
+
+    if (pDbg->integer) {
+        long long us =
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tStart).count();
+        gi.Printf(
+            "^~^~^ SHRAP class=%s mod=%d dmg=%.0f rad=%.0f reach=%.0f traces=%d aimed=%d hits=%d fragdmg=%.0f marks=%d "
+            "flesh=%d frame=%d us=%lld at (%.0f %.0f %.0f) t=%.2f\n",
+            b.cls->name, mod, damage, radius, b.reach, b.traces, aimed, b.hits, b.dmg, b.marks, b.flesh, s_iShrapTraces, us,
+            origin[0], origin[1], origin[2], level.time
+        );
+    }
+}
+
 void RadiusDamage(
     Vector   origin,
     Entity  *inflictor,
@@ -4100,6 +4574,8 @@ void RadiusDamage(
         }
     }
 
+    // HZM coop - SHRAPNEL (coop_shrapnel). Runs AFTER the stock blast above, which is left exactly as it was.
+    CoopShrapnelBurst(origin, inflictor, attacker, damage, ignore, mod, radius, hurtOwnerOnly);
 }
 
 void FlashPlayers(Vector org, float r, float g, float b, float a, float radius, float time, int type)

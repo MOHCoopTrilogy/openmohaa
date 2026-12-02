@@ -365,6 +365,8 @@ Projectile *HeavyAttack
 	Weapon			*weap
 	);
 
+void CoopShrapnelFlush(void); // HZM coop [shrapnel] sends queued fragment pocks, called once a server frame
+
 void RadiusDamage
 	(
 	Vector		origin,
