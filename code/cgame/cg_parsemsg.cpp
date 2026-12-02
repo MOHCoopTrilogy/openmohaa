@@ -591,9 +591,14 @@ static void CG_MakeBulletTracerInternal(
     // first person skip it (coop_discMuzzleOwn 1 = puff them too). Other shooters keep the disc's puff (FL FIDELITY FX3c).
     qboolean bHzmOwnFp = qfalse;
     if (iHzmMuzzleSfx >= 0 && !cg.renderingThirdPerson) {
-        vec3_t vOwn;
+        // own = fired from near our eye along our view (hand guns ~24 u out, a mounted gun's barrel - the jeep .30 cal,
+        // user 2026-12-02 - further): within 160 u and the bullet line within ~18 deg of the view axis
+        vec3_t vOwn, vShot;
         VectorSubtract(i_vBarrel, cg.refdef.vieworg, vOwn);
-        if (VectorLength(vOwn) < 64.0f && !cgi.Cvar_Get("coop_discMuzzleOwn", "0", CVAR_ARCHIVE)->integer) {
+        VectorSubtract(i_vEnd[0], i_vStart, vShot);
+        VectorNormalize(vShot);
+        if (i_iNumBullets > 0 && VectorLength(vOwn) < 160.0f && DotProduct(vShot, cg.refdef.viewaxis[0]) > 0.95f
+            && !cgi.Cvar_Get("coop_discMuzzleOwn", "0", CVAR_ARCHIVE)->integer) {
             bHzmOwnFp = qtrue;
         }
     }
