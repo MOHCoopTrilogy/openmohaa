@@ -332,6 +332,8 @@ void G_InitGame(int levelTime, int randomSeed)
     gi.Cvar_Get("coop_aiRetargetMs", "5000", 0);
     gi.Cvar_Get("coop_goreDripCorpseTime", "12", CVAR_ARCHIVE);
     gi.Cvar_Get("coop_tinnitusBlast", "1", CVAR_ARCHIVE);
+    // HZM coop [shrapnel] blast fragments (weaputils.cpp CoopShrapnelBurst); same default as the coop_defaults.cfg seed
+    gi.Cvar_Get("coop_shrapnel", "1", CVAR_ARCHIVE);
     /* [user 2026-08-21] severity-tiered player pain (Player::Pain). Registered HERE and
        deliberately NOT seeded in coop_defaults.cfg: an engine default and a cfg seed for the
        same CVAR_ARCHIVE cvar are ONE decision in two files, and changing only one is a silent
