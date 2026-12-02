@@ -7543,7 +7543,10 @@ void Actor::UpdateEnemyInternal(void)
     // entry, re-aim) - the men with a clear line on the target fired 0 shots in a 28 s order. While the order stands
     // and its target lives, the list does not switch him.
     bool bCoopHold = false;
-    static cvar_t *pOrderHold = gi.Cvar_Get("coop_sqOrderHold", "1", 0); // 0 = the old switch-and-back (A/B only)
+    static cvar_t *pOrderHold = gi.Cvar_Get("coop_sqOrderHold", "0", 0); // 1 = hold (measured worse, see below)
+    // [squadatk A/B 2026-12-01] OFF by default: holding the target cut an ordered squad's hits per minute (stock m1l1
+    // paratroopers 83 -> 37, Dying Breath 37 with it off vs 11 on): held on a hidden target they suppress cover instead of
+    // shooting the soldiers they can see. The switch-and-back flicker (AIENEMY) does not stop them firing. Kept as an option.
     if (pOrderHold->integer && m_iCoopOrderUntil && level.inttime < m_iCoopOrderUntil) {
         Entity *ct = m_pCoopOrderTarget;
         bCoopHold  = ct && ct->health > 0 && ct->IsSubclassOfSentient() && m_Enemy == ct;
