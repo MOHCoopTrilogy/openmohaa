@@ -984,6 +984,7 @@ public:
     void NoclipCheat(Event *ev);
     void Kill(Event *ev);
     void SpawnEntity(Event *ev);
+    void EventCoopTalk(Event *ev); // HZM coop [squadatk]
     void SpawnActor(Event *ev);
     void ListInventoryEvent(Event *ev);
     void EventGetIsEscaping(Event *ev);

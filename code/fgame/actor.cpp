@@ -6116,6 +6116,14 @@ void Actor::EventKilled(Event *ev)
     DispatchEventKilled(ev, true);
 
     attacker = ev->GetEntity(1);
+    {
+        // HZM coop [squadatk 2026-12-01] AIKILL: who killed whom (coop_aiShotLog 1, with AISHOT in weaputils.cpp)
+        static cvar_t *pShotLog = gi.Cvar_Get("coop_aiShotLog", "0", 0);
+        if (pShotLog->integer) {
+            gi.Printf("^~^~^ AIKILL ent %d team %d by %d byteam %d t %.2f\n", entnum, m_Team, attacker ? attacker->entnum : -1,
+                      (attacker && attacker->IsSubclassOfSentient()) ? static_cast<Sentient *>(attacker)->m_Team : -1, level.time);
+        }
+    }
     if (attacker && attacker->IsSubclassOfPlayer()) {
         player = static_cast<Player *>(attacker);
         if (player->m_Team != m_Team) {
@@ -7529,7 +7537,21 @@ void Actor::UpdateEnemyInternal(void)
 
     m_PotentialEnemies.CheckEnemies(this);
 
-    if (m_Enemy != m_PotentialEnemies.GetCurrentEnemy() && (m_bEnemySwitch || !m_Enemy)) {
+    // HZM coop [squadatk 2026-12-01] a squad attack order holds its target (UpdateEnemy below sets him back every think):
+    // switching to the potential-enemy list's pick here first made every ordered man change enemy and back each enemy
+    // check (~4 a second, coop_aiShotLog 2 AIENEMY), and each change restarts the attack (m_iEnemyChangeTime: attack
+    // entry, re-aim) - the men with a clear line on the target fired 0 shots in a 28 s order. While the order stands
+    // and its target lives, the list does not switch him.
+    bool bCoopHold = false;
+    static cvar_t *pOrderHold = gi.Cvar_Get("coop_sqOrderHold", "0", 0); // 1 = hold (measured worse, see below)
+    // [squadatk A/B 2026-12-01] OFF by default: holding the target cut an ordered squad's hits per minute (stock m1l1
+    // paratroopers 83 -> 37, Dying Breath 37 with it off vs 11 on): held on a hidden target they suppress cover instead of
+    // shooting the soldiers they can see. The switch-and-back flicker (AIENEMY) does not stop them firing. Kept as an option.
+    if (pOrderHold->integer && m_iCoopOrderUntil && level.inttime < m_iCoopOrderUntil) {
+        Entity *ct = m_pCoopOrderTarget;
+        bCoopHold  = ct && ct->health > 0 && ct->IsSubclassOfSentient() && m_Enemy == ct;
+    }
+    if (!bCoopHold && m_Enemy != m_PotentialEnemies.GetCurrentEnemy() && (m_bEnemySwitch || !m_Enemy)) {
         SetEnemy(m_PotentialEnemies.GetCurrentEnemy(), false);
     }
 
@@ -7619,6 +7641,14 @@ void Actor::SetEnemy(Sentient *pEnemy, bool bForceConfirmed)
         return;
     }
 
+    if (m_iCoopOrderUntil) {
+        // HZM coop [squadatk 2026-12-01] AIENEMY: an ordered squadmate's enemy changes (coop_aiShotLog 2)
+        static cvar_t *pShotLog = gi.Cvar_Get("coop_aiShotLog", "0", 0);
+        if (pShotLog->integer >= 2) {
+            gi.Printf("^~^~^ AIENEMY ent %d from %d to %d t %.2f\n", entnum, m_Enemy ? m_Enemy->entnum : -1,
+                      pEnemy ? pEnemy->entnum : -1, level.time);
+        }
+    }
     if (m_Enemy) {
         m_Enemy->m_iAttackerCount--;
     }
