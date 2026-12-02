@@ -959,6 +959,10 @@ void G_RunFrame(int levelTime, int frameTime)
         sv_numtraces   = 0;
         sv_numpmtraces = 0;
 
+        // HZM coop [shrapnel] queued fragment pocks, a few a frame (weaputils.cpp CoopShrapnelFlush)
+        extern void CoopShrapnelFlush(void);
+        CoopShrapnelFlush();
+
         level.framenum++;
 
         if (developer->integer) {

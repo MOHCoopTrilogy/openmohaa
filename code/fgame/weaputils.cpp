@@ -3841,6 +3841,10 @@ struct coopShrapBurst_t {
     float                   reach;
     Vector                  start;
     int                     marks;
+    int                     ncand;
+    Vector                  candPos[64];
+    Vector                  candNorm[64];
+    float                   candDist[64];
     int                     flesh;
     int                     hits;
     int                     traces;
@@ -3863,6 +3867,83 @@ static void CoopShrapFx(int cgm, Vector pos, Vector dir, Vector from)
     gi.MSG_WriteDir(dir);
     gi.MSG_WriteBits(0, bits); // small: a fragment pock, not a rifle hole
     gi.MSG_EndCGM();
+}
+
+// Wall / object pocks are queued and sent at most COOP_SHRAP_MARKS_FRAME per server frame (CoopShrapnelFlush, from
+// G_RunFrame). Every cgame since retail, our v1.10.95 one included, handles a frame with MORE than 4 CGM_BULLET_6 wall
+// impacts on a "loud" path that plays a couple of sounds and draws no hole for an impact of unknown surface type
+// (cg_parsemsg.cpp CG_AddBulletImpacts: wall_impact_type -1 is passed to MakeEffect_Normal) - seen as marks=10 sent,
+// nothing on the wall. Four a frame takes the per-impact path (surface puff, sound and mark each), so a burst's
+// pocks land over 2-4 frames, which reads as a spray.
+#define COOP_SHRAP_MARKS_FRAME 4
+#define COOP_SHRAP_QUEUE       64
+struct coopShrapMark_t {
+    Vector pos;
+    Vector normal;
+    Vector from;
+    int    frame;
+};
+static coopShrapMark_t s_shrapQ[COOP_SHRAP_QUEUE];
+static int             s_iShrapQHead  = 0;
+static int             s_iShrapQCount = 0;
+
+static void CoopShrapQueueMark(const Vector& pos, const Vector& normal, const Vector& from)
+{
+    if (s_iShrapQCount >= COOP_SHRAP_QUEUE) {
+        return; // a barrage: the oldest pocks are still waiting, drop this one
+    }
+    coopShrapMark_t& m = s_shrapQ[(s_iShrapQHead + s_iShrapQCount) % COOP_SHRAP_QUEUE];
+    m.pos              = pos;
+    m.normal           = normal;
+    m.from             = from;
+    m.frame            = level.framenum;
+    s_iShrapQCount++;
+}
+
+void CoopShrapnelFlush(void)
+{
+    int sent = 0;
+
+    while (s_iShrapQCount > 0 && sent < COOP_SHRAP_MARKS_FRAME) {
+        coopShrapMark_t& m = s_shrapQ[s_iShrapQHead];
+        s_iShrapQHead      = (s_iShrapQHead + 1) % COOP_SHRAP_QUEUE;
+        s_iShrapQCount--;
+        if (m.frame > level.framenum || level.framenum - m.frame > 20) {
+            continue; // left over from another map, or a backlog older than a second
+        }
+        CoopShrapFx(CGM_BULLET_6, m.pos, m.normal, m.from);
+        sent++;
+    }
+}
+
+// a pock candidate; after the burst the NEAREST ones are queued (CoopShrapQueueNearest), so the per-burst cap goes to
+// the walls round the blast, where the player is looking, not to whichever rays happened to be traced first
+static void CoopShrapCandidate(coopShrapBurst_t& b, const Vector& pos, const Vector& normal, float dist)
+{
+    if (b.ncand < 64) {
+        b.candPos[b.ncand]  = pos;
+        b.candNorm[b.ncand] = normal;
+        b.candDist[b.ncand] = dist;
+        b.ncand++;
+    }
+}
+
+static void CoopShrapQueueNearest(coopShrapBurst_t& b)
+{
+    while (b.marks < b.cls->marks && b.ncand > 0) {
+        int best = 0;
+        for (int i = 1; i < b.ncand; i++) {
+            if (b.candDist[i] < b.candDist[best]) {
+                best = i;
+            }
+        }
+        CoopShrapQueueMark(b.candPos[best], b.candNorm[best], b.start);
+        b.marks++;
+        b.ncand--;
+        b.candPos[best]  = b.candPos[b.ncand];
+        b.candNorm[best] = b.candNorm[b.ncand];
+        b.candDist[best] = b.candDist[b.ncand];
+    }
 }
 
 // one fragment: trace (through foliage, at most twice), then damage / mark what it met
@@ -3900,10 +3981,7 @@ static void CoopShrapFragment(coopShrapBurst_t& b, const Vector& dir, float len)
     if (ent && ent != world
         && (ent->IsSubclassOfVehicle() || ent->IsSubclassOfVehicleTank() || ent->isSubclassOf(VehicleCollisionEntity))) {
         // armour: a fragment pings off a tank or truck and does nothing (vehicle health drives map objectives)
-        if (b.marks < b.cls->marks) {
-            b.marks++;
-            CoopShrapFx(CGM_BULLET_6, pos, normal, b.start);
-        }
+        CoopShrapCandidate(b, pos, normal, dist);
         return;
     }
     if (ent && ent != world && ent->takedamage) {
@@ -3952,17 +4030,13 @@ static void CoopShrapFragment(coopShrapBurst_t& b, const Vector& dir, float len)
                 b.flesh++;
                 CoopShrapFx(CGM_BULLET_8, pos, dir * -1.0f, b.start); // wound back toward the blast, as BulletAttack sends
             }
-        } else if (b.marks < b.cls->marks) {
-            b.marks++;
-            CoopShrapFx(CGM_BULLET_6, pos, normal, b.start);
+        } else {
+            CoopShrapCandidate(b, pos, normal, dist);
         }
         return;
     }
 
-    if (b.marks < b.cls->marks) {
-        b.marks++;
-        CoopShrapFx(CGM_BULLET_6, pos, normal, b.start);
-    }
+    CoopShrapCandidate(b, pos, normal, dist);
 }
 
 static int CoopShrapPoisson(float lam, int cap)
@@ -4056,7 +4130,7 @@ static void CoopShrapnelBurst(
     } else if (b.reach > b.cls->reachMax) {
         b.reach = b.cls->reachMax;
     }
-    b.marks = b.flesh = b.hits = b.traces = 0;
+    b.marks = b.flesh = b.hits = b.traces = b.ncand = 0;
     b.dmg                                 = 0;
     b.dbg                                 = pDbg->integer;
 
@@ -4151,6 +4225,8 @@ static void CoopShrapnelBurst(
             CoopShrapFragment(b, dir, b.reach);
         }
     }
+
+    CoopShrapQueueNearest(b);
 
     if (pDbg->integer) {
         long long us =
