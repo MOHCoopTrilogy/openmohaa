@@ -930,6 +930,8 @@ public:
     // its origin, in the stock seat's own terms: 62.4 / 71.8 standing). m_bHzmGunSeat false = the stock seat. Not
     // archived: the level script sets it again at load.
     bool  m_bHzmGunSeat;
+    // HZM coop [flgroups 2026-12-01] coop_nofacewall: DontFaceWall skipped (a disc balcony man faces his target)
+    bool  m_bHzmNoDfw;
     float m_fHzmGunSeatBack;
     float m_fHzmGunSeatDown;
     /* actor should not collide with player */
@@ -1703,6 +1705,7 @@ public:
     void             ResolveVoiceType(void);
     void             EventSetBalconyHeight(Event *ev);
     void             EventSetTurretSeat(Event *ev);
+    void             EventSetNoFaceWall(Event *ev); // HZM coop [flgroups]
     void             EventGetBalconyHeight(Event *ev);
     // Added in 2.0
     //====

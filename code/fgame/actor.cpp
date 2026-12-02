@@ -2445,6 +2445,16 @@ Event EV_Actor_SetTurretSeat
     "a negative back, the stock seat is used again.",
     EV_NORMAL
 );
+// HZM coop [flgroups 2026-12-01] a Frontline balcony man turns to face his target even when that faces a wall
+Event EV_Actor_SetNoFaceWall
+(
+    "coop_nofacewall",
+    EV_DEFAULT,
+    "i",
+    "on",
+    "1 = this actor's think never turns him away from a wall he faces (DontFaceWall skipped), 0 = stock",
+    EV_NORMAL
+);
 Event EV_Actor_SetBalconyHeight
 (
     "balconyheight",
@@ -2964,6 +2974,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_BreakSpecial,                  &Actor::EventBreakSpecial                 },
     {&EV_Actor_SetBalconyHeight,              &Actor::EventSetBalconyHeight             },
     {&EV_Actor_SetTurretSeat,                 &Actor::EventSetTurretSeat                },
+    {&EV_Actor_SetNoFaceWall,                 &Actor::EventSetNoFaceWall                }, // HZM coop [flgroups]
     {&EV_Actor_SetBalconyHeight2,             &Actor::EventSetBalconyHeight             },
     {&EV_Actor_GetBalconyHeight,              &Actor::EventGetBalconyHeight             },
     // Removed in 2.0
@@ -3337,6 +3348,7 @@ Actor::Actor()
 
     m_fBalconyHeight     = 128;
     m_bHzmGunSeat        = false;
+    m_bHzmNoDfw          = false; // HZM coop [flgroups]
     m_fHzmGunSeatBack    = 62.4f;
     m_fHzmGunSeatDown    = 71.8f;
     m_bNoPlayerCollision = false;
@@ -13406,6 +13418,10 @@ Actor::DontFaceWall
 */
 void Actor::DontFaceWall(void)
 {
+    if (m_bHzmNoDfw) { // HZM coop [flgroups 2026-12-01] coop_nofacewall
+        m_eDontFaceWallMode = 0;
+        return;
+    }
     trace_t   trace;
     Vector    start, end;
     float     fAngle, fSinAngle, fCosAngle;
@@ -14422,6 +14438,12 @@ void Actor::EventSetBalconyHeight(Event *ev)
 Actor::EventSetTurretSeat - HZM coop [2026-11-15]
 ===============
 */
+void Actor::EventSetNoFaceWall(Event *ev)
+{
+    // HZM coop [flgroups 2026-12-01]
+    m_bHzmNoDfw = ev->NumArgs() < 1 || ev->GetInteger(1) != 0;
+}
+
 void Actor::EventSetTurretSeat(Event *ev)
 {
     if (ev->NumArgs() < 1 || ev->GetFloat(1) < 0.0f) {
