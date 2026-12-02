@@ -311,6 +311,9 @@ static void CG_SqPlaceUpdate(void)
             if (es->number < MAX_CLIENTS || es->eType != ET_MODELANIM) {
                 continue;
             }
+            if (es->eFlags & EF_DEAD) {
+                continue; // [squadatk] a body (actor.cpp marks dead actors EF_DEAD): never an attack target
+            }
             ce = &cg_entities[es->number];
             for (i = 0; i < 3; i++) {
                 c[i] = ce->lerpOrigin[i];
@@ -547,6 +550,9 @@ static void CG_SqBar(qhandle_t sh, const vec3_t a, const vec3_t b, float w, cons
     CG_SqQuad(sh, p0, p1, p2, p3, col);
 }
 
+static qboolean CG_SqAtkMarkOn(void); // [squadatk]
+static qboolean CG_SqAtkPending(void);
+
 // CG_DrawActiveFrame's scene phase (cg_view.c, beside the footprints): the marker's world geometry
 void CG_CoopSquadAddScene(void)
 {
@@ -559,6 +565,9 @@ void CG_CoopSquadAddScene(void)
     }
     if (!sh) {
         sh = cgi.R_RegisterShader("coop_sq_marker");
+    }
+    if (CG_SqAtkMarkOn() || CG_SqAtkPending()) {
+        return; // [squadatk] the attack order is marked on the man himself (CG_SqDrawAtkMark), not on the ground
     }
     pulse = 0.85f + 0.15f * (float)sin((double)(cg.time - s_pmT0) * 0.008);
     switch (s_pmState) {
@@ -850,6 +859,161 @@ static void CG_SquadText(const char *txt, float cx, float y, float px, const vec
     cgi.R_DrawString(font, txt, x / k[0], y / k[1], -1, k);
 }
 
+/* [squadatk 2026-12-01] THE ATTACK MARKER (user: "change the attack icon when you align it to an enemy. Not the ring we
+   use for everything else. Maybe similar to how Hell's Highway does it"; then, of a first bracket box: "The icon used in
+   Hell's Highway is nicer"). In the spirit of that game's order badges, our own art (docs/tools/gen_squad_atk_icons.py):
+     BADGE  a small solid rounded shield over his head - red crown with a white muzzle-burst emblem, a pale lower band
+            with a down-chevron (the man below is the target), dark outline all round
+     DISC   a small round orange-red target disc on the man himself (chest height), white ring + dot, dark rim
+   Sized for the screen (about the same size from 5 to 60 m), following him (his stance eases standing / crouched /
+   prone), a short pop-in when he is picked (over-scale then settle, 180 ms). Reads on snow, at night and by day (the
+   outline). Drawn by this cgame alone, for the player holding the key: nobody else sees it. Gating: an older cgame
+   keeps the ring (nothing on the wire changed), and this cgame keeps the ring too when the mod pak has no badge art
+   (textures/hud/coop_sq_atk_badge.tga missing: an older mod). The ring stays for MOVE / COVER / CANCEL / INVALID and
+   for an aimed man the server previews as a MOVE. coop_sqAtkMark 0 = the ring for attacks too.
+   Not done: the badge does not drain to grey as the target is suppressed - the client has no per-target suppression
+   state (it lives in game.dll, m_fSuppressTime, never sent); it would need a new configstring or entity bit. */
+static int   s_atkEnt = -1, s_atkLockT, s_atkLastT;
+static float s_atkH = 76.0f;
+static int   s_atkArt = -1;       // 1 = the mod has the badge art (checked once per map), 0 = no: the ring
+static int   s_atkArtTime = -1;
+static qhandle_t s_atkBadge, s_atkDisc;
+
+static qboolean CG_SqAtkArt(void)
+{
+    if (s_atkArt < 0 || cg.time < s_atkArtTime) {
+        void *buf = NULL;
+        long  n   = cgi.FS_ReadFile("textures/hud/coop_sq_atk_badge.tga", &buf, qtrue);
+        if (buf) {
+            cgi.FS_FreeFile(buf);
+        }
+        s_atkArt     = (n > 18) ? 1 : 0;
+        s_atkArtTime = cg.time;
+        if (s_atkArt) {
+            s_atkBadge = cgi.R_RegisterShaderNoMip("textures/hud/coop_sq_atk_badge");
+            s_atkDisc  = cgi.R_RegisterShaderNoMip("textures/hud/coop_sq_atk_disc");
+        }
+    }
+    return s_atkArt == 1;
+}
+
+// the aim is on a soldier and the server's preview has not answered yet (no ghost of either kind): draw nothing
+static qboolean CG_SqAtkPending(void)
+{
+    return s_pmOn && s_pmState == PM_ATTACK && CG_SqGhostMode() && s_ghMove == 0 && s_ghAtk == 0
+        && cg.time - s_pmT0 < 4000;
+}
+
+static qboolean CG_SqAtkMarkOn(void)
+{
+    if (CG_SqGhostMode() && s_ghAtk == 0) {
+        return qfalse; // [squadatk] the badge only once the server previews an ATTACK on him
+    }
+    return s_pmOn && s_pmState == PM_ATTACK && s_pmEnt >= 0 && s_pmEnt < MAX_GENTITIES && CG_SqAttackShown()
+        && cgi.Cvar_Get("coop_sqAtkMark", "1", CVAR_ARCHIVE)->integer && CG_SqAtkArt();
+}
+
+// a pop-in: 0 -> 1.22 in 60 % of the time, then settle to 1
+static float CG_SqPop(float t)
+{
+    if (t <= 0.0f) {
+        return 0.0f;
+    }
+    if (t >= 1.0f) {
+        return 1.0f;
+    }
+    if (t < 0.6f) {
+        return 1.22f * (t / 0.6f);
+    }
+    return 1.22f - 0.22f * ((t - 0.6f) / 0.4f);
+}
+
+static void CG_SqDrawAtkMark(void)
+{
+    centity_t           *ce = &cg_entities[s_pmEnt];
+    const entityState_t *es = &ce->currentState;
+    vec3_t               hd, ch;
+    vec4_t               col;
+    float                hx, hy, cx, cy, Hs = (float)cgs.glconfig.vidHeight, want, fH, dist, k, bh, bw, dd, sc, sd, al, t;
+    int                  i, dt;
+
+    {
+        // his stance from the heaviest animation slot (the head diamonds' rule, squadghost)
+        dtiki_t    *tk = es->modelindex > 0 ? cgi.R_Model_GetHandle(cgs.model_draw[es->modelindex]) : NULL;
+        const char *an = NULL;
+        int         best = -1;
+        float       bwt  = -1.0f;
+        for (i = 0; tk && i < MAX_FRAMEINFOS; i++) {
+            if (es->frameInfo[i].weight > bwt) {
+                bwt  = es->frameInfo[i].weight;
+                best = i;
+            }
+        }
+        if (best >= 0) {
+            an = cgi.Anim_NameForNum(tk, es->frameInfo[best].index);
+        }
+        want = (an && Q_stristr(an, "prone")) ? 30.0f
+             : ((an && (Q_stristr(an, "crouch") || Q_stristr(an, "kneel"))) ? 56.0f : 76.0f);
+    }
+    dt = cg.time - s_atkLastT;
+    if (s_pmEnt != s_atkEnt || dt < 0 || dt > 300) {
+        s_atkLockT = cg.time; // a new pick: pop in
+        s_atkH     = want;
+        dt         = -1;
+    }
+    fH = dt < 0 ? 1.0f : 1.0f - (float)exp(-(double)dt / 140.0);
+    s_atkH += (want - s_atkH) * fH;
+    s_atkEnt   = s_pmEnt;
+    s_atkLastT = cg.time;
+
+    VectorCopy(ce->lerpOrigin, hd);
+    VectorCopy(ce->lerpOrigin, ch);
+    hd[2] += s_atkH + 14.0f;      // the badge's point sits just over his head
+    ch[2] += s_atkH * 0.74f;      // the disc on his chest
+    if (!CG_SquadProject(hd, &hx, &hy) || !CG_SquadProject(ch, &cx, &cy)) {
+        return;
+    }
+    dist = Distance(cg.refdef.vieworg, ce->lerpOrigin);
+    k    = 1.12f - dist / 4500.0f; // a touch bigger close up, never tiny far off
+    if (k < 0.78f) {
+        k = 0.78f;
+    }
+    if (k > 1.12f) {
+        k = 1.12f;
+    }
+    t  = (float)(cg.time - s_atkLockT) / 180.0f;
+    sc = CG_SqPop(t);
+    sd = CG_SqPop(t - 0.35f); // the disc lands a beat after the badge
+    al = t < 0.4f ? 0.35f + 0.65f * (t / 0.4f) : 1.0f;
+    bh = Hs * 0.050f * k * sc;
+    bw = bh * 0.8f;
+    dd = Hs * 0.021f * k * sd;
+    if (cy - hy < bh * 0.2f + dd * 0.5f) {
+        // far off the badge and the disc would overlap: the badge rides up (the disc stays on him)
+        hy = cy - bh * 0.2f - dd * 0.5f;
+    }
+    col[0] = col[1] = col[2] = 1.0f;
+    col[3] = al;
+    cgi.R_SetColor(col);
+    if (dd >= 1.0f) {
+        cgi.R_DrawStretchPic((float)floor(cx - dd * 0.5f + 0.5f), (float)floor(cy - dd * 0.5f + 0.5f), (float)floor(dd + 0.5f),
+                             (float)floor(dd + 0.5f), 0, 0, 1, 1, s_atkDisc);
+    }
+    if (bh >= 1.0f) {
+        cgi.R_DrawStretchPic((float)floor(hx - bw * 0.5f + 0.5f), (float)floor(hy - bh + 0.5f), (float)floor(bw + 0.5f),
+                             (float)floor(bh + 0.5f), 0, 0, 1, 1, s_atkBadge);
+    }
+    cgi.R_SetColor(NULL);
+    if (cgi.Cvar_Get("coop_sqDebug", "0", 0)->integer) {
+        static int next;
+        if (cg.time >= next || cg.time < next - 1000) {
+            next = cg.time + 100;
+            cgi.Printf("^~^~^ SQATKMK ent %d badge %.1f %.1f %.1f disc %.1f %.1f %.1f h %.0f pop %.2f\n", s_pmEnt, hx, hy, bh, cx, cy, dd,
+                       s_atkH, t > 1.0f ? 1.0f : t);
+        }
+    }
+}
+
 /*
 Every frame from CG_Draw2D. The hold timer runs here whatever is on screen; the marker draws only when draw is set
 (no cinematic, no demo camera - the same gate as the crosshair family).
@@ -958,7 +1122,11 @@ void CG_DrawCoopSquad(qboolean draw)
     } else {
         s_ghMove = s_ghAtk = 0;
     }
-    if (draw && s_pmOn && cg.snap) {
+    if (draw && s_pmOn && cg.snap && CG_SqAtkMarkOn()) {
+        CG_SqDrawAtkMark(); // [squadatk] the attack order's own marker, not the ring
+    } else if (draw && s_pmOn && cg.snap && CG_SqAtkPending()) {
+        // [squadatk] the server's verdict on the aimed soldier is still coming: no ring, no badge
+    } else if (draw && s_pmOn && cg.snap) {
         // [bug-11337] the ring's outline in 2D as well, over everything: the ground polys can sink under terrain the
         // client cannot trace, or hide behind the very wall the cover spot hugs; this outline cannot
         {
