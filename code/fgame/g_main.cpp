@@ -292,6 +292,7 @@ void G_InitGame(int levelTime, int randomSeed)
     gi.Cvar_Get("sv_hzmSqGhost", "1", CVAR_ROM); // HZM coop [squadghost]: Actor coop_pathlen exists (the squad preview)
     gi.Cvar_Get("sv_hzmEaTactic", "2", CVAR_ROM); // HZM coop [eatactic]: 1 coop_fixedfire, 2 + coop_coverslide / coop_eaburst
     gi.Cvar_Get("sv_hzmDiscAnim", "1", CVAR_ROM); // HZM coop [anim-eng]: 1 coop_discgrenade (disc left-hand throw-back, straight kick)
+    gi.Cvar_Get("sv_hzmFlNoDfw", "1", CVAR_ROM); // HZM coop [flgroups]: 1 coop_nofacewall (balcony man faces his target)
     gi.Cvar_Get("sv_hzmFlStop", "1", CVAR_ROM); // HZM coop [anim-eng animgaps-7]: 1 coop_flstop (FL disc soldier stop clip)
 
     // HZM 2026-08-05 - deploy-truth fingerprint (sweep detector rank 4): one line proving which
