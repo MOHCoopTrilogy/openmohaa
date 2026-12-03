@@ -932,6 +932,11 @@ public:
     bool  m_bHzmGunSeat;
     // HZM coop [flgroups 2026-12-01] coop_nofacewall: DontFaceWall skipped (a disc balcony man faces his target)
     bool  m_bHzmNoDfw;
+    // HZM coop [flface 2026-12-02] coop_faceanim: the face layer slot (14 / 15, -1 none, -14 / -15 fading out),
+    // cross-fade time and progress (0..1). Not archived: the level script sets the face again.
+    int   m_iHzmFaceSlot;
+    float m_fHzmFaceFade;
+    float m_fHzmFaceMix;
     float m_fHzmGunSeatBack;
     float m_fHzmGunSeatDown;
     /* actor should not collide with player */
@@ -1706,6 +1711,8 @@ public:
     void             EventSetBalconyHeight(Event *ev);
     void             EventSetTurretSeat(Event *ev);
     void             EventSetNoFaceWall(Event *ev); // HZM coop [flgroups]
+    void             EventCoopFaceAnim(Event *ev); // HZM coop [flface]
+    void             CoopFaceUpdate(void);         // HZM coop [flface]
     void             EventGetBalconyHeight(Event *ev);
     // Added in 2.0
     //====
