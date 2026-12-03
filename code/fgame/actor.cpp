@@ -2455,6 +2455,18 @@ Event EV_Actor_SetNoFaceWall
     "1 = this actor's think never turns him away from a wall he faces (DontFaceWall skipped), 0 = stock",
     EV_NORMAL
 );
+// HZM coop [flface 2026-12-02] the Frontline face layer: a disc character's expression / blink / breathing clip in
+// the two frame slots the Actor never uses (14 / 15), cross-faded, adding to the lip-sync clip in the say slot
+Event EV_Actor_CoopFaceAnim
+(
+    "coop_faceanim",
+    EV_DEFAULT,
+    "SF",
+    "anim fadetime",
+    "Plays anim (morph channels only) as this actor's face layer in frame slots 14 / 15, cross-faded from the previous\n"
+    "face over fadetime seconds (default 0.1). Its morph weights add to the say slot's. No anim or \"\" = no face.",
+    EV_NORMAL
+);
 Event EV_Actor_SetBalconyHeight
 (
     "balconyheight",
@@ -2975,6 +2987,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_SetBalconyHeight,              &Actor::EventSetBalconyHeight             },
     {&EV_Actor_SetTurretSeat,                 &Actor::EventSetTurretSeat                },
     {&EV_Actor_SetNoFaceWall,                 &Actor::EventSetNoFaceWall                }, // HZM coop [flgroups]
+    {&EV_Actor_CoopFaceAnim,                  &Actor::EventCoopFaceAnim                 }, // HZM coop [flface]
     {&EV_Actor_SetBalconyHeight2,             &Actor::EventSetBalconyHeight             },
     {&EV_Actor_GetBalconyHeight,              &Actor::EventGetBalconyHeight             },
     // Removed in 2.0
@@ -3349,6 +3362,9 @@ Actor::Actor()
     m_fBalconyHeight     = 128;
     m_bHzmGunSeat        = false;
     m_bHzmNoDfw          = false; // HZM coop [flgroups]
+    m_iHzmFaceSlot       = -1;    // HZM coop [flface]
+    m_fHzmFaceFade       = 0.1f;
+    m_fHzmFaceMix        = 1.0f;
     m_fHzmGunSeatBack    = 62.4f;
     m_fHzmGunSeatDown    = 71.8f;
     m_bNoPlayerCollision = false;
@@ -8541,6 +8557,7 @@ void Actor::Think(void)
     TryDropBloodTrail(); // HZM coop - wounded AI leave ground blood trails as they move
     CoopAuditScriptHolster(); // HZM coop - bug-3052: a script holster holds until a script re-arms him
     CoopAuditHeldWeapon(); // HZM coop - bug-2546: an active weapon must actually be in his hand
+    CoopFaceUpdate(); // HZM coop [flface] the face layer cross-fade (slots 14 / 15)
 
     // HZM coop bug-949: inside a coop_clipStripZones box, actors ignore MONSTERCLIP so
     // AI (paratroopers, reinforcements) stop grinding on the same invisible SP-boundary
@@ -14442,6 +14459,108 @@ void Actor::EventSetNoFaceWall(Event *ev)
 {
     // HZM coop [flgroups 2026-12-01]
     m_bHzmNoDfw = ev->NumArgs() < 1 || ev->GetInteger(1) != 0;
+}
+
+/*
+===============
+Actor::EventCoopFaceAnim - HZM coop [flface 2026-12-02]
+
+The Frontline face (XBE 0x58a70: expression w[11 + e] cross-faded A -> B, blink w[13], breathing mouth, all added to
+the lip-sync weights on one head). The clip goes into the free one of slots 14 / 15 (Actor::UpdateAnim animates
+0..13 only; Animate::PostAnimate advances all 16) and the two are cross-faded by CoopFaceUpdate. Morph channels from
+every slot add (skeletor_c::GetMorphWeightFrame), so the layer adds to the say slot's lip clip. A clip without bone
+channels leaves the body alone, as the lip clips do.
+===============
+*/
+void Actor::EventCoopFaceAnim(Event *ev)
+{
+    str   name;
+    int   animnum = -1;
+    int   newSlot;
+    float fade = 0.1f;
+
+    if (ev->NumArgs() >= 1) {
+        name = ev->GetString(1);
+    }
+    if (ev->NumArgs() >= 2) {
+        fade = ev->GetFloat(2);
+    }
+    if (name.length() && edict->tiki) {
+        animnum = gi.Anim_NumForName(edict->tiki, name.c_str());
+        if (animnum < 0) {
+            Com_Printf("coop_faceanim: no anim '%s' on entnum %d\n", name.c_str(), entnum);
+            return;
+        }
+    }
+
+    // the outgoing face: whatever holds the current slot; an unfinished cross-fade drops its older half
+    if (m_iHzmFaceSlot >= 0) {
+        int other = (m_iHzmFaceSlot == 14) ? 15 : 14;
+        if (m_fHzmFaceMix < 1.0f) {
+            Animate::SetWeight(other, 0.0f);
+            animFlags[other] = ANIM_LOOP | ANIM_NODELTA | ANIM_NOEXIT | ANIM_PAUSED;
+        }
+    }
+
+    if (animnum < 0) {
+        // no face: fade the current one out
+        if (m_iHzmFaceSlot >= 0) {
+            m_fHzmFaceFade = fade > 0.0f ? fade : 0.001f;
+            m_fHzmFaceMix  = 0.0f;
+            m_iHzmFaceSlot = (m_iHzmFaceSlot == 14) ? -15 : -14; // negative: fading out to nothing
+        }
+        return;
+    }
+
+    newSlot = (m_iHzmFaceSlot == 14) ? 15 : 14;
+    if (m_iHzmFaceSlot < -1) {
+        newSlot = -m_iHzmFaceSlot == 14 ? 15 : 14;
+    }
+    Animate::NewAnim(animnum, newSlot, 0.0f);
+    edict->s.frameInfo[newSlot].time = 0.0f; // a one-shot face (the hit gasp) starts from its first frame
+    animFlags[newSlot] |= ANIM_NODELTA;
+    if (m_iHzmFaceSlot < 0) {
+        // nothing to fade from (first face, or after a stop): straight in
+        Animate::SetWeight(newSlot, 1.0f);
+        m_fHzmFaceMix = 1.0f;
+    } else {
+        m_fHzmFaceMix = fade > 0.0f ? 0.0f : 1.0f;
+        Animate::SetWeight(newSlot, m_fHzmFaceMix);
+    }
+    m_fHzmFaceFade = fade > 0.0f ? fade : 0.001f;
+    m_iHzmFaceSlot = newSlot;
+}
+
+void Actor::CoopFaceUpdate(void)
+{
+    int   cur, other;
+    float mix;
+
+    if (m_iHzmFaceSlot == -1 || m_fHzmFaceMix >= 1.0f) {
+        return;
+    }
+    mix = m_fHzmFaceMix + level.frametime / m_fHzmFaceFade;
+    if (mix > 1.0f) {
+        mix = 1.0f;
+    }
+    m_fHzmFaceMix = mix;
+    if (m_iHzmFaceSlot < -1) {
+        // fading the last face out to nothing
+        cur = -m_iHzmFaceSlot;
+        Animate::SetWeight(cur, 1.0f - mix);
+        if (mix >= 1.0f) {
+            animFlags[cur] = ANIM_LOOP | ANIM_NODELTA | ANIM_NOEXIT | ANIM_PAUSED;
+            m_iHzmFaceSlot = -1;
+        }
+        return;
+    }
+    cur   = m_iHzmFaceSlot;
+    other = (cur == 14) ? 15 : 14;
+    Animate::SetWeight(cur, mix);
+    Animate::SetWeight(other, 1.0f - mix);
+    if (mix >= 1.0f) {
+        animFlags[other] = ANIM_LOOP | ANIM_NODELTA | ANIM_NOEXIT | ANIM_PAUSED;
+    }
 }
 
 void Actor::EventSetTurretSeat(Event *ev)
