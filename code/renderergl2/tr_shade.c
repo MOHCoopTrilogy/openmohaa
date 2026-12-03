@@ -2101,6 +2101,16 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 			}
 		}
 
+		if ( input->shader->hzmWater && ri.Cvar_VariableIntegerValue( "r_hzmWaterDbg" ) & 256 ) {     // ANVILDBG
+			static int s_once;
+			if ( s_once < 12 ) {
+				s_once++;
+				ri.Printf( PRINT_ALL, "^~^~^ ANVILDBG %s stage %d bits 0x%x sort %.1f\n", input->shader->name, stage, pStage->stateBits, input->shader->sort );
+			}
+			if ( ( pStage->stateBits & GLS_DEPTHFUNC_EQUAL ) && ( ri.Cvar_VariableIntegerValue( "r_hzmWaterDbg" ) & 512 ) ) {
+				continue;
+			}
+		}
 		if ( hzmWaterMid && stage > 0 && !hzmWaterMidDone && ( pStage->stateBits & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE )
 		{
 			hzmWaterMidDone = qtrue;
@@ -3496,6 +3506,7 @@ void RB_StageIteratorGeneric( void )
 		return;
 	}
 
+	RB_HZMWaterPreDeform();     // bug-12035: the water's mirrored plane is measured on the rest geometry
 	if (tess.useInternalVao && !(backEnd.viewParms.flags & VPF_SUNWORLD))   // HZM gl2 P3 (bug-3244): W = rest pose
 	{
 		RB_DeformTessGeometry();

@@ -5055,6 +5055,7 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd );
 void RB_HZMWaterDbg( const char *why );
 void R_HZMWaterLazyTag( shader_t *sh );
 void RB_HZMWaterPass( int deformGen, const vec5_t deformParams );
+void RB_HZMWaterPreDeform( void );
 void RB_HZMWaterDepthSnapshot( void );
 void RB_HZMWaterFar( qboolean depthHacked );
 extern qboolean hzmWaterFarDone;

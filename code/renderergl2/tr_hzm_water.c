@@ -1772,6 +1772,97 @@ void RB_HZMWaterDbg( const char *why )
 
 /*
 ================
+HZM_WaterBatchHeight - bug-12035: the height of the tess's LEVEL water vertex nearest the eye (horizontally) below it,
+and whether the level part of the batch reaches within <range> of the eye. Only level triangles count, by their own
+geometry: the converted Anchor & Anvil Pen 1 basin also carries two vertical sheets of this water shader (its walls, -282
+down to -794, vertex normals wrongly +z) whose bottom corners sit within 0.1u (xy) of surface corners. Returns qfalse
+when the batch has no level triangle (no water to mirror).
+================
+*/
+static qboolean	s_preValid, s_preLevel, s_preNear;
+static int		s_preTess;
+static float	s_preBz;
+static const shader_t *s_preShader;
+
+static qboolean HZM_WaterBatchHeight( float *bz, qboolean *nearEye, float range )
+{
+	float mn[2] = { 1.0e30f, 1.0e30f }, mx[2] = { -1.0e30f, -1.0e30f }, dx, dy, best = 1.0e30f;
+	int t, k, v;
+	qboolean level = qfalse;
+
+	for ( t = 0; t + 2 < tess.numIndexes; t += 3 ) {
+		const float *a = tess.xyz[tess.indexes[t]], *b = tess.xyz[tess.indexes[t + 1]], *c = tess.xyz[tess.indexes[t + 2]];
+		vec3_t e1, e2, n;
+		VectorSubtract( b, a, e1 );
+		VectorSubtract( c, a, e2 );
+		CrossProduct( e1, e2, n );
+		if ( DotProduct( n, n ) <= 0.0f || n[2] * n[2] < 0.49f * DotProduct( n, n ) ) {
+			continue;     // a wall or a degenerate triangle (the water pass's own 0.7 threshold)
+		}
+		level = qtrue;
+		for ( k = 0; k < 3; k++ ) {
+			v = tess.indexes[t + k];
+			mn[0] = MIN( mn[0], tess.xyz[v][0] ); mx[0] = MAX( mx[0], tess.xyz[v][0] );
+			mn[1] = MIN( mn[1], tess.xyz[v][1] ); mx[1] = MAX( mx[1], tess.xyz[v][1] );
+			dx = tess.xyz[v][0] - backEnd.viewParms.or.origin[0];
+			dy = tess.xyz[v][1] - backEnd.viewParms.or.origin[1];
+			if ( dx * dx + dy * dy < best && tess.xyz[v][2] < backEnd.viewParms.or.origin[2] - 8.0f ) {
+				best = dx * dx + dy * dy;
+				*bz = tess.xyz[v][2];
+			}
+		}
+	}
+	if ( level && range > 0.0f ) {
+		dx = MAX( 0.0f, MAX( mn[0] - backEnd.viewParms.or.origin[0], backEnd.viewParms.or.origin[0] - mx[0] ) );
+		dy = MAX( 0.0f, MAX( mn[1] - backEnd.viewParms.or.origin[1], backEnd.viewParms.or.origin[1] - mx[1] ) );
+		*nearEye = ( dx * dx + dy * dy <= range * range ) ? qtrue : qfalse;
+	}
+	return level;
+}
+
+// the mean lift of a shader's wave deforms (sum of their bases): a deformVertexes wave moves a vertex along its normal by
+// base + amplitude * f(t), so a level sheet's surface rests, on average, that far above its geometry
+static float HZM_WaterDeformLift( const shader_t *sh )
+{
+	float lift = 0.0f;
+	int i;
+
+	for ( i = 0; i < sh->numDeforms; i++ ) {
+		if ( sh->deforms[i].deformation == DEFORM_WAVE ) {
+			lift += sh->deforms[i].deformationWave.base;
+		}
+	}
+	return lift;
+}
+
+/*
+================
+RB_HZMWaterPreDeform - RB_StageIteratorGeneric, right before RB_DeformTessGeometry: the world water batch's nearest level
+height on its REST geometry (bug-12035), for RB_HZMWaterPass's mirrored-plane pick
+================
+*/
+void RB_HZMWaterPreDeform( void )
+{
+	float bz;
+	qboolean nearEye = qtrue;
+
+	s_preValid = qfalse;
+	if ( !tess.shader || tess.shader->hzmWaterPreset != HZM_WPRESET_COLD || backEnd.currentEntity != &tr.worldEntity
+	     || backEnd.viewParms.targetFbo || !tess.numVertexes || !tess.numIndexes || backEnd.depthFill
+	     || ( backEnd.viewParms.flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW | VPF_HZMPLANAR ) ) ) {
+		return;
+	}
+	bz = tess.xyz[0][2];
+	s_preLevel = HZM_WaterBatchHeight( &bz, &nearEye, r_hzmWaterPlanarRange ? r_hzmWaterPlanarRange->value : 3000.0f );
+	s_preBz = bz;
+	s_preNear = nearEye;
+	s_preTess = tess.numVertexes + tess.numIndexes * 65536;
+	s_preShader = tess.shader;
+	s_preValid = qtrue;
+}
+
+/*
+================
 RB_HZMWaterPass - RB_StageIteratorGeneric, after the retail stages and dynamic lights, before the fog pass, for a
 tess whose shader is tagged hzmWater. deformGen/deformParams are that iterator's own ComputeDeformValues().
 ================
@@ -1841,26 +1932,29 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		// included - reported -253, the sea's plane was mirrored and every canal fragment failed the shader's 6u on-plane
 		// test (no reflection: the old look). Looking east, or zoomed in (ADS), the sea is culled and the canal leads.
 		// Omaha is unaffected: R_HZM_RenderWaterPlanar returns early on tr.hzmOmahaWorld, so this height is never used there.
+		// [2026-12-02, Anchor & Anvil "the WHOLE water surface flickers in the sub pen while moving", bug-12035] the height
+		// is read from the batch BEFORE its CPU deform (RB_HZMWaterPreDeform) and the deform's mean lift is added. Every
+		// deformVertexes wave water is deformed on the CPU (ShaderRequiresCPUDeforms: always for two deforms, and for one
+		// whenever floatTime is not a whole float), so tess.xyz here held each vertex's own sine. tehao_indoorwater lifts
+		// by two waves (base 10 amp 0.7, spread 5 = a fresh phase every few units): the "nearest vertex" height wobbled
+		// -259.9..-262.8 frame to frame and jumped ~2u whenever another vertex became the nearest (every ~290u of walking),
+		// and the mirrored camera (2 * plane - eye) jumped twice as far - the reflection of the whole pen shook.
 		if ( backEnd.currentEntity == &tr.worldEntity ) {
-			float mn[2] = { 1.0e30f, 1.0e30f }, mx[2] = { -1.0e30f, -1.0e30f }, dx, dy, best = 1.0e30f;
-			int v;
-			for ( v = 0; v < tess.numVertexes; v++ ) {
-				mn[0] = MIN( mn[0], tess.xyz[v][0] ); mx[0] = MAX( mx[0], tess.xyz[v][0] );
-				mn[1] = MIN( mn[1], tess.xyz[v][1] ); mx[1] = MAX( mx[1], tess.xyz[v][1] );
-				dx = tess.xyz[v][0] - backEnd.viewParms.or.origin[0];
-				dy = tess.xyz[v][1] - backEnd.viewParms.or.origin[1];
-				if ( dx * dx + dy * dy < best && tess.xyz[v][2] < backEnd.viewParms.or.origin[2] - 8.0f ) {
-					best = dx * dx + dy * dy;
-					bz = tess.xyz[v][2];
-				}
+			qboolean level;
+			if ( s_preValid && s_preTess == tess.numVertexes + tess.numIndexes * 65536 && s_preShader == tess.shader ) {
+				bz = s_preBz;
+				level = s_preLevel;
+				nearEye = s_preNear;
+			} else {
+				level = HZM_WaterBatchHeight( &bz, &nearEye, range );
 			}
-			d = backEnd.viewParms.or.origin[2] - bz;
-			if ( range > 0.0f ) {
-				dx = MAX( 0.0f, MAX( mn[0] - backEnd.viewParms.or.origin[0], backEnd.viewParms.or.origin[0] - mx[0] ) );
-				dy = MAX( 0.0f, MAX( mn[1] - backEnd.viewParms.or.origin[1], backEnd.viewParms.or.origin[1] - mx[1] ) );
-				nearEye = ( dx * dx + dy * dy <= range * range ) ? qtrue : qfalse;
+			if ( !level ) {
+				nearEye = qfalse;
 			}
 		}
+		s_preValid = qfalse;
+		bz += HZM_WaterDeformLift( tess.shader );
+		d = backEnd.viewParms.or.origin[2] - bz;
 		if ( nearEye ) {
 			if ( glRefConfig.occlusionQuery ) {
 				s_wqPending = 1;              // decided by the query around this batch's draw (below)
@@ -1879,6 +1973,14 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	coldFx = ( tess.shader->hzmWaterPreset && tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && !s_fxBlocked && HZM_WaterOmahaOn() ) ? qtrue : qfalse;
 	if ( coldFx ) {
 		HZM_WaterFxFrame();
+	}
+	if ( r_hzmWaterPlanarDbg && ( r_hzmWaterPlanarDbg->integer & 64 ) && !backEnd.viewParms.targetFbo && !s_farDraw ) {
+		static int s_plbFrame = -1;
+		if ( s_plbFrame != tr.frameCount ) {
+			s_plbFrame = tr.frameCount;
+			ri.Printf( PRINT_ALL, "^~^~^ HZMPLB fc %d live %d img %d fade %.2f ent %d\n", tr.frameCount, tr.hzmPlanarLive ? 1 : 0,
+			           tr.hzmPlanarImage ? 1 : 0, HZM_WaterFade(), backEnd.currentEntity == &tr.worldEntity ? 1 : 0 );
+		}
 	}
 	GLSL_BindProgram( sp );
 
@@ -2159,6 +2261,14 @@ void RB_HZMWaterFar( qboolean depthHacked )
 }
 
 
+static void HZM_PlfDbg( int why, const refdef_t *fd )
+{
+	if ( r_hzmWaterPlanarDbg && ( r_hzmWaterPlanarDbg->integer & 64 ) ) {
+		ri.Printf( PRINT_ALL, "^~^~^ HZMPLF fc %d why %d seenAgo %d plane %.1f eye %.0f %.0f %.0f lvl %d\n", tr.frameCount, why,
+		           tr.frameCount - s_waterSeenFrame, s_planarZ, fd->vieworg[0], fd->vieworg[1], fd->vieworg[2], R_HZM_ReflectLevel() );
+	}
+}
+
 /*
 ================
 R_HZM_RenderWaterPlanar - from RE_RenderScene, BEFORE the main R_RenderView, for the world view only. Renders the scene
@@ -2177,7 +2287,7 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	tr.hzmPlanarLive = qfalse;
 	if ( !tr.hzmColdWorld || !tr.hzmPlanarFbo || !tr.hzmPlanarImage || tr.hzmOmahaWorld
 	     || !r_hzmWaterPlanar || !r_hzmWaterPreset || !r_hzmWaterPreset->integer ) {
-		return;
+		{ HZM_PlfDbg( 1, fd ); return; }
 	}
 	// [2026-11-12, flfix2 look: "the canal water has no real reflections"] r_hzmWaterPlanar -1 = AUTO: the water's
 	// mirrored view also runs at Real (r_hzmReflect 1), but only while waterline water was drawn in the last 30 frames, so a
@@ -2188,14 +2298,14 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	     : r_hzmWaterPlanar->integer < 0 ? ( R_HZM_ReflectLevel() < 2
 	                                        && ( R_HZM_ReflectLevel() < 1 || (unsigned)( tr.frameCount - s_waterSeenFrame ) > 30u ) )
 	     : qfalse ) {
-		return;
+		{ HZM_PlfDbg( 2, fd ); return; }
 	}
 	if ( R_HZM_ReflectPlanarTaken() ) {
-		return;     // HZM real reflections: a window pane has this frame's one planar view (tr_hzm_reflect.c)
+		{ HZM_PlfDbg( 3, fd ); return; }     // HZM real reflections: a window pane has this frame's one planar view (tr_hzm_reflect.c)
 	}
 	if ( ( fd->rdflags & RDF_NOWORLDMODEL ) || mainParms->isPortal || mainParms->isPortalSky || mainParms->targetFbo
 	     || ( mainParms->flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW ) ) || HZM_WaterFade() <= 0.0f ) {
-		return;
+		{ HZM_PlfDbg( 4, fd ); return; }
 	}
 	zw = tr.hzmColdZ;
 	if ( (unsigned)( tr.frameCount - s_waterSeenFrame ) <= 30u && s_waterSeenD < 1.0e29f ) {
@@ -2210,7 +2320,7 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 		}
 	}
 	if ( fd->vieworg[2] < zw + 8.0f ) {
-		return;
+		{ HZM_PlfDbg( 5, fd ); return; }
 	}
 	dbg = r_hzmWaterPlanarDbg ? r_hzmWaterPlanarDbg->integer : 0;
 	// in-engine finding (t5, 2026-10-25): mirrored camera + oblique near-plane clip renders black (the Lengyel clip matrix
@@ -2250,6 +2360,7 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	ds0 = tr.refdef.numDrawSurfs;
 	R_RenderView( &pp );
 	tr.hzmPlanarLive = qtrue;
+	HZM_PlfDbg( 1000 + tr.refdef.numDrawSurfs - ds0, fd );
 	{
 		static int s_dbgN;
 		if ( s_dbgN < 6 && ( dbg || s_dbgN < 2 ) ) {
