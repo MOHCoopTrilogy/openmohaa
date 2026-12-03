@@ -1699,6 +1699,12 @@ public:
     void             EventSetLookAroundAngle(Event *ev);
     void             EventHasCompleteLookahead(Event *ev);
     void             EventPathDist(Event *ev);
+    // HZM coop [ealoco-eng 2026-12-03] pathdistleft / nextcorner / cornerafter / pathgoalstop (read-only)
+    float            CoopPathDistLeft(void) const;
+    void             EventCoopPathDistLeft(Event *ev);
+    void             EventCoopNextCorner(Event *ev);
+    void             EventCoopCornerAfter(Event *ev);
+    void             EventCoopPathGoalStop(Event *ev);
     void             EventCanShootEnemyFrom(Event *ev);
     void             EventCanShoot(Event *ev);
     void             EventSetInReload(Event *ev);

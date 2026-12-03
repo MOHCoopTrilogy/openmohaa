@@ -2370,6 +2370,44 @@ Event EV_Actor_HasCompleteLookahead
     "returns true if there are no corners to turn on the rest of the AI's current path",
     EV_GETTER
 );
+// HZM coop [ealoco-eng 2026-12-03] read-only path getters for the disc soldiers' own starts / stops / turns in motion
+// (anim/ea_loco.scr, EA FIDELITY C119 / C121): pathdist is the path's TOTAL length, fixed when the path is made
+Event EV_Actor_CoopPathDistLeft
+(
+    "pathdistleft",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: the distance (2D) left along the current path to its goal; 0 with no path or a completed one",
+    EV_GETTER
+);
+Event EV_Actor_CoopNextCorner
+(
+    "nextcorner",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: the next point of the current path ahead of the actor (the goal on the last leg); his origin with no path",
+    EV_GETTER
+);
+Event EV_Actor_CoopCornerAfter
+(
+    "cornerafter",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: the path point after nextcorner (the goal when nextcorner is the goal or the last corner); his origin with no path",
+    EV_GETTER
+);
+Event EV_Actor_CoopPathGoalStop
+(
+    "pathgoalstop",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: 1 while the path-goal slowdown (or the coop_flstop stop) runs, else 0",
+    EV_GETTER
+);
 Event EV_Actor_PathDist
 (
     "pathdist",
@@ -2978,6 +3016,10 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_SetLookAroundAngle2,           &Actor::EventSetLookAroundAngle           },
     {&EV_Actor_HasCompleteLookahead,          &Actor::EventHasCompleteLookahead         },
     {&EV_Actor_PathDist,                      &Actor::EventPathDist                     },
+    {&EV_Actor_CoopPathDistLeft,              &Actor::EventCoopPathDistLeft             },
+    {&EV_Actor_CoopNextCorner,                &Actor::EventCoopNextCorner               },
+    {&EV_Actor_CoopCornerAfter,               &Actor::EventCoopCornerAfter              },
+    {&EV_Actor_CoopPathGoalStop,              &Actor::EventCoopPathGoalStop             },
     {&EV_Actor_CanShootEnemyFrom,             &Actor::EventCanShootEnemyFrom            },
     {&EV_Actor_CanShoot,                      &Actor::EventCanShoot                     },
     {&EV_Actor_GetInReload,                   &Actor::EventGetInReload                  },
@@ -14365,6 +14407,75 @@ void Actor::EventPathDist(Event *ev)
     }
 
     ev->AddFloat(PathDist());
+}
+
+/*
+===============
+HZM coop [ealoco-eng 2026-12-03] path getters
+
+The path is stored goal first (m_path[0] = the goal); CurrentNode() is the last point passed and NextNode() the first
+point ahead (ActorPath::UpdatePos). What is left = origin -> NextNode, then point to point down to the goal (2D).
+===============
+*/
+float Actor::CoopPathDistLeft(void) const
+{
+    if (!PathExists() || PathComplete()) {
+        return 0;
+    }
+    const PathInfo *goal = m_Path.LastNode();
+    const PathInfo *next = m_Path.NextNode();
+    if (!goal) {
+        return 0;
+    }
+    if (!next) {
+        next = goal;
+    }
+    vec2_t d;
+    VectorSub2D(next->point, origin, d);
+    float left = VectorLength2D(d);
+    for (const PathInfo *p = next; p > goal; p--) {
+        VectorSub2D((p - 1)->point, p->point, d);
+        left += VectorLength2D(d);
+    }
+    return left;
+}
+
+void Actor::EventCoopPathDistLeft(Event *ev)
+{
+    ev->AddFloat(CoopPathDistLeft());
+}
+
+void Actor::EventCoopNextCorner(Event *ev)
+{
+    if (!PathExists() || PathComplete() || !m_Path.LastNode()) {
+        ev->AddVector(origin);
+        return;
+    }
+    const PathInfo *next = m_Path.NextNode();
+    if (!next) {
+        next = m_Path.LastNode();
+    }
+    ev->AddVector(Vector(next->point));
+}
+
+void Actor::EventCoopCornerAfter(Event *ev)
+{
+    if (!PathExists() || PathComplete() || !m_Path.LastNode()) {
+        ev->AddVector(origin);
+        return;
+    }
+    const PathInfo *goal = m_Path.LastNode();
+    const PathInfo *next = m_Path.NextNode();
+    if (!next || next <= goal) {
+        ev->AddVector(Vector(goal->point));
+        return;
+    }
+    ev->AddVector(Vector((next - 1)->point));
+}
+
+void Actor::EventCoopPathGoalStop(Event *ev)
+{
+    ev->AddInteger(PathExists() && PathGoalSlowdownStarted() ? 1 : 0);
 }
 
 /*
