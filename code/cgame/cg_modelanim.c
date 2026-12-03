@@ -3128,7 +3128,8 @@ static qboolean CoopFpBodyBuild(centity_t *cent, const refEntity_t *pModel, refE
     // In first person the player's model IS the view rig, so there is no body in the world for that view to
     // show. With the full-body prototype off, the full copy alone is built and submitted (RF_THIRD_PERSON: the renderer
     // draws it only into that view; RF_NOSHADOW: nobody's shadows change). It carries no weapon: the gun is the view rig's.
-    s_coopFpMirrorOnly = (!pOn->integer && pReflect->integer >= 2) ? qtrue : qfalse;
+    // [2026-12-03] -1 (AUTO) is Real + You on gl2 now (tr_hzm_reflect.c HZM_REFLECT_AUTO); gl1 has no mirrored view, so no copy there
+    s_coopFpMirrorOnly = (!pOn->integer && (pReflect->integer >= 2 || (pReflect->integer < 0 && CG_HZM_RendererIsGl2()))) ? qtrue : qfalse;
     if ((!pOn->integer && !s_coopFpMirrorOnly) || !pModel->tiki || !cg.snap) {
         return qfalse;
     }
