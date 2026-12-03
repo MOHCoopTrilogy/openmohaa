@@ -1946,7 +1946,12 @@ void Weapon::Shoot(Event *ev)
             pSubGap = gi.Cvar_Get("coop_gunSubGap", "0.11", CVAR_ARCHIVE);   // seconds between thumps
             pSubVol = gi.Cvar_Get("coop_gunSubVol", "1.0", CVAR_ARCHIVE);
         }
-        if (pSub->integer && level.time >= m_fCoopSubNext) {
+        // HZM coop [eagunbass 2026-12-03] not for an AI shooter on a European Assault disc mission: its gun plays the
+        // disc's own pre-mixed NPC shot (eadiscsfx), which already carries the original's thump and boom layers with
+        // their own falloffs; this 90-116 Hz sub on top took an AI MP40 shot at 10-25 m from 54 % to 61-63 % of its
+        // energy under 250 Hz, where the original is 7-50 % ('Ea guns sound bass heavy when they shoot at me').
+        const bool bDiscAi = owner && owner->IsSubclassOfActor() && !Q_stricmpn(level.mapname.c_str(), "coop_ea_", 8);
+        if (pSub->integer && !bDiscAi && level.time >= m_fCoopSubNext) {
             int         cls = GetWeaponClass();
             const char *pAl = NULL;
 
