@@ -838,6 +838,7 @@ CLASS_DECLARATION(Animate, Sentient, NULL) {
     {&EV_Sentient_ToggleItemUse,          &Sentient::EventToggleItemUse           },
     {&EV_Sentient_DropItems,              &Sentient::EventDropItems               },
     {&EV_Sentient_DontDropWeapons,        &Sentient::EventDontDropWeapons         },
+    {&EV_SetAlpha,                        &Sentient::EventHzmSetAlpha             },
     {&EV_Sentient_ForceDropHealth,        &Sentient::EventForceDropHealth         },
     {&EV_Sentient_ForceDropHealth2,       &Sentient::EventForceDropHealth         },
     {&EV_Sentient_GetForceDropHealth,     &Sentient::EventGetForceDropHealth      },
@@ -1008,6 +1009,7 @@ Sentient::Sentient()
     m_bFootOnGround_Left  = true;
     iNextLandTime         = 0;
     m_bDontDropWeapons    = false;
+    m_bHzmKeepWeaponsOnCorpse = false;
 
     if (g_realismmode->integer) {
         m_fDamageMultipliers[HITLOC_HEAD]        = 5.0f;
@@ -5618,6 +5620,16 @@ void Sentient::DropInventoryItems(void)
             continue;
         }
 
+        // HZM coop [flplay98 2026-12-03, user: "when frontline enemies get killed weapon disappears out of their hands"]
+        // `dontdropweapons 2` (the Frontline disc soldiers: the disc drops no gun, and nothing in its death state or its
+        // death clips takes the gun off him - he falls holding it): the gun he holds stays attached to his hand through
+        // the death clip and on the corpse; it goes with the body (FreeInventory when the corpse is removed). The other
+        // weapons he carries (not in a hand) are deleted as before. Plain dontdropweapons / level.nodropweapons: unchanged
+        if (m_bHzmKeepWeaponsOnCorpse && m_bDontDropWeapons
+            && (item == GetActiveWeapon(WEAPON_MAIN) || item == GetActiveWeapon(WEAPON_OFFHAND))) {
+            continue;
+        }
+
         item->Delete();
     }
 }
@@ -6843,8 +6855,28 @@ void Sentient::EventDontDropWeapons(Event *ev)
 {
     if (ev->NumArgs() > 0) {
         m_bDontDropWeapons = ev->GetBoolean(1);
+        // HZM coop [flplay98] 2 = keep the held gun on the corpse (DropInventoryItems); an older game.dll reads 2 as true
+        m_bHzmKeepWeaponsOnCorpse = ev->IsNumericAt(1) && ev->GetInteger(1) == 2;
     } else {
         m_bDontDropWeapons = true;
+        m_bHzmKeepWeaponsOnCorpse = false;
+    }
+}
+
+// HZM coop [flplay98 2026-12-03] `alpha` on a sentient: as Entity::SetAlpha; on a corpse that kept the gun in his hand
+// (dontdropweapons 2) the gun takes the same alpha, so coop_mod/corpse.scr's fade-out fades it with the body instead of
+// leaving it solid until the body is removed. Everything else: unchanged
+void Sentient::EventHzmSetAlpha(Event *ev)
+{
+    Entity::SetAlpha(ev);
+
+    if (deadflag && m_bHzmKeepWeaponsOnCorpse) {
+        for (int h = 0; h < MAX_ACTIVE_WEAPONS; h++) {
+            Weapon *w = GetActiveWeapon((weaponhand_t)h);
+            if (w) {
+                w->setAlpha(edict->s.alpha);
+            }
+        }
     }
 }
 
