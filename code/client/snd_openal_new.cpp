@@ -2267,11 +2267,15 @@ void S_OPENAL_StartSound(
     }
 
     pChannel->fVolume = S_GetBaseVolume() * fVolume;
-    pChannel->set_gain(pChannel->fVolume);
 
     // Fixed in OPM
     //  Setup the channel for 3D
     pChannel->set_3d();
+    // HZM coop [v1.10.98, bug-2452 / bug-12055, user ruling 'Fix' 2026-12-03] the alias / server volume AFTER set_3d:
+    // set_3d ends in set_gain(S_GetBaseVolume()), so gaining first left every positional one-shot at base gain
+    // whatever its alias volume and volumeMod said (Respatialize never re-gains 3D one-shots). The 2D path and the
+    // loop path already set the gain last.
+    pChannel->set_gain(pChannel->fVolume);
 
     if (s_show_sounds->integer > 0) {
         Com_DPrintf(
