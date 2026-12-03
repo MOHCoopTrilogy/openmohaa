@@ -382,6 +382,24 @@ static void R_AddWorldSurface( msurface_t *surf, int dlightBits, int pshadowBits
 		return;
 	}
 
+	// HZM water [2026-12-03, Anchor & Anvil "the water flickers in the sub pen", bug-12035] a WALL of allowlisted water is not
+	// drawn. The converted Pen 1 basin carries two vertical sheets of tehao_indoorwater (-282 down to -794) lying exactly on the
+	// pen's concrete walls; its deformVertexes wave moves vertices in z only, so the sheets stay coplanar with the walls and
+	// z-fight them - under the water the far wall flipped between the pass's flat body colour (off the mirrored plane) and the
+	// reflection every frame, and the retail depthFunc-equal $lightmap stage passed on the wall's depth in white streaks.
+	// Only shaders the water pass replaces (hzmWater), world surfaces, never Omaha; a level or sloped sheet is untouched.
+	if ( surf->shader && surf->shader->hzmWater && !tr.hzmOmahaWorld && ( *surf->data == SF_FACE || *surf->data == SF_TRIANGLES ) ) {
+		const srfBspSurface_t *bs = (const srfBspSurface_t *)surf->data;
+		if ( bs->numIndexes >= 3 && bs->verts ) {
+			vec3_t e1, e2, n;
+			VectorSubtract( bs->verts[bs->indexes[1]].xyz, bs->verts[bs->indexes[0]].xyz, e1 );
+			VectorSubtract( bs->verts[bs->indexes[2]].xyz, bs->verts[bs->indexes[0]].xyz, e2 );
+			CrossProduct( e1, e2, n );
+			if ( n[2] * n[2] < 0.25f * DotProduct( n, n ) ) {     // steeper than 60 degrees from level
+				return;
+			}
+		}
+	}
 	R_AddDrawSurf( surf->data, surf->shader, surf->fogIndex, dlightBits, pshadowBits, surf->cubemapIndex );
 }
 

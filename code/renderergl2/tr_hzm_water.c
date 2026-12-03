@@ -1974,14 +1974,6 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	if ( coldFx ) {
 		HZM_WaterFxFrame();
 	}
-	if ( r_hzmWaterPlanarDbg && ( r_hzmWaterPlanarDbg->integer & 64 ) && !backEnd.viewParms.targetFbo && !s_farDraw ) {
-		static int s_plbFrame = -1;
-		if ( s_plbFrame != tr.frameCount ) {
-			s_plbFrame = tr.frameCount;
-			ri.Printf( PRINT_ALL, "^~^~^ HZMPLB fc %d live %d img %d fade %.2f ent %d\n", tr.frameCount, tr.hzmPlanarLive ? 1 : 0,
-			           tr.hzmPlanarImage ? 1 : 0, HZM_WaterFade(), backEnd.currentEntity == &tr.worldEntity ? 1 : 0 );
-		}
-	}
 	GLSL_BindProgram( sp );
 
 	GLSL_SetUniformMat4( sp, UNIFORM_MODELVIEWPROJECTIONMATRIX, glState.modelviewProjection );
@@ -2261,14 +2253,6 @@ void RB_HZMWaterFar( qboolean depthHacked )
 }
 
 
-static void HZM_PlfDbg( int why, const refdef_t *fd )
-{
-	if ( r_hzmWaterPlanarDbg && ( r_hzmWaterPlanarDbg->integer & 64 ) ) {
-		ri.Printf( PRINT_ALL, "^~^~^ HZMPLF fc %d why %d seenAgo %d plane %.1f eye %.0f %.0f %.0f lvl %d\n", tr.frameCount, why,
-		           tr.frameCount - s_waterSeenFrame, s_planarZ, fd->vieworg[0], fd->vieworg[1], fd->vieworg[2], R_HZM_ReflectLevel() );
-	}
-}
-
 /*
 ================
 R_HZM_RenderWaterPlanar - from RE_RenderScene, BEFORE the main R_RenderView, for the world view only. Renders the scene
@@ -2287,7 +2271,7 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	tr.hzmPlanarLive = qfalse;
 	if ( !tr.hzmColdWorld || !tr.hzmPlanarFbo || !tr.hzmPlanarImage || tr.hzmOmahaWorld
 	     || !r_hzmWaterPlanar || !r_hzmWaterPreset || !r_hzmWaterPreset->integer ) {
-		{ HZM_PlfDbg( 1, fd ); return; }
+		return;
 	}
 	// [2026-11-12, flfix2 look: "the canal water has no real reflections"] r_hzmWaterPlanar -1 = AUTO: the water's
 	// mirrored view also runs at Real (r_hzmReflect 1), but only while waterline water was drawn in the last 30 frames, so a
@@ -2298,14 +2282,14 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	     : r_hzmWaterPlanar->integer < 0 ? ( R_HZM_ReflectLevel() < 2
 	                                        && ( R_HZM_ReflectLevel() < 1 || (unsigned)( tr.frameCount - s_waterSeenFrame ) > 30u ) )
 	     : qfalse ) {
-		{ HZM_PlfDbg( 2, fd ); return; }
+		return;
 	}
 	if ( R_HZM_ReflectPlanarTaken() ) {
-		{ HZM_PlfDbg( 3, fd ); return; }     // HZM real reflections: a window pane has this frame's one planar view (tr_hzm_reflect.c)
+		return;     // HZM real reflections: a window pane has this frame's one planar view (tr_hzm_reflect.c)
 	}
 	if ( ( fd->rdflags & RDF_NOWORLDMODEL ) || mainParms->isPortal || mainParms->isPortalSky || mainParms->targetFbo
 	     || ( mainParms->flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW ) ) || HZM_WaterFade() <= 0.0f ) {
-		{ HZM_PlfDbg( 4, fd ); return; }
+		return;
 	}
 	zw = tr.hzmColdZ;
 	if ( (unsigned)( tr.frameCount - s_waterSeenFrame ) <= 30u && s_waterSeenD < 1.0e29f ) {
@@ -2320,7 +2304,7 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 		}
 	}
 	if ( fd->vieworg[2] < zw + 8.0f ) {
-		{ HZM_PlfDbg( 5, fd ); return; }
+		return;
 	}
 	dbg = r_hzmWaterPlanarDbg ? r_hzmWaterPlanarDbg->integer : 0;
 	// in-engine finding (t5, 2026-10-25): mirrored camera + oblique near-plane clip renders black (the Lengyel clip matrix
@@ -2360,7 +2344,6 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	ds0 = tr.refdef.numDrawSurfs;
 	R_RenderView( &pp );
 	tr.hzmPlanarLive = qtrue;
-	HZM_PlfDbg( 1000 + tr.refdef.numDrawSurfs - ds0, fd );
 	{
 		static int s_dbgN;
 		if ( s_dbgN < 6 && ( dbg || s_dbgN < 2 ) ) {
