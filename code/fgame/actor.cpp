@@ -10902,12 +10902,21 @@ void Actor::GrenadeNotification(Entity *originator)
         vec2_t vLand;
         vec2_t vMove;
 
-        fVelDivGrav = originator->velocity[2] / (sv_gravity->value * m_pGrenade->gravity);
-        fTimeLand   = fVelDivGrav
-                  + sqrt(
-                        Square(fVelDivGrav)
-                        + Square(originator->origin[2] - origin[2]) / (sv_gravity->value * m_pGrenade->gravity)
-                  );
+        // HZM coop [flbehav bug-12102] the time the grenade takes to fall to this actor's height:
+        // z0 + v t - g t^2 / 2 = z  ->  t = v / g + sqrt((v / g)^2 + 2 (z0 - z) / g). Stock squared the height
+        // (Square(z0 - z) / g), so a grenade first seen in the thrower's hand, 50-200u above the man, was predicted to
+        // land 500-2300u away: every actor fled it as "far" (Begin_Grenade, >= 256u) and none ever returned, kicked or
+        // dived on one (QA r2: 20 throws among Frontline soldiers, 0 reactions). The ping re-broadcasts every loop, so
+        // the corrected point keeps following the real arc. A negative radicand (already below him) lands at once
+        float fGrav = sv_gravity->value * m_pGrenade->gravity;
+        float fRad;
+
+        fVelDivGrav = originator->velocity[2] / fGrav;
+        fRad        = Square(fVelDivGrav) + 2.0f * (originator->origin[2] - origin[2]) / fGrav;
+        fTimeLand   = fVelDivGrav + (fRad > 0.0f ? sqrt(fRad) : 0.0f);
+        if (fTimeLand < 0.0f) {
+            fTimeLand = 0.0f;
+        }
 
         VectorMA2D(originator->origin, fTimeLand, originator->velocity, vLand);
         VectorSub2D(m_vGrenadePos, vLand, vMove);
