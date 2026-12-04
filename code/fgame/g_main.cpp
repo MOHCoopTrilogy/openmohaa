@@ -297,6 +297,7 @@ void G_InitGame(int levelTime, int randomSeed)
     gi.Cvar_Get("sv_hzmPathLeft", "1", CVAR_ROM); // HZM coop [ealoco-eng]: 1 pathdistleft / nextcorner / cornerafter / pathgoalstop
     gi.Cvar_Get("sv_hzmFlStop", "1", CVAR_ROM); // HZM coop [anim-eng animgaps-7]: 1 coop_flstop (FL disc soldier stop clip)
     gi.Cvar_Get("sv_hzmFaceLayer", "1", CVAR_ROM); // HZM coop [flface]: Actor coop_faceanim exists (FL face layer)
+    gi.Cvar_Get("sv_hzmFlMg", "1", CVAR_ROM); // HZM coop [flmg99]: TurretGun coop_flmgscripted / coop_flmgshot (FL disc gunners)
 
     // HZM 2026-08-05 - deploy-truth fingerprint (sweep detector rank 4): one line proving which
     // build and which protocol constants THIS module carries. The sweep harness asserts every

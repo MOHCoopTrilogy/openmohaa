@@ -112,6 +112,7 @@ protected:
        Getters: .coopammo  .coopheat (0..100)  .coopoverheated (0/1) */
     bool              m_bCoopNoResupply;
     bool              m_bCoopAiBelt;
+    bool              m_bCoopFlMgScripted; // HZM coop [flmg99] AI rounds only on coop_flmgshot (FL disc clip marks)
     float             m_fCoopAiRofDebt;   // HZM coop [real rof] trigger time owed to an AI gunner's next round
     bool              m_bCoopDryLatch;  // the empty click / line was given for this trigger pull
     str               m_sCoopDrySound;
@@ -220,6 +221,8 @@ public:
     void EventCoopNoResupply(Event *ev);
     void EventCoopDrySound(Event *ev);
     void EventCoopAiBelt(Event *ev);
+    void EventCoopFlMgScripted(Event *ev); // HZM coop [flmg99]
+    void EventCoopFlMgShot(Event *ev);     // HZM coop [flmg99]
     void EventCoopHeatRates(Event *ev);
     void EventCoopRestPitch(Event *ev);
     void CoopShoot(Event *ev);

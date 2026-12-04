@@ -430,6 +430,25 @@ Event EV_Turret_CoopAiBelt
     "HZM coop: 1 = an AI gunner fires at the gun's own firedelay, his shots come off the belt and he stops firing at 0",
     EV_NORMAL
 );
+Event EV_Turret_CoopFlMgScripted
+(
+    "coop_flmgscripted",
+    EV_DEFAULT,
+    "i",
+    "state",
+    "HZM coop [flmg99]: 1 = an AI gunner's rounds leave only on coop_flmgshot (a Frontline disc soldier's fire clip "
+    "marks); the burst state still runs (it picks his fire / idle anim script), no AI heat. 0 = as before",
+    EV_NORMAL
+);
+Event EV_Turret_CoopFlMgShot
+(
+    "coop_flmgshot",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop [flmg99]: one AI round now (coop_flmgscripted guns with a live actor gunner only; else nothing)",
+    EV_NORMAL
+);
 Event EV_Turret_CoopHeatRates
 (
     "coopheatrates",
@@ -501,6 +520,40 @@ void TurretGun::EventCoopHeatRates(Event *ev)
     if (m_fCoopHotRate < fHeat) {
         m_fCoopHotRate = fHeat;
     }
+}
+
+// HZM coop [flmg99 2026-12-03] a Frontline disc gunner (anim/fl_mg.scr, FL FIDELITY AN44): the disc fires the gun on
+// the fire clip's 0xc804 marks (event 125 -> bi_1a(gun)), not on a burst timer. Scripted: AI_DoFiring keeps its burst
+// state (IsFiring picks mg42_shoot.scr / mg42_idle.scr) and its aim, but its own rounds and heat are off; each mark
+// sends coop_flmgshot. Only an AI owner is affected: a player on the gun runs P_ThinkActive as always.
+void TurretGun::EventCoopFlMgScripted(Event *ev)
+{
+    m_bCoopFlMgScripted = ev->GetInteger(1) != 0;
+    if (m_bCoopFlMgScripted) {
+        m_bOverheated = false;
+        m_fHeat       = 0.0f;
+    }
+}
+
+void TurretGun::EventCoopFlMgShot(Event *ev)
+{
+    float  fSavedDamage;
+    Vector vSavedSpread;
+    float  fBonus;
+
+    if (!m_bCoopFlMgScripted || !owner || !owner->IsSubclassOfActor() || owner->IsDead()) {
+        return;
+    }
+    // the same AI scale as every AI round (coop_mg42AiDamage, coop spread bonus), for this shot only
+    fSavedDamage               = bulletdamage[FIRE_PRIMARY];
+    bulletdamage[FIRE_PRIMARY] = fSavedDamage * HZM_AiTurretDamageScale();
+    vSavedSpread               = m_vAIBulletSpread[FIRE_PRIMARY];
+    fBonus                     = HZM_AiTurretSpreadBonus();
+    m_vAIBulletSpread[FIRE_PRIMARY][0] += fBonus;
+    m_vAIBulletSpread[FIRE_PRIMARY][1] += fBonus;
+    Fire(FIRE_PRIMARY);
+    m_vAIBulletSpread[FIRE_PRIMARY] = vSavedSpread;
+    bulletdamage[FIRE_PRIMARY]      = fSavedDamage;
 }
 
 void TurretGun::EventCoopRestPitch(Event *ev)
@@ -642,6 +695,8 @@ CLASS_DECLARATION(Weapon, TurretGun, NULL) {
     {&EV_Turret_CoopNoResupply,       &TurretGun::EventCoopNoResupply        },
     {&EV_Turret_CoopDrySound,         &TurretGun::EventCoopDrySound          },
     {&EV_Turret_CoopAiBelt,           &TurretGun::EventCoopAiBelt            },
+    {&EV_Turret_CoopFlMgScripted,     &TurretGun::EventCoopFlMgScripted      },
+    {&EV_Turret_CoopFlMgShot,         &TurretGun::EventCoopFlMgShot          },
     {&EV_Turret_CoopHeatRates,        &TurretGun::EventCoopHeatRates         },
     {&EV_Turret_CoopRestPitch,        &TurretGun::EventCoopRestPitch         },
     {&EV_Turret_SetUsable,            &TurretGun::EventSetUsable             },
@@ -692,6 +747,7 @@ TurretGun::TurretGun()
     // the retail-equivalent behaviour.
     m_bCoopNoResupply = false;
     m_bCoopAiBelt     = false;
+    m_bCoopFlMgScripted = false; // HZM coop [flmg99]
     m_fCoopAiRofDebt  = 1.0f;
     m_bCoopDryLatch   = false;
     m_fCoopHeatRate   = 50.0f;
@@ -1802,7 +1858,7 @@ void TurretGun::AI_DoFiring()
     // "gunners overheat then wander off" report untestable by bisection - with this, one
     // console command separates the heat cycle from the (unrelated) abandon-the-gun bug
     // fixed in actor_machinegunner.cpp.
-    if (!HZM_AiTurretOverheatEnabled()) {
+    if (!HZM_AiTurretOverheatEnabled() || m_bCoopFlMgScripted) { // HZM coop [flmg99] scripted: no AI heat
         m_bOverheated = false;
         m_fHeat       = 0.0f;
     } else
@@ -1870,7 +1926,7 @@ void TurretGun::AI_DoFiring()
             m_iFiring = TURRETFIRESTATE_FIRING;
         }
 
-        if (IsFiring() && ReadyToFire(FIRE_PRIMARY)) {
+        if (IsFiring() && ReadyToFire(FIRE_PRIMARY) && !m_bCoopFlMgScripted) { // HZM coop [flmg99]
             // HZM coop: scale the AI's bullet damage for this shot only (restore right after -
             // the same turret TIK is used player-manned, which keeps full damage)
             fSavedDamage               = bulletdamage[FIRE_PRIMARY];
@@ -1961,6 +2017,9 @@ void TurretGun::AI_DoFiring()
         // the .30 cal, firedelay 0.09). The maps' MG42 nests were tuned at that rate and keep it. A
         // gun whose AI rounds are counted (coopaibelt) fires them at its own firedelay, like the
         // player on it does: a counted belt at four times the gun's rate is gone in six seconds.
+        if (m_bCoopFlMgScripted) {
+            goto coop_rof_skip; // HZM coop [flmg99] the rounds come from coop_flmgshot; the burst timing below still runs
+        }
         if (m_bCoopAiBelt && !ReadyToFire(FIRE_PRIMARY, qfalse)) {
             if (m_fMaxBurstTime > 0 && m_fFireToggleTime < level.time) {
                 m_iFiring         = TURRETFIRESTATE_BEGIN_FIRE;
