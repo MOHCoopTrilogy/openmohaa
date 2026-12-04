@@ -2278,9 +2278,11 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	// frame with no water on screen pays nothing. Without it, Real water reflected the two-colour sky only - on every map,
 	// most visibly a town canal, where the walls and bridges a real canal mirrors were missing. 0 = only at Real + You
 	// (the old default), 1 = always.
+	// [2026-12-03] AUTO keeps the "water drawn in the last 30 frames" gate at Real + You too. Real + You is the default
+	// now (HZM_REFLECT_AUTO 2), and without the gate every cold-preset map paid a whole second scene every frame with
+	// no water on screen; the window panes' own view (tr_hzm_reflect.c) is not affected.
 	if ( r_hzmWaterPlanar->integer == 0 ? R_HZM_ReflectLevel() < 2
-	     : r_hzmWaterPlanar->integer < 0 ? ( R_HZM_ReflectLevel() < 2
-	                                        && ( R_HZM_ReflectLevel() < 1 || (unsigned)( tr.frameCount - s_waterSeenFrame ) > 30u ) )
+	     : r_hzmWaterPlanar->integer < 0 ? ( R_HZM_ReflectLevel() < 1 || (unsigned)( tr.frameCount - s_waterSeenFrame ) > 30u )
 	     : qfalse ) {
 		return;
 	}

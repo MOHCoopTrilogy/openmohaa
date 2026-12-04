@@ -25,8 +25,8 @@ WHERE. World BSP surfaces only whose shader's FIRST stage is an opaque `tcGen en
 on the five Omaha BSPs (HZM_WaterWetOmahaMap). Never in the cube bake, the planar view itself, a shadow or depth view.
 
 CVARS (all flags 0, defaults ship - TRAPS T7):
-  r_hzmReflect        -1 = auto (1). 0 off, 1 probes, 2 probes + the planar view. Level 0 <-> 1/2 needs the next map
-                      load (the probes are baked there); 1 <-> 2 is live.
+  r_hzmReflect        -1 = auto (HZM_REFLECT_AUTO, 2 since 2026-12-03). 0 off, 1 probes, 2 probes + the planar view.
+                      Level 0 <-> 1/2 needs the next map load (the probes are baked there); 1 <-> 2 is live.
   r_hzmReflectProbes  48   probe budget on a map (<= MAX_AUTO_CUBEMAPS); each is six small scene renders at load
                            (measured: 48 probes 182 ms on m5l1b, 24 probes 82 ms on m2l2a)
   r_hzmReflectRooms   -1   auto (on): rooms behind the glass; 0 off. Live.
@@ -112,6 +112,10 @@ void R_HZM_ReflectRegister( void )
 	r_hzmReflectRoomsDay  = ri.Cvar_Get( "r_hzmReflectRoomsDay", "4.5", 0 );
 }
 
+// [2026-12-03, user: "It should be on real plus you by default"] what -1 (AUTO, the seeded default) means: 2 = Real + You,
+// so every profile still on -1 gets the mirrored pane view. cgame's mirror-only body (cg_modelanim.c) reads the same rule.
+#define HZM_REFLECT_AUTO 2
+
 int R_HZM_ReflectLevel( void )
 {
 	int v;
@@ -121,7 +125,7 @@ int R_HZM_ReflectLevel( void )
 	}
 	v = r_hzmReflect->integer;
 	if ( v < 0 ) {
-		v = 1;
+		v = HZM_REFLECT_AUTO;
 	}
 	return v > 2 ? 2 : v;
 }
