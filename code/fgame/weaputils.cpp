@@ -885,6 +885,12 @@ ScriptDelegate Projectile::scriptDelegate_explode(
 // HZM coop [EA decode 2026-11-23] set for the one ExplosionAttack call of a projectile whose delegate handler asked to
 // hide the stock explosion (self.coop_hideStockFx): the Explosion entity is not sent to clients, its damage is unchanged
 static bool g_bHzmHideStockExplosion = false;
+// HZM coop [wirewpn 2026-12-03] the same handler may set the blast itself (self.coop_blastDamage / coop_blastRadius, > 0):
+// a converted disc mission's own ThrownBulletType damage and radius (Their Dying Breath, FIDELITY C124). Read once per
+// blast like coop_hideStockFx, they replace the Explosion tik's radiusdamage / radius for that one ExplosionAttack (and
+// its damage-every-frame repeats, which read the same fields). Unset: the stock blast
+static float g_fHzmBlastDamage = 0.0f;
+static float g_fHzmBlastRadius = 0.0f;
 
 void Projectile::Explode(Event *ev)
 {
@@ -959,11 +965,17 @@ void Projectile::Explode(Event *ev)
             scriptDelegate_explode.Trigger(this, hzmEv);
             hide                     = Vars()->GetVariable("coop_hideStockFx");
             g_bHzmHideStockExplosion = hide && hide->booleanNumericValue();
+            hide                     = Vars()->GetVariable("coop_blastDamage");
+            g_fHzmBlastDamage        = (hide && hide->GetType() != VARIABLE_NONE) ? hide->floatValue() : 0.0f;
+            hide                     = Vars()->GetVariable("coop_blastRadius");
+            g_fHzmBlastRadius        = (hide && hide->GetType() != VARIABLE_NONE) ? hide->floatValue() : 0.0f;
         }
         g_pHzmSpareSplash = (m_bHzmSpareOwner && owner != world) ? owner : NULL;
         ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly);
         g_pHzmSpareSplash = NULL;
         g_bHzmHideStockExplosion = false;
+        g_fHzmBlastDamage        = 0.0f;
+        g_fHzmBlastRadius        = 0.0f;
     }
     g_iBotNadeDetId = 0;
 
@@ -3723,6 +3735,16 @@ void ExplosionAttack(
             if (g_bHzmHideStockExplosion) {
                 // HZM coop [EA decode 2026-11-23] the map plays its own effect for this blast
                 explosion->edict->r.svFlags |= SVF_NOCLIENT;
+            }
+            if (g_fHzmBlastDamage > 0.0f) {
+                // HZM coop [wirewpn 2026-12-03] the disc's own blast damage / radius (see g_fHzmBlastDamage)
+                explosion->radius_damage = g_fHzmBlastDamage;
+                if (g_fHzmBlastRadius > 0.0f) {
+                    explosion->radius = g_fHzmBlastRadius;
+                }
+                if (gi.Cvar_Get("developer", "0", 0)->integer) {
+                    gi.Printf("^~^~^ HZMBLAST %s damage %.0f radius %.0f\n", explosionModel.c_str(), explosion->radius_damage, explosion->radius);
+                }
             }
 
             if (explosion->dlight_radius) {
