@@ -119,6 +119,9 @@ protected:
     str                m_sHelmetTiki;
     float              m_fHelmetSpeed;
     bool               m_bDontDropWeapons;
+    // HZM coop [flplay98 2026-12-03] `dontdropweapons 2`: as dontdropweapons, but the gun in his hand at death STAYS in
+    // his hand on the corpse (not deleted, not dropped as a pickup). Not archived (multiplayer only; no saves)
+    bool               m_bHzmKeepWeaponsOnCorpse;
 
     virtual void EventTake(Event *ev);
     virtual void EventGiveAmmo(Event *ev);
@@ -185,6 +188,7 @@ protected:
 
     void         EventDropItems(Event *ev);
     void         EventDontDropWeapons(Event *ev);
+    void         EventHzmSetAlpha(Event *ev); // [flplay98] alpha: a corpse's kept gun fades with the body
     void         EventForceDropWeapon(Event *ev);
     void         EventForceDropHealth(Event *ev);
     void         EventGetForceDropWeapon(Event *ev);
