@@ -294,6 +294,7 @@ void G_InitGame(int levelTime, int randomSeed)
     gi.Cvar_Get("sv_hzmEaTactic", "2", CVAR_ROM); // HZM coop [eatactic]: 1 coop_fixedfire, 2 + coop_coverslide / coop_eaburst
     gi.Cvar_Get("sv_hzmDiscAnim", "1", CVAR_ROM); // HZM coop [anim-eng]: 1 coop_discgrenade (disc left-hand throw-back, straight kick)
     gi.Cvar_Get("sv_hzmFlNoDfw", "1", CVAR_ROM); // HZM coop [flgroups]: 1 coop_nofacewall (balcony man faces his target)
+    gi.Cvar_Get("sv_hzmPathLeft", "1", CVAR_ROM); // HZM coop [ealoco-eng]: 1 pathdistleft / nextcorner / cornerafter / pathgoalstop
     gi.Cvar_Get("sv_hzmFlStop", "1", CVAR_ROM); // HZM coop [anim-eng animgaps-7]: 1 coop_flstop (FL disc soldier stop clip)
     gi.Cvar_Get("sv_hzmFaceLayer", "1", CVAR_ROM); // HZM coop [flface]: Actor coop_faceanim exists (FL face layer)
 
