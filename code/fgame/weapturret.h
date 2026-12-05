@@ -165,6 +165,7 @@ public:
     void CoopHandSet(Entity *pActor, bool bOn); // 0xc808 (bOn) / 0xc809 from the holder's clip
     void CoopHandReset();                       // the disc RESETMMG: back to the mount pose
     bool CoopHandHolds(Entity *pActor) const;   // is pActor holding this gun now?
+    bool CoopHandPinned() const;                // the hold turns the gun on its mount (no grip given)
     void CoopHandThink();                       // per frame after the gun's own think
     void CoopHandSeat(Entity *pActor, float fYaw, Vector &vOut) const; // where the holder stands at yaw fYaw
     void EventCoopHandGrip(Event *ev);

@@ -503,7 +503,8 @@ Event EV_Turret_CoopHandHeld
 
 static int HZM_MgHandMode()
 {
-    // 0 = the hold never runs, 1 = the disc rule (the hand places the whole gun), 2 = the hand turns it on its mount
+    // 0 = the hold never runs; 1 = a gun with a grip (coop_mghandgrip: the disc rule, its grip node on his hand) is
+    // carried whole, one without turns on its mount; 2 = every held gun is placed whole by the hand
     static cvar_t *cv = NULL;
     if (!cv) {
         cv = gi.Cvar_Get("sv_hzmMgHand", "1", 0);
@@ -518,6 +519,11 @@ static bool HZM_MgHandLog()
         cv = gi.Cvar_Get("sv_hzmMgHandLog", "0", 0);
     }
     return cv->integer != 0;
+}
+
+bool TurretGun::CoopHandPinned() const
+{
+    return !m_bCoopHandGripSet && HZM_MgHandMode() != 2;
 }
 
 bool TurretGun::CoopHandHolds(Entity *pActor) const
@@ -685,7 +691,7 @@ void TurretGun::CoopHandThink()
         }
     }
     MatrixToEulerAngles(gax, ang);
-    if (iMode == 2) {
+    if (CoopHandPinned()) {
         org = m_vCoopHandRestOrigin; // the hand turns the gun on its mount
     }
     setOrigin(org);
