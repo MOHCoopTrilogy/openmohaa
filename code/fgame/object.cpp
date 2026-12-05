@@ -666,6 +666,116 @@ CoopMagObject::CoopMagObject()
 //
 // No channel or volume is passed - the alias owns both (argstype 0, entity.cpp:3752-3757). Deliberately NO
 // BroadcastAIEvent, unlike the grenade code this is modelled on: AI must not turn toward a falling helmet.
+qboolean G_CoopSndHooks(void)
+{
+    static cvar_t *pHooks = NULL;
+
+    if (!pHooks) {
+        pHooks = gi.Cvar_Get("coop_sndHooks", "1", 0);
+    }
+    return pHooks->integer != 0;
+}
+
+qboolean G_CoopAliasExists(const char *name)
+{
+    AliasListNode_t *ret = NULL;
+
+    return name && name[0] && gi.GlobalAlias_FindRandom(name, &ret) && ret;
+}
+
+// the footstep surface names (Sentient::FootstepMain: an EXACT match on the surface-type bits, "stone" by default)
+const char *G_CoopSurfName(int surfaceFlags)
+{
+    switch (surfaceFlags & MASK_SURF_TYPE) {
+    case SURF_FOLIAGE:
+        return "foliage";
+    case SURF_SNOW:
+        return "snow";
+    case SURF_CARPET:
+        return "carpet";
+    case SURF_SAND:
+        return "sand";
+    case SURF_PUDDLE:
+        return "puddle";
+    case SURF_GLASS:
+        return "glass";
+    case SURF_GRAVEL:
+        return "gravel";
+    case SURF_MUD:
+        return "mud";
+    case SURF_DIRT:
+        return "dirt";
+    case SURF_GRILL:
+        return "grill";
+    case SURF_GRASS:
+        return "grass";
+    case SURF_PAPER:
+        return "paper";
+    case SURF_WOOD:
+        return "wood";
+    case SURF_METAL:
+        return "metal";
+    case SURF_ROCK:
+    default:
+        return "stone";
+    }
+}
+
+// the lower-case model name without path and extension: the key of every per-model hook alias
+str G_CoopModelBase(Entity *ent)
+{
+    char        buf[MAX_QPATH];
+    const char *s;
+
+    if (!ent || !ent->model.length()) {
+        return "";
+    }
+    s = COM_SkipPath(ent->model.c_str());
+    COM_StripExtension(s, buf, sizeof(buf));
+    Q_strlwr(buf);
+    return buf;
+}
+
+// HZM coop [sndhooks101 2026-12-04] A LANDING BY SURFACE, THE DISC'S WAY. The European Assault original names a
+// landing "<projectile>_<surface>" and falls back to "<projectile>" when the surface has no event of its own
+// (DEFAULT.XBE 0x143670-0x143706). Here: "<family>_<footstep surface name>" (wood, snow, stone, metal ...), then the
+// four classes CoopPropLandSound always used (water / metal / hard / soft), then "<family>" alone; the first that
+// EXISTS plays. qfalse = no alias at all (the caller keeps its old sound).
+qboolean G_CoopSurfSound(Entity *self, const char *szFamily, int surfaceFlags, qboolean bWater, Vector *pOrigin)
+{
+    const char *szClass;
+    str         sName;
+
+    if (!G_CoopSndHooks()) {
+        return qfalse;
+    }
+
+    if (bWater || (surfaceFlags & SURF_PUDDLE)) {
+        szClass = "water";
+    } else if (surfaceFlags & (SURF_METAL | SURF_GRILL)) {
+        szClass = "metal";
+    } else if (surfaceFlags & (SURF_ROCK | SURF_WOOD | SURF_GLASS)) {
+        szClass = "hard";
+    } else if (surfaceFlags & MASK_SURF_TYPE) {
+        szClass = "soft";
+    } else {
+        szClass = "hard";
+    }
+
+    sName = va("%s_%s", szFamily, bWater ? "water" : G_CoopSurfName(surfaceFlags));
+    if (!G_CoopAliasExists(sName.c_str())) {
+        sName = va("%s_%s", szFamily, szClass);
+        if (!G_CoopAliasExists(sName.c_str())) {
+            sName = szFamily;
+            if (!G_CoopAliasExists(sName.c_str())) {
+                return qfalse;
+            }
+        }
+    }
+    self->Sound(sName, CHAN_AUTO, -1, -1, pOrigin);
+    return qtrue;
+}
+
 static void CoopPropLandSound(Entity *self, const char *szFamily)
 {
     const char *szClass = "hard";
@@ -702,6 +812,19 @@ static void CoopPropLandSound(Entity *self, const char *szFamily)
     );
     f = (tr.fraction < 1.0f && !tr.startsolid) ? tr.surfaceFlags : 0;
     VectorCopy(self->origin, vPt);
+
+    // HZM coop [sndhooks101] a disc mission's own landing, by surface name first (G_CoopSurfSound); its aliases come
+    // from the map's override file (ubersound/maps/<map>.scr), which replaces the mod's pools of the same name
+    {
+        AliasListNode_t *ret = NULL;
+        const char      *szS = G_CoopSurfName(f);
+        str              sS  = va("%s_%s", szFamily, (gi.pointcontents(vPt, 0) & MASK_WATER) ? "water" : szS);
+
+        if (G_CoopSndHooks() && gi.GlobalAlias_FindRandom(sS.c_str(), &ret) && ret) {
+            self->Sound(sS);
+            return;
+        }
+    }
 
     if ((gi.pointcontents(vPt, 0) & MASK_WATER) || (f & SURF_PUDDLE)) {
         szClass = "water";

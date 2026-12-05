@@ -4287,6 +4287,24 @@ void ClientGameCommandManager::Sound(Event *ev)
 
     sound_name = ev->GetString(1);
 
+    // HZM coop [sndhooks101 2026-12-04] A MANNED GUN'S OWN SOUND. A disc mission's MG42 tik plays the original's NPC
+    // fire loop per round (eadiscsfx), but the original gives the PLAYER on that gun a different one (European
+    // Assault WpnFire_PC_MG42_LP vs WpnFire_NPC_MG42_LP: its own sample, level and loop period). The turret's client
+    // tik cannot know who mans it - this can: while the local player is on a turret (PMF_TURRET) a sound from an
+    // entity within 128 u of him (the gun he holds) plays "<alias>_pc" when that alias exists. Only the converter
+    // declares *_pc aliases, so every other sound is untouched; an older cgame plays the NPC sound (graceful).
+    // The _pc alias must share the NPC alias's channel, so the tik's stopaliaschannel still cuts it per round.
+    if (current_entity && cg.snap && (cg.predicted_player_state.pm_flags & PMF_TURRET)
+        && current_entity_number != cg.snap->ps.clientNum
+        && DistanceSquared(current_entity->origin, cg.predicted_player_state.origin) < 128.0f * 128.0f) {
+        AliasListNode_t *pcNode = NULL;
+        str              pc     = sound_name + "_pc";
+
+        if (cgi.Alias_FindRandom(pc.c_str(), &pcNode) && pcNode) {
+            sound_name = pc;
+        }
+    }
+
     if (ev->NumArgs() > 1) {
         channel = ev->GetInteger(2);
     }
@@ -4521,12 +4539,75 @@ void ClientGameCommandManager::CacheFont(Event *ev)
     CacheFontResource(ev->GetString(1).c_str());
 }
 
+// HZM coop [sndhooks101 2026-12-04] PER-MAP ALIAS OVERRIDE, the client half of scriptmaster.cpp G_CoopAliasFilter
+// (the comment there is the full story): while ubersound/maps/<map>.scr is parsed each global alias's stem (the name
+// without its "#n" suffix) is recorded; afterwards a global alias that would join one of those pools (starts with the
+// stem, next char not '_': alias.c Alias_ListFindRandomRange) is dropped. coop_aliasOverride 0 = off.
+#define COOP_ALIAS_STEMS_MAX 512
+static char     cg_coopAliasStems[COOP_ALIAS_STEMS_MAX][MAX_QPATH];
+static int      cg_coopAliasNumStems = 0;
+static qboolean cg_coopAliasPass     = qfalse;
+
+void CG_CoopAliasOverrideReset(void)
+{
+    cg_coopAliasNumStems = 0;
+    cg_coopAliasPass     = qfalse;
+}
+
+void CG_CoopAliasOverridePass(qboolean bOn)
+{
+    cg_coopAliasPass = bOn;
+}
+
+int CG_CoopAliasOverrideCount(void)
+{
+    return cg_coopAliasNumStems;
+}
+
+static qboolean CG_CoopAliasFilter(const char *name)
+{
+    char  stem[MAX_QPATH];
+    char *h;
+    int   i;
+    int   n;
+
+    if (!name || !name[0]) {
+        return qfalse;
+    }
+    if (cg_coopAliasPass) {
+        Q_strncpyz(stem, name, sizeof(stem));
+        h = strchr(stem, '#');
+        if (h) {
+            *h = 0;
+        }
+        for (i = 0; i < cg_coopAliasNumStems; i++) {
+            if (!Q_stricmp(cg_coopAliasStems[i], stem)) {
+                return qfalse;
+            }
+        }
+        if (cg_coopAliasNumStems < COOP_ALIAS_STEMS_MAX) {
+            Q_strncpyz(cg_coopAliasStems[cg_coopAliasNumStems++], stem, MAX_QPATH);
+        }
+        return qfalse;
+    }
+    for (i = 0; i < cg_coopAliasNumStems; i++) {
+        n = strlen(cg_coopAliasStems[i]);
+        if (!Q_stricmpn(name, cg_coopAliasStems[i], n) && name[n] != '_') {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
 //===============
 // AliasResource
 //===============
 void AliasResource(dtiki_t *pmdl, const char *alias, const char *realname, const char *parameters)
 {
     if (!pmdl) {
+        if (CG_CoopAliasFilter(alias)) {
+            return; // HZM coop [sndhooks101] a member of a pool the map's override file owns
+        }
         cgi.Alias_Add(alias, realname, parameters);
         return;
     }

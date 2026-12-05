@@ -1295,6 +1295,15 @@ void TurretGun::P_ThinkActive(void)
             m_fOverheatLockUntil = level.time + m_fCoopLockTime;   // [user 2026-08-07] 2s dead-gun floor
             m_iFiring     = TURRETFIRESTATE_NONE;
             Sound("coop_mg_overheat");
+            // HZM coop [sndhooks101] a disc gun's own overheat stop (European Assault WpnFire_PC_MG42_Overheat_END):
+            // "<model>_overheat", beside the mod's steam hiss
+            {
+                str sHeat = G_CoopModelBase(this) + "_overheat";
+
+                if (G_CoopSndHooks() && G_CoopAliasExists(sHeat.c_str())) {
+                    Sound(sHeat, CHAN_AUTO);
+                }
+            }
             // (no "OVERHEATED" centerprint - the red heat bar communicates the state)
         }
     } else {
@@ -2191,6 +2200,15 @@ void TurretGun::P_TurretBeginUsed(Player *pEnt)
     m_bCoopDryLatch   = false;   // HZM coop [left gun]
 
     Sound(sPickupSound);
+    // HZM coop [sndhooks101] the player's own mount sound (European Assault WpnMount_PC_MG42): "<model>_mount", the
+    // player only - the original has no mount sound for an AI gunner
+    {
+        str sMount = G_CoopModelBase(this) + "_mount";
+
+        if (G_CoopSndHooks() && G_CoopAliasExists(sMount.c_str())) {
+            Sound(sMount, CHAN_AUTO);
+        }
+    }
 
     if (m_vUserViewAng[0] > 180.0f) {
         m_vUserViewAng[0] -= 360.0f;

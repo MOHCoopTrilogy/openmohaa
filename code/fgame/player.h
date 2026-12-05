@@ -1290,6 +1290,10 @@ public:
     void  CoopCrouchSignal();                                       // HZM coop [bug-3560] what the statemap is shown of the crouch key
     void  CoopProneSay(int iWhy, qboolean bCue, qboolean bWaiting); // HZM coop [bug-3560] report a refused / waiting prone request
     void  TickCoopStress(); // HZM coop - server-side stress envelope
+    void  TickCoopFoley();  // HZM coop [sndhooks101] step stop + stance-change sounds of the disc missions
+    int   m_iCoopFoleyStance;   // 0 stand, 1 crouch, 2 prone; -1 = unknown
+    bool  m_bCoopFoleyMoving;   // was walking / running on the ground
+    float m_fCoopFoleyMoveT;    // level.time the current walk began
     float  CoopBraceBonus();   // brace envelope as the STABILITY bonus sees it (prone scaled)
     float CoopActiveHeft();   // HZM coop - the active weapon's 0..1 weight, one shared accessor
     float CoopStaminaDelay(); // HZM coop - one refill delay shared by every spend

@@ -269,6 +269,8 @@ VehicleTurretGun::VehicleTurretGun()
 
     m_bRemoveOnDeath  = true;
     m_eSoundState     = STT_OFF;
+    m_iCoopTilt       = 0; // HZM coop [sndhooks101]
+    m_fCoopTiltQuiet  = -1;
     m_fNextSoundState = level.time;
 
     m_fWarmupDelay         = 0;
@@ -829,7 +831,44 @@ void VehicleTurretGun::UpdateSound(void)
     }
 
     if (!owner && !m_bUseRemoteControl && !aim_target && !m_bRestable) {
-        fDiff = 0;
+        fDiff     = 0;
+        fYawDiff   = 0;
+        fPitchDiff = 0;
+    }
+
+    // HZM coop [sndhooks101 2026-12-04] THE GUN'S OWN TILT. The European Assault original runs two turret sounds:
+    // the traverse (yaw) loop with a one-shot when it STOPS, and a separate gun-tilt (pitch) loop with its own stop
+    // one-shot (DEFAULT.XBE 0xffc90 / 0xffd83 / 0xffec1: "%s_Turret_Traverse_LP" / "_Turret_Traverse",
+    // "%s_Gun_Tilt_LP" / "_Gun_Tilt"). When the map declares "<soundset>snd_tilt" the move machine below follows the
+    // YAW alone and the pitch drives the tilt: its loop while the turret is not traversing (one loop slot per entity:
+    // the traverse loop has it while both move), "<soundset>snd_tilt_stop" when the barrel stops. No alias = stock.
+    if (G_CoopSndHooks() && G_CoopAliasExists((m_sSoundSet + "snd_tilt").c_str())) {
+        fDiff = fYawDiff;
+        if (m_iCoopTilt == 0 && fPitchDiff > 0.5f) {
+            m_iCoopTilt = 1;
+            if (gi.Cvar_Get("coop_fireDebug", "0", 0)->integer) {
+                gi.Printf("^~^~^ TILT start %d yawdiff %.1f t=%.3f\n", entnum, fYawDiff, level.time);
+            }
+        } else if (m_iCoopTilt == 1 && fPitchDiff >= 0.5f) {
+            m_fCoopTiltQuiet = -1;
+        } else if (m_iCoopTilt == 1 && m_fCoopTiltQuiet < 0) {
+            m_fCoopTiltQuiet = level.time;     // settling: the barrel stops only after 0.2 s under the threshold
+        } else if (m_iCoopTilt == 1 && level.time - m_fCoopTiltQuiet >= 0.2f) {
+            m_iCoopTilt      = 0;
+            m_fCoopTiltQuiet = -1;
+            if (gi.Cvar_Get("coop_fireDebug", "0", 0)->integer) {
+                gi.Printf("^~^~^ TILT stop %d t=%.3f\n", entnum, level.time);
+            }
+            if (m_eSoundState == STT_OFF) {
+                StopLoopSound();
+            }
+            Sound(m_sSoundSet + "snd_tilt_stop");
+        }
+        if (m_iCoopTilt == 1 && m_eSoundState == STT_OFF && fYawDiff <= 0.5f) {
+            LoopSound(m_sSoundSet + "snd_tilt");
+            m_fNextSoundState = level.time;
+            return;
+        }
     }
 
     switch (m_eSoundState) {

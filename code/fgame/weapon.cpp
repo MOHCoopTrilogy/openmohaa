@@ -775,6 +775,17 @@ Event EV_Weapon_DMCantPartialReload
     "Prevents the weapon from being reloaded part way through a clip for DM",
     EV_NORMAL
 );
+// HZM coop [sndhooks101] the release tail of a burst (Weapon::CoopArmRelTail)
+Event EV_Weapon_CoopRelTail
+(
+    "_coopreltail",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: plays this gun's release tail <model>_reltail (posted after every round, so it sounds once the burst stops)",
+    EV_NORMAL
+);
+
 Event EV_Weapon_FallingAngleAdjust
 (
     "fallingangleadjust",
@@ -1010,6 +1021,7 @@ CLASS_DECLARATION(Item, Weapon, NULL) {
     {&EV_Weapon_AttachToHand,           &Weapon::AttachToHand           },
     {&EV_Weapon_CantPartialReload,      &Weapon::SetCantPartialReload   },
     {&EV_Weapon_FallingAngleAdjust,     &Weapon::FallingAngleAdjust     },
+    {&EV_Weapon_CoopRelTail,            &Weapon::CoopRelTail            },
     {&EV_Weapon_SetViewKick,            &Weapon::SetViewKick            },
     {&EV_Weapon_DMSetFireDelay,         &Weapon::SetDMFireDelay         },
     {&EV_Weapon_SetDMBulletDamage,      &Weapon::SetDMBulletDamage      },
@@ -1061,6 +1073,8 @@ Weapon::Weapon()
     // after it they would be indeterminate on a savegame load, and an uninitialised time makes
     // the term latch at maximum spread permanently.
     m_fCoopSubNext        = 0.0f;   // player memory is not zeroed - seed every member
+    m_iCoopTailKnown      = 0;      // HZM coop [sndhooks101]
+    m_fCoopTailLast       = -1;
     m_fCoopMoveSpread     = 0.0f;
     m_fCoopMoveSpreadTime = 0.0f;
     // HZM coop [user 2026-09-04] QUICK-DRAW SIDEARM. Same rule as the three above and for the same
@@ -1991,6 +2005,8 @@ void Weapon::Shoot(Event *ev)
         ForceIdle();
         return;
     }
+
+    CoopArmRelTail(mode); // HZM coop [sndhooks101] a round left: (re)arm the burst's release tail
 
     GetMuzzlePosition(pos, vBarrel, forward, right, up);
 
@@ -5993,6 +6009,65 @@ void Weapon::MakeNoise(Event *ev)
 //======================
 void Weapon::ShowInfo(float fDot, float fDist) {}
 
+// HZM coop [sndhooks101 2026-12-04] A BURST'S RELEASE TAIL. The disc missions' guns play the original's fire LOOP
+// one loop period per round (eadiscsfx slices it), and the original ends a held burst with "<gun>_END" - the echo and
+// mechanism after the trigger lets go (European Assault WpnFire_NPC_MP40_END, _PPSH_END, _MG42_END; the PC_ pair for
+// the player). MOHAA has no release event, so the tail is armed by every round and cancelled by the next: it sounds
+// one fire interval + one frame after the LAST round (a 1-round "burst" gets its tail too, as on the disc). Keyed by
+// this weapon's model: "<model>_reltail" (and "<model>_reltail_pc" for a player shooter, when the map has one), plus
+// "<tail>_far" when declared (the disc's far layers keep their own falloff). Positional on the gun; no alias = inert.
+void Weapon::CoopArmRelTail(firemode_t mode)
+{
+    bool bPc;
+
+    if (!G_CoopSndHooks()) {
+        return;
+    }
+
+    bPc = owner && owner->IsSubclassOfPlayer();
+    if (m_iCoopTailKnown != (bPc ? 2 : 1)) {
+        str sBase = G_CoopModelBase(this) + "_reltail";
+
+        m_sCoopTail = "";
+        if (bPc && G_CoopAliasExists((sBase + "_pc").c_str())) {
+            m_sCoopTail = sBase + "_pc";
+        } else if (G_CoopAliasExists(sBase.c_str())) {
+            m_sCoopTail = sBase;
+        }
+        m_iCoopTailKnown = bPc ? 2 : 1;
+    }
+    if (!m_sCoopTail.length()) {
+        return;
+    }
+
+    // the tail sounds once no round follows within the burst's own cadence: the measured gap since the last round
+    // (a round lands on a server frame, so it is often longer than firedelay), else firedelay, plus 2 frames
+    float fGap = FireDelay(mode);
+    if (m_fCoopTailLast >= 0 && level.time - m_fCoopTailLast < 0.5f && level.time - m_fCoopTailLast > fGap) {
+        fGap = level.time - m_fCoopTailLast;
+    }
+    m_fCoopTailLast = level.time;
+    CancelEventsOfType(EV_Weapon_CoopRelTail);
+    PostEvent(EV_Weapon_CoopRelTail, fGap + 2 * level.frametime);
+}
+
+void Weapon::CoopRelTail(Event *ev)
+{
+    str sFar;
+
+    if (!m_sCoopTail.length()) {
+        return;
+    }
+    Sound(m_sCoopTail, CHAN_AUTO);
+    sFar = m_sCoopTail + "_far";
+    if (G_CoopAliasExists(sFar.c_str())) {
+        Sound(sFar, CHAN_AUTO);
+    }
+    if (gi.Cvar_Get("coop_fireDebug", "0", 0)->integer) {
+        gi.Printf("^~^~^ RELTAIL %s t=%.3f\n", m_sCoopTail.c_str(), level.time);
+    }
+}
+
 //======================
 //Weapon::FallingAngleAdjust
 //======================
@@ -6032,7 +6107,16 @@ void Weapon::FallingAngleAdjust(Event *ev)
             setAngles(vAng);
         }
 
-        if (weapon_class >= 0) {
+        // HZM coop [sndhooks101 2026-12-04] a disc mission's dropped-weapon landing (European Assault ProjType_Weapon
+        // + _Snow / _Concrete / _DirtDry): coop_weapland_<surface>, then its class, when the map declares them
+        if (!G_CoopSurfSound(
+                this,
+                "coop_weapland",
+                trace.fraction < 1.0f ? trace.surfaceFlags : 0,
+                (gi.pointcontents(origin, 0) & MASK_WATER) != 0,
+                NULL
+            )
+            && weapon_class >= 0) {
             Sound(G_WeaponClassNumToName(weapon_class) + "_drop");
         }
 
