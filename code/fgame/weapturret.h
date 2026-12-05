@@ -142,6 +142,35 @@ protected:
 public:
     bool m_bHadOwner;
 
+    // HZM coop [eng102-mg 2026-12-05] the Frontline disc gunner holds the gun (FL FIDELITY AN57): his clip's 0xc808 /
+    // 0xc809 markers (tik frame commands coop_mghand 1 / 0 on the Actor) set / clear a hand hold; while held the gun is
+    // placed from his tag_weapon_right every frame (the disc: soldier vt 0x138 / 0x13c set byte +0x4540, the body
+    // update at XBE 0x69003 puts the gun's grip node 0x4c83c769 on his rt_hand attach frame). Inert unless a frame
+    // command or script turns it on; sv_hzmMgHand 0 = never. Not archived (coop is MP; the script sets it again).
+    SafePtr<Entity> m_pCoopHandActor;   // the holder (an Actor), NULL = not held
+    bool            m_bCoopHand;        // the hold is on (0xc808 seen, no 0xc809 since)
+    bool            m_bCoopHandRest;    // m_vCoopHandRest* hold the mount pose (taken at the first hold)
+    bool            m_bCoopHandGripSet; // coop_mghandgrip given: snap to that grip (the disc rule); else the offset
+                                        // is taken at the 0xc808 frame
+    bool            m_bCoopHandAimSet;  // m_vCoopHandAim is the AI's own gun aim this hold
+    int             m_iCoopHandTag;     // the holder's tag number (tag_weapon_right)
+    Vector          m_vCoopHandRestOrigin;
+    Vector          m_vCoopHandRestAngles;
+    Vector          m_vCoopHandGripPos; // the grip frame in the tag's frame: gun = tag * grip
+    float           m_mCoopHandGrip[3][3];
+    Vector          m_vCoopHandAim;     // the AI gunner's own aim (what TurretGun's AI think turned the gun to)
+    Vector          m_vCoopHandSeat;    // the holder's origin from the pivot in his yaw frame, taken at the hold
+    float           m_fCoopHandLog;     // next sv_hzmMgHandLog line
+
+    void CoopHandSet(Entity *pActor, bool bOn); // 0xc808 (bOn) / 0xc809 from the holder's clip
+    void CoopHandReset();                       // the disc RESETMMG: back to the mount pose
+    bool CoopHandHolds(Entity *pActor) const;   // is pActor holding this gun now?
+    void CoopHandThink();                       // per frame after the gun's own think
+    void CoopHandSeat(Entity *pActor, float fYaw, Vector &vOut) const; // where the holder stands at yaw fYaw
+    void EventCoopHandGrip(Event *ev);
+    void EventCoopHandReset(Event *ev);
+    void EventCoopHandHeld(Event *ev);
+
 private:
     int    m_iAIState;
     float  m_fAIConvergeTime;

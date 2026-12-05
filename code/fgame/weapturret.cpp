@@ -469,6 +469,274 @@ Event EV_Turret_CoopRestPitch
     "HZM coop: unmanned, the gun eases to this pitch (0 level, positive muzzle down) instead of dropping its butt",
     EV_NORMAL
 );
+// HZM coop [eng102-mg 2026-12-05] the Frontline disc gunner's hand hold (FL FIDELITY AN57)
+Event EV_Turret_CoopHandGrip
+(
+    "coop_mghandgrip",
+    EV_DEFAULT,
+    "VV",
+    "offset angles",
+    "HZM coop [eng102-mg]: the gun's frame in its holder's tag_weapon_right frame (offset in the tag's axes, angles of "
+    "the gun's axes in the tag's frame): a held gun snaps to it (the disc rule: its grip node on his hand). No "
+    "arguments = none: the gun keeps the offset it had from the hand at the 0xc808 frame",
+    EV_NORMAL
+);
+Event EV_Turret_CoopHandReset
+(
+    "coop_mghandreset",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop [eng102-mg]: the disc RESETMMG - the hold off and the gun back to its mount pose (where it was at its "
+    "first hold); nothing when it was never held",
+    EV_NORMAL
+);
+Event EV_Turret_CoopHandHeld
+(
+    "coop_mghandheld",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop [eng102-mg]: 1 while a gunner's hand holds this gun, else 0",
+    EV_GETTER
+);
+
+static int HZM_MgHandMode()
+{
+    // 0 = the hold never runs, 1 = the disc rule (the hand places the whole gun), 2 = the hand turns it on its mount
+    static cvar_t *cv = NULL;
+    if (!cv) {
+        cv = gi.Cvar_Get("sv_hzmMgHand", "1", 0);
+    }
+    return cv->integer;
+}
+
+static bool HZM_MgHandLog()
+{
+    static cvar_t *cv = NULL;
+    if (!cv) {
+        cv = gi.Cvar_Get("sv_hzmMgHandLog", "0", 0);
+    }
+    return cv->integer != 0;
+}
+
+bool TurretGun::CoopHandHolds(Entity *pActor) const
+{
+    return m_bCoopHand && pActor && m_pCoopHandActor == pActor && HZM_MgHandMode() != 0;
+}
+
+void TurretGun::CoopHandSeat(Entity *pActor, float fYaw, Vector& vOut) const
+{
+    float s = sin(DEG2RAD(fYaw));
+    float c = cos(DEG2RAD(fYaw));
+
+    vOut    = m_vCoopHandRestOrigin;
+    vOut[0] += c * m_vCoopHandSeat[0] - s * m_vCoopHandSeat[1];
+    vOut[1] += s * m_vCoopHandSeat[0] + c * m_vCoopHandSeat[1];
+    vOut[2] = pActor->origin[2];
+}
+
+void TurretGun::CoopHandSet(Entity *pActor, bool bOn)
+{
+    int           iTag;
+    orientation_t tor;
+    vec3_t        gax[3];
+    Vector        d;
+    float         s, c;
+    int           i, j;
+
+    if (!bOn) {
+        if (!m_bCoopHand || (pActor && m_pCoopHandActor != pActor)) {
+            return;
+        }
+        m_bCoopHand       = false;
+        m_bCoopHandAimSet = false;
+        m_pCoopHandActor  = NULL;
+        if (HZM_MgHandLog()) {
+            gi.Printf(
+                "^~^~^ MGHAND gun %d off (0xc809) actor %d t %.2f origin %.1f %.1f %.1f angles %.1f %.1f %.1f\n",
+                entnum,
+                pActor ? pActor->entnum : -1,
+                level.time,
+                origin[0],
+                origin[1],
+                origin[2],
+                angles[0],
+                angles[1],
+                angles[2]
+            );
+        }
+        return;
+    }
+
+    if (!pActor || !pActor->edict->tiki || HZM_MgHandMode() == 0) {
+        return;
+    }
+    if (m_bCoopHand && m_pCoopHandActor == pActor) {
+        return; // the disc sets the same byte again (777 carries five 0xc808)
+    }
+    if (owner && owner != pActor) {
+        return; // a player or another gunner has it
+    }
+    iTag = gi.Tag_NumForName(pActor->edict->tiki, "tag_weapon_right");
+    if (iTag < 0) {
+        return;
+    }
+    if (!m_bCoopHandRest) {
+        m_vCoopHandRestOrigin = origin;
+        m_vCoopHandRestAngles = angles;
+        m_bCoopHandRest       = true;
+    }
+
+    pActor->GetTag(iTag, &tor);
+    if (!m_bCoopHandGripSet) {
+        // the offset the gun has from the hand at this frame
+        AnglesToAxis(angles, gax);
+        d = origin - Vector(tor.origin);
+        for (i = 0; i < 3; i++) {
+            m_vCoopHandGripPos[i] = DotProduct(d, tor.axis[i]);
+            for (j = 0; j < 3; j++) {
+                m_mCoopHandGrip[j][i] = DotProduct(gax[j], tor.axis[i]);
+            }
+        }
+    }
+
+    // where he stands from the pivot, in his own yaw frame (the disc ATTACHTOWAYPOINT keeps him there)
+    d                 = pActor->origin - m_vCoopHandRestOrigin;
+    s                 = sin(DEG2RAD(pActor->angles[1]));
+    c                 = cos(DEG2RAD(pActor->angles[1]));
+    m_vCoopHandSeat   = Vector(c * d[0] + s * d[1], -s * d[0] + c * d[1], 0);
+    m_vCoopHandAim    = angles;
+    m_bCoopHandAimSet = true;
+    m_iCoopHandTag    = iTag;
+    m_pCoopHandActor  = pActor;
+    m_bCoopHand       = true;
+    m_fCoopHandLog    = 0;
+
+    if (HZM_MgHandLog()) {
+        gi.Printf(
+            "^~^~^ MGHAND gun %d on (0xc808) actor %d t %.2f mode %d grip %s %.1f %.1f %.1f seat %.1f %.1f hand %.1f %.1f "
+            "%.1f gun %.1f %.1f %.1f\n",
+            entnum,
+            pActor->entnum,
+            level.time,
+            HZM_MgHandMode(),
+            m_bCoopHandGripSet ? "snap" : "kept",
+            m_vCoopHandGripPos[0],
+            m_vCoopHandGripPos[1],
+            m_vCoopHandGripPos[2],
+            m_vCoopHandSeat[0],
+            m_vCoopHandSeat[1],
+            tor.origin[0],
+            tor.origin[1],
+            tor.origin[2],
+            origin[0],
+            origin[1],
+            origin[2]
+        );
+    }
+}
+
+void TurretGun::CoopHandReset()
+{
+    if (m_bCoopHand) {
+        CoopHandSet(m_pCoopHandActor, false);
+    }
+    m_bCoopHand      = false;
+    m_pCoopHandActor = NULL;
+    if (!m_bCoopHandRest) {
+        return;
+    }
+    setOrigin(m_vCoopHandRestOrigin);
+    setAngles(m_vCoopHandRestAngles);
+    if (HZM_MgHandLog()) {
+        gi.Printf("^~^~^ MGHAND gun %d reset (RESETMMG) t %.2f\n", entnum, level.time);
+    }
+}
+
+void TurretGun::CoopHandThink()
+{
+    Entity       *pActor;
+    orientation_t tor;
+    vec3_t        gax[3];
+    vec3_t        ang;
+    Vector        org;
+    int           i, j, iMode;
+
+    if (!m_bCoopHand) {
+        return;
+    }
+    pActor = m_pCoopHandActor;
+    iMode  = HZM_MgHandMode();
+    if (!iMode || !pActor || !pActor->edict->tiki || (owner && owner != pActor)) {
+        // the holder is gone or someone else took the gun: it stays where the hand left it
+        CoopHandSet(pActor, false);
+        m_bCoopHand      = false;
+        m_pCoopHandActor = NULL;
+        return;
+    }
+    pActor->GetTag(m_iCoopHandTag, &tor);
+    org = Vector(tor.origin);
+    for (i = 0; i < 3; i++) {
+        VectorMA(org, m_vCoopHandGripPos[i], tor.axis[i], org);
+        VectorClear(gax[i]);
+        for (j = 0; j < 3; j++) {
+            VectorMA(gax[i], m_mCoopHandGrip[i][j], tor.axis[j], gax[i]);
+        }
+    }
+    MatrixToEulerAngles(gax, ang);
+    if (iMode == 2) {
+        org = m_vCoopHandRestOrigin; // the hand turns the gun on its mount
+    }
+    setOrigin(org);
+    setAngles(Vector(ang));
+
+    if (HZM_MgHandLog() && level.time >= m_fCoopHandLog) {
+        m_fCoopHandLog = level.time + 0.5f;
+        gi.Printf(
+            "^~^~^ MGHAND gun %d follow actor %d t %.2f anim %d off-pivot %.1f angles %.1f %.1f %.1f aim %.1f %.1f\n",
+            entnum,
+            pActor->entnum,
+            level.time,
+            pActor->IsSubclassOfAnimate() ? static_cast<Animate *>(pActor)->CurrentAnim(0) : -1,
+            (org - m_vCoopHandRestOrigin).length(),
+            ang[0],
+            ang[1],
+            ang[2],
+            m_vCoopHandAim[0],
+            m_vCoopHandAim[1]
+        );
+    }
+}
+
+void TurretGun::EventCoopHandGrip(Event *ev)
+{
+    vec3_t ax[3];
+    int    i, j;
+
+    if (ev->NumArgs() < 2) {
+        m_bCoopHandGripSet = false;
+        return;
+    }
+    m_vCoopHandGripPos = ev->GetVector(1);
+    AnglesToAxis(ev->GetVector(2), ax);
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            m_mCoopHandGrip[i][j] = ax[i][j];
+        }
+    }
+    m_bCoopHandGripSet = true;
+}
+
+void TurretGun::EventCoopHandReset(Event *ev)
+{
+    CoopHandReset();
+}
+
+void TurretGun::EventCoopHandHeld(Event *ev)
+{
+    ev->AddInteger(m_bCoopHand ? 1 : 0);
+}
 
 void TurretGun::EventCoopGetAmmo(Event *ev)
 {
@@ -699,6 +967,9 @@ CLASS_DECLARATION(Weapon, TurretGun, NULL) {
     {&EV_Turret_CoopFlMgShot,         &TurretGun::EventCoopFlMgShot          },
     {&EV_Turret_CoopHeatRates,        &TurretGun::EventCoopHeatRates         },
     {&EV_Turret_CoopRestPitch,        &TurretGun::EventCoopRestPitch         },
+    {&EV_Turret_CoopHandGrip,         &TurretGun::EventCoopHandGrip          }, // HZM coop [eng102-mg]
+    {&EV_Turret_CoopHandReset,        &TurretGun::EventCoopHandReset         }, // HZM coop [eng102-mg]
+    {&EV_Turret_CoopHandHeld,         &TurretGun::EventCoopHandHeld          }, // HZM coop [eng102-mg]
     {&EV_Turret_SetUsable,            &TurretGun::EventSetUsable             },
     {&EV_Turret_IdleCheckOffset,      &TurretGun::SetIdleCheckOffset         },
     {&EV_Turret_P_ViewOffset,         &TurretGun::P_SetViewOffset            },
@@ -748,6 +1019,12 @@ TurretGun::TurretGun()
     m_bCoopNoResupply = false;
     m_bCoopAiBelt     = false;
     m_bCoopFlMgScripted = false; // HZM coop [flmg99]
+    m_bCoopHand        = false; // HZM coop [eng102-mg] the disc hand hold: off
+    m_bCoopHandRest    = false;
+    m_bCoopHandGripSet = false;
+    m_bCoopHandAimSet  = false;
+    m_iCoopHandTag     = -1;
+    m_fCoopHandLog     = 0;
     m_fCoopAiRofDebt  = 1.0f;
     m_bCoopDryLatch   = false;
     m_fCoopHeatRate   = 50.0f;
@@ -2106,6 +2383,10 @@ void TurretGun::AI_ThinkActive()
 
 void TurretGun::Think(void)
 {
+    if (m_bCoopHand && m_bCoopHandAimSet) {
+        setAngles(m_vCoopHandAim); // HZM coop [eng102-mg] the AI aims from its own last aim, not from the hand's
+    }
+
     if (!owner && (m_bHadOwner || !aim_target)) {
         // HZM coop: keep cooling the barrel while UNMANNED (and clear any overheat lockout) so the heat
         // does not freeze when a player dismounts - it cools on its own (~7s from full) whether or not
@@ -2122,6 +2403,14 @@ void TurretGun::Think(void)
         P_ThinkActive();
     } else {
         AI_ThinkActive();
+    }
+
+    // HZM coop [eng102-mg] a hand-held gun: the AI's own aim (turned from where the AI left it, not from the hand)
+    // is kept for the holder's body yaw, then the hand places the gun
+    if (m_bCoopHand) {
+        m_vCoopHandAim    = angles;
+        m_bCoopHandAimSet = true;
+        CoopHandThink();
     }
 }
 

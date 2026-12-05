@@ -351,6 +351,11 @@ void VehicleTurretGun::Think(void)
     }
 
     UpdateCollisionEntity();
+
+    // HZM coop [eng102-mg] a hand-held gun (inert unless a disc gunner's clip turned the hold on)
+    if (m_bCoopHand) {
+        CoopHandThink();
+    }
 }
 
 void VehicleTurretGun::P_UserAim(usercmd_t *ucmd)

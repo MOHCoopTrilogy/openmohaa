@@ -932,6 +932,9 @@ public:
     bool  m_bHzmGunSeat;
     // HZM coop [flgroups 2026-12-01] coop_nofacewall: DontFaceWall skipped (a disc balcony man faces his target)
     bool  m_bHzmNoDfw;
+    // HZM coop [eng102-mg 2026-12-05] coop_mghandgun: the gun a Frontline disc gunner's hand holds (the disc bi_fd);
+    // NULL = his turret. Not archived
+    SafePtr<TurretGun> m_pHzmHandGun;
     // HZM coop [flface 2026-12-02] coop_faceanim: the face layer slot (14 / 15, -1 none, -14 / -15 fading out),
     // cross-fade time and progress (0..1). Not archived: the level script sets the face again.
     int   m_iHzmFaceSlot;
@@ -1717,6 +1720,8 @@ public:
     void             EventSetBalconyHeight(Event *ev);
     void             EventSetTurretSeat(Event *ev);
     void             EventSetNoFaceWall(Event *ev); // HZM coop [flgroups]
+    void             EventCoopMgHand(Event *ev);    // HZM coop [eng102-mg]
+    void             EventCoopMgHandGun(Event *ev); // HZM coop [eng102-mg]
     void             EventCoopFaceAnim(Event *ev); // HZM coop [flface]
     void             CoopFaceUpdate(void);         // HZM coop [flface]
     void             EventGetBalconyHeight(Event *ev);
