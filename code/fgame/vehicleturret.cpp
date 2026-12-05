@@ -270,6 +270,7 @@ VehicleTurretGun::VehicleTurretGun()
     m_bRemoveOnDeath  = true;
     m_eSoundState     = STT_OFF;
     m_iCoopTilt       = 0; // HZM coop [sndhooks101]
+    m_fCoopTiltQuiet  = -1;
     m_fNextSoundState = level.time;
 
     m_fWarmupDelay         = 0;
@@ -845,8 +846,19 @@ void VehicleTurretGun::UpdateSound(void)
         fDiff = fYawDiff;
         if (m_iCoopTilt == 0 && fPitchDiff > 0.5f) {
             m_iCoopTilt = 1;
-        } else if (m_iCoopTilt == 1 && fPitchDiff < 0.5f) {
-            m_iCoopTilt = 0;
+            if (gi.Cvar_Get("coop_fireDebug", "0", 0)->integer) {
+                gi.Printf("^~^~^ TILT start %d yawdiff %.1f t=%.3f\n", entnum, fYawDiff, level.time);
+            }
+        } else if (m_iCoopTilt == 1 && fPitchDiff >= 0.5f) {
+            m_fCoopTiltQuiet = -1;
+        } else if (m_iCoopTilt == 1 && m_fCoopTiltQuiet < 0) {
+            m_fCoopTiltQuiet = level.time;     // settling: the barrel stops only after 0.2 s under the threshold
+        } else if (m_iCoopTilt == 1 && level.time - m_fCoopTiltQuiet >= 0.2f) {
+            m_iCoopTilt      = 0;
+            m_fCoopTiltQuiet = -1;
+            if (gi.Cvar_Get("coop_fireDebug", "0", 0)->integer) {
+                gi.Printf("^~^~^ TILT stop %d t=%.3f\n", entnum, level.time);
+            }
             if (m_eSoundState == STT_OFF) {
                 StopLoopSound();
             }

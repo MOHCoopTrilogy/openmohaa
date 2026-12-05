@@ -1074,6 +1074,7 @@ Weapon::Weapon()
     // the term latch at maximum spread permanently.
     m_fCoopSubNext        = 0.0f;   // player memory is not zeroed - seed every member
     m_iCoopTailKnown      = 0;      // HZM coop [sndhooks101]
+    m_fCoopTailLast       = -1;
     m_fCoopMoveSpread     = 0.0f;
     m_fCoopMoveSpreadTime = 0.0f;
     // HZM coop [user 2026-09-04] QUICK-DRAW SIDEARM. Same rule as the three above and for the same
@@ -6039,8 +6040,15 @@ void Weapon::CoopArmRelTail(firemode_t mode)
         return;
     }
 
+    // the tail sounds once no round follows within the burst's own cadence: the measured gap since the last round
+    // (a round lands on a server frame, so it is often longer than firedelay), else firedelay, plus 2 frames
+    float fGap = FireDelay(mode);
+    if (m_fCoopTailLast >= 0 && level.time - m_fCoopTailLast < 0.5f && level.time - m_fCoopTailLast > fGap) {
+        fGap = level.time - m_fCoopTailLast;
+    }
+    m_fCoopTailLast = level.time;
     CancelEventsOfType(EV_Weapon_CoopRelTail);
-    PostEvent(EV_Weapon_CoopRelTail, FireDelay(mode) + level.frametime);
+    PostEvent(EV_Weapon_CoopRelTail, fGap + 2 * level.frametime);
 }
 
 void Weapon::CoopRelTail(Event *ev)

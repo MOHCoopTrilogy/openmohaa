@@ -221,6 +221,7 @@ protected:
     float m_fCoopSubNext;   // HZM coop - gun sub layer: next time this weapon may thump
     // HZM coop [sndhooks101] the release tail: "<model>_reltail" (_pc for a player), resolved per shooter kind
     str   m_sCoopTail;
+    float m_fCoopTailLast;    // level.time of the last round (the burst cadence for the tail delay)
     int   m_iCoopTailKnown;   // 0 = unresolved, 1 = for an AI shooter, 2 = for a player
     float m_fCoopMoveSpread;
     float m_fCoopMoveSpreadTime;

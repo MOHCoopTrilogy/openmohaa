@@ -59,6 +59,7 @@ protected:
     SOUND_STATE_TURRET              m_eSoundState;
     float                           m_fNextSoundState;
     int                             m_iCoopTilt; // HZM coop [sndhooks101] 0 = still, 1 = tilting
+    float m_fCoopTiltQuiet; // HZM coop [sndhooks101] level.time the pitch first fell under the stop threshold (-1 = moving)
     str                             m_sSoundSet;
 
     // added in 2.0
