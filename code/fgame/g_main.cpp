@@ -298,6 +298,7 @@ void G_InitGame(int levelTime, int randomSeed)
     gi.Cvar_Get("sv_hzmFlStop", "1", CVAR_ROM); // HZM coop [anim-eng animgaps-7]: 1 coop_flstop (FL disc soldier stop clip)
     gi.Cvar_Get("sv_hzmFaceLayer", "1", CVAR_ROM); // HZM coop [flface]: Actor coop_faceanim exists (FL face layer)
     gi.Cvar_Get("sv_hzmFlMg", "1", CVAR_ROM); // HZM coop [flmg99]: TurretGun coop_flmgscripted / coop_flmgshot (FL disc gunners)
+    gi.Cvar_Get("sv_hzmSndHooks", "1", CVAR_ROM | CVAR_SERVERINFO); // HZM coop [sndhooks101]: per-map alias override (ubersound/maps/<map>.scr), prop / weapon landing by surface, helmet hits, step stop + stance foley, <model>_reltail / _mount / _overheat, vehicle turret tilt, cgame <alias>_pc on a manned turret
 
     // HZM 2026-08-05 - deploy-truth fingerprint (sweep detector rank 4): one line proving which
     // build and which protocol constants THIS module carries. The sweep harness asserts every
@@ -1230,6 +1231,27 @@ void G_RegisterSounds(void)
         // In 1.11 and below, the entire ubersound folder is parsed
         // only in dedicated mode
         return;
+    }
+
+    // HZM coop [sndhooks101] the map's own alias file first: its pools replace every later declaration of them
+    // (G_CoopAliasFilter, scriptmaster.cpp)
+    G_CoopAliasOverrideReset();
+    {
+        cvar_t     *pOv  = gi.Cvar_Get("coop_aliasOverride", "1", 0);
+        cvar_t     *pMap = gi.Cvar_Get("mapname", "", 0);
+        const char *szOv;
+
+        if (pOv->integer && pMap && pMap->string[0]) {
+            szOv = va("ubersound/maps/%s.scr", pMap->string);
+            if (gi.FS_ReadFile(szOv, NULL, qtrue) > 0) {
+                str sOv = szOv;
+
+                G_CoopAliasOverridePass(qtrue);
+                G_RegisterSoundsForFile(sOv.c_str());
+                G_CoopAliasOverridePass(qfalse);
+                gi.Printf("^~^~^ ALIASOVERRIDE %s: %d pools\n", sOv.c_str(), G_CoopAliasOverrideCount());
+            }
+        }
     }
 
     fileList = gi.FS_ListFiles("ubersound/", "scr", qfalse, &numFiles);

@@ -2520,6 +2520,9 @@ Player::Player()
     m_iCoopNadeState  = 0;       // HZM coop [user 2026-08-24] - quick grenade
     m_fCoopHeadYaw    = 0;       // HZM coop [user 2026-08-24] - head look / torso lag
     m_bCoopProne      = false;   // HZM coop [user 2026-08-24] - prone
+    m_iCoopFoleyStance = -1;     // HZM coop [sndhooks101]
+    m_bCoopFoleyMoving = false;
+    m_fCoopFoleyMoveT  = 0;
     m_fCoopProneBodyYaw = 0;   // P1 fluidity
     m_bCoopWounded    = false;   // HZM coop - bug-1324
     m_iCoopLimpSent   = -1;      // force the first coop_limpView stuff, whatever its value
@@ -6244,6 +6247,7 @@ void Player::ClientThink(void)
     TickCoopLook(); // HZM coop - head tracking + torso counter-rotation
     TickCoopProne(); // HZM coop - hold crouch to go prone
     TickCoopStress(); // HZM coop - server-side stress envelope (drives weapon spread)
+    TickCoopFoley(); // HZM coop [sndhooks101] - step stop + stance foley (disc missions only: alias-gated)
     TickCoopRecoil(); // HZM coop - hand the authored recoil back at the weapon's recentre speed
     // HZM coop [user 2026-08-27] publish the active weapon's handling weight, change-only. The client
     // uses it to slow the raise and weight the punch; only the server can resolve it, because the
@@ -15829,6 +15833,59 @@ void Player::TickCoopProne()
 // SUPPRESSION is the headline term (weight 0.45) and the only one the client had that the server did
 // not. It is fed by BulletAttack the same way player fire already suppresses AI (coop_aiSuppress,
 // weaputils.cpp) - one trace, one radius scan, per fire event.
+// HZM coop [sndhooks101 2026-12-04] THE PLAYER'S STEP STOP AND STANCE FOLEY. The European Assault original plays
+// "Mvmt_Step_Stop[_<surface>]" when the player stops walking (the action table at .data 0x3770e0, the same
+// "<pfx>_<action>_<surface>" -> "<pfx>_<action>" fallback as its footsteps) and "Mvmt_<from>2<to>" on every stance
+// change (Stand2Prone, Crouch2Prone, Prone2Stand, Prone2Crouch, Stand2Crouch, Crouch2Stand). MOHAA has neither event.
+// Here: a walk of at least 0.25 s that ends on the ground plays "coop_stepstop_<footstep surface>" (else
+// "coop_stepstop"), and a change between stand / crouch (PMF_DUCKED) / prone (m_bCoopProne) plays
+// "coop_stance_<from>2<to>". Server-side and positional, like the footsteps' non-PVS copy. Only the converter declares
+// these aliases (the map's override file), so every other map is silent here; coop_sndHooks 0 = off.
+void Player::TickCoopFoley()
+{
+    static const char *szStance[3] = {"stand", "crouch", "prone"};
+    int                iStance;
+    bool               bMoving;
+    float              fSpeed;
+
+    if (!G_CoopSndHooks() || deadflag || IsSpectator() || !client) {
+        m_iCoopFoleyStance = -1;
+        m_bCoopFoleyMoving = false;
+        return;
+    }
+
+    iStance = m_bCoopProne ? 2 : ((client->ps.pm_flags & PMF_DUCKED) ? 1 : 0);
+    if (m_iCoopFoleyStance >= 0 && iStance != m_iCoopFoleyStance && !m_pTurret && !m_pVehicle) {
+        str sSt = va("coop_stance_%s2%s", szStance[m_iCoopFoleyStance], szStance[iStance]);
+
+        if (G_CoopAliasExists(sSt.c_str())) {
+            Sound(sSt, CHAN_AUTO);
+        }
+    }
+    m_iCoopFoleyStance = iStance;
+
+    fSpeed  = Vector(velocity.x, velocity.y, 0).length();
+    bMoving = groundentity && fSpeed > 40.0f && !m_pTurret && !m_pVehicle && !GetLadder();
+    if (bMoving && !m_bCoopFoleyMoving) {
+        m_fCoopFoleyMoveT = level.time;
+    } else if (!bMoving && m_bCoopFoleyMoving && groundentity && level.time - m_fCoopFoleyMoveT >= 0.25f
+               && !(gi.pointcontents(origin, 0) & MASK_WATER)) {
+        trace_t tr = G_Trace(
+            origin + Vector(0, 0, 4), vec_zero, vec_zero, origin - Vector(0, 0, 24), this, MASK_SOLID, qfalse,
+            "CoopStepStop"
+        );
+        str     sStop = va("coop_stepstop_%s", G_CoopSurfName(tr.fraction < 1.0f ? tr.surfaceFlags : 0));
+
+        if (!G_CoopAliasExists(sStop.c_str())) {
+            sStop = "coop_stepstop";
+        }
+        if (G_CoopAliasExists(sStop.c_str())) {
+            Sound(sStop, CHAN_AUTO);
+        }
+    }
+    m_bCoopFoleyMoving = bMoving;
+}
+
 void Player::TickCoopStress()
 {
     // [vet] same per-usercmd trap as the recoil recovery and the prone dwell: this runs once per

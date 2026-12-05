@@ -58,6 +58,7 @@ protected:
     bool                            m_bLockedAim;
     SOUND_STATE_TURRET              m_eSoundState;
     float                           m_fNextSoundState;
+    int                             m_iCoopTilt; // HZM coop [sndhooks101] 0 = still, 1 = tilting
     str                             m_sSoundSet;
 
     // added in 2.0

@@ -3134,6 +3134,24 @@ float BulletAttack(
                             }
                             gi.MSG_WriteBits(bulletlarge, bulletbits);
                             gi.MSG_EndCGM();
+
+                            // HZM coop [sndhooks101 2026-12-04] A ROUND ON A HELMET. The European Assault original plays
+                            // ProjType_Bullet_Helmet (PC_ProjType_Bullet_Helmet for the player's own shot) when a round
+                            // strikes a soldier's helmet; MOHAA has the location (HITLOC_HELMET, the sphere above the head
+                            // bone) but no sound for it. Keyed by the TARGET's model: "<model>_bh_helmet" (+ "_pc" when a
+                            // player fired), so only a model the converter gives a helmet hit (one that wears a helmet on
+                            // the disc) plays one. Positional at the impact; the flesh hit still plays beside it.
+                            if (trace.location == HITLOC_HELMET && G_CoopSndHooks()) {
+                                str sHelm = G_CoopModelBase(ent) + "_bh_helmet";
+                                str sPc   = sHelm + "_pc";
+                                Vector vHelm(vTmpEnd);
+
+                                if (owner && owner->IsSubclassOfPlayer() && G_CoopAliasExists(sPc.c_str())) {
+                                    ent->Sound(sPc, CHAN_AUTO, -1, -1, &vHelm);
+                                } else if (G_CoopAliasExists(sHelm.c_str())) {
+                                    ent->Sound(sHelm, CHAN_AUTO, -1, -1, &vHelm);
+                                }
+                            }
                         } else if (ent->edict->r.contents & CONTENTS_SOLID) {
                             gi.SetBroadcastVisible(vTmpEnd, vBarrel); // HZM coop: also broadcast to the SHOOTER's PVS (muzzle), not just the impact's, so bullet impact effects (wall holes + flesh BLOOD) reach a distant shooter - was (vTmpEnd, NULL) = impact PVS only = no blood on far targets
                             gi.MSG_StartCGM(BG_MapCGMToProtocol(g_protocol, CGM_BULLET_7));

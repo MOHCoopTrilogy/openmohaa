@@ -848,6 +848,14 @@ inline str Entity::GetRandomAlias(str name, AliasListNode_t **ret)
     return realname;
 }
 
+// HZM coop [sndhooks101 2026-12-04] the sound hooks of the disc missions (object.cpp). Every hook plays only an alias
+// that exists, and only the converter declares them, so stock / mod maps are untouched; coop_sndHooks 0 = all off.
+qboolean    G_CoopSndHooks(void);
+qboolean    G_CoopAliasExists(const char *name);
+const char *G_CoopSurfName(int surfaceFlags);
+qboolean    G_CoopSurfSound(Entity *self, const char *szFamily, int surfaceFlags, qboolean bWater, Vector *pOrigin);
+str         G_CoopModelBase(Entity *ent);
+
 inline bool Entity::AreasConnected(const Entity *other)
 {
     return gi.AreasConnected(edict->r.areanum, other->edict->r.areanum) != 0;

@@ -382,6 +382,24 @@ void CG_RegisterSounds(void)
     
     qsort(fileList, numFiles, sizeof(char *), &qsort_compare_strings);
 
+    // HZM coop [sndhooks101] the map's own alias file first: its pools replace every later declaration of them
+    // (CG_CoopAliasFilter, cg_commands.cpp; the server half is g_main.cpp G_RegisterSounds)
+    CG_CoopAliasOverrideReset();
+    {
+        cvar_t *pOv = cgi.Cvar_Get("coop_aliasOverride", "1", 0);
+        char    szOv[MAX_QPATH];
+        char    szMap[MAX_QPATH];
+
+        COM_StripExtension(COM_SkipPath(cgs.mapname), szMap, sizeof(szMap));
+        Com_sprintf(szOv, sizeof(szOv), "ubersound/maps/%s.scr", szMap);
+        if (pOv->integer && szMap[0] && cgi.FS_ReadFile(szOv, NULL, qtrue) > 0) {
+            CG_CoopAliasOverridePass(qtrue);
+            CG_RegisterSoundsForFile(szOv);
+            CG_CoopAliasOverridePass(qfalse);
+            cgi.Printf("^~^~^ ALIASOVERRIDE %s: %d pools (client)\n", szOv, CG_CoopAliasOverrideCount());
+        }
+    }
+
     for (i = 0; i < numFiles; i++) {
         // Added in 2.0
         //  Since 2.0, all files in the ubersound folder

@@ -443,6 +443,78 @@ static int bLoadForMap(char *psMapsBuffer, const char *name)
     return false;
 }
 
+// HZM coop [sndhooks101 2026-12-04] PER-MAP ALIAS OVERRIDE. A converted disc mission must replace a pool the mod
+// declares for every coop map (coop_helmland_*, coop_magland_* - coop_audio.scr, maps "m e t dm obj train co"), but
+// qcommon/alias.c keeps the FIRST declaration of a name and ubersound/*.scr load in name order, so coop_audio.scr ('c')
+// always beat the converter's ea_<l>_sfx.scr ('e') and the mission could only ADD members to the mod's pool.
+// G_RegisterSounds now parses ubersound/maps/<mapname>.scr FIRST (G_CoopAliasOverridePass), recording each alias's
+// STEM (the name without a "#n" variant suffix). Every later global alias that would join one of those pools - a name
+// that starts with the stem and does not go on with '_', alias.c Alias_ListFindRandomRange's own rule - is dropped,
+// so the map's file owns the whole pool. Stock / older engines list ubersound/ without subfolders and never read the
+// file: the mod's sounds stay (graceful). coop_aliasOverride 0 = off. The cgame mirror is cg_commands.cpp.
+#define COOP_ALIAS_STEMS_MAX 512
+static char     g_coopAliasStems[COOP_ALIAS_STEMS_MAX][MAX_QPATH];
+static int      g_coopAliasNumStems = 0;
+static qboolean g_coopAliasPass     = qfalse;
+
+void G_CoopAliasOverrideReset(void)
+{
+    g_coopAliasNumStems = 0;
+    g_coopAliasPass     = qfalse;
+}
+
+void G_CoopAliasOverridePass(qboolean bOn)
+{
+    g_coopAliasPass = bOn;
+}
+
+int G_CoopAliasOverrideCount(void)
+{
+    return g_coopAliasNumStems;
+}
+
+static void G_CoopAliasStem(const char *name, char *out)
+{
+    const char *h;
+
+    Q_strncpyz(out, name, MAX_QPATH);
+    h = strchr(out, '#');
+    if (h) {
+        out[h - out] = 0;
+    }
+}
+
+// true = drop this global alias (a later file's member of a pool the map's override file owns)
+static qboolean G_CoopAliasFilter(const char *name)
+{
+    char stem[MAX_QPATH];
+    int  i;
+    int  n;
+
+    if (!name || !name[0]) {
+        return qfalse;
+    }
+    if (g_coopAliasPass) {
+        G_CoopAliasStem(name, stem);
+        for (i = 0; i < g_coopAliasNumStems; i++) {
+            if (!Q_stricmp(g_coopAliasStems[i], stem)) {
+                return qfalse;
+            }
+        }
+        if (g_coopAliasNumStems < COOP_ALIAS_STEMS_MAX) {
+            Q_strncpyz(g_coopAliasStems[g_coopAliasNumStems++], stem, MAX_QPATH);
+        }
+        return qfalse;
+    }
+    for (i = 0; i < g_coopAliasNumStems; i++) {
+        n = strlen(g_coopAliasStems[i]);
+        if (!Q_stricmpn(name, g_coopAliasStems[i], n) && name[n] != '_') {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
 void ScriptMaster::RegisterAliasAndCache(Event *ev)
 {
     int      i;
@@ -452,6 +524,10 @@ void ScriptMaster::RegisterAliasAndCache(Event *ev)
 
     if (ev->NumArgs() < 2) {
         return;
+    }
+
+    if (G_CoopAliasFilter(ev->GetString(1).c_str())) {
+        return; // HZM coop [sndhooks101] a member of a pool the map's override file owns
     }
 
     // Get the parameters for this alias command
@@ -514,6 +590,10 @@ void ScriptMaster::RegisterAlias(Event *ev)
 
     if (ev->NumArgs() < 2) {
         return;
+    }
+
+    if (G_CoopAliasFilter(ev->GetString(1).c_str())) {
+        return; // HZM coop [sndhooks101] a member of a pool the map's override file owns
     }
 
     // Get the parameters for this alias command

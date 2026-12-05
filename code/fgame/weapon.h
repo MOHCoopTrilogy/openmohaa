@@ -219,6 +219,9 @@ protected:
     // HZM coop [user 2026-08-21] movement-spread penalty state. Sampled at each shot; rises
     // instantly with speed and SETTLES over time, so stopping is not instantly accurate.
     float m_fCoopSubNext;   // HZM coop - gun sub layer: next time this weapon may thump
+    // HZM coop [sndhooks101] the release tail: "<model>_reltail" (_pc for a player), resolved per shooter kind
+    str   m_sCoopTail;
+    int   m_iCoopTailKnown;   // 0 = unresolved, 1 = for an AI shooter, 2 = for a player
     float m_fCoopMoveSpread;
     float m_fCoopMoveSpreadTime;
     float m_fZoomMovement;
@@ -509,6 +512,8 @@ public:
     void           WorldHitSpawn(firemode_t mode, Vector org, Vector angles, float life);
     void           MakeNoise(Event *ev);
     void           FallingAngleAdjust(Event *ev);
+    void           CoopArmRelTail(firemode_t mode); // HZM coop [sndhooks101]
+    void           CoopRelTail(Event *ev);
     float          GetMovementSpeed() const;
     qboolean       GetUseCrosshair() const;
 

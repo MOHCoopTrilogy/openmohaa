@@ -217,6 +217,9 @@ orientation_t G_TIKI_Orientation(gentity_t *edict, int num);
 SkelMat4     *G_TIKI_Transform(gentity_t *edict, int num);
 qboolean      G_TIKI_IsOnGround(gentity_t *edict, int num, float threshold);
 qboolean      G_Command_ProcessFile(const char *filename, qboolean quiet);
+void          G_CoopAliasOverrideReset(void);     // HZM coop [sndhooks101] scriptmaster.cpp
+void          G_CoopAliasOverridePass(qboolean bOn);
+int           G_CoopAliasOverrideCount(void);
 
 char *G_TimeString(float fTime);
 char *CanonicalTikiName(const char *szInName);

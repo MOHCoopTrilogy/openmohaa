@@ -961,6 +961,10 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
 
     // cg_footprints.c - HZM coop footprints in snow / mud / soft dirt
     void CG_InitFootprints(void);
+    // HZM coop [sndhooks101] per-map alias override (cg_commands.cpp)
+    void CG_CoopAliasOverrideReset(void);
+    void CG_CoopAliasOverridePass(qboolean bOn);
+    int  CG_CoopAliasOverrideCount(void);
     // cg_hzm_byofx.c - HZM coop [standins r8] per-map disc effect overrides (fx/byo/<map>.fxmap)
     void      CG_HzmByoFxInit(void);
     int       CG_HzmByoFlash(const char *tikiName, const void *tiki, int entnum, int firstPerson, const char **models, int numModels,

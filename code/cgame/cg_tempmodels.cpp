@@ -1141,6 +1141,46 @@ qboolean ClientGameCommandManager::TempModelPhysics(ctempmodel_t *p, float ftime
                 p->cgd.flags2 &= ~(T2_ACCEL | T2_MOVE | T2_AMOVE);
             }
         } else {
+            // HZM coop [sndhooks101 2026-12-04] A DISC MISSION'S SMALL-OBJECT LANDING. Frontline plays its ImpBnk
+            // "small object" event (event 2) by the surface a falling object strikes (the Garand's empty clip on stone
+            // / dirt / metal / wood); MOHAA's tempmodel has one bounce sound for every surface. When the map declares
+            // "<model>_bounce_<footstep surface>" (else "<model>_bounce") for this tempmodel's model, that plays in
+            // place of the bouncesound, with the same once / repeat rule. Only the converter declares them.
+            if ((p->cgd.flags & (T_BOUNCESOUNDONCE | T_BOUNCESOUND)) && p->modelname.length()) {
+                static const char *szSurf[] = {
+                    "stone", "foliage", "snow", "carpet", "sand", "puddle", "glass", "gravel",
+                    "mud", "dirt", "grill", "grass", "paper", "wood", "metal"
+                };
+                static const int iSurf[] = {
+                    SURF_ROCK, SURF_FOLIAGE, SURF_SNOW, SURF_CARPET, SURF_SAND, SURF_PUDDLE, SURF_GLASS, SURF_GRAVEL,
+                    SURF_MUD, SURF_DIRT, SURF_GRILL, SURF_GRASS, SURF_PAPER, SURF_WOOD, SURF_METAL
+                };
+                char             szBase[MAX_QPATH];
+                const char      *szS = "stone";
+                AliasListNode_t *pNode = NULL;
+                str              sBounce;
+                int              k;
+
+                COM_StripExtension(COM_SkipPath(p->modelname.c_str()), szBase, sizeof(szBase));
+                for (k = 0; k < (int)(sizeof(iSurf) / sizeof(iSurf[0])); k++) {
+                    if ((trace.surfaceFlags & MASK_SURF_TYPE) == iSurf[k]) {
+                        szS = szSurf[k];
+                        break;
+                    }
+                }
+                sBounce = va("%s_bounce_%s", szBase, szS);
+                if (!cgi.Alias_FindRandom(sBounce.c_str(), &pNode) || !pNode) {
+                    sBounce = va("%s_bounce", szBase);
+                    pNode   = NULL;
+                    if (!cgi.Alias_FindRandom(sBounce.c_str(), &pNode) || !pNode) {
+                        sBounce = "";
+                    }
+                }
+                if (sBounce.length()) {
+                    p->cgd.bouncesound = sBounce;
+                }
+            }
+
             if (p->cgd.flags & T_BOUNCESOUNDONCE) {
                 vec3_t org;
                 VectorCopy(p->cgd.origin, org);
