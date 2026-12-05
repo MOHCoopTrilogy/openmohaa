@@ -175,11 +175,21 @@ void CG_MakeBulletHoleSound(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarg
         fVolume = 0.75f;
     }
 
+    // [flrest102] a disc map's hitsnd line for the material this trace hit (EA 1_11 WoodHollow, FIDELITY C165)
+    {
+        const char *pszHitSnd = CG_HzmByoHitSnd(trace.shaderNum);
+        if (pszHitSnd) {
+            sSoundName = pszHitSnd;
+        }
+    }
+
     commandManager.PlaySound(sSoundName, vFrom, -1, fVolume, -1.f, -1.f, 1);
 }
 
 // [discfx] the hitsfx slot of the hole being made: -2 none (stock), -1 no effect, >= 0 the slot (cg_hzm_byofx.c)
 static int s_iHzmHitSfx = -2;
+// [flrest102] the hitsnd alias of the hole being made (NULL = the surface's snd_bh_*), set with s_iHzmHitSfx
+static const char *s_pszHzmHitSnd = NULL;
 
 static void CG_MakeBulletHoleType(
     const vec3_t i_vPos, const vec3_t i_vNorm, int iLarge, int iEffectNum, float fRadius, qboolean bMakeSound
@@ -246,6 +256,9 @@ static void CG_MakeBulletHoleType(
             fVolume = 0.75f;
         }
 
+        if (s_pszHzmHitSnd) {
+            sBulletHole = s_pszHzmHitSnd; // [flrest102] hitsnd
+        }
         commandManager.PlaySound(sBulletHole, i_vPos, -1, fVolume, -1.f, -1.f, 1);
     }
 
@@ -402,8 +415,10 @@ CG_MakeBulletHole(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarge, trace_t
     }
 
     s_iHzmHitSfx = CG_HzmByoHitSfx(trace.shaderNum); // [discfx] the disc material's own impact effect
+    s_pszHzmHitSnd = bMakeSound ? CG_HzmByoHitSnd(trace.shaderNum) : NULL; // [flrest102] and its own impact sound
     CG_MakeBulletHoleType(vFrom, i_vNorm, iLarge, iEffect, fRadius, bMakeSound);
     s_iHzmHitSfx = -2;
+    s_pszHzmHitSnd = NULL;
 }
 
 static void CG_MakeBubbleTrail(const vec3_t i_vStart, const vec3_t i_vEnd, int iLarge, float alpha = 1.0f)

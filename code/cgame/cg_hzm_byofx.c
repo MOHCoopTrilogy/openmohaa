@@ -58,6 +58,13 @@ Lines, '//' comments, first matching line wins (put gun-specific lines before ge
         [discfx] every gun volley on this map plays <disc-model> at the barrel along the shot (the disc's own muzzle
         puff, which its game code spawns each shot), and the mod's own chance-based smoke wisps (coop_smokeWhip*,
         coop_barrelSmoke) are not drawn here. Shares the 32 extra slots with hitsfx.
+    hitsnd <hit-shader-prefix> <sound-alias>
+        [flrest102 2026-12-05] a bullet hole whose trace hit a BSP shader whose name starts with <hit-shader-prefix>
+        (the same prefix rule as hitsfx) plays <sound-alias> in place of its surface's snd_bh_* sound, at the same
+        volume. For a disc material the converter gives its own collision shader while keeping MOHAA's surface type
+        (EA 1_11 collision type 5 WoodHollow: SURF_WOOD for steps, decals and bullet physics, but the disc's own
+        ProjType_Bullet_WoodHollow impact - EA FIDELITY C165). An older cgame skips the line (unknown directive) and
+        keeps the surface's sound.
 
 A "gun" = an emitter whose tiki path starts with models/weapons/ or models/statweapons/.
 cg_hzmByoFx 0 = off (stock look), 1 = on (default), 2 = on + a ^~^~^ BYOFX line for each swap (rate-limited).
@@ -89,6 +96,8 @@ static int     s_numDecal;
 static int     s_numMarkShader;     // [collide6] markshader lines
 static int     s_numHitSfx;         // [discfx] hitsfx lines
 static int     s_hits;              // [discfx] hitsfx impacts played
+static int     s_numHitSnd;         // [flrest102] hitsnd lines
+static int     s_hitSnds;           // [flrest102] hitsnd sounds played
 // [discfx] model -> special-effect slot, kept across CG_HzmByoFxInit: the effects are loaded ONCE per cgame init
 // (LoadEffects), but CG_ServerRestarted re-reads the fxmap afterwards, which reset every line's slot to -1 and
 // silently turned every hitsfx / muzzlesfx off (first in-game test, 2026-12-01)
@@ -187,7 +196,7 @@ void CG_HzmByoFxInit(void)
     const char *tok;
     long        len;
 
-    s_numFx = s_numDecal = s_numMarkShader = s_numHitSfx = 0;
+    s_numFx = s_numDecal = s_numMarkShader = s_numHitSfx = s_numHitSnd = 0;
     s_hitShader = -1;
     s_lastEnt = -2;
     s_lastTime = -1;
@@ -259,6 +268,8 @@ void CG_HzmByoFxInit(void)
             f->kind = 11; // [discfx]
         } else if (!Q_stricmp(tok, "muzzlesfx")) {
             f->kind = 12; // [discfx]
+        } else if (!Q_stricmp(tok, "hitsnd")) {
+            f->kind = 13; // [flrest102] hitsnd <hit-shader-prefix> <sound-alias>
         } else {
             cgi.Printf("^~^~^ BYOFX %s: unknown directive '%s' (line skipped)\n", path, tok);
             
@@ -377,6 +388,16 @@ void CG_HzmByoFxInit(void)
             } else if (f->kind == 11 || f->kind == 12) {
                 s_numHitSfx++;
                 f->mode = ByoFx_SlotOf(f->repl); // [discfx] a re-read keeps the slot LoadEffects gave this model
+            }
+            break;
+        case 13:
+            // [flrest102] hitsnd <hit-shader-prefix> <sound-alias>
+            Q_strncpyz(f->key, NEXT(), sizeof(f->key));
+            Q_strncpyz(f->repl, NEXT(), sizeof(f->repl));
+            if (!f->key[0] || !f->repl[0]) {
+                f->kind = 0;
+            } else {
+                s_numHitSnd++;
             }
             break;
         case 4:
@@ -870,6 +891,42 @@ int CG_HzmByoHitSfx(int shaderNum)
         return -2;
     }
     return -2;
+}
+
+/*
+[flrest102] CG_HzmByoHitSnd - the bullet-hole sound code asks, for the BSP shader its trace hit: -> NULL = no hitsnd
+line (the surface's own snd_bh_* alias), else the alias to play in its place (EA FIDELITY C165)
+*/
+const char *CG_HzmByoHitSnd(int shaderNum)
+{
+    baseshader_t *bs;
+    int           i;
+
+    if (!s_numHitSnd || shaderNum < 0 || !ByoFx_On()) {
+        return NULL;
+    }
+    bs = cgi.GetShader(shaderNum);
+    if (!bs || !bs->shader[0]) {
+        return NULL;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        const byofx_t *f = &s_fx[i];
+        size_t         lk;
+
+        if (f->kind != 13) {
+            continue;
+        }
+        lk = strlen(f->key);
+        if (Q_stricmpn(bs->shader, f->key, lk) || (bs->shader[lk] >= '0' && bs->shader[lk] <= '9')) {
+            continue;
+        }
+        s_hitSnds++;
+        if (cg_hzmByoFx->integer >= 2) {
+            cgi.Printf("^~^~^ BYOFX hitsnd %s -> %s | sounds %d t %d\n", bs->shader, f->repl, s_hitSnds, cg.time);
+        }
+        return f->repl;
+    }
+    return NULL;
 }
 
 /*
