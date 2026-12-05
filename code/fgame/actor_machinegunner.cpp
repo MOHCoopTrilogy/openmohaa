@@ -175,7 +175,11 @@ void Actor::ThinkHoldGun_TurretGun(void)
         if (m_State == ACTOR_STATE_MACHINE_GUNNER_RELOADING) {
             m_fCrouchWeight = 0;
 
-            temp = (origin[2] + 71.6f - m_pTurret->origin[2]) / 39.0f;
+            // HZM coop [trace101 2026-12-04] the reload tilt puts the gun's butt (39u back along it) at the gunner's
+            // hands: with a turretseat the hands are heightDiff over his origin, not the stock 71.6. The stock height
+            // here tipped a Frontline nest gun (seat ~46u under the pivot) to +31..+68 deg pitch for every reload
+            // (take test trace101/out/take_t2, r0); unset seat: heightDiff is 71.6, the stock code exactly
+            temp = (origin[2] + (m_bHzmGunSeat ? heightDiff : 71.6f) - m_pTurret->origin[2]) / 39.0f;
             if (temp >= -1.0 && temp <= 1.0) {
                 m_pTurret->angles[0] = RAD2DEG(atan(temp / sqrt(temp * -temp + 1)));
                 m_pTurret->setAngles(m_pTurret->angles);
