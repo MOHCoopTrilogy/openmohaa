@@ -137,6 +137,7 @@ public:
     GameScript *GetTempScript(const char *data);
 
     void PrintStatus(void);
+    void CoopThreadCounts(int iTop); // HZM coop [eaanim101]: thread totals + the busiest labels, one line each
     void PrintThread(int iThreadNum);
 };
 
