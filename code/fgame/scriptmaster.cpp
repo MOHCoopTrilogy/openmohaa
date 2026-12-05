@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "object.h"
 #include "worldspawn.h"
 #include "scriptcompiler.h"
+#include "level.h" // HZM coop [eaanim101] level.time in CoopThreadCounts
 #include "g_hzmdiag.h" // HZM coop [bug-3486]
 #include "scriptexception.h"
 
@@ -1327,6 +1328,76 @@ void ScriptMaster::PrintStatus(void)
             + " waiting thread(s), " + str(iThreadSuspended) + " suspended thread(s) )\n";
 
     gi.Printf(status.c_str());
+}
+
+// HZM coop [eaanim101 2026-12-04] the live script-thread count for leak checks (developer / test harness; read only):
+// "^~^~^ SCRTHREADS total N running R waiting W suspended S" and the iTop busiest file::label rows as
+// "^~^~^ SCRTOP n file::label". The same walk as PrintStatus, without the per-thread listing.
+void ScriptMaster::CoopThreadCounts(int iTop)
+{
+    int                              iThreadNum       = 0;
+    int                              iThreadRunning   = 0;
+    int                              iThreadWaiting   = 0;
+    int                              iThreadSuspended = 0;
+    MEM_BlockAlloc_enum<ScriptClass> en               = ScriptClass_allocator;
+    ScriptClass                     *scriptClass;
+    Container<str>                   names;
+    Container<int>                   counts;
+
+    for (scriptClass = en.NextElement(); scriptClass != NULL; scriptClass = en.NextElement()) {
+        ScriptVM *vm;
+
+        for (vm = scriptClass->m_Threads; vm != NULL; vm = vm->next) {
+            switch (vm->ThreadState()) {
+            case THREAD_RUNNING:
+                iThreadRunning++;
+                break;
+            case THREAD_WAITING:
+                iThreadWaiting++;
+                break;
+            case THREAD_SUSPENDED:
+                iThreadSuspended++;
+                break;
+            }
+            iThreadNum++;
+            if (iTop > 0) {
+                str key = vm->Filename() + "::" + vm->Label();
+                int i;
+                for (i = 1; i <= names.NumObjects(); i++) {
+                    if (names.ObjectAt(i) == key) {
+                        counts.SetObjectAt(i, counts.ObjectAt(i) + 1);
+                        break;
+                    }
+                }
+                if (i > names.NumObjects()) {
+                    names.AddObject(key);
+                    counts.AddObject(1);
+                }
+            }
+        }
+    }
+
+    gi.Printf(
+        "^~^~^ SCRTHREADS total %d running %d waiting %d suspended %d t %.2f\n",
+        iThreadNum,
+        iThreadRunning,
+        iThreadWaiting,
+        iThreadSuspended,
+        level.time
+    );
+    for (int k = 0; k < iTop; k++) {
+        int best = 0;
+        for (int i = 1; i <= counts.NumObjects(); i++) {
+            if (counts.ObjectAt(i) > 0 && (!best || counts.ObjectAt(i) > counts.ObjectAt(best))) {
+                best = i;
+            }
+        }
+        if (!best) {
+            break;
+        }
+        gi.Printf("^~^~^ SCRTOP %d %s\n", counts.ObjectAt(best), names.ObjectAt(best).c_str());
+        counts.SetObjectAt(best, 0);
+    }
 }
 
 void ScriptMaster::PrintThread(int iThreadNum)

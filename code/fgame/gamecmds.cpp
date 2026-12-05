@@ -33,6 +33,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "player.h"
 #include <scriptcompiler.h>
 #include "playerbot.h"
+#include "gamecvars.h" // HZM coop [eaanim101] developer
 #include "consoleevent.h"
 #include "g_bot.h"
 
@@ -175,7 +176,19 @@ static qboolean G_CoopShotDistCmd(gentity_t *ent)
     return qtrue;
 }
 
+// HZM coop [eaanim101 2026-12-04] coop_scrthreads [top]: the live script-thread count (ScriptMaster::CoopThreadCounts),
+// for the thread-leak checks of the test harnesses. Read only; developer 1 only.
+static qboolean G_CoopScrThreadsCmd(gentity_t *ent)
+{
+    if (!developer->integer) {
+        return qtrue;
+    }
+    Director.CoopThreadCounts(gi.Argc() > 1 ? atoi(gi.Argv(1)) : 12);
+    return qtrue;
+}
+
 consolecmd_t G_ConsoleCmds[] = {
+    {"coop_scrthreads", G_CoopScrThreadsCmd,  qtrue },
     {"coop_shotdump",   G_CoopShotDistCmd,    qtrue },
     {"+coopnade",      G_CoopNadeDownCmd,    qtrue },
     {"-coopnade",      G_CoopNadeUpCmd,      qtrue },
