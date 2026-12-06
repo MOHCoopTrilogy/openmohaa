@@ -268,6 +268,9 @@ static qboolean CM_TraceDeepSimple(
 CM_TraceDeepSimple2
 ==================
 */
+// HZM coop [flfull] the hit-shape scale of the location being traced (1 = MOHAA's; SV_TraceDeep sets it)
+static float s_hzmFlHitCur = 1.0f;
+
 static qboolean CM_TraceDeepSimple2(
     trace_t             *results,
     const orientation_t *orPosition,
@@ -301,6 +304,7 @@ static qboolean CM_TraceDeepSimple2(
     if (!CM_GetHitLocationInfoSecondary(iLocation, &fRad, vOffset)) {
         return qfalse;
     }
+    fRad *= s_hzmFlHitCur;
 
     VectorCopy(orPosition->origin, vCntr);
 
@@ -441,6 +445,118 @@ void SV_TraceDeep_DebugDraw(gentity_t *touch, orientation_t& orTag, int iLocatio
 SV_TraceDeep
 ==================
 */
+// HZM coop [flfull 2026-12-06] Frontline disc soldiers' hit shapes (FL FIDELITY AN212, user 2026-12-06): the disc's
+// soldier*.cls boxes mapped onto MOHAA's 19 hit locations as one radius scale per location (the converter's
+// volume match, written by the map script into sv_hzmFlHitK as 19 floats for the skill). Only a body whose tiki is
+// a converted disc model (models/human/fl_) takes it; sv_hzmFlHitK "" = MOHAA's spheres for everyone.
+// [flfull r8] some disc characters name a second collision triple (soldier_medium / soldier_easyLarge /
+// soldier_mediumLarge - the bigger men): the map script puts that set's 19 floats in sv_hzmFlHitK2 and the
+// tiki-name keys of those men ("chr_9719a637 ...", space separated) in sv_hzmFlHitKL.
+#define HZM_FLHIT_MAXKEYS 32
+typedef struct {
+    cvar_t  *cv;
+    float    k[MAX_HITLOCATIONS];
+    int      mod;
+    qboolean on;
+} hzmFlHitSet_t;
+
+static hzmFlHitSet_t s_hzmFlHitSet[2] = {
+    {NULL, {0}, -1, qfalse},
+    {NULL, {0}, -1, qfalse}
+};
+static cvar_t *sv_hzmFlHitKL;
+static int     s_hzmFlHitKLMod = -1;
+static char    s_hzmFlHitKeys[HZM_FLHIT_MAXKEYS][32];
+static int     s_hzmFlHitNumKeys;
+
+static void SV_HzmFlHitParse(hzmFlHitSet_t *set, const char *name)
+{
+    const char *p;
+    char       *e;
+    int         i;
+
+    if (!set->cv) {
+        set->cv = Cvar_Get(name, "", 0);
+    }
+    if (set->cv->modificationCount == set->mod) {
+        return;
+    }
+    set->mod = set->cv->modificationCount;
+    set->on  = qfalse;
+    p        = set->cv->string;
+    for (i = 0; i < MAX_HITLOCATIONS; i++) {
+        float k = (float)strtod(p, &e);
+        if (e == p) {
+            break;
+        }
+        if (k < 0.25f) {
+            k = 0.25f;
+        } else if (k > 3.0f) {
+            k = 3.0f;
+        }
+        set->k[i] = k;
+        p         = e;
+    }
+    if (i == MAX_HITLOCATIONS) {
+        set->on = qtrue;
+    }
+    if (developer && developer->integer) {
+        Com_Printf("^~^~^ HZMFLHITK %s %s (%d values) head %.3f\n", name, set->on ? "on" : "off", i, set->k[0]);
+    }
+}
+
+// the scale set for this body, or NULL for MOHAA's spheres
+static const float *SV_HzmFlHitScale(const dtiki_t *tiki)
+{
+    int i;
+
+    SV_HzmFlHitParse(&s_hzmFlHitSet[0], "sv_hzmFlHitK");
+    SV_HzmFlHitParse(&s_hzmFlHitSet[1], "sv_hzmFlHitK2");
+    if (!sv_hzmFlHitKL) {
+        sv_hzmFlHitKL = Cvar_Get("sv_hzmFlHitKL", "", 0);
+    }
+    if (sv_hzmFlHitKL->modificationCount != s_hzmFlHitKLMod) {
+        const char *p = sv_hzmFlHitKL->string;
+
+        s_hzmFlHitKLMod   = sv_hzmFlHitKL->modificationCount;
+        s_hzmFlHitNumKeys = 0;
+        while (*p && s_hzmFlHitNumKeys < HZM_FLHIT_MAXKEYS) {
+            int n = 0;
+            while (*p == ' ') {
+                p++;
+            }
+            while (*p && *p != ' ' && n < 31) {
+                s_hzmFlHitKeys[s_hzmFlHitNumKeys][n++] = *p++;
+            }
+            while (*p && *p != ' ') {
+                p++;
+            }
+            if (n) {
+                s_hzmFlHitKeys[s_hzmFlHitNumKeys++][n] = 0;
+            }
+        }
+        if (developer && developer->integer) {
+            Com_Printf("^~^~^ HZMFLHITK keys %d\n", s_hzmFlHitNumKeys);
+        }
+    }
+    if (!tiki || !tiki->name) {
+        return NULL;
+    }
+    // a body's tiki is often a generated one that names its attachments first
+    // ("weapon|mauser kar 98k|models/human/fl_1_3_chr_86907091.tik"): the disc model's path anywhere in it
+    if (!strstr(tiki->name, "models/human/fl_")) {
+        return NULL;
+    }
+    if (s_hzmFlHitSet[1].on) {
+        for (i = 0; i < s_hzmFlHitNumKeys; i++) {
+            if (strstr(tiki->name, s_hzmFlHitKeys[i])) {
+                return s_hzmFlHitSet[1].k;
+            }
+        }
+    }
+    return s_hzmFlHitSet[0].on ? s_hzmFlHitSet[0].k : NULL;
+}
+
 void SV_TraceDeep(trace_t *results, const vec3_t vStart, const vec3_t vEnd, int iBrushMask, gentity_t *touch)
 {
     int           iLocation, iBoneNum;
@@ -452,6 +568,8 @@ void SV_TraceDeep(trace_t *results, const vec3_t vStart, const vec3_t vEnd, int 
     vec3_t        vTransStart, vTransEnd;
 
     // subtract the origin
+    const float *pFlHit;
+
     VectorSubtract(vStart, touch->s.origin, vTransStart);
     VectorSubtract(vEnd, touch->s.origin, vTransEnd);
 
@@ -472,11 +590,14 @@ void SV_TraceDeep(trace_t *results, const vec3_t vStart, const vec3_t vEnd, int 
     }
 
     tiki = touch->tiki;
+    pFlHit = SV_HzmFlHitScale(tiki);
 
     // trace through each locations
     for (iLocation = 0; iLocation < MAX_HITLOCATIONS; iLocation++) {
         pszTagName = CM_GetHitLocationInfo(iLocation, &fRad, vOffset);
         iBoneNum   = tiki->GetBoneNumFromName(pszTagName);
+        s_hzmFlHitCur = pFlHit ? pFlHit[iLocation] : 1.0f;
+        fRad *= s_hzmFlHitCur;
 
         if (iBoneNum == -1) {
             continue;
@@ -553,6 +674,7 @@ qboolean CL_TraceDeep(
     vec3_t        vTransStart, vTransEnd;
 
     // subtract the origin
+    s_hzmFlHitCur = 1.0f; // HZM coop [flfull] the client trace keeps MOHAA's spheres
     VectorSubtract(vStart, vEntOrigin, vTransStart);
     VectorSubtract(vEnd, vEntOrigin, vTransEnd);
 

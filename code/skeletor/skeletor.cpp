@@ -1114,12 +1114,46 @@ int skeletor_c::GetMorphWeightFrame(int *data)
 
     memset(data, 0, sizeof(*data) * numTargets);
 
+    // HZM coop [flfull FC9 2026-12-06] a clip carrying the marker channel "flfacestore" (the converted Frontline face
+    // layer) STORES its morph targets: the disc's character update 0x58a70 writes the face (expression, blink, breathing
+    // mouth) INTO the weight array after the lip clip (0x37a90 is a store), so on a target both write the face wins.
+    // Other clips' values of a target a store clip writes are dropped; store clips add among themselves (their
+    // cross-fade). No marker clip in the blend = the stock sum, unchanged.
+    char storeMask[256];
+    bool anyStore = false;
+    int  storeChan;
+
+    storeChan = numTargets <= (int)sizeof(storeMask) ? m_channelNames.FindNameLookup("flfacestore") : -1;
+    if (storeChan >= 0) {
+        memset(storeMask, 0, numTargets);
+        for (blendNum = 0; blendNum < m_frameList.numMovementFrames + m_frameList.numActionFrames; blendNum++) {
+            const skanBlendInfo& blendInfo =
+                m_frameList.m_blendInfo[blendNum < m_frameList.numMovementFrames
+                                            ? blendNum
+                                            : blendNum - m_frameList.numMovementFrames + MAX_SKEL_BLEND_MOVEMENT_FRAMES];
+            if (blendInfo.weight <= 0.001 || blendInfo.pAnimationData->channelList.LocalChannel(storeChan) < 0) {
+                continue;
+            }
+            for (modelChannelNum = 0; modelChannelNum < numTargets; modelChannelNum++) {
+                if (blendInfo.pAnimationData->channelList.LocalChannel(m_morphTargetList.GlobalChannel(modelChannelNum))
+                    >= 0) {
+                    storeMask[modelChannelNum] = 1;
+                    anyStore                   = true;
+                }
+            }
+        }
+    }
+
     for (blendNum = 0; blendNum < m_frameList.numMovementFrames; blendNum++) {
         const skanBlendInfo& blendInfo = m_frameList.m_blendInfo[blendNum];
         weight                         = blendInfo.weight;
 
         if (weight > 0.001) {
+            bool isStore = anyStore && blendInfo.pAnimationData->channelList.LocalChannel(storeChan) >= 0;
             for (modelChannelNum = 0; modelChannelNum < numTargets; modelChannelNum++) {
+                if (anyStore && !isStore && storeMask[modelChannelNum]) {
+                    continue;
+                }
                 animChannelNum = m_morphTargetList.GlobalChannel(modelChannelNum);
                 animChannelNum = blendInfo.pAnimationData->channelList.LocalChannel(animChannelNum);
 
@@ -1137,7 +1171,11 @@ int skeletor_c::GetMorphWeightFrame(int *data)
         weight                         = blendInfo.weight;
 
         if (weight > 0.001) {
+            bool isStore = anyStore && blendInfo.pAnimationData->channelList.LocalChannel(storeChan) >= 0;
             for (modelChannelNum = 0; modelChannelNum < numTargets; modelChannelNum++) {
+                if (anyStore && !isStore && storeMask[modelChannelNum]) {
+                    continue;
+                }
                 animChannelNum = m_morphTargetList.GlobalChannel(modelChannelNum);
                 animChannelNum = blendInfo.pAnimationData->channelList.LocalChannel(animChannelNum);
 

@@ -1418,6 +1418,16 @@ Event EV_Actor_CoopFlStop
     "HZM coop: a disc soldier's path-goal stop starts dist units out, lasts secs and moves by the stop clip (0 0 = stock)",
     EV_NORMAL
 );
+Event EV_Actor_CoopDevShot
+(
+    "coop_devshot",
+    EV_DEFAULT,
+    "vv",
+    "start end",
+    "HZM coop TEST ONLY (developer 1) [flfull]: a bullet's own trace (MASK_SHOT_TRIG, the exe's deep hit test) from start "
+    "to end; returns the hit location when it strikes this actor, -3 when it strikes something else, -4 nothing",
+    EV_RETURN
+);
 Event EV_Actor_CoopDevGrenade
 (
     "coop_devgrenade",
@@ -2437,6 +2447,24 @@ Event EV_Actor_GetCoopAirState
     "HZM coop: 0 none, 1 airborne, 2 airborne after a wall / object hit, 3 landed",
     EV_GETTER
 );
+Event EV_Actor_GetCoopGrenState
+(
+    "coopgrenstate",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop [flfull]: his grenade think's state - -1 not in the grenade think, else eGrenadeState (0 flee, 1 throw acquire, 2 throw, 3 kick acquire, 4 kick, 5 martyr acquire, 6 martyr, 7 unk, 8 / 9 flee success / fail)",
+    EV_GETTER
+);
+Event EV_Actor_GetCoopGrenPos
+(
+    "coopgrenpos",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop [flfull]: where the grenade his grenade think reacts to lies (m_vGrenadePos; ( 0 0 0 ) outside the think)",
+    EV_GETTER
+);
 Event EV_Actor_PathDist
 (
     "pathdist",
@@ -2942,6 +2970,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_CoopDiscGrenade,               &Actor::EventCoopDiscGrenade               },
     {&EV_Actor_CoopFlStop,                    &Actor::EventCoopFlStop                    },
     {&EV_Actor_CoopDevGrenade,                &Actor::EventCoopDevGrenade                },
+    {&EV_Actor_CoopDevShot,                   &Actor::EventCoopDevShot                   },
     {&EV_Actor_GetCoopOrderState,             &Actor::EventGetCoopOrderState             },
     {&EV_Actor_CoopPathLen,                   &Actor::EventCoopPathLen                   },
     {&EV_Actor_CoopCountAsDead,               &Actor::EventCoopCountAsDead               },
@@ -3075,6 +3104,8 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_CoopAirLaunch,                 &Actor::EventCoopAirLaunch                },
     {&EV_Actor_CoopAirStop,                   &Actor::EventCoopAirStop                  },
     {&EV_Actor_GetCoopAirState,               &Actor::EventGetCoopAirState              },
+    {&EV_Actor_GetCoopGrenState,              &Actor::EventGetCoopGrenState             },
+    {&EV_Actor_GetCoopGrenPos,                &Actor::EventGetCoopGrenPos               },
     {&EV_Actor_CanShootEnemyFrom,             &Actor::EventCanShootEnemyFrom            },
     {&EV_Actor_CanShoot,                      &Actor::EventCanShoot                     },
     {&EV_Actor_GetInReload,                   &Actor::EventGetInReload                  },
@@ -9400,6 +9431,26 @@ void Actor::EventGetCoopAirState(Event *ev)
     ev->AddInteger(m_iCoopAirState);
 }
 
+// HZM coop [flfull 2026-12-05]: the FL disc soldier's run to a grenade (anim/fl_walk.scr::grenclip, FL FIDELITY AN210)
+// needs to know he is running TO it (throw / kick / martyr acquire) and where it lies
+void Actor::EventGetCoopGrenState(Event *ev)
+{
+    if (m_ThinkState != THINKSTATE_GRENADE) {
+        ev->AddInteger(-1);
+        return;
+    }
+    ev->AddInteger((int)m_eGrenadeState);
+}
+
+void Actor::EventGetCoopGrenPos(Event *ev)
+{
+    if (m_ThinkState != THINKSTATE_GRENADE) {
+        ev->AddVector(vec_zero);
+        return;
+    }
+    ev->AddVector(m_vGrenadePos);
+}
+
 void Actor::EventCoopEaBurst(Event *ev)
 {
     int   n = ev->NumArgs() >= 1 ? ev->GetInteger(1) : 0;
@@ -9428,6 +9479,28 @@ void Actor::EventCoopFlStop(Event *ev)
     }
     // [animgaps-8] on his walk set: an ended start clip blending out adds no weight (animate.cpp, the start dip)
     m_bCoopNoEndedWeight = m_fCoopStopDist > 0.0f;
+}
+
+// HZM coop [flfull 2026-12-06] TEST ONLY: the hit-shape check (FL FIDELITY AN212) without a client's aim or spread
+void Actor::EventCoopDevShot(Event *ev)
+{
+    if (!developer->integer) {
+        ev->AddInteger(-4);
+        return;
+    }
+    Vector  start = ev->GetVector(1);
+    Vector  end   = ev->GetVector(2);
+    trace_t tr    = G_Trace(start, vec_zero, vec_zero, end, NULL, MASK_SHOT_TRIG, false, "CoopDevShot", true);
+    int     r     = -4;
+    if (tr.fraction < 1.0f && tr.entityNum == entnum) {
+        r = tr.location;
+    } else if (tr.fraction < 1.0f) {
+        r = -3;
+    }
+    gi.Printf("^~^~^ COOPDEVSHOT ent %d result %d frac %.3f hit %d loc %d %s %s\n", entnum, r, tr.fraction, tr.entityNum, tr.location,
+              tr.ent && tr.ent->entity ? tr.ent->entity->getClassname() : "-",
+              tr.ent && tr.ent->entity ? tr.ent->entity->model.c_str() : "-");
+    ev->AddInteger(r);
 }
 
 void Actor::EventCoopDevGrenade(Event *ev)
