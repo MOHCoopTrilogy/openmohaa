@@ -1156,6 +1156,9 @@ void SV_Init (void)
 	// serverinfo vars
 	// HZM coop [sndcap] the wire stamp (q_shared.h HZM_WIRE): clients refuse a server whose wire differs
 	Cvar_Get ("sv_hzmwire", va("%i", HZM_WIRE), CVAR_SERVERINFO | CVAR_ROM);
+	// HZM coop [flfull 2026-12-06] the exe takes the Frontline disc hit shapes (sv_hzmFlHitK, qcommon/cm_trace_lbd.cpp)
+	Cvar_Get ("sv_hzmFlHitShapes", "1", CVAR_ROM);
+	Cvar_Get ("sv_hzmFlHitK", "", 0);
 	Cvar_Get ("dmflags", "0", CVAR_SERVERINFO);
 	Cvar_Get ("fraglimit", "20", CVAR_SERVERINFO);
 	Cvar_Get ("timelimit", "0", CVAR_SERVERINFO);

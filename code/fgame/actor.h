@@ -675,6 +675,8 @@ public:
     void            EventCoopAirLaunch(Event *ev);
     void            EventCoopAirStop(Event *ev);
     void            EventGetCoopAirState(Event *ev);
+    void            EventGetCoopGrenState(Event *ev); // HZM coop [flfull]
+    void            EventGetCoopGrenPos(Event *ev);   // HZM coop [flfull]
     void            EventCoopCoverSlide(Event *ev);
     void            EventGetCoopCoverSlide(Event *ev);
     void            EventCoopEaBurst(Event *ev);
@@ -691,6 +693,7 @@ public:
     float           m_fCoopStopTime;
     void            EventCoopFlStop(Event *ev);
     void            EventCoopDevGrenade(Event *ev);
+    void            EventCoopDevShot(Event *ev);
     /* [HZM coop 2026-08-15, bug-1813] when the CURRENT cover node was claimed. Cover_FindCover
        returns early whenever the held node is still valid, and State_Cover_Shoot only re-finds
        cover on reload, so a cover-think actor parks on one node for the whole engagement. This
