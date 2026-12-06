@@ -2499,9 +2499,17 @@ int PathSearch::FindPotentialCover(
             continue;
         }
 
-        delta = node->origin - pActor->m_vHome;
-        if (delta.lengthSquared() > pActor->m_fLeashSquared) {
-            continue;
+        // [eafull r5, EA FIDELITY C317] HZM: the cover leash when set
+        if (pActor->m_fCoverLeashSquared > 0) {
+            delta = node->origin - pActor->m_vCoverHome;
+            if (delta.lengthSquared() > pActor->m_fCoverLeashSquared) {
+                continue;
+            }
+        } else {
+            delta = node->origin - pActor->m_vHome;
+            if (delta.lengthSquared() > pActor->m_fLeashSquared) {
+                continue;
+            }
         }
 
         delta = node->origin - pEnemy->origin;
@@ -2552,10 +2560,17 @@ PathNode *PathSearch::FindNearestSniperNode(Entity*pEnt, Vector& vPos, Entity *p
             continue;
         }
 
-        delta = pNode->origin - pSelf->m_vHome;
-
-        if (delta.lengthSquared() > pSelf->m_fLeashSquared) {
-            continue;
+        // [eafull r5, EA FIDELITY C317] HZM: the cover leash when set
+        if (pSelf->m_fCoverLeashSquared > 0) {
+            delta = pNode->origin - pSelf->m_vCoverHome;
+            if (delta.lengthSquared() > pSelf->m_fCoverLeashSquared) {
+                continue;
+            }
+        } else {
+            delta = pNode->origin - pSelf->m_vHome;
+            if (delta.lengthSquared() > pSelf->m_fLeashSquared) {
+                continue;
+            }
         }
 
         delta = pNode->origin - pEnemy->origin;

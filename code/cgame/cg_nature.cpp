@@ -485,6 +485,31 @@ int CG_HZMRainSpawnCount(int iPerFrame, float *pCarry)
 // streaks) and in the blizzard's driven flakes. A drop whose path - including the streak's own length trailing behind
 // the start - comes closer to the viewer than coop_rainNearCull units (default 36, 0 = off) is not spawned. Tested
 // against where the viewer is NOW: right for rain (a drop lives ~0.2 s), approximate for a flake that lives a second.
+// HZM coop [eafull r6, EA FIDELITY C326] SNOW IN THE PARTISAN CELLAR. The roof tests below traced MASK_SOLID only, and
+// a converted disc map (coop_ea_*) keeps part of its ceilings out of CONTENTS_SOLID on purpose: where the converter's
+// headroom lift raised a ceiling (flconvert _lifted), the raised copy is movement-only (player | monster | vehicle
+// clip) and the disc's own surface is a shot-only slab (CONTENTS_WEAPONCLIP). Neither stops a MASK_SOLID trace, so
+// the column over the 1_11 cellar ran up to sky_clip and the coop snow fell indoors. On a coop_ea_ map the VERTICAL
+// roof tests (player roof, per-drop sky gate, end gate) also count player clip and weapon clip as a roof; the wall
+// clamp and every stock map are untouched. coop_rainDiscRoof 0 = MASK_SOLID only (the old behaviour).
+static int CG_HZMRainRoofMask(void)
+{
+    static cvar_t *pOn = NULL;
+    const char    *m   = cgs.mapname;
+
+    if (!pOn) { pOn = cgi.Cvar_Get("coop_rainDiscRoof", "1", CVAR_ARCHIVE); }
+    if (!pOn->integer) {
+        return MASK_SOLID;
+    }
+    if (!Q_stricmpn(m, "maps/", 5)) {
+        m += 5;
+    }
+    if (Q_stricmpn(m, "coop_ea_", 8)) {
+        return MASK_SOLID;
+    }
+    return MASK_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_WEAPONCLIP;
+}
+
 static qboolean CG_HZMRainTooNear(const vec3_t vStart, const vec3_t vEnd)
 {
     static cvar_t *pNear = NULL;
@@ -570,7 +595,7 @@ void CG_RainGlobal(void)
         // tall outdoor map still finds its sky brush instead of going falsely dry.
         // coop_rainSkyStrict 0 restores the old behaviour if a map turns out to need it.
         vpEnd[2]   = vpStart[2] + 16384.0f;
-        CG_Trace(&roofTr, vpStart, vZero, vZero, vpEnd, cg.snap->ps.clientNum, MASK_SOLID, qfalse, qtrue, "CG_RainRoof");
+        CG_Trace(&roofTr, vpStart, vZero, vZero, vpEnd, cg.snap->ps.clientNum, CG_HZMRainRoofMask(), qfalse, qtrue, "CG_RainRoof");
         {
             static cvar_t *pStrict = NULL;
             static cvar_t *pSeeOut = NULL;
@@ -679,7 +704,7 @@ void CG_RainGlobal(void)
         // same inversion as the per-player roof gate: a drop is drawn only if the column above it
         // actually reaches SKY. Previously a trace that hit nothing still drew the drop.
         vSkyEnd[2]   = vStart[2] + 16384.0f;
-        cgi.CM_BoxTrace(&skyTr, vSkyStart, vSkyEnd, vZero, vZero, 0, MASK_SOLID, qfalse);
+        cgi.CM_BoxTrace(&skyTr, vSkyStart, vSkyEnd, vZero, vZero, 0, CG_HZMRainRoofMask(), qfalse);
         {
             static cvar_t *pStrict2 = NULL;
             if (!pStrict2) { pStrict2 = cgi.Cvar_Get("coop_rainSkyStrict", "1", CVAR_ARCHIVE); }
@@ -744,7 +769,7 @@ void CG_RainGlobal(void)
                 VectorMA(vEnd, 2.0f, vBack, vEndUp0);
                 VectorCopy(vEndUp0, vEndUp1);
                 vEndUp1[2] += 16384.0f;
-                cgi.CM_BoxTrace(&endTr, vEndUp0, vEndUp1, vZero, vZero, 0, MASK_SOLID, qfalse);
+                cgi.CM_BoxTrace(&endTr, vEndUp0, vEndUp1, vZero, vZero, 0, CG_HZMRainRoofMask(), qfalse);
                 if (endTr.startsolid || (!(endTr.surfaceFlags & SURF_SKY) && endTr.fraction < 0.999f)) {
                     continue; // lands under cover
                 }
