@@ -4299,7 +4299,19 @@ void ClientGameCommandManager::Sound(Event *ev)
         && DistanceSquared(current_entity->origin, cg.predicted_player_state.origin) < 128.0f * 128.0f) {
         AliasListNode_t *pcNode = NULL;
         str              pc     = sound_name + "_pc";
+        usercmd_t        pcCmd;
 
+        // [left102 2026-12-05] the original's AIMED fire on the MG42 (LT held: WpnFire_PC_MG42_IRON, a per-round
+        // single shot, Audio.ubr SCR 350/351) - here the coop ADS button held while manning the gun picks
+        // "<alias>_pc_iron" when the converter declared one, else the hip "<alias>_pc"
+        cgi.GetUserCmd(cgi.GetCurrentCmdNumber(), &pcCmd);
+        if (pcCmd.buttons & BUTTON_COOPADS) {
+            str iron = pc + "_iron";
+            if (cgi.Alias_FindRandom(iron.c_str(), &pcNode) && pcNode) {
+                pc = iron;
+            }
+        }
+        pcNode = NULL;
         if (cgi.Alias_FindRandom(pc.c_str(), &pcNode) && pcNode) {
             sound_name = pc;
         }
