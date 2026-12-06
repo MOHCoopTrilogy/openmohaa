@@ -161,12 +161,16 @@ public:
     Vector          m_vCoopHandAim;     // the AI gunner's own aim (what TurretGun's AI think turned the gun to)
     Vector          m_vCoopHandSeat;    // the holder's origin from the pivot in his yaw frame, taken at the hold
     float           m_fCoopHandLog;     // next sv_hzmMgHandLog line
+    float           m_fCoopHandSettle;  // RESETMMG start time while the gun eases back onto its mount, -1 = not
+    Vector          m_vCoopHandSettleOrg;
+    Vector          m_vCoopHandSettleAng;
 
     void CoopHandSet(Entity *pActor, bool bOn); // 0xc808 (bOn) / 0xc809 from the holder's clip
     void CoopHandReset();                       // the disc RESETMMG: back to the mount pose
     bool CoopHandHolds(Entity *pActor) const;   // is pActor holding this gun now?
     bool CoopHandPinned() const;                // the hold turns the gun on its mount (no grip given)
     void CoopHandThink();                       // per frame after the gun's own think
+    void CoopHandSettle();                      // per frame while RESETMMG eases the gun back onto its mount
     void CoopHandSeat(Entity *pActor, float fYaw, Vector &vOut) const; // where the holder stands at yaw fYaw
     void EventCoopHandGrip(Event *ev);
     void EventCoopHandReset(Event *ev);

@@ -618,6 +618,7 @@ void TurretGun::CoopHandSet(Entity *pActor, bool bOn)
     m_pCoopHandActor  = pActor;
     m_bCoopHand       = true;
     m_fCoopHandLog    = 0;
+    m_fCoopHandSettle = -1;
 
     if (HZM_MgHandLog()) {
         gi.Printf(
@@ -653,11 +654,55 @@ void TurretGun::CoopHandReset()
     if (!m_bCoopHandRest) {
         return;
     }
-    setOrigin(m_vCoopHandRestOrigin);
-    setAngles(m_vCoopHandRestAngles);
-    if (HZM_MgHandLog()) {
-        gi.Printf("^~^~^ MGHAND gun %d reset (RESETMMG) t %.2f\n", entnum, level.time);
+    if ((origin - m_vCoopHandRestOrigin).length() > 1.0f
+        || fabs(AngleSubtract(angles[1], m_vCoopHandRestAngles[1])) > 1.0f
+        || fabs(AngleSubtract(angles[0], m_vCoopHandRestAngles[0])) > 1.0f
+        || fabs(AngleSubtract(angles[2], m_vCoopHandRestAngles[2])) > 1.0f) {
+        // a gun let go of off its mount eases back over 0.5 s (a snap reads as a pop on every client)
+        m_vCoopHandSettleOrg = origin;
+        m_vCoopHandSettleAng = angles;
+        m_fCoopHandSettle    = level.time;
+    } else {
+        m_fCoopHandSettle = -1;
+        setOrigin(m_vCoopHandRestOrigin);
+        setAngles(m_vCoopHandRestAngles);
     }
+    if (HZM_MgHandLog()) {
+        gi.Printf(
+            "^~^~^ MGHAND gun %d reset (RESETMMG) t %.2f %s %.1fu\n",
+            entnum,
+            level.time,
+            m_fCoopHandSettle >= 0 ? "easing back" : "on its mount",
+            (origin - m_vCoopHandRestOrigin).length()
+        );
+    }
+}
+
+void TurretGun::CoopHandSettle()
+{
+    float  f;
+    Vector a;
+    int    i;
+
+    if (m_fCoopHandSettle < 0 || !m_bCoopHandRest) {
+        return;
+    }
+    f = (level.time - m_fCoopHandSettle) / 0.5f;
+    if (f >= 1.0f) {
+        m_fCoopHandSettle = -1;
+        setOrigin(m_vCoopHandRestOrigin);
+        setAngles(m_vCoopHandRestAngles);
+        if (HZM_MgHandLog()) {
+            gi.Printf("^~^~^ MGHAND gun %d on its mount t %.2f\n", entnum, level.time);
+        }
+        return;
+    }
+    f = f * f * (3.0f - 2.0f * f);
+    for (i = 0; i < 3; i++) {
+        a[i] = m_vCoopHandSettleAng[i] + AngleSubtract(m_vCoopHandRestAngles[i], m_vCoopHandSettleAng[i]) * f;
+    }
+    setOrigin(m_vCoopHandSettleOrg + (m_vCoopHandRestOrigin - m_vCoopHandSettleOrg) * f);
+    setAngles(a);
 }
 
 void TurretGun::CoopHandThink()
@@ -1031,6 +1076,7 @@ TurretGun::TurretGun()
     m_bCoopHandAimSet  = false;
     m_iCoopHandTag     = -1;
     m_fCoopHandLog     = 0;
+    m_fCoopHandSettle  = -1;
     m_fCoopAiRofDebt  = 1.0f;
     m_bCoopDryLatch   = false;
     m_fCoopHeatRate   = 50.0f;
@@ -2417,6 +2463,8 @@ void TurretGun::Think(void)
         m_vCoopHandAim    = angles;
         m_bCoopHandAimSet = true;
         CoopHandThink();
+    } else if (m_fCoopHandSettle >= 0) {
+        CoopHandSettle();
     }
 }
 
