@@ -469,7 +469,7 @@ Event EV_Turret_CoopRestPitch
     "HZM coop: unmanned, the gun eases to this pitch (0 level, positive muzzle down) instead of dropping its butt",
     EV_NORMAL
 );
-// HZM coop [eng102-mg 2026-12-05] the Frontline disc gunner's hand hold (FL FIDELITY AN57)
+// HZM coop [eng102-mg 2026-12-05] the Frontline disc gunner's hand hold (FL FIDELITY AN61)
 Event EV_Turret_CoopHandGrip
 (
     "coop_mghandgrip",

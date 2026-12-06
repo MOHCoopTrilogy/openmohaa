@@ -142,7 +142,7 @@ protected:
 public:
     bool m_bHadOwner;
 
-    // HZM coop [eng102-mg 2026-12-05] the Frontline disc gunner holds the gun (FL FIDELITY AN57): his clip's 0xc808 /
+    // HZM coop [eng102-mg 2026-12-05] the Frontline disc gunner holds the gun (FL FIDELITY AN61): his clip's 0xc808 /
     // 0xc809 markers (tik frame commands coop_mghand 1 / 0 on the Actor) set / clear a hand hold; while held the gun is
     // placed from his tag_weapon_right every frame (the disc: soldier vt 0x138 / 0x13c set byte +0x4540, the body
     // update at XBE 0x69003 puts the gun's grip node 0x4c83c769 on his rt_hand attach frame). Inert unless a frame

@@ -149,7 +149,7 @@ void Actor::ThinkHoldGun_TurretGun(void)
     CheckUnregister();
     StopTurning();
 
-    // HZM coop [eng102-mg 2026-12-05] his hand holds the gun (FL FIDELITY AN57): the gun follows the hand, so he must
+    // HZM coop [eng102-mg 2026-12-05] his hand holds the gun (FL FIDELITY AN61): the gun follows the hand, so he must
     // not follow the gun (that loop would spin him by the clip's own hand yaw). He faces the AI's own aim and keeps
     // the place he had at the 0xc808 frame (the disc ATTACHTOWAYPOINT): turned about the pivot with that aim when the
     // gun stays on its mount, in place when he carries it

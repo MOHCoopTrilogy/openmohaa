@@ -4539,7 +4539,7 @@ void RadiusDamage(
                     }
                 }
 
-                // HZM coop [eng102 2026-12-05] the Frontline blast throw (FL FIDELITY AN54 / AN55). The disc
+                // HZM coop [eng102 2026-12-05] the Frontline blast throw (FL FIDELITY AN54 / AN59 / AN60). The disc
                 // (XBE 0x94e60, per victim): d = his distance from the blast, R its radius; d < 0.8 R throws him -
                 // event 176, which SoldierA_Roamer's behaviour turns into a thrown death (b0 66 -> 67 -> 68 -> b1 888 /
                 // 897) except while he is on a gun (b0 20 / 22-24 ignore it). k = max(0.5, 1 - d / R); direction =

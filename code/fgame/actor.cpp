@@ -2408,7 +2408,7 @@ Event EV_Actor_CoopPathGoalStop
     "HZM coop: 1 while the path-goal slowdown (or the coop_flstop stop) runs, else 0",
     EV_GETTER
 );
-// HZM coop [eng102 2026-12-05] the Frontline blast throw (anim/fl_blast.scr, FL FIDELITY AN55): an airborne dying body
+// HZM coop [eng102 2026-12-05] the Frontline blast throw (anim/fl_blast.scr, FL FIDELITY AN60): an airborne dying body
 Event EV_Actor_CoopAirLaunch
 (
     "coop_airlaunch",
@@ -2512,7 +2512,7 @@ Event EV_Actor_SetTurretSeat
     "a negative back, the stock seat is used again.",
     EV_NORMAL
 );
-// HZM coop [eng102-mg 2026-12-05] a Frontline disc gunner's hand hold (FL FIDELITY AN57): the converter writes the
+// HZM coop [eng102-mg 2026-12-05] a Frontline disc gunner's hand hold (FL FIDELITY AN61): the converter writes the
 // clip markers 0xc808 / 0xc809 as these frame commands (the disc: event 226 / 227 -> bi_ff / bi_100)
 Event EV_Actor_CoopMgHand
 (
@@ -9263,7 +9263,7 @@ void Actor::EventGetCoopCoverSlide(Event *ev)
 
 /*
 ===============
-HZM coop [eng102 2026-12-05] the Frontline blast throw (FL FIDELITY AN54 / AN55)
+HZM coop [eng102 2026-12-05] the Frontline blast throw (FL FIDELITY AN54 / AN59 / AN60)
 
 The disc (XBE 0x94e60 -> body vt+0xdc 0x55f10) gives a thrown soldier one velocity and SETGRAVITY(1); its body then
 falls under 0.005455 m / tick^2 (0x566f1, |vz| clamped at 1.5 m / tick) until a contact whose normal . up > 0.8 (0x67030
@@ -9342,7 +9342,22 @@ void Actor::CoopAirMove(void)
     }
 
     SafeSetOrigin(pos);
-    velocity = m_bCoopAir ? m_vCoopAirVel : vec_zero;
+    // the flight is carried here alone: a non-zero velocity is also integrated (horizontally) by another mover between
+    // frames - the first run flew twice as far as the disc throw (bug log eng102)
+    velocity = vec_zero;
+    {
+        static cvar_t *pLog = NULL;
+        if (!pLog) {
+            pLog = gi.Cvar_Get("coop_flBlastLog", "0", 0);
+        }
+        if (pLog && pLog->integer) {
+            Com_Printf(
+                "^~^~^ COOPAIR %d t %.3f ft %.3f st %d pos %.0f %.0f %.0f vel %.0f %.0f %.0f\n", entnum, level.time,
+                level.frametime, m_iCoopAirState, pos[0], pos[1], pos[2], m_vCoopAirVel[0], m_vCoopAirVel[1],
+                m_vCoopAirVel[2]
+            );
+        }
+    }
     if (!m_bCoopAir) {
         groundentity = NULL;
     }
