@@ -4586,8 +4586,9 @@ void RadiusDamage(
                             ent->Vars()->SetVariable("coop_flThrowSide", DotProduct(vOff, vFwd) > 0.0f ? 1 : 0);
                             ent->Vars()->SetVariable("coop_flThrowT", level.time);
                             ent->Vars()->SetVariable("coop_flThrowK", fK);
-                            // the disc's throw is a death: coop_flBlastKill 0 = MOHAA's own damage decides
-                            cvar_t *pKill = gi.Cvar_Get("coop_flBlastKill", "1", 0);
+                            // the disc's throw is always a death; [user 2026-12-05] default coop_flBlastKill 0 = MOHAA's own damage decides
+                            // (a survivor is not thrown: the disc has no recovery from 888 / 897; FIDELITY AN60 deviation)
+                            cvar_t *pKill = gi.Cvar_Get("coop_flBlastKill", "0", 0);
                             if (pKill && pKill->integer && points < ent->health + 1) {
                                 points = ent->health + 1;
                             }

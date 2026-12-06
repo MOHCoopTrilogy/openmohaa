@@ -344,7 +344,7 @@ void G_InitGame(int levelTime, int randomSeed)
     gi.Cvar_Get("coop_shrapnel", "1", CVAR_ARCHIVE);
     // HZM coop [eng102] FL blast throw (weaputils.cpp RadiusDamage stamp, Actor coop_airlaunch); anim/fl_blast.scr reads both
     gi.Cvar_Get("coop_flBlastThrow", "1", 0);
-    gi.Cvar_Get("coop_flBlastKill", "1", 0);
+    gi.Cvar_Get("coop_flBlastKill", "0", 0); // [user 2026-12-05] MOHAA damage decides (FIDELITY AN60 deviation)
     /* [user 2026-08-21] severity-tiered player pain (Player::Pain). Registered HERE and
        deliberately NOT seeded in coop_defaults.cfg: an engine default and a cfg seed for the
        same CVAR_ARCHIVE cvar are ONE decision in two files, and changing only one is a silent
