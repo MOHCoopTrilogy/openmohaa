@@ -987,6 +987,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     void        CG_HzmByoHitSfxSetSlot(int n, int slot);
     int         CG_HzmByoHitSfx(int shaderNum);
     int         CG_HzmByoMuzzleSfx(void); // [discfx] muzzlesfx <disc-model>
+    const char *CG_HzmByoHitSnd(int shaderNum); // [flrest102] hitsnd <hit-shader-prefix> <sound-alias>
     int       CG_HzmByoGunLightsOwned(void);
     int       CG_HzmByoBlastLightsOwned(void);
     void        CG_HzmByoFxSetEffect(const char *model, const void *key);
