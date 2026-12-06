@@ -1195,6 +1195,43 @@ Event EV_Actor_SetLeash
     "Sets the maximum distance the AI will wander from its leash home",
     EV_SETTER
 );
+// [eafull r5, EA FIDELITY C317] HZM cover leash
+Event EV_Actor_GetCoverLeash
+(
+    "coverleash",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM: gets the distance from coverhome within which the AI picks cover (0 = the leash)",
+    EV_GETTER
+);
+Event EV_Actor_SetCoverLeash
+(
+    "coverleash",
+    EV_DEFAULT,
+    "f",
+    "distance",
+    "HZM: sets the distance from coverhome within which the AI picks cover (0 = the leash)",
+    EV_SETTER
+);
+Event EV_Actor_GetCoverHome
+(
+    "coverhome",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM: gets the centre of the cover leash",
+    EV_GETTER
+);
+Event EV_Actor_SetCoverHome
+(
+    "coverhome",
+    EV_DEFAULT,
+    "v",
+    "origin",
+    "HZM: sets the centre of the cover leash",
+    EV_SETTER
+);
 Event EV_Actor_SetLeash2
 (
     "leash",
@@ -2915,6 +2952,10 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_GetLeash,                      &Actor::EventGetLeash                     },
     {&EV_Actor_SetLeash,                      &Actor::EventSetLeash                     },
     {&EV_Actor_SetLeash2,                     &Actor::EventSetLeash                     },
+    {&EV_Actor_GetCoverLeash,                 &Actor::EventGetCoverLeash                },
+    {&EV_Actor_SetCoverLeash,                 &Actor::EventSetCoverLeash                },
+    {&EV_Actor_GetCoverHome,                  &Actor::EventGetCoverHome                 },
+    {&EV_Actor_SetCoverHome,                  &Actor::EventSetCoverHome                 },
     {&EV_Actor_GetInterval,                   &Actor::EventGetInterval                  },
     {&EV_Actor_SetInterval,                   &Actor::EventSetInterval                  },
     {&EV_Actor_SetInterval2,                  &Actor::EventSetInterval                  },
@@ -3304,6 +3345,9 @@ Actor::Actor()
     m_bEngageLogged       = false;
     m_fLeash              = 512;
     m_fLeashSquared       = Square(m_fLeash);
+    m_fCoverLeash         = 0;
+    m_fCoverLeashSquared  = 0;
+    m_vCoverHome          = vec_zero;
 
     m_iEyeUpdateTime = level.inttime;
     if (m_iEyeUpdateTime < 1000) {
@@ -7480,6 +7524,27 @@ void Actor::EventGetLeash(Event *ev)
 Actor::EventSetLeash
 ===============
 */
+void Actor::EventGetCoverLeash(Event *ev)
+{
+    ev->AddFloat(m_fCoverLeash);
+}
+
+void Actor::EventSetCoverLeash(Event *ev)
+{
+    m_fCoverLeash        = ev->GetFloat(1);
+    m_fCoverLeashSquared = m_fCoverLeash > 0 ? Square(m_fCoverLeash) : 0;
+}
+
+void Actor::EventGetCoverHome(Event *ev)
+{
+    ev->AddVector(m_vCoverHome);
+}
+
+void Actor::EventSetCoverHome(Event *ev)
+{
+    m_vCoverHome = ev->GetVector(1);
+}
+
 void Actor::EventSetLeash(Event *ev)
 {
     m_fLeash        = ev->GetFloat(1);

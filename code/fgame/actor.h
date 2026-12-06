@@ -1057,6 +1057,11 @@ public:
     float m_fLeash;
     /* square of maximum distance actor will wander from its leash home */
     float m_fLeashSquared;
+    // [eafull r5, EA FIDELITY C317] HZM: the disc's objective leash limits only where a soldier picks cover, not how
+    // far he chases. coverleash > 0: cover / sniper candidates within it of m_vCoverHome. Not archived (0 = off).
+    float  m_fCoverLeash;
+    float  m_fCoverLeashSquared;
+    Vector m_vCoverHome;
     /* if true, leash will not change. */
     bool m_bFixedLeash;
     /* 2.0: if true, enemy switch will be disabled. */
@@ -1594,6 +1599,10 @@ public:
     void           EventGetMaxDistance(Event *ev);
     void           EventGetLeash(Event *ev);
     void           EventSetLeash(Event *ev);
+    void EventGetCoverLeash(Event *ev);
+    void EventSetCoverLeash(Event *ev);
+    void EventGetCoverHome(Event *ev);
+    void EventSetCoverHome(Event *ev);
     void           EventGetInterval(Event *ev);
     void           EventSetInterval(Event *ev);
     void           EventDistToEnemy(Event *ev);
