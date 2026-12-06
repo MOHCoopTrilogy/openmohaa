@@ -2408,6 +2408,35 @@ Event EV_Actor_CoopPathGoalStop
     "HZM coop: 1 while the path-goal slowdown (or the coop_flstop stop) runs, else 0",
     EV_GETTER
 );
+// HZM coop [eng102 2026-12-05] the Frontline blast throw (anim/fl_blast.scr, FL FIDELITY AN60): an airborne dying body
+Event EV_Actor_CoopAirLaunch
+(
+    "coop_airlaunch",
+    EV_DEFAULT,
+    "vF",
+    "velocity gravity",
+    "HZM coop: launch him as an airborne body (units / s; gravity units / s^2, default sv_gravity). DoMove carries him "
+    "until he lands on a floor (plane normal z > 0.8); coopairstate reports it. coop_flBlastThrow 0 = refused",
+    EV_NORMAL
+);
+Event EV_Actor_CoopAirStop
+(
+    "coop_airstop",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: end an airborne launch where he is (coopairstate 3)",
+    EV_NORMAL
+);
+Event EV_Actor_GetCoopAirState
+(
+    "coopairstate",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: 0 none, 1 airborne, 2 airborne after a wall / object hit, 3 landed",
+    EV_GETTER
+);
 Event EV_Actor_PathDist
 (
     "pathdist",
@@ -2481,6 +2510,29 @@ Event EV_Actor_SetTurretSeat
     "Where this actor stands at a turret: back = units behind the gun (stock 62.4 standing), down = units below its\n"
     "origin (stock 71.8). The crouch / reload adjustments of the stock seat still apply on top. With no arguments, or\n"
     "a negative back, the stock seat is used again.",
+    EV_NORMAL
+);
+// HZM coop [eng102-mg 2026-12-05] a Frontline disc gunner's hand hold (FL FIDELITY AN61): the converter writes the
+// clip markers 0xc808 / 0xc809 as these frame commands (the disc: event 226 / 227 -> bi_ff / bi_100)
+Event EV_Actor_CoopMgHand
+(
+    "coop_mghand",
+    EV_DEFAULT,
+    "I",
+    "on",
+    "HZM coop [eng102-mg]: 1 (0xc808) = his hand holds the gun given by coop_mghandgun: it follows his "
+    "tag_weapon_right; 0 (0xc809) = he lets go, the gun stays where it is. Nothing without a gun or with "
+    "sv_hzmMgHand 0",
+    EV_NORMAL
+);
+Event EV_Actor_CoopMgHandGun
+(
+    "coop_mghandgun",
+    EV_DEFAULT,
+    "E",
+    "gun",
+    "HZM coop [eng102-mg]: the gun his hand will hold on his clips' 0xc808 markers (the disc bi_fd); none = no gun "
+    "(bi_fe: a hold he has is let go, the gun stays where it is)",
     EV_NORMAL
 );
 // HZM coop [flgroups 2026-12-01] a Frontline balcony man turns to face his target even when that faces a wall
@@ -3020,6 +3072,9 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_CoopNextCorner,                &Actor::EventCoopNextCorner               },
     {&EV_Actor_CoopCornerAfter,               &Actor::EventCoopCornerAfter              },
     {&EV_Actor_CoopPathGoalStop,              &Actor::EventCoopPathGoalStop             },
+    {&EV_Actor_CoopAirLaunch,                 &Actor::EventCoopAirLaunch                },
+    {&EV_Actor_CoopAirStop,                   &Actor::EventCoopAirStop                  },
+    {&EV_Actor_GetCoopAirState,               &Actor::EventGetCoopAirState              },
     {&EV_Actor_CanShootEnemyFrom,             &Actor::EventCanShootEnemyFrom            },
     {&EV_Actor_CanShoot,                      &Actor::EventCanShoot                     },
     {&EV_Actor_GetInReload,                   &Actor::EventGetInReload                  },
@@ -3029,6 +3084,8 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_SetBalconyHeight,              &Actor::EventSetBalconyHeight             },
     {&EV_Actor_SetTurretSeat,                 &Actor::EventSetTurretSeat                },
     {&EV_Actor_SetNoFaceWall,                 &Actor::EventSetNoFaceWall                }, // HZM coop [flgroups]
+    {&EV_Actor_CoopMgHand,                    &Actor::EventCoopMgHand                   }, // HZM coop [eng102-mg]
+    {&EV_Actor_CoopMgHandGun,                 &Actor::EventCoopMgHandGun                }, // HZM coop [eng102-mg]
     {&EV_Actor_CoopFaceAnim,                  &Actor::EventCoopFaceAnim                 }, // HZM coop [flface]
     {&EV_Actor_SetBalconyHeight2,             &Actor::EventSetBalconyHeight             },
     {&EV_Actor_GetBalconyHeight,              &Actor::EventGetBalconyHeight             },
@@ -3285,6 +3342,11 @@ Actor::Actor()
     m_vCoopSlideDir[0] = m_vCoopSlideDir[1] = 0.0f;
     m_fCoopSlideLeft   = 0.0f;
     m_fCoopSlideSpeed  = 0.0f;
+    m_bCoopAir         = false; // HZM coop [eng102] blast throw
+    m_iCoopAirState    = 0;
+    m_vCoopAirVel      = vec_zero;
+    m_fCoopAirGrav     = 0.0f;
+    m_fCoopAirStart    = 0.0f;
     m_bCoopGrenLeftHand = false; // HZM coop [anim-eng]
     m_bCoopStraightKick = false;
     m_fCoopStopDist     = 0.0f; // HZM coop [animgaps-7]
@@ -4361,6 +4423,11 @@ void Actor::DoMove(void)
 
     if (m_eAnimMode != ANIM_MODE_ATTACHED
         && (!m_bDoPhysics || m_iOriginTime == level.inttime || m_pGlueMaster || bindmaster)) {
+        return;
+    }
+
+    if (m_bCoopAir) { // HZM coop [eng102] the blast throw carries him, not his animation
+        CoopAirMove();
         return;
     }
 
@@ -9192,6 +9259,145 @@ void Actor::EventCoopCoverSlide(Event *ev)
 void Actor::EventGetCoopCoverSlide(Event *ev)
 {
     ev->AddFloat(m_fCoopSlideLeft);
+}
+
+/*
+===============
+HZM coop [eng102 2026-12-05] the Frontline blast throw (FL FIDELITY AN54 / AN59 / AN60)
+
+The disc (XBE 0x94e60 -> body vt+0xdc 0x55f10) gives a thrown soldier one velocity and SETGRAVITY(1); its body then
+falls under 0.005455 m / tick^2 (0x566f1, |vz| clamped at 1.5 m / tick) until a contact whose normal . up > 0.8 (0x67030
+posts event 133); a contact with a steeper surface posts 191 (world) / 169 (an object), which only switches his clip.
+Here: semi-implicit Euler (velocity first, as 0x566f1) in steps of at most one disc tick, his box traced through the
+world and objects (bodies are not in the mask: the disc sends a soldier-soldier contact elsewhere, 0x6714f).
+===============
+*/
+void Actor::CoopAirMove(void)
+{
+    const float tick = 1.0f / 60.0f;
+    const float vmax = 1.5f * 48.0f * 60.0f; // the disc's 1.5 m / tick vertical clamp, in units / s
+    int         mask = edict->clipmask & ~(CONTENTS_BODY | CONTENTS_UNKNOWN2 | CONTENTS_NOBOTCLIP);
+    float       left = level.frametime;
+    Vector      pos  = origin;
+    int         guard;
+
+    if (left <= 0.0f) {
+        return;
+    }
+    if (!mask) {
+        mask = MASK_DEADSOLID;
+    }
+
+    for (guard = 0; left > 0.0001f && m_bCoopAir && guard < 16; guard++) {
+        float   dt = left > tick ? tick : left;
+        Vector  end;
+        trace_t tr;
+
+        left -= dt;
+        m_vCoopAirVel[2] -= m_fCoopAirGrav * dt;
+        if (m_vCoopAirVel[2] < -vmax) {
+            m_vCoopAirVel[2] = -vmax;
+        } else if (m_vCoopAirVel[2] > vmax) {
+            m_vCoopAirVel[2] = vmax;
+        }
+        end = pos + m_vCoopAirVel * dt;
+
+        tr = G_Trace(pos, mins, maxs, end, this, mask, qfalse, "Actor::CoopAirMove");
+        if (tr.allsolid) {
+            // embedded (TRAPS T23: startsolid says where he IS): no move can be trusted - end the flight here
+            m_bCoopAir      = false;
+            m_iCoopAirState = 3;
+            Com_Printf("^~^~^ COOPAIR %d allsolid at %.0f %.0f %.0f - landed in place\n", entnum, pos[0], pos[1], pos[2]);
+            break;
+        }
+        pos = tr.endpos;
+        if (tr.fraction >= 1.0f) {
+            continue;
+        }
+        if (tr.plane.normal[2] > 0.8f) {
+            // the disc's event 133: a floor under him
+            m_bCoopAir      = false;
+            m_iCoopAirState = 3;
+            m_vCoopAirVel   = vec_zero;
+            break;
+        }
+        // a wall or an object (events 191 / 169): the first one switches his clip; he slides along it
+        if (m_iCoopAirState == 1) {
+            m_iCoopAirState = 2;
+        }
+        {
+            float  into = DotProduct(m_vCoopAirVel, tr.plane.normal);
+            Vector n(tr.plane.normal);
+            if (into < 0.0f) {
+                m_vCoopAirVel -= n * into;
+            }
+        }
+    }
+
+    if (m_bCoopAir && level.time - m_fCoopAirStart > 4.0f) {
+        // no floor in 4 s (a void below him): stop where he is
+        m_bCoopAir      = false;
+        m_iCoopAirState = 3;
+        Com_Printf("^~^~^ COOPAIR %d no floor in 4 s at %.0f %.0f %.0f\n", entnum, pos[0], pos[1], pos[2]);
+    }
+
+    SafeSetOrigin(pos);
+    // the flight is carried here alone: a non-zero velocity is also integrated (horizontally) by another mover between
+    // frames - the first run flew twice as far as the disc throw (bug log eng102)
+    velocity = vec_zero;
+    {
+        static cvar_t *pLog = NULL;
+        if (!pLog) {
+            pLog = gi.Cvar_Get("coop_flBlastLog", "0", 0);
+        }
+        if (pLog && pLog->integer) {
+            Com_Printf(
+                "^~^~^ COOPAIR %d t %.3f ft %.3f st %d pos %.0f %.0f %.0f vel %.0f %.0f %.0f\n", entnum, level.time,
+                level.frametime, m_iCoopAirState, pos[0], pos[1], pos[2], m_vCoopAirVel[0], m_vCoopAirVel[1],
+                m_vCoopAirVel[2]
+            );
+        }
+    }
+    if (!m_bCoopAir) {
+        groundentity = NULL;
+    }
+}
+
+void Actor::EventCoopAirLaunch(Event *ev)
+{
+    cvar_t *pOn = gi.Cvar_Get("coop_flBlastThrow", "1", 0);
+    Vector  v   = ev->GetVector(1);
+    float   g   = ev->NumArgs() >= 2 ? ev->GetFloat(2) : sv_gravity->value;
+
+    if (!pOn || !pOn->integer) {
+        m_bCoopAir      = false;
+        m_iCoopAirState = 0;
+        return;
+    }
+    if (g <= 0.0f) {
+        g = sv_gravity->value;
+    }
+    m_bCoopAir      = true;
+    m_iCoopAirState = 1;
+    m_vCoopAirVel   = v;
+    m_fCoopAirGrav  = g;
+    m_fCoopAirStart = level.time;
+    m_bDoPhysics    = true;
+    groundentity    = NULL;
+}
+
+void Actor::EventCoopAirStop(Event *ev)
+{
+    if (m_bCoopAir || m_iCoopAirState) {
+        m_iCoopAirState = 3;
+    }
+    m_bCoopAir    = false;
+    m_vCoopAirVel = vec_zero;
+}
+
+void Actor::EventGetCoopAirState(Event *ev)
+{
+    ev->AddInteger(m_iCoopAirState);
 }
 
 void Actor::EventCoopEaBurst(Event *ev)
@@ -14579,6 +14785,34 @@ void Actor::EventSetNoFaceWall(Event *ev)
 {
     // HZM coop [flgroups 2026-12-01]
     m_bHzmNoDfw = ev->NumArgs() < 1 || ev->GetInteger(1) != 0;
+}
+
+void Actor::EventCoopMgHand(Event *ev)
+{
+    // HZM coop [eng102-mg 2026-12-05] 0xc808 / 0xc809 (soldier vt 0x138 / 0x13c: only with a gun attached at +0x4544,
+    // i.e. after bi_fd = coop_mghandgun; a clip's markers do nothing for any other man)
+    TurretGun *pGun = m_pHzmHandGun;
+    bool       bOn  = ev->NumArgs() < 1 || ev->GetInteger(1) != 0;
+
+    if (!pGun) {
+        return;
+    }
+    pGun->CoopHandSet(this, bOn);
+}
+
+void Actor::EventCoopMgHandGun(Event *ev)
+{
+    // HZM coop [eng102-mg 2026-12-05] bi_fd (attach) / bi_fe (detach)
+    Entity *pEnt = ev->NumArgs() >= 1 ? ev->GetEntity(1) : NULL;
+
+    if (m_pHzmHandGun && m_pHzmHandGun != pEnt) {
+        m_pHzmHandGun->CoopHandSet(this, false);
+    }
+    if (pEnt && pEnt->IsSubclassOfTurretGun()) {
+        m_pHzmHandGun = static_cast<TurretGun *>(pEnt);
+    } else {
+        m_pHzmHandGun = NULL;
+    }
 }
 
 /*

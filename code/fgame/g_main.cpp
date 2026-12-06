@@ -298,6 +298,8 @@ void G_InitGame(int levelTime, int randomSeed)
     gi.Cvar_Get("sv_hzmFlStop", "1", CVAR_ROM); // HZM coop [anim-eng animgaps-7]: 1 coop_flstop (FL disc soldier stop clip)
     gi.Cvar_Get("sv_hzmFaceLayer", "1", CVAR_ROM); // HZM coop [flface]: Actor coop_faceanim exists (FL face layer)
     gi.Cvar_Get("sv_hzmFlMg", "1", CVAR_ROM); // HZM coop [flmg99]: TurretGun coop_flmgscripted / coop_flmgshot (FL disc gunners)
+    gi.Cvar_Get("sv_hzmFlBlast", "1", CVAR_ROM); // HZM coop [eng102]: Actor coop_airlaunch / coop_airstop / coopairstate + the RadiusDamage coop_flThrow* stamp (FL blast throw)
+    gi.Cvar_Get("sv_hzmMgHand", "1", 0); // HZM coop [eng102-mg]: FL disc gunner's hand hold (0 off; 1 a gun given coop_mghandgrip is carried whole, others turn on their mount; 2 every held gun placed whole)
     gi.Cvar_Get("sv_hzmSndHooks", "1", CVAR_ROM | CVAR_SERVERINFO); // HZM coop [sndhooks101]: per-map alias override (ubersound/maps/<map>.scr), prop / weapon landing by surface, helmet hits, step stop + stance foley, <model>_reltail / _mount / _overheat, vehicle turret tilt, cgame <alias>_pc on a manned turret
 
     // HZM 2026-08-05 - deploy-truth fingerprint (sweep detector rank 4): one line proving which
@@ -340,6 +342,9 @@ void G_InitGame(int levelTime, int randomSeed)
     gi.Cvar_Get("coop_tinnitusBlast", "1", CVAR_ARCHIVE);
     // HZM coop [shrapnel] blast fragments (weaputils.cpp CoopShrapnelBurst); same default as the coop_defaults.cfg seed
     gi.Cvar_Get("coop_shrapnel", "1", CVAR_ARCHIVE);
+    // HZM coop [eng102] FL blast throw (weaputils.cpp RadiusDamage stamp, Actor coop_airlaunch); anim/fl_blast.scr reads both
+    gi.Cvar_Get("coop_flBlastThrow", "1", 0);
+    gi.Cvar_Get("coop_flBlastKill", "0", 0); // [user 2026-12-05] MOHAA damage decides (FIDELITY AN60 deviation)
     /* [user 2026-08-21] severity-tiered player pain (Player::Pain). Registered HERE and
        deliberately NOT seeded in coop_defaults.cfg: an engine default and a cfg seed for the
        same CVAR_ARCHIVE cvar are ONE decision in two files, and changing only one is a silent

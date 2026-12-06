@@ -661,6 +661,20 @@ public:
     vec2_t          m_vCoopSlideDir;
     float           m_fCoopSlideLeft;
     float           m_fCoopSlideSpeed;
+    /* [HZM coop eng102 2026-12-05] coop_airlaunch: the Frontline blast throw (FL FIDELITY AN54 / AN59 / AN60). An airborne
+       body: DoMove integrates m_vCoopAirVel under m_fCoopAirGrav in steps of at most one disc tick (1/60 s) and traces
+       his box through the world (bodies excluded). A hit whose plane normal z > 0.8 lands him (the disc's event 133);
+       any other hit, the first time, is the disc's wall / object event (191 / 169) and he slides along it. coopairstate:
+       0 none, 1 airborne, 2 airborne after a wall / object hit, 3 landed. Inert until a script launches him */
+    bool            m_bCoopAir;
+    int             m_iCoopAirState;
+    Vector          m_vCoopAirVel;
+    float           m_fCoopAirGrav;
+    float           m_fCoopAirStart;
+    void            CoopAirMove(void);
+    void            EventCoopAirLaunch(Event *ev);
+    void            EventCoopAirStop(Event *ev);
+    void            EventGetCoopAirState(Event *ev);
     void            EventCoopCoverSlide(Event *ev);
     void            EventGetCoopCoverSlide(Event *ev);
     void            EventCoopEaBurst(Event *ev);
@@ -932,6 +946,9 @@ public:
     bool  m_bHzmGunSeat;
     // HZM coop [flgroups 2026-12-01] coop_nofacewall: DontFaceWall skipped (a disc balcony man faces his target)
     bool  m_bHzmNoDfw;
+    // HZM coop [eng102-mg 2026-12-05] coop_mghandgun: the gun a Frontline disc gunner's hand holds (the disc bi_fd);
+    // NULL = his turret. Not archived
+    SafePtr<TurretGun> m_pHzmHandGun;
     // HZM coop [flface 2026-12-02] coop_faceanim: the face layer slot (14 / 15, -1 none, -14 / -15 fading out),
     // cross-fade time and progress (0..1). Not archived: the level script sets the face again.
     int   m_iHzmFaceSlot;
@@ -1717,6 +1734,8 @@ public:
     void             EventSetBalconyHeight(Event *ev);
     void             EventSetTurretSeat(Event *ev);
     void             EventSetNoFaceWall(Event *ev); // HZM coop [flgroups]
+    void             EventCoopMgHand(Event *ev);    // HZM coop [eng102-mg]
+    void             EventCoopMgHandGun(Event *ev); // HZM coop [eng102-mg]
     void             EventCoopFaceAnim(Event *ev); // HZM coop [flface]
     void             CoopFaceUpdate(void);         // HZM coop [flface]
     void             EventGetBalconyHeight(Event *ev);
