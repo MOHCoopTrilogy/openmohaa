@@ -2512,6 +2512,29 @@ Event EV_Actor_SetTurretSeat
     "a negative back, the stock seat is used again.",
     EV_NORMAL
 );
+// HZM coop [eng102-mg 2026-12-05] a Frontline disc gunner's hand hold (FL FIDELITY AN57): the converter writes the
+// clip markers 0xc808 / 0xc809 as these frame commands (the disc: event 226 / 227 -> bi_ff / bi_100)
+Event EV_Actor_CoopMgHand
+(
+    "coop_mghand",
+    EV_DEFAULT,
+    "I",
+    "on",
+    "HZM coop [eng102-mg]: 1 (0xc808) = his hand holds the gun given by coop_mghandgun: it follows his "
+    "tag_weapon_right; 0 (0xc809) = he lets go, the gun stays where it is. Nothing without a gun or with "
+    "sv_hzmMgHand 0",
+    EV_NORMAL
+);
+Event EV_Actor_CoopMgHandGun
+(
+    "coop_mghandgun",
+    EV_DEFAULT,
+    "E",
+    "gun",
+    "HZM coop [eng102-mg]: the gun his hand will hold on his clips' 0xc808 markers (the disc bi_fd); none = no gun "
+    "(bi_fe: a hold he has is let go, the gun stays where it is)",
+    EV_NORMAL
+);
 // HZM coop [flgroups 2026-12-01] a Frontline balcony man turns to face his target even when that faces a wall
 Event EV_Actor_SetNoFaceWall
 (
@@ -3061,6 +3084,8 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_SetBalconyHeight,              &Actor::EventSetBalconyHeight             },
     {&EV_Actor_SetTurretSeat,                 &Actor::EventSetTurretSeat                },
     {&EV_Actor_SetNoFaceWall,                 &Actor::EventSetNoFaceWall                }, // HZM coop [flgroups]
+    {&EV_Actor_CoopMgHand,                    &Actor::EventCoopMgHand                   }, // HZM coop [eng102-mg]
+    {&EV_Actor_CoopMgHandGun,                 &Actor::EventCoopMgHandGun                }, // HZM coop [eng102-mg]
     {&EV_Actor_CoopFaceAnim,                  &Actor::EventCoopFaceAnim                 }, // HZM coop [flface]
     {&EV_Actor_SetBalconyHeight2,             &Actor::EventSetBalconyHeight             },
     {&EV_Actor_GetBalconyHeight,              &Actor::EventGetBalconyHeight             },
@@ -14745,6 +14770,34 @@ void Actor::EventSetNoFaceWall(Event *ev)
 {
     // HZM coop [flgroups 2026-12-01]
     m_bHzmNoDfw = ev->NumArgs() < 1 || ev->GetInteger(1) != 0;
+}
+
+void Actor::EventCoopMgHand(Event *ev)
+{
+    // HZM coop [eng102-mg 2026-12-05] 0xc808 / 0xc809 (soldier vt 0x138 / 0x13c: only with a gun attached at +0x4544,
+    // i.e. after bi_fd = coop_mghandgun; a clip's markers do nothing for any other man)
+    TurretGun *pGun = m_pHzmHandGun;
+    bool       bOn  = ev->NumArgs() < 1 || ev->GetInteger(1) != 0;
+
+    if (!pGun) {
+        return;
+    }
+    pGun->CoopHandSet(this, bOn);
+}
+
+void Actor::EventCoopMgHandGun(Event *ev)
+{
+    // HZM coop [eng102-mg 2026-12-05] bi_fd (attach) / bi_fe (detach)
+    Entity *pEnt = ev->NumArgs() >= 1 ? ev->GetEntity(1) : NULL;
+
+    if (m_pHzmHandGun && m_pHzmHandGun != pEnt) {
+        m_pHzmHandGun->CoopHandSet(this, false);
+    }
+    if (pEnt && pEnt->IsSubclassOfTurretGun()) {
+        m_pHzmHandGun = static_cast<TurretGun *>(pEnt);
+    } else {
+        m_pHzmHandGun = NULL;
+    }
 }
 
 /*
