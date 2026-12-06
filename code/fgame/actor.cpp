@@ -7846,6 +7846,78 @@ static bool UnknownAnim(const char *name, dtiki_t *tiki)
 
 /*
 ===============
+G_CoopRunVariant
+
+HZM coop [eafull 2026-12-05] (EA FIDELITY C308) the European Assault run cycle's variants. The original's locomotion
+bank (DEFAULT.XBE LocomotionBank.cpp, entry builder 0x5ebb0) keeps per state a list of (kind, state) where the state
+itself is the first kind-0 member and RUN adds RUN_VAR1-4 (kind 0; kinds 1 / 3 / 4 are its aim forward / left /
+right). Every new plan segment (the cycle object 0x56b60, built by the planner's segment builders 0x5c7dc ...) asks
+GetVariant 0x5de10 for kind 0: with n >= 2 members, r = random 0..1; r >= 0.1 (0x31be80) -> the first member (RUN
+itself), else member int(r * 10 * (n - 1)) + 1 (n 5: RUN_VAR1-4 at 2.5 % each). Here: a disc soldier's
+'<group>_run_forward' (the RUN cycle) becomes ea_lo_runvar1-4 (his tik's RUN_VAR clips) by the same roll, once per
+leg - the roll sticks while the alias keeps being set (anim/motionblend.scr re-sets it every 0.2 s), and a new roll is
+made after a 0.5 s gap (a stop, a turn in motion, a new leg) [PROV: our leg / corner, not the original's plan segment].
+coop_eaRunVar 0 = off. Only tiks with all four ea_lo_runvar aliases (the converted disc characters) are touched.
+===============
+*/
+static int s_coopRunVarBase[MAX_GENTITIES];
+static int s_coopRunVarAnim[MAX_GENTITIES];
+static int s_coopRunVarTime[MAX_GENTITIES];
+
+static int G_CoopRunVariant(Actor *a, const char *nm, int anim)
+{
+    static cvar_t *pOn = NULL;
+    size_t         n;
+    int            v[4];
+    int            k;
+    int            e;
+    int            pick;
+    float          r;
+
+    if (!pOn) {
+        pOn = gi.Cvar_Get("coop_eaRunVar", "1", 0);
+    }
+    if (!pOn->integer || anim < 0 || !a || !a->edict || !a->edict->tiki || !nm) {
+        return anim;
+    }
+    n = strlen(nm);
+    if (n < 12 || Q_stricmp(nm + n - 12, "_run_forward")) {
+        return anim;
+    }
+    for (k = 0; k < 4; k++) {
+        v[k] = gi.Anim_NumForName(a->edict->tiki, va("ea_lo_runvar%d", k + 1));
+        if (v[k] < 0) {
+            return anim;
+        }
+    }
+    e = a->entnum;
+    if (e < 0 || e >= MAX_GENTITIES) {
+        return anim;
+    }
+    if (s_coopRunVarBase[e] == anim + 1 && level.inttime - s_coopRunVarTime[e] <= 500) {
+        s_coopRunVarTime[e] = level.inttime;
+        return s_coopRunVarAnim[e];
+    }
+    r    = random();
+    pick = anim;
+    if (r < 0.1f) {
+        k = (int)(r * 10.0f * 4.0f) + 1;
+        if (k > 4) {
+            k = 4;
+        }
+        pick = v[k - 1];
+    }
+    s_coopRunVarBase[e] = anim + 1;
+    s_coopRunVarAnim[e] = pick;
+    s_coopRunVarTime[e] = level.inttime;
+    if (gi.Cvar_Get("coop_eaRunVarLog", "0", 0)->integer) {
+        gi.Printf("^~^~^ EARUNVAR %d %s -> %s\n", e, nm, gi.Anim_NameForNum(a->edict->tiki, pick));
+    }
+    return pick;
+}
+
+/*
+===============
 Actor::EventSetAnim
 
 Set animation event.
@@ -7887,6 +7959,7 @@ void Actor::EventSetAnim(Event *ev)
         if (anim == -1) {
             UnknownAnim(Director.GetString(name).c_str(), edict->tiki);
         }
+        anim = G_CoopRunVariant(this, Director.GetString(name).c_str(), anim); // HZM coop [eafull] EA FIDELITY C308
         break;
     default:
         ScriptError("bad number of arguments");
