@@ -175,7 +175,7 @@ void CG_MakeBulletHoleSound(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarg
         fVolume = 0.75f;
     }
 
-    // [flrest102] a disc map's hitsnd line for the material this trace hit (EA 1_11 WoodHollow, FIDELITY C165)
+    // [flrest102] a disc map's hitsnd line for the material this trace hit (EA 1_11 WoodHollow, FIDELITY C182)
     {
         const char *pszHitSnd = CG_HzmByoHitSnd(trace.shaderNum);
         if (pszHitSnd) {

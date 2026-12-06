@@ -63,7 +63,7 @@ Lines, '//' comments, first matching line wins (put gun-specific lines before ge
         (the same prefix rule as hitsfx) plays <sound-alias> in place of its surface's snd_bh_* sound, at the same
         volume. For a disc material the converter gives its own collision shader while keeping MOHAA's surface type
         (EA 1_11 collision type 5 WoodHollow: SURF_WOOD for steps, decals and bullet physics, but the disc's own
-        ProjType_Bullet_WoodHollow impact - EA FIDELITY C165). An older cgame skips the line (unknown directive) and
+        ProjType_Bullet_WoodHollow impact - EA FIDELITY C182). An older cgame skips the line (unknown directive) and
         keeps the surface's sound.
 
 A "gun" = an emitter whose tiki path starts with models/weapons/ or models/statweapons/.
@@ -895,7 +895,7 @@ int CG_HzmByoHitSfx(int shaderNum)
 
 /*
 [flrest102] CG_HzmByoHitSnd - the bullet-hole sound code asks, for the BSP shader its trace hit: -> NULL = no hitsnd
-line (the surface's own snd_bh_* alias), else the alias to play in its place (EA FIDELITY C165)
+line (the surface's own snd_bh_* alias), else the alias to play in its place (EA FIDELITY C182)
 */
 const char *CG_HzmByoHitSnd(int shaderNum)
 {
