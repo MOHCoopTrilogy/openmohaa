@@ -572,6 +572,13 @@ void TurretGun::CoopHandSet(Entity *pActor, bool bOn)
                 angles[2]
             );
         }
+        if (m_bCoopHandGripSet && m_bCoopHandRest) {
+            // a carried gun: his leave clip sets it down here - our grip is not the disc's to the unit, so it eases
+            // onto its mount from this frame rather than hang where the hand let go until RESETMMG
+            m_vCoopHandSettleOrg = origin;
+            m_vCoopHandSettleAng = angles;
+            m_fCoopHandSettle    = level.time;
+        }
         return;
     }
 
@@ -651,7 +658,7 @@ void TurretGun::CoopHandReset()
     }
     m_bCoopHand      = false;
     m_pCoopHandActor = NULL;
-    if (!m_bCoopHandRest) {
+    if (!m_bCoopHandRest || m_fCoopHandSettle >= 0) {
         return;
     }
     if ((origin - m_vCoopHandRestOrigin).length() > 1.0f
