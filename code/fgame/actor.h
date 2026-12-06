@@ -661,6 +661,20 @@ public:
     vec2_t          m_vCoopSlideDir;
     float           m_fCoopSlideLeft;
     float           m_fCoopSlideSpeed;
+    /* [HZM coop eng102 2026-12-05] coop_airlaunch: the Frontline blast throw (FL FIDELITY AN54 / AN55). An airborne
+       body: DoMove integrates m_vCoopAirVel under m_fCoopAirGrav in steps of at most one disc tick (1/60 s) and traces
+       his box through the world (bodies excluded). A hit whose plane normal z > 0.8 lands him (the disc's event 133);
+       any other hit, the first time, is the disc's wall / object event (191 / 169) and he slides along it. coopairstate:
+       0 none, 1 airborne, 2 airborne after a wall / object hit, 3 landed. Inert until a script launches him */
+    bool            m_bCoopAir;
+    int             m_iCoopAirState;
+    Vector          m_vCoopAirVel;
+    float           m_fCoopAirGrav;
+    float           m_fCoopAirStart;
+    void            CoopAirMove(void);
+    void            EventCoopAirLaunch(Event *ev);
+    void            EventCoopAirStop(Event *ev);
+    void            EventGetCoopAirState(Event *ev);
     void            EventCoopCoverSlide(Event *ev);
     void            EventGetCoopCoverSlide(Event *ev);
     void            EventCoopEaBurst(Event *ev);

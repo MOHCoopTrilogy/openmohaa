@@ -4539,6 +4539,67 @@ void RadiusDamage(
                     }
                 }
 
+                // HZM coop [eng102 2026-12-05] the Frontline blast throw (FL FIDELITY AN54 / AN55). The disc
+                // (XBE 0x94e60, per victim): d = his distance from the blast, R its radius; d < 0.8 R throws him -
+                // event 176, which SoldierA_Roamer's behaviour turns into a thrown death (b0 66 -> 67 -> 68 -> b1 888 /
+                // 897) except while he is on a gun (b0 20 / 22-24 ignore it). k = max(0.5, 1 - d / R); direction =
+                // his normalised offset from the blast with its up set to 0.5 k + 0.5, normalised again; speed
+                // 30 k + 20, / 512 m per disc tick. A blast made by script (CREATEEXPLOSION: barrels, set pieces,
+                // [blast+0x40] = 1) also takes the def's multipliers on a soldier: up x1.0, speed x2.0 (read on xemu
+                // at 0x1b8d50 / 0x1b8cd0); a projectile's (grenade, rocket) does not. Side: the blast record's +8 =
+                // (his offset . his forward > 0) = the blast behind him -> 897, else 888. The script that dies him
+                // (anim/fl_blast.scr) reads the stamp; only men a map script marked coop_flThrowable 1 qualify.
+                if (ent->IsSubclassOfActor() && ent->deadflag == DEAD_NO && ent->health > 0 && radius > 0) {
+                    ScriptVariable *pThr = ent->Vars()->GetVariable("coop_flThrowable");
+                    ScriptVariable *pMg  = ent->Vars()->GetVariable("flmg");
+                    cvar_t         *pOn  = gi.Cvar_Get("coop_flBlastThrow", "1", 0);
+                    bool            bThr = pThr && (pThr->GetType() == VARIABLE_INTEGER || pThr->GetType() == VARIABLE_FLOAT)
+                                && pThr->intValue() == 1;
+                    bool bMg = pMg && (pMg->GetType() == VARIABLE_INTEGER || pMg->GetType() == VARIABLE_FLOAT)
+                            && pMg->intValue() == 1;
+                    if (bThr && !bMg && pOn && pOn->integer) {
+                        Vector vOff = ent->origin - origin;
+                        float  fD   = vOff.length();
+                        if (fD < 0.8f * radius) {
+                            float  fK = 1.0f - fD / radius;
+                            float  fH, fV;
+                            Vector vN = vOff, vFwd;
+                            bool   bScr = !(mod == MOD_GRENADE || mod == MOD_ROCKET);
+                            if (fK < 0.5f) {
+                                fK = 0.5f;
+                            }
+                            fH = 0.5f * fK + 0.5f;
+                            fV = 30.0f * fK + 20.0f;
+                            if (bScr) {
+                                fH *= 1.0f;
+                                fV *= 2.0f;
+                            }
+                            if (vN.normalize() <= 0.0f) {
+                                AngleVectors(ent->angles, vFwd, NULL, NULL);
+                                vN = vFwd * -1.0f;
+                            }
+                            vN[2] = fH;
+                            vN.normalize();
+                            vN *= fV * (48.0f * 60.0f / 512.0f); // m / tick -> units / s (48 u / m, 60 ticks / s)
+                            AngleVectors(ent->angles, vFwd, NULL, NULL);
+                            ent->Vars()->SetVariable("coop_flThrowVel", vN);
+                            ent->Vars()->SetVariable("coop_flThrowSide", DotProduct(vOff, vFwd) > 0.0f ? 1 : 0);
+                            ent->Vars()->SetVariable("coop_flThrowT", level.time);
+                            ent->Vars()->SetVariable("coop_flThrowK", fK);
+                            // the disc's throw is a death: coop_flBlastKill 0 = MOHAA's own damage decides
+                            cvar_t *pKill = gi.Cvar_Get("coop_flBlastKill", "1", 0);
+                            if (pKill && pKill->integer && points < ent->health + 1) {
+                                points = ent->health + 1;
+                            }
+                            Com_Printf(
+                                "^~^~^ FLTHROW %d d %.0f R %.0f k %.2f mod %d scr %d side %d vel %.0f %.0f %.0f t %.2f\n",
+                                ent->entnum, fD, radius, fK, mod, bScr ? 1 : 0, DotProduct(vOff, vFwd) > 0.0f ? 1 : 0,
+                                vN[0], vN[1], vN[2], level.time
+                            );
+                        }
+                    }
+                }
+
                 ent->Damage(inflictor, attacker, points, org, dir, vec_zero, knockback, DAMAGE_RADIUS, mod);
 
                 if (bBlastStamped && blastPtr) {
