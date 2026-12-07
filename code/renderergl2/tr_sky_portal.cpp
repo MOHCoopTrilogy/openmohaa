@@ -332,9 +332,18 @@ float R_HZM_SkyFogPortalScale()
         }
         tok[eq - tok] = 0;
         if (!Q_stricmp(tok, tr.world->baseName)) {
+            static cvar_t *live = NULL;
             cached = (float)atof(eq + 1);
             if (cached < 0.0f) {
                 cached = 0.0f;
+            }
+            // [sh_drop item 6] a listed world fogs at the LIVE skybox_speed when cgame publishes it (the room and
+            // its speed can change mid-map: t1l1's barn crash); 0 / unset (older cgame) keeps the list value
+            if (!live) {
+                live = ri.Cvar_Get("r_hzmSkyboxSpeedLive", "0", 0);
+            }
+            if (cached > 0.0f && live->value > 0.0f) {
+                cached = live->value;
             }
             return cached;
         }
