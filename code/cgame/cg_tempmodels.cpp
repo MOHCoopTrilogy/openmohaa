@@ -394,6 +394,17 @@ void ClientGameCommandManager::FreeSomeTempModels(void)
     if (hzmMax < 3200 && CG_HzmConvFxMap()) {
         hzmMax = 3200;
     }
+    // HZM [sh_drop 2026-12-07] t1l1's air war (3D sky rooms: impostor streams, canopy streams, crash sites) keeps
+    // ~6 k long-lived particles alive; under the archived 4000 the oldest - the planes and chutes - were evicted
+    {
+        static cvar_t *hzmT1l1Pool = NULL;
+        if (!hzmT1l1Pool) {
+            hzmT1l1Pool = cgi.Cvar_Get("cg_hzmT1l1FxPool", "8000", 0);
+        }
+        if (hzmT1l1Pool->integer > hzmMax && strstr(cgs.mapname, "t1l1")) {
+            hzmMax = hzmT1l1Pool->integer > MAX_TEMPMODELS ? MAX_TEMPMODELS : hzmT1l1Pool->integer;
+        }
+    }
 
     if (cg_reserve_tempmodels->integer <= (hzmMax - count)) {
         // nothing to free

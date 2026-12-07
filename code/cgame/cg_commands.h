@@ -787,7 +787,7 @@ public:
 // The cvar stays at 2048, so steady state is still trimmed to max-minus-reserve; the extra 2048
 // slots exist purely to absorb a burst. m_tempmodels is a flat array in ClientGameCommandManager,
 // so the cost is bounded and paid once at load.
-#define MAX_TEMPMODELS 4096
+#define MAX_TEMPMODELS 8192   // HZM [sh_drop 2026-12-07] 4096 -> 8192 (t1l1 sky-war pool floor, cg_tempmodels.cpp)
 // HZM coop [bug-3881] 4096 -> 8192, and rain / snow keep to the first 4096 (coop_rainMaxBeams, cg_nature.cpp). Slow
 // snow has always wanted far more streaks than the pool holds and kept it full, so every other beam in the game was
 // refused while it snowed; rain streaks now live longer (until the tail has reached the ground) and from a rooftop
