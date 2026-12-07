@@ -1667,6 +1667,7 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 	const float	*fogRgb;
 	float	fogStart, fogEnd;
 	qboolean	portalSky = qfalse;
+	float		portalDist = 0.0f;	// HZM r_hzmSkyFogPortalMaps: sky-unit scale of a distance-fogged portal-sky view
 
 	VectorSet4( fogColor,  0.0f, 0.0f, 0.0f, 0.0f );	// alpha 0 = fog off for this draw
 	VectorSet4( fogParams, 0.0f, 0.0f, 0.0f, 0.0f );
@@ -1684,6 +1685,14 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 		&& rb_hzmSkyFogLatch.end > rb_hzmSkyFogLatch.start ) {
 		portalSky = qtrue;
 		fogAsSky  = qtrue;
+	} else if ( backEnd.viewParms.isPortalSky && !backEnd.viewParms.isPortal && !fogAsSky
+		&& !( backEnd.viewParms.flags & (VPF_SHADOWMAP | VPF_DEPTHSHADOW) )
+		&& !( tess.shader && tess.shader->isSky )
+		&& rb_hzmSkyFogLatch.active && tr.frameCount - rb_hzmSkyFogLatch.frame <= 1
+		&& rb_hzmSkyFogLatch.end > rb_hzmSkyFogLatch.start
+		&& backEnd.viewParms.projectionMatrix[14] < 0.0f && backEnd.viewParms.projectionMatrix[10] < -1.0f
+		&& ( portalDist = R_HZM_SkyFogPortalScale() ) > 0.0f ) {
+		// [sh_drop 2026-12-07] a listed map's 3D skybox scenery fogged as the geometry it stands for (t1l1 drop countryside)
 	} else if ( !rb_globalFog.active ) {
 		goto upload;
 	}
@@ -1713,7 +1722,7 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 		goto upload;
 	}
 	// same view policy as the latch in RB_SetupGlobalFog (a portal-sky view only through the sky fog model above)
-	if ( !portalSky && ( backEnd.viewParms.isPortal || backEnd.viewParms.isPortalSky
+	if ( !portalSky && portalDist <= 0.0f && ( backEnd.viewParms.isPortal || backEnd.viewParms.isPortalSky
 		|| ( backEnd.viewParms.flags & (VPF_SHADOWMAP | VPF_DEPTHSHADOW) ) ) ) {
 		goto upload;
 	}
@@ -1726,9 +1735,13 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 		goto upload;
 	}
 
-	fogRgb   = portalSky ? rb_hzmSkyFogLatch.color : rb_globalFog.color;
+	fogRgb   = ( portalSky || portalDist > 0.0f ) ? rb_hzmSkyFogLatch.color : rb_globalFog.color;
 	fogStart = portalSky ? rb_hzmSkyFogLatch.start : rb_globalFog.start;
 	fogEnd   = portalSky ? rb_hzmSkyFogLatch.end   : rb_globalFog.end;
+	if ( portalDist > 0.0f ) {
+		fogStart = rb_hzmSkyFogLatch.start * portalDist;
+		fogEnd   = rb_hzmSkyFogLatch.end   * portalDist;
+	}
 	VectorCopy( fogRgb, fogColor );
 	fogColor[3] = r_globalFogScale ? r_globalFogScale->value : 1.0f;
 	if ( skyStorm > 0.0f ) {
@@ -1759,6 +1772,10 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 
 	fogParams[0] = rb_globalFog.projMat10;
 	fogParams[1] = rb_globalFog.projMat14;
+	if ( portalDist > 0.0f ) {	// this view's own depth -> eye z (sky units)
+		fogParams[0] = backEnd.viewParms.projectionMatrix[10];
+		fogParams[1] = backEnd.viewParms.projectionMatrix[14];
+	}
 	fogParams[2] = fogStart;
 	fogParams[3] = 1.0f / ( fogEnd - fogStart );
 

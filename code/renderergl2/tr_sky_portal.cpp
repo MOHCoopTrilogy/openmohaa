@@ -284,6 +284,64 @@ pane, R_RenderView before the main one in RE_RenderScene) ran first in the same 
 "" = none (retail: the reflection takes the frame's one sky render and the main view has none).
 =================
 */
+/*
+=================
+R_HZM_SkyFogPortalScale
+
+HZM [sh_drop 2026-12-07] r_hzmSkyFogPortalMaps: space/comma separated "world=scale" (scale = the map's $world
+skybox_speed). On a listed world a portal-sky view's geometry is distance-fogged with the main view's fog x scale: the
+sky camera sits at skyorigin + scale * vieworg, so a sky-room point is scale x as far as the world point it stands for.
+Default "t1l1=0.01203 t1l1_sml=0.01203" (maps/t1l1.scr); "" = none (retail: a 3D skybox is never fogged).
+=================
+*/
+float R_HZM_SkyFogPortalScale()
+{
+    static cvar_t *maps = NULL;
+    static int     cachedMod = -1, cachedFrame = -1;
+    static float   cached = 0.0f;
+    const char    *p;
+    char           tok[MAX_QPATH];
+    int            n;
+
+    if (!maps) {
+        maps = ri.Cvar_Get("r_hzmSkyFogPortalMaps", "t1l1=0.01203 t1l1_sml=0.01203", 0);   // not archived (TRAPS T7)
+    }
+    if (cachedMod == maps->modificationCount && cachedFrame == tr.frameCount) {
+        return cached;
+    }
+    cachedMod   = maps->modificationCount;
+    cachedFrame = tr.frameCount;
+    cached      = 0.0f;
+    if (!tr.world || !maps->string[0]) {
+        return cached;
+    }
+    p = maps->string;
+    while (*p) {
+        const char *eq;
+        while (*p == ' ' || *p == ',') {
+            p++;
+        }
+        n = 0;
+        while (*p && *p != ' ' && *p != ',' && n < MAX_QPATH - 1) {
+            tok[n++] = *p++;
+        }
+        tok[n] = 0;
+        eq = strchr(tok, '=');
+        if (!eq) {
+            continue;
+        }
+        tok[eq - tok] = 0;
+        if (!Q_stricmp(tok, tr.world->baseName)) {
+            cached = (float)atof(eq + 1);
+            if (cached < 0.0f) {
+                cached = 0.0f;
+            }
+            return cached;
+        }
+    }
+    return cached;
+}
+
 qboolean R_HZM_SkyKeepMap()
 {
     static cvar_t *maps = NULL;
