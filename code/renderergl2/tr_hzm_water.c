@@ -633,6 +633,8 @@ static qboolean	s_farDraw;      // RB_HZMWaterPass is drawing the far plane, not
 static float	s_farZ;
 static shader_t	*s_farShader;
 static cvar_t	*r_hzmWaterFar;
+static cvar_t	*r_hzmWaterFarDropMaps;   // [sh_drop] maps whose far plane is a ground-level effect only (see RB_HZMWaterFar)
+static cvar_t	*r_hzmWaterFarDropZ;
 static cvar_t	*r_hzmWaterLookDbg;
 qboolean		hzmWaterFarDone;   // reset per view in RB_DrawSurfs (tr_backend.c)
 
@@ -1621,6 +1623,8 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterPlanarDbg = ri.Cvar_Get( "r_hzmWaterPlanarDbg", "0", 0 );
 	r_hzmWaterLookDbg = ri.Cvar_Get( "r_hzmWaterLookDbg", "0", 0 );
 	r_hzmWaterFar = ri.Cvar_Get( "r_hzmWaterFar", "1", 0 );     // the far water plane (RB_HZMWaterFar); 0 = off, live
+	r_hzmWaterFarDropMaps = ri.Cvar_Get( "r_hzmWaterFarDropMaps", "t1l1 t1l1_sml", 0 );   // not archived: the default ships
+	r_hzmWaterFarDropZ = ri.Cvar_Get( "r_hzmWaterFarDropZ", "600", 0 );
 	// water extras (2026-11-13): -1 = AUTO = HZM_WATERFX_AUTO, flags 0 like r_hzmWater (seeded -1 by coop_defaults.cfg)
 	r_hzmWaterShore = ri.Cvar_Get( "r_hzmWaterShore", "-1", 0 );
 	r_hzmWaterRipples = ri.Cvar_Get( "r_hzmWaterRipples", "-1", 0 );
@@ -2216,6 +2220,28 @@ void RB_HZMWaterFar( qboolean depthHacked )
 	     || ( tr.renderCubeFbo && backEnd.viewParms.targetFbo == tr.renderCubeFbo )
 	     || backEnd.viewParms.or.origin[2] < s_farZ + 2.0f ) {
 		return;
+	}
+	// [sh_drop 2026-12-07] t1l1: the creek runs off the map edge, so the far plane sheets a lake over the 3D countryside
+	// round the island - a moat the parachute fall looks straight down on. On r_hzmWaterFarDropMaps the plane is drawn
+	// only from ground height (eye below waterline + r_hzmWaterFarDropZ): everything a player on the ground sees is as before.
+	if ( r_hzmWaterFarDropMaps && r_hzmWaterFarDropMaps->string[0] && tr.world
+	     && backEnd.viewParms.or.origin[2] > s_farZ + r_hzmWaterFarDropZ->value ) {
+		const char *p = r_hzmWaterFarDropMaps->string;
+		char        tok[MAX_QPATH];
+		int         n;
+
+		while ( *p ) {
+			while ( *p == ' ' || *p == ',' ) {
+				p++;
+			}
+			for ( n = 0; *p && *p != ' ' && *p != ',' && n < MAX_QPATH - 1; ) {
+				tok[n++] = *p++;
+			}
+			tok[n] = 0;
+			if ( n && ( !strcmp( tok, "*" ) || !Q_stricmp( tok, tr.world->baseName ) ) ) {
+				return;
+			}
+		}
 	}
 	Mat4Copy( glState.modelview, oldMv );
 	// [bug-11468] Sealed Orders dock, user: "still have some visual water glitches towards the end": the far sea drew OVER
