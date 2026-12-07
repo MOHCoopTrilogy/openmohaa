@@ -564,12 +564,42 @@ fill and the colour uniforms, as RB_DistFadeIsPerVertex.
 */
 static qboolean RB_HeightFadeIsPerVertex( void )
 {
-	static cvar_t *r_hzmHeightFade = NULL;	// 1 = gl1 parity (default); 0 = the old gl2 look (opaque at any height)
+	// r_hzmHeightFadeMaps: the maps the fade runs on. Default the t1l1 drop only: under com_target_game 2 the maintt
+	// treeline_center / hedgerow / ta_hedgerow shaders (all heightFade) also dress m3l3, m4l1-2, m5l1, e2l1-e3l3 and
+	// several MP maps, where gl2 has always drawn them opaque - '*' turns full gl1 parity on everywhere, '' = off.
+	static cvar_t     *r_hzmHeightFadeMaps = NULL;
+	static int         cacheMod = -1;
+	static const void *cacheWorld = NULL;
+	static qboolean    cacheOn = qfalse;
 
-	if ( !r_hzmHeightFade ) {
-		r_hzmHeightFade = ri.Cvar_Get( "r_hzmHeightFade", "1", 0 );   // not archived: the default ships
+	if ( !tess.shader || !tess.shader->needsHeightFade || !tess.useInternalVao ) {
+		return qfalse;
 	}
-	if ( !r_hzmHeightFade->integer || !tess.shader || !tess.shader->needsHeightFade || !tess.useInternalVao ) {
+	if ( !r_hzmHeightFadeMaps ) {
+		r_hzmHeightFadeMaps = ri.Cvar_Get( "r_hzmHeightFadeMaps", "t1l1 t1l1_sml", 0 );   // not archived: the default ships
+	}
+	if ( cacheMod != r_hzmHeightFadeMaps->modificationCount || cacheWorld != (const void *)tr.world ) {
+		const char *p = r_hzmHeightFadeMaps->string;
+		char        tok[MAX_QPATH];
+		int         n;
+
+		cacheMod = r_hzmHeightFadeMaps->modificationCount;
+		cacheWorld = (const void *)tr.world;
+		cacheOn = qfalse;
+		while ( tr.world && *p && !cacheOn ) {
+			while ( *p == ' ' || *p == ',' ) {
+				p++;
+			}
+			for ( n = 0; *p && *p != ' ' && *p != ',' && n < MAX_QPATH - 1; ) {
+				tok[n++] = *p++;
+			}
+			tok[n] = 0;
+			if ( n && ( !strcmp( tok, "*" ) || !Q_stricmp( tok, tr.world->baseName ) ) ) {
+				cacheOn = qtrue;
+			}
+		}
+	}
+	if ( !cacheOn ) {
 		return qfalse;
 	}
 	if ( backEnd.viewParms.flags & (VPF_DEPTHSHADOW | VPF_SHADOWMAP | VPF_PSHADOW) ) {
