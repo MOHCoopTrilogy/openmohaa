@@ -5052,6 +5052,7 @@ qboolean R_HZM_ReflectPlanarTaken( void );
 void     R_HZM_ReflectPlanarView( viewParms_t *mainParms, const refdef_t *fd );
 extern qboolean hzmReflNoBody;
 void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd );
+qboolean R_HZM_SkyKeepMap( void );   // tr_sky_portal.cpp: r_hzmSkyKeepMaps lists the loaded world
 void RB_HZMWaterDbg( const char *why );
 void R_HZMWaterLazyTag( shader_t *sh );
 void RB_HZMWaterPass( int deformGen, const vec5_t deformParams );
