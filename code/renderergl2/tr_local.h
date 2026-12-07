@@ -837,6 +837,9 @@ typedef struct shader_s {
     // upload. Deliberately NOT set for tikiDistFade / oneMinusTikiDistFade: those
     // are constant per draw and are handled entirely in ComputeShaderColors.
     int needsDistFade;
+    // HZM gl2 parity (sh_drop): a stage uses alphaGen heightFade - per-vertex alpha from the vertical eye
+    // distance, written into tess.color by RB_FillHeightFadeAlpha (gl1 RB_CalcAlphaFromHeightFade).
+    int needsHeightFade;
     // Latch so the unimplemented-alphaGen warning in ComputeShaderColors prints
     // once per shader instead of once per batch per frame.
     qboolean alphaGenWarned;

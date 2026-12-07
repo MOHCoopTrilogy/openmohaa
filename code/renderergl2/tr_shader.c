@@ -3299,6 +3299,7 @@ static void ComputeVertexAttribs(void)
 			// constant (0,0,0,1) and the fade would be silently dropped.
 			case AGEN_DIST_FADE:
 			case AGEN_ONE_MINUS_DIST_FADE:
+			case AGEN_HEIGHT_FADE:	// HZM gl2 parity (sh_drop): rides tess.color's alpha too
 				shader.vertexAttribs |= ATTR_COLOR;
 				break;
 
@@ -4417,6 +4418,7 @@ static shader_t *FinishShader( void ) {
 	shader.needsLSpherical = qfalse;
 	// HZM gl2 parity (bug-1300)
 	shader.needsDistFade = qfalse;
+	shader.needsHeightFade = qfalse;	// HZM gl2 parity (sh_drop)
 	shader.alphaGenWarned = qfalse;
 
 	//
@@ -4449,6 +4451,11 @@ static shader_t *FinishShader( void ) {
 		// RB_FillDistFadeAlpha can skip every shader that never asked for one.
 		if (pStage->alphaGen == AGEN_DIST_FADE || pStage->alphaGen == AGEN_ONE_MINUS_DIST_FADE) {
 			shader.needsDistFade = qtrue;
+		}
+		// HZM gl2 parity (sh_drop): alphaGen heightFade (Spearhead treeline_center / ta_hedgerow: the t1l1 drop's
+		// card walls vanish once the eye is ~1000 u above or below them)
+		if (pStage->alphaGen == AGEN_HEIGHT_FADE) {
+			shader.needsHeightFade = qtrue;
 		}
 
 		//

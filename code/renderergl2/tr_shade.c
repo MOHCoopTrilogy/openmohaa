@@ -552,6 +552,85 @@ static void ProjectDlightTexture( void ) {
 
 /*
 ===============
+RB_HeightFadeIsPerVertex / RB_FillHeightFadeAlpha - HZM gl2 parity (sh_drop): MOHAA 'alphaGen heightFade [min max]'
+(gl1 tr_shade_calc.c RB_CalcAlphaFromHeightFade): alpha = 1 - clamp((|eye z - vertex z| - min) / (max - min)), per
+vertex. gl2 parsed it and drew it opaque at every height, so Spearhead's t1l1 treeline walls (treeline_center 1000 1500)
+and hedgerow strips (ta_hedgerow 750 1000) stood as black walls under the parachute instead of fading out the way the
+map was built for. Unlike the distance fade this one is defined for WORLD surfaces too (they are its only users), and
+the world needs no transform: tess.xyz is world space and the eye is viewParms.or.origin. The depth pre-pass takes
+the same alpha (its alpha test would otherwise write depth for a wall the colour pass discards). One decider for the
+fill and the colour uniforms, as RB_DistFadeIsPerVertex.
+===============
+*/
+static qboolean RB_HeightFadeIsPerVertex( void )
+{
+	static cvar_t *r_hzmHeightFade = NULL;	// 1 = gl1 parity (default); 0 = the old gl2 look (opaque at any height)
+
+	if ( !r_hzmHeightFade ) {
+		r_hzmHeightFade = ri.Cvar_Get( "r_hzmHeightFade", "1", 0 );   // not archived: the default ships
+	}
+	if ( !r_hzmHeightFade->integer || !tess.shader || !tess.shader->needsHeightFade || !tess.useInternalVao ) {
+		return qfalse;
+	}
+	if ( backEnd.viewParms.flags & (VPF_DEPTHSHADOW | VPF_SHADOWMAP | VPF_PSHADOW) ) {
+		return qfalse;
+	}
+	return qtrue;
+}
+
+static void RB_FillHeightFadeAlpha( void )
+{
+	const shaderStage_t *pStage = NULL;
+	float                eyeZ, lo, hi;
+	int                  i;
+
+	if ( !RB_HeightFadeIsPerVertex() ) {
+		return;
+	}
+	for ( i = 0; i < MAX_SHADER_STAGES; i++ ) {
+		if ( !tess.xstages[i] ) {
+			break;
+		}
+		if ( tess.xstages[i]->alphaGen == AGEN_HEIGHT_FADE ) {
+			pStage = tess.xstages[i];
+			break;
+		}
+	}
+	if ( !pStage ) {
+		return;
+	}
+	// the eye in tess.xyz's space (gl1: backEnd.ori.viewOrigin): world surfaces are in world space; an entity or a
+	// static model carries its own frame
+	eyeZ = backEnd.viewParms.or.origin[2];
+	if ( backEnd.currentStaticModel ) {
+		vec3_t v;
+
+		VectorSubtract( backEnd.viewParms.or.origin, backEnd.currentStaticModel->origin, v );
+		eyeZ = DotProduct( v, backEnd.currentStaticModel->axis[2] );
+	} else if ( backEnd.currentEntity && backEnd.currentEntity != &tr.worldEntity ) {
+		vec3_t v;
+
+		VectorSubtract( backEnd.viewParms.or.origin, backEnd.currentEntity->e.origin, v );
+		eyeZ = DotProduct( v, backEnd.currentEntity->e.axis[2] );
+	}
+	lo = pStage->alphaMin;
+	hi = pStage->alphaMax;
+	for ( i = 0; i < tess.numVertexes; i++ ) {
+		float d = fabs( eyeZ - tess.xyz[i][2] );
+		float a;
+
+		if ( hi > lo ) {
+			a = ( d - lo ) / ( hi - lo );
+			a = a < 0.0f ? 0.0f : ( a > 1.0f ? 1.0f : a );
+		} else {
+			a = d > lo ? 1.0f : 0.0f;
+		}
+		tess.color[i][3] = (uint16_t)( ( 1.0f - a ) * 65535.0f );
+	}
+}
+
+/*
+===============
 RB_DistFadeIsPerVertex
 
 HZM gl2 parity (bug-1300): the ONE decider for whether this batch's
@@ -899,6 +978,17 @@ static void ComputeShaderColors( shaderStage_t *pStage, vec4_t baseColor, vec4_t
 			}
 			break;
 
+		// HZM gl2 parity (sh_drop): heightFade - RB_FillHeightFadeAlpha wrote the alpha per vertex
+		case AGEN_HEIGHT_FADE:
+			if ( RB_HeightFadeIsPerVertex() ) {
+				baseColor[3] = 0.0f;
+				vertColor[3] = 1.0f;
+			} else {
+				baseColor[3] = 1.0f;
+				vertColor[3] = 0.0f;
+			}
+			break;
+
 		case AGEN_TIKI_DIST_FADE:
 		case AGEN_ONE_MINUS_TIKI_DIST_FADE:
 			// CONSTANT per draw, measured from the model origin - a uniform, no CPU pass.
@@ -946,7 +1036,7 @@ static void ComputeShaderColors( shaderStage_t *pStage, vec4_t baseColor, vec4_t
 		// CGEN_FOG / CGEN_ENTITY / CGEN_ONE_MINUS_ENTITY a constant. Forcing opaque would
 		// change 9 shipped stages - alphaGen dot + rgbGen lightingSpherical (trees.shader)
 		// and + lightingGrid (coop_1936_imports.shader, alphaFunc GE128 foliage).
-		// Still unimplemented in gl2: AGEN_NOISE, AGEN_HEIGHT_FADE (AGEN_SKYALPHA / ONE_MINUS: case above, dawn 2026-11-22). (AGEN_DOT / AGEN_ONE_MINUS_DOT: ported, bug-2508, case above default.)
+		// Still unimplemented in gl2: AGEN_NOISE (heightFade: ported, sh_drop; AGEN_SKYALPHA / ONE_MINUS: case above, dawn 2026-11-22). (AGEN_DOT / AGEN_ONE_MINUS_DOT: ported, bug-2508, case above default.)
 		// Cost of adding a default at all: -Wswitch no longer flags a newly added
 		// alphaGen_t value as unhandled; this runtime warning replaces that net.
 
@@ -3531,6 +3621,7 @@ void RB_StageIteratorGeneric( void )
 	// the attribute upload below. Self-gating on shader->needsDistFade.
 	RB_FillDistFadeAlpha();
 	RB_FillSkyFadeAlpha();	// HZM coop [EA decode 2026-11-23]
+	RB_FillHeightFadeAlpha();	// HZM gl2 parity (sh_drop): alphaGen heightFade
 
 	// ^~^~^ SKELFLOOD (bug-1131): r_skeldiag >= 7 floods every char model's CPU lighting
 	// colors MAGENTA right before the attribute upload - a drawn-but-dark actor turns
