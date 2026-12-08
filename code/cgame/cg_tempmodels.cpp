@@ -1524,6 +1524,7 @@ void ClientGameCommandManager::AddTempModels(void)
                 p->cgd.lightType
             );
         } else if (!cg_cullTempModels->integer || (p->cgd.conv.on && !hzmConvCull->integer)
+                   || (newEnt.renderfx & RF_SKYENTITY) // [sh_drop far 2026-12-07] sky-room particle: the main view's PVS never holds it
                    || (newEnt.reType == RT_SPRITE && strstr(p->modelname.c_str(), "hzm_volsmoke"))
                    || CG_HzmTempModelInView(p, viewLeafNum, newEnt.origin)) {
             // HZM volsmoke [2026-11-24]: a volume-smoke MARKER sprite (model hzm_volsmoke*.spr, a gl2 shader with
