@@ -1569,7 +1569,25 @@ globalFogState_t rb_globalFog;
 viewProjLatch_t  rb_viewProj;
 hzmSkyFogLatch_t rb_hzmSkyFogLatch;	// HZM sky fog model: the main view's fog, for the portal-sky view of the next frame
 
+static void RB_SetupGlobalFog_Body( void );
+
+// HZM [sh_drop 2026-12-08] the t1l1 ground sky flipped between night blue and black. A planar reflection view
+// (VPF_HZMPLANAR, the creek / moat water, eye-gated per frame) renders BEFORE the main view and ran through here as
+// if it were the main view: its oblique-clip projection fails the perspective test below, so it left the sky fog
+// latch OFF - and the main view's portal sky, drawn after it in the same frame, lost its fog (black) on every frame
+// the water pass was live. The planar view still sets its own global fog; it just never touches the latch, which
+// follows the main view only, as the latch's own comment always said.
 void RB_SetupGlobalFog( void ) {
+	if ( backEnd.viewParms.flags & VPF_HZMPLANAR ) {
+		hzmSkyFogLatch_t keep = rb_hzmSkyFogLatch;
+		RB_SetupGlobalFog_Body();
+		rb_hzmSkyFogLatch = keep;
+		return;
+	}
+	RB_SetupGlobalFog_Body();
+}
+
+static void RB_SetupGlobalFog_Body( void ) {
 	const float	*m;
 	float		identityLight;
 

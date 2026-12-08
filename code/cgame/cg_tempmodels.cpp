@@ -819,6 +819,26 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
         CG_HzmConvFxShade(p);
     }
 
+    // HZM coop [sh_drop r19] near fade: an emitter given a MIN spawnrange stops spawning inside it (stock) AND its live
+    // particles fade with the view's distance to each one: none inside 0.5 x min, full beyond 0.9 x min. Lets a big
+    // soft ground-mist sprite read from altitude without ever filling the lens on the ground (min > 0 is used by no
+    // stock or mod tiki before this).
+    if (p->m_spawnthing && p->m_spawnthing->fMinRangeSquared > 0) {
+        vec3_t d;
+        float  mn, dist, f;
+
+        VectorSubtract(p->ent.origin, cg.refdef.vieworg, d);
+        dist = VectorLength(d);
+        mn   = sqrt(p->m_spawnthing->fMinRangeSquared);
+        f    = (dist - 0.5f * mn) / (0.4f * mn);
+        if (f < 0) {
+            f = 0;
+        } else if (f > 1) {
+            f = 1;
+        }
+        p->ent.shaderRGBA[3] = (int)(p->ent.shaderRGBA[3] * f * f * (3 - 2 * f));
+    }
+
     // Check for completely faded out model
     if (fade <= 0 && p->addedOnce) {
         return false;
