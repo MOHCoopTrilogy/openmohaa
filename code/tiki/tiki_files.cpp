@@ -218,9 +218,9 @@ dtikianim_t *TIKI_LoadTikiAnim(const char *path)
                 // with no trousers on m1l2b. Both models had been GROWN past the limit by adding
                 // per-surface gore-tier skin lines. Silence is the whole problem, so say something.
                 if (modelBuf.overflowed) {
-                    TIKI_Warning(
-                        "TIKI_LoadTIKIfile: SETUP BUFFER OVERFLOW in '%s' - the setup block exceeded "
-                        "the 8192-byte op limit and was TRUNCATED. Directives past the cut were "
+                    TIKI_Error(
+                        "^~^~^ TIKI_LoadTIKIfile: SETUP BUFFER OVERFLOW in '%s' - the setup block exceeded "
+                        "the setup op buffer (MAX_TIKI_LOAD_MODEL_BUFFER) and was TRUNCATED. Directives past the cut were "
                         "silently dropped (missing surfaces/skins, wrong scale, missing gear). "
                         "Shorten the setup block: comments are free, extra `surface <name> shader` "
                         "lines are not.\n",

@@ -39,7 +39,7 @@ class Archiver;
 #define MAX_TIKI_LOAD_CLIENT_INIT_COMMANDS  180 // 2.30: Increased from 160 to 180
 #define MAX_TIKI_LOAD_HEADMODELS_LENGTH     4096
 #define MAX_TIKI_LOAD_HEADSKINS_LENGTH      4096
-#define MAX_TIKI_LOAD_MODEL_BUFFER          8192
+#define MAX_TIKI_LOAD_MODEL_BUFFER          32768 // HZM: was 8192; gore+burn skin lines overflowed 5 German tiks (giant officer)
 
 #define MAX_TIKI_LOAD_FRAME_SERVER_COMMANDS 32
 // [user 08-08] bug-1596 - raised 128 -> 256. models/emitters/mortar_snownodamage.tik (the snow

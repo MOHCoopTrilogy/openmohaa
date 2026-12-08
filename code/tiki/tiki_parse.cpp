@@ -724,7 +724,7 @@ TIKI_InitSetup
 */
 void TIKI_InitSetup(dloaddef_t *ld)
 {
-    MSG_Init(ld->modelBuf, ld->modelData, 8192);
+    MSG_Init(ld->modelBuf, ld->modelData, sizeof(ld->modelData)); // HZM: was a literal 8192
 }
 
 /*
