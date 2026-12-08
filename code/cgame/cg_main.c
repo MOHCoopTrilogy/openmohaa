@@ -38,6 +38,72 @@ void CG_CoopJoinCardInit(void); // HZM coop [joincard 2026-11-08] join card (cg_
 #endif
 
 clientGameImport_t        cgi;
+
+// HZM [sh_drop round 3] TEST ONLY sound solo (cg_hzmSoundSolo) - see GetCGameAPI
+static sfxHandle_t (*hzmSoloRegReal)(const char *sample, int streamed);
+static void (*hzmSoloStartReal)(const vec3_t, int, int, sfxHandle_t, float, float, float, float, int);
+static void (*hzmSoloLoopReal)(const vec3_t, const vec3_t, sfxHandle_t, float, float, float, float, int);
+static void (*hzmSoloLocalReal)(const char *, qboolean);
+static unsigned char hzmSoloOk[16384];
+static cvar_t       *hzmSoloCvar;
+
+static qboolean HZM_SoloOn(void)
+{
+    if (!hzmSoloCvar) {
+        hzmSoloCvar = cgi.Cvar_Get("cg_hzmSoundSolo", "", 0);
+    }
+    return hzmSoloCvar->string[0] ? qtrue : qfalse;
+}
+
+static sfxHandle_t HZM_SoloReg(const char *sample, int streamed)
+{
+    sfxHandle_t h = hzmSoloRegReal(sample, streamed);
+    if (h > 0 && h < (int)sizeof(hzmSoloOk) && sample && HZM_SoloOn()) {
+        char        tok[MAX_QPATH];
+        const char *p = hzmSoloCvar->string;
+        int         n;
+        hzmSoloOk[h] = 1;   // 1 = seen, not allowed
+        while (*p) {
+            while (*p == ',' || *p == ' ') {
+                p++;
+            }
+            n = 0;
+            while (*p && *p != ',' && n < MAX_QPATH - 1) {
+                tok[n++] = *p++;
+            }
+            tok[n] = 0;
+            if (n && strstr(sample, tok)) {
+                hzmSoloOk[h] = 2;
+            }
+        }
+    }
+    return h;
+}
+
+static void HZM_SoloStart(const vec3_t o, int e, int c, sfxHandle_t h, float v, float mn, float pi, float mx, int st)
+{
+    if (HZM_SoloOn() && !(h > 0 && h < (int)sizeof(hzmSoloOk) && hzmSoloOk[h] == 2)) {
+        return;
+    }
+    hzmSoloStartReal(o, e, c, h, v, mn, pi, mx, st);
+}
+
+static void HZM_SoloLoop(const vec3_t o, const vec3_t vel, sfxHandle_t h, float v, float mn, float mx, float pi, int f)
+{
+    if (HZM_SoloOn() && !(h > 0 && h < (int)sizeof(hzmSoloOk) && hzmSoloOk[h] == 2)) {
+        return;
+    }
+    hzmSoloLoopReal(o, vel, h, v, mn, mx, pi, f);
+}
+
+static void HZM_SoloLocal(const char *name, qboolean force)
+{
+    if (HZM_SoloOn()) {
+        return;
+    }
+    hzmSoloLocalReal(name, force);
+}
+
 static clientGameExport_t cge;
 
 cvar_t       *paused;
@@ -995,6 +1061,16 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
         memcpy(&cgi, imported, offsetof(clientGameImport_t, Cmd_StuffServer));
         cgi.Cmd_StuffServer = NULL;
     }
+
+    // HZM [sh_drop round 3] TEST ONLY: route sounds through the cg_hzmSoundSolo filter (off when the cvar is empty)
+    hzmSoloRegReal    = cgi.S_RegisterSound;
+    hzmSoloStartReal  = cgi.S_StartSound;
+    hzmSoloLoopReal   = cgi.S_AddLoopingSound;
+    hzmSoloLocalReal  = cgi.S_StartLocalSound;
+    cgi.S_RegisterSound   = HZM_SoloReg;
+    cgi.S_StartSound      = HZM_SoloStart;
+    cgi.S_AddLoopingSound = HZM_SoloLoop;
+    cgi.S_StartLocalSound = HZM_SoloLocal;
 
     cg_protocol = cgi.Cvar_Get("com_protocol", "", 0)->integer;
     cg_target_game = (target_game_e)cgi.Cvar_Get("com_target_game", "0", 0)->integer;

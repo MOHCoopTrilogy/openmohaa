@@ -53,6 +53,8 @@ static float HZM_WaterFade( void );
 static cvar_t *r_hzmWater;
 static cvar_t *r_hzmWaterDbg;
 static cvar_t *r_hzmWaterPlanar;     // 1 = render the planar reflection of COLD preset water; 0 (default, until proven) = sky probe only
+static cvar_t *r_hzmWaterPlanarMaxEye;   // HZM [sh_drop round 3] max eye height above the plane for the planar pass
+static cvar_t *r_hzmWaterPlanarEyeMaps;  // ... on these maps (default t1l1 t1l1_sml: the drop's 20 k farplane)
 static cvar_t *r_hzmWaterPlanarDbg;  // debug bits: 1 NO oblique clip (it is on by default since 2026-11-11), 4 isMirror off, 8 no axis reflection, 16 render without VPF_NOVIEWMODEL
 qboolean hzmWaterColorSnapValid;     // the scene colour snapshot of THIS view (water extras: shore edge), same lifetime
 qboolean hzmWaterSnapValid;          // the scene-depth snapshot of THIS view was taken at its first preset water batch (reset in RB_DrawSurfs)
@@ -1621,6 +1623,8 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterContact = ri.Cvar_Get( "r_hzmWaterContact", "1", 0 );
 	r_hzmWaterIce = ri.Cvar_Get( "r_hzmWaterIce", "0.7", 0 );
 	r_hzmWaterPlanarDbg = ri.Cvar_Get( "r_hzmWaterPlanarDbg", "0", 0 );
+	r_hzmWaterPlanarMaxEye = ri.Cvar_Get( "r_hzmWaterPlanarMaxEye", "1200", 0 );
+	r_hzmWaterPlanarEyeMaps = ri.Cvar_Get( "r_hzmWaterPlanarEyeMaps", "t1l1 t1l1_sml", 0 );
 	r_hzmWaterLookDbg = ri.Cvar_Get( "r_hzmWaterLookDbg", "0", 0 );
 	r_hzmWaterFar = ri.Cvar_Get( "r_hzmWaterFar", "1", 0 );     // the far water plane (RB_HZMWaterFar); 0 = off, live
 	r_hzmWaterFarDropMaps = ri.Cvar_Get( "r_hzmWaterFarDropMaps", "t1l1 t1l1_sml", 0 );   // not archived: the default ships
@@ -2333,6 +2337,20 @@ void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd )
 	}
 	if ( fd->vieworg[2] < zw + 8.0f ) {
 		return;
+	}
+	// HZM [sh_drop round 3] t1l1: from high in the parachute fall the reflection is a speck, but the pass re-renders
+	// the island and the air war to the drop's 20 k farplane (a one-second 49 fps dip as a lake came into view)
+	if ( r_hzmWaterPlanarMaxEye && r_hzmWaterPlanarMaxEye->value > 0.0f && fd->vieworg[2] > zw + r_hzmWaterPlanarMaxEye->value
+		&& tr.world && r_hzmWaterPlanarEyeMaps && r_hzmWaterPlanarEyeMaps->string[0] ) {
+		const char *m = r_hzmWaterPlanarEyeMaps->string;
+		size_t      bl = strlen( tr.world->baseName );
+		while ( *m ) {
+			while ( *m == ' ' || *m == ',' ) { m++; }
+			if ( !Q_stricmpn( m, tr.world->baseName, (int)bl ) && ( m[bl] == 0 || m[bl] == ' ' || m[bl] == ',' ) ) {
+				return;
+			}
+			while ( *m && *m != ' ' && *m != ',' ) { m++; }
+		}
 	}
 	dbg = r_hzmWaterPlanarDbg ? r_hzmWaterPlanarDbg->integer : 0;
 	// in-engine finding (t5, 2026-10-25): mirrored camera + oblique near-plane clip renders black (the Lengyel clip matrix
