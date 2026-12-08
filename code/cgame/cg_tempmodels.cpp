@@ -1590,6 +1590,8 @@ void ClientGameCommandManager::AddTempModels(void)
         } else if (!cg_cullTempModels->integer || (p->cgd.conv.on && !hzmConvCull->integer)
                    || (newEnt.renderfx & RF_SKYENTITY) // [sh_drop far 2026-12-07] sky-room particle: the main view's PVS never holds it
                    || (newEnt.reType == RT_SPRITE && strstr(p->modelname.c_str(), "hzm_volsmoke"))
+                   // [sh_drop r23c] nofog light sprites (coop_skyfx_*): far flare stars / flashes seen over the PVS
+                   || (p->modelname.length() && strstr(p->modelname.c_str(), "coop_skyfx_"))
                    || CG_HzmTempModelInView(p, viewLeafNum, newEnt.origin)) {
             // HZM volsmoke [2026-11-24]: a volume-smoke MARKER sprite (model hzm_volsmoke*.spr, a gl2 shader with
             // qer_hzmVolSmoke) stands for a whole column / bank - it sits at the source's base, and a base hidden behind
