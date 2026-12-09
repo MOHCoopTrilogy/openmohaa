@@ -1318,36 +1318,6 @@ void CG_AddTempModels(void)
 //===============
 #define TOO_MUCH_TIME_PASSED 500
 
-// [sh_drop fps 2026-12-07] cg_hzmTmStat: temp model cost and the biggest groups (TEST)
-struct hzmTmGroup_t {
-    char name[48];
-    int  r, g, b, life, n;
-};
-static hzmTmGroup_t hzmTmG[400];
-static int          hzmTmGN;
-
-static void HzmTmStatAdd(const char *name, const float *color, int life)
-{
-    const char *sl = strrchr(name, '/');
-    if (sl) {
-        name = sl + 1;
-    }
-    int r = (int)(color[0] * 100), g = (int)(color[1] * 100), b = (int)(color[2] * 100);
-    for (int i = 0; i < hzmTmGN; i++) {
-        hzmTmGroup_t& G = hzmTmG[i];
-        if (G.r == r && G.g == g && G.b == b && G.life == life && !strncmp(G.name, name, sizeof(G.name) - 1)) {
-            G.n++;
-            return;
-        }
-    }
-    if (hzmTmGN >= 400) {
-        return;
-    }
-    hzmTmGroup_t& G = hzmTmG[hzmTmGN++];
-    Q_strncpyz(G.name, name, sizeof(G.name));
-    G.r = r; G.g = g; G.b = b; G.life = life; G.n = 1;
-}
-
 void ClientGameCommandManager::AddTempModels(void)
 {
     ctempmodel_t *p, *next;
@@ -1407,17 +1377,6 @@ void ClientGameCommandManager::AddTempModels(void)
     old_tiki = current_tiki;
     old_num  = current_entity_number;
 
-    static cvar_t *hzmTmStat = NULL;
-    static int     hzmTmStatTime = 0, hzmTmFrames = 0, hzmTmMs = 0;
-    if (!hzmTmStat) {
-        hzmTmStat = cgi.Cvar_Get("cg_hzmTmStat", "0", 0);
-    }
-    const int  hzmTm0     = hzmTmStat->integer ? cgi.Milliseconds() : 0;
-    const bool hzmTmGroup = hzmTmStat->integer && (cg.time - hzmTmStatTime >= 2000 || cg.time < hzmTmStatTime);
-    if (hzmTmGroup) {
-        hzmTmGN = 0;
-    }
-
     // HZM coop - view leaf for PVS-culling tempmodels (see cg_cullTempModels); computed once per frame
     int viewLeafNum = cgi.CM_PointLeafnum(cg.refdef.vieworg);
 
@@ -1435,9 +1394,6 @@ void ClientGameCommandManager::AddTempModels(void)
     for (; p != &m_active_tempmodels; p = next) {
         // grab next now, so if the local entity is freed we still have it
         next = p->prev;
-        if (hzmTmGroup) {
-            HzmTmStatAdd(p->modelname.c_str(), p->cgd.color, p->cgd.life);
-        }
         if (hzmConvStat->integer) {
             hzmAlive++;
             if (p->cgd.conv.on) {
@@ -1645,31 +1601,6 @@ void ClientGameCommandManager::AddTempModels(void)
             cg_max_tempmodels->integer,
             cg_effectdetail->value
         );
-    }
-
-    if (hzmTmStat->integer) {
-        hzmTmMs += cgi.Milliseconds() - hzmTm0;
-        hzmTmFrames++;
-        if (hzmTmGroup) {
-            cgi.Printf("^~^~^ TMSTAT t %d ms %.2f alive %d groups %d\n", cg.time, hzmTmFrames ? (float)hzmTmMs / hzmTmFrames : 0.0f,
-                       count, hzmTmGN);
-            for (int k = 0; k < 14 && k < hzmTmGN; k++) {
-                int best = k;
-                for (int j = k + 1; j < hzmTmGN; j++) {
-                    if (hzmTmG[j].n > hzmTmG[best].n) {
-                        best = j;
-                    }
-                }
-                hzmTmGroup_t tmp = hzmTmG[k];
-                hzmTmG[k]        = hzmTmG[best];
-                hzmTmG[best]     = tmp;
-                cgi.Printf("^~^~^ TMSTAT   %5d %s c%d,%d,%d life %d\n", hzmTmG[k].n, hzmTmG[k].name, hzmTmG[k].r, hzmTmG[k].g,
-                           hzmTmG[k].b, hzmTmG[k].life);
-            }
-            hzmTmStatTime = cg.time;
-            hzmTmFrames   = 0;
-            hzmTmMs       = 0;
-        }
     }
 
     current_entity        = old_ent;
