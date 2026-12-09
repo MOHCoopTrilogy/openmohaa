@@ -72,6 +72,19 @@ void main()
 	// exceed 1.0, which pushes the ACES shoulder and lifts near/bright regions (measured:
 	// e2l2 near 84.7 vs gl1 57.4). Clamp to gl1's input domain first.
 	vec3 hdr = max(texture2D(u_TextureMap, var_TexCoords).rgb, vec3(0.0));
+	// HZM fl-linear-eng [nij31 NB48]: converted Frontline disc maps - no exposure, curve, contrast, saturation or tint;
+	// the scene value raised to the display gamma (u_HzmParams.w) so the hardware ramp gives back the value itself
+	if (u_HzmParams.w > 0.0)
+	{
+		vec3 lc = pow(clamp(hdr, 0.0, 1.0), vec3(u_HzmParams.w));
+		if (u_HzmParams.y > 0.0 && u_HzmParams.z > 0.0)
+		{
+			float lw = clamp(texture2D(u_DeluxeMap, var_TexCoords).r / max(min(hdr.r, 1.0), 0.02) * 1.25, 0.0, 1.0);
+			lc = mix(lc, clamp(hdr * u_HzmParams.z, 0.0, 1.0), lw);
+		}
+		gl_FragColor = vec4(VclDither(lc), 1.0);
+		return;
+	}
 	vec3 c = clamp(hdr, 0.0, 1.0) * u_Color.x;
 
 	// ACES filmic approximation (Narkowicz) - same constants as gl1
