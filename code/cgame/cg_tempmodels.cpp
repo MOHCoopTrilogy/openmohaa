@@ -394,6 +394,17 @@ void ClientGameCommandManager::FreeSomeTempModels(void)
     if (hzmMax < 3200 && CG_HzmConvFxMap()) {
         hzmMax = 3200;
     }
+    // HZM [sh_drop 2026-12-07] t1l1's air war (3D sky rooms: impostor streams, canopy streams, crash sites) keeps
+    // ~6 k long-lived particles alive; under the archived 4000 the oldest - the planes and chutes - were evicted
+    {
+        static cvar_t *hzmT1l1Pool = NULL;
+        if (!hzmT1l1Pool) {
+            hzmT1l1Pool = cgi.Cvar_Get("cg_hzmT1l1FxPool", "8000", 0);
+        }
+        if (hzmT1l1Pool->integer > hzmMax && strstr(cgs.mapname, "t1l1")) {
+            hzmMax = hzmT1l1Pool->integer > MAX_TEMPMODELS ? MAX_TEMPMODELS : hzmT1l1Pool->integer;
+        }
+    }
 
     if (cg_reserve_tempmodels->integer <= (hzmMax - count)) {
         // nothing to free
@@ -806,6 +817,26 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
     // HZM coop [convfx] the converted-map life curves replace the stock colour and alpha
     if (p->cgd.conv.on) {
         CG_HzmConvFxShade(p);
+    }
+
+    // HZM coop [sh_drop r19] near fade: an emitter given a MIN spawnrange stops spawning inside it (stock) AND its live
+    // particles fade with the view's distance to each one: none inside 0.5 x min, full beyond 0.9 x min. Lets a big
+    // soft ground-mist sprite read from altitude without ever filling the lens on the ground (min > 0 is used by no
+    // stock or mod tiki before this).
+    if (p->m_spawnthing && p->m_spawnthing->fMinRangeSquared > 0) {
+        vec3_t d;
+        float  mn, dist, f;
+
+        VectorSubtract(p->ent.origin, cg.refdef.vieworg, d);
+        dist = VectorLength(d);
+        mn   = sqrt(p->m_spawnthing->fMinRangeSquared);
+        f    = (dist - 0.5f * mn) / (0.4f * mn);
+        if (f < 0) {
+            f = 0;
+        } else if (f > 1) {
+            f = 1;
+        }
+        p->ent.shaderRGBA[3] = (int)(p->ent.shaderRGBA[3] * f * f * (3 - 2 * f));
     }
 
     // Check for completely faded out model
@@ -1513,7 +1544,10 @@ void ClientGameCommandManager::AddTempModels(void)
                 p->cgd.lightType
             );
         } else if (!cg_cullTempModels->integer || (p->cgd.conv.on && !hzmConvCull->integer)
+                   || (newEnt.renderfx & RF_SKYENTITY) // [sh_drop far 2026-12-07] sky-room particle: the main view's PVS never holds it
                    || (newEnt.reType == RT_SPRITE && strstr(p->modelname.c_str(), "hzm_volsmoke"))
+                   // [sh_drop r23c] nofog light sprites (coop_skyfx_*): far flare stars / flashes seen over the PVS
+                   || (p->modelname.length() && strstr(p->modelname.c_str(), "coop_skyfx_"))
                    || CG_HzmTempModelInView(p, viewLeafNum, newEnt.origin)) {
             // HZM volsmoke [2026-11-24]: a volume-smoke MARKER sprite (model hzm_volsmoke*.spr, a gl2 shader with
             // qer_hzmVolSmoke) stands for a whole column / bank - it sits at the source's base, and a base hidden behind

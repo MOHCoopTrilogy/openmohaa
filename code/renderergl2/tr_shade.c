@@ -552,6 +552,115 @@ static void ProjectDlightTexture( void ) {
 
 /*
 ===============
+RB_HeightFadeIsPerVertex / RB_FillHeightFadeAlpha - HZM gl2 parity (sh_drop): MOHAA 'alphaGen heightFade [min max]'
+(gl1 tr_shade_calc.c RB_CalcAlphaFromHeightFade): alpha = 1 - clamp((|eye z - vertex z| - min) / (max - min)), per
+vertex. gl2 parsed it and drew it opaque at every height, so Spearhead's t1l1 treeline walls (treeline_center 1000 1500)
+and hedgerow strips (ta_hedgerow 750 1000) stood as black walls under the parachute instead of fading out the way the
+map was built for. Unlike the distance fade this one is defined for WORLD surfaces too (they are its only users), and
+the world needs no transform: tess.xyz is world space and the eye is viewParms.or.origin. The depth pre-pass takes
+the same alpha (its alpha test would otherwise write depth for a wall the colour pass discards). One decider for the
+fill and the colour uniforms, as RB_DistFadeIsPerVertex.
+===============
+*/
+static qboolean RB_HeightFadeIsPerVertex( void )
+{
+	// r_hzmHeightFadeMaps: the maps the fade runs on. Default the t1l1 drop only: under com_target_game 2 the maintt
+	// treeline_center / hedgerow / ta_hedgerow shaders (all heightFade) also dress m3l3, m4l1-2, m5l1, e2l1-e3l3 and
+	// several MP maps, where gl2 has always drawn them opaque - '*' turns full gl1 parity on everywhere, '' = off.
+	static cvar_t     *r_hzmHeightFadeMaps = NULL;
+	static int         cacheMod = -1;
+	static const void *cacheWorld = NULL;
+	static qboolean    cacheOn = qfalse;
+
+	if ( !tess.shader || !tess.shader->needsHeightFade || !tess.useInternalVao ) {
+		return qfalse;
+	}
+	if ( !r_hzmHeightFadeMaps ) {
+		r_hzmHeightFadeMaps = ri.Cvar_Get( "r_hzmHeightFadeMaps", "t1l1 t1l1_sml", 0 );   // not archived: the default ships
+	}
+	if ( cacheMod != r_hzmHeightFadeMaps->modificationCount || cacheWorld != (const void *)tr.world ) {
+		const char *p = r_hzmHeightFadeMaps->string;
+		char        tok[MAX_QPATH];
+		int         n;
+
+		cacheMod = r_hzmHeightFadeMaps->modificationCount;
+		cacheWorld = (const void *)tr.world;
+		cacheOn = qfalse;
+		while ( tr.world && *p && !cacheOn ) {
+			while ( *p == ' ' || *p == ',' ) {
+				p++;
+			}
+			for ( n = 0; *p && *p != ' ' && *p != ',' && n < MAX_QPATH - 1; ) {
+				tok[n++] = *p++;
+			}
+			tok[n] = 0;
+			if ( n && ( !strcmp( tok, "*" ) || !Q_stricmp( tok, tr.world->baseName ) ) ) {
+				cacheOn = qtrue;
+			}
+		}
+	}
+	if ( !cacheOn ) {
+		return qfalse;
+	}
+	if ( backEnd.viewParms.flags & (VPF_DEPTHSHADOW | VPF_SHADOWMAP | VPF_PSHADOW) ) {
+		return qfalse;
+	}
+	return qtrue;
+}
+
+static void RB_FillHeightFadeAlpha( void )
+{
+	const shaderStage_t *pStage = NULL;
+	float                eyeZ, lo, hi;
+	int                  i;
+
+	if ( !RB_HeightFadeIsPerVertex() ) {
+		return;
+	}
+	for ( i = 0; i < MAX_SHADER_STAGES; i++ ) {
+		if ( !tess.xstages[i] ) {
+			break;
+		}
+		if ( tess.xstages[i]->alphaGen == AGEN_HEIGHT_FADE ) {
+			pStage = tess.xstages[i];
+			break;
+		}
+	}
+	if ( !pStage ) {
+		return;
+	}
+	// the eye in tess.xyz's space (gl1: backEnd.ori.viewOrigin): world surfaces are in world space; an entity or a
+	// static model carries its own frame
+	eyeZ = backEnd.viewParms.or.origin[2];
+	if ( backEnd.currentStaticModel ) {
+		vec3_t v;
+
+		VectorSubtract( backEnd.viewParms.or.origin, backEnd.currentStaticModel->origin, v );
+		eyeZ = DotProduct( v, backEnd.currentStaticModel->axis[2] );
+	} else if ( backEnd.currentEntity && backEnd.currentEntity != &tr.worldEntity ) {
+		vec3_t v;
+
+		VectorSubtract( backEnd.viewParms.or.origin, backEnd.currentEntity->e.origin, v );
+		eyeZ = DotProduct( v, backEnd.currentEntity->e.axis[2] );
+	}
+	lo = pStage->alphaMin;
+	hi = pStage->alphaMax;
+	for ( i = 0; i < tess.numVertexes; i++ ) {
+		float d = fabs( eyeZ - tess.xyz[i][2] );
+		float a;
+
+		if ( hi > lo ) {
+			a = ( d - lo ) / ( hi - lo );
+			a = a < 0.0f ? 0.0f : ( a > 1.0f ? 1.0f : a );
+		} else {
+			a = d > lo ? 1.0f : 0.0f;
+		}
+		tess.color[i][3] = (uint16_t)( ( 1.0f - a ) * 65535.0f );
+	}
+}
+
+/*
+===============
 RB_DistFadeIsPerVertex
 
 HZM gl2 parity (bug-1300): the ONE decider for whether this batch's
@@ -899,6 +1008,17 @@ static void ComputeShaderColors( shaderStage_t *pStage, vec4_t baseColor, vec4_t
 			}
 			break;
 
+		// HZM gl2 parity (sh_drop): heightFade - RB_FillHeightFadeAlpha wrote the alpha per vertex
+		case AGEN_HEIGHT_FADE:
+			if ( RB_HeightFadeIsPerVertex() ) {
+				baseColor[3] = 0.0f;
+				vertColor[3] = 1.0f;
+			} else {
+				baseColor[3] = 1.0f;
+				vertColor[3] = 0.0f;
+			}
+			break;
+
 		case AGEN_TIKI_DIST_FADE:
 		case AGEN_ONE_MINUS_TIKI_DIST_FADE:
 			// CONSTANT per draw, measured from the model origin - a uniform, no CPU pass.
@@ -946,7 +1066,7 @@ static void ComputeShaderColors( shaderStage_t *pStage, vec4_t baseColor, vec4_t
 		// CGEN_FOG / CGEN_ENTITY / CGEN_ONE_MINUS_ENTITY a constant. Forcing opaque would
 		// change 9 shipped stages - alphaGen dot + rgbGen lightingSpherical (trees.shader)
 		// and + lightingGrid (coop_1936_imports.shader, alphaFunc GE128 foliage).
-		// Still unimplemented in gl2: AGEN_NOISE, AGEN_HEIGHT_FADE (AGEN_SKYALPHA / ONE_MINUS: case above, dawn 2026-11-22). (AGEN_DOT / AGEN_ONE_MINUS_DOT: ported, bug-2508, case above default.)
+		// Still unimplemented in gl2: AGEN_NOISE (heightFade: ported, sh_drop; AGEN_SKYALPHA / ONE_MINUS: case above, dawn 2026-11-22). (AGEN_DOT / AGEN_ONE_MINUS_DOT: ported, bug-2508, case above default.)
 		// Cost of adding a default at all: -Wswitch no longer flags a newly added
 		// alphaGen_t value as unhandled; this runtime warning replaces that net.
 
@@ -1667,6 +1787,7 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 	const float	*fogRgb;
 	float	fogStart, fogEnd;
 	qboolean	portalSky = qfalse;
+	float		portalDist = 0.0f;	// HZM r_hzmSkyFogPortalMaps: sky-unit scale of a distance-fogged portal-sky view
 
 	VectorSet4( fogColor,  0.0f, 0.0f, 0.0f, 0.0f );	// alpha 0 = fog off for this draw
 	VectorSet4( fogParams, 0.0f, 0.0f, 0.0f, 0.0f );
@@ -1684,6 +1805,14 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 		&& rb_hzmSkyFogLatch.end > rb_hzmSkyFogLatch.start ) {
 		portalSky = qtrue;
 		fogAsSky  = qtrue;
+	} else if ( backEnd.viewParms.isPortalSky && !backEnd.viewParms.isPortal && !fogAsSky
+		&& !( backEnd.viewParms.flags & (VPF_SHADOWMAP | VPF_DEPTHSHADOW) )
+		&& !( tess.shader && tess.shader->isSky )
+		&& rb_hzmSkyFogLatch.active && tr.frameCount - rb_hzmSkyFogLatch.frame <= 1
+		&& rb_hzmSkyFogLatch.end > rb_hzmSkyFogLatch.start
+		&& backEnd.viewParms.projectionMatrix[14] < 0.0f && backEnd.viewParms.projectionMatrix[10] < -1.0f
+		&& ( portalDist = R_HZM_SkyFogPortalScale() ) > 0.0f ) {
+		// [sh_drop 2026-12-07] a listed map's 3D skybox scenery fogged as the geometry it stands for (t1l1 drop countryside)
 	} else if ( !rb_globalFog.active ) {
 		goto upload;
 	}
@@ -1713,7 +1842,7 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 		goto upload;
 	}
 	// same view policy as the latch in RB_SetupGlobalFog (a portal-sky view only through the sky fog model above)
-	if ( !portalSky && ( backEnd.viewParms.isPortal || backEnd.viewParms.isPortalSky
+	if ( !portalSky && portalDist <= 0.0f && ( backEnd.viewParms.isPortal || backEnd.viewParms.isPortalSky
 		|| ( backEnd.viewParms.flags & (VPF_SHADOWMAP | VPF_DEPTHSHADOW) ) ) ) {
 		goto upload;
 	}
@@ -1726,9 +1855,13 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 		goto upload;
 	}
 
-	fogRgb   = portalSky ? rb_hzmSkyFogLatch.color : rb_globalFog.color;
+	fogRgb   = ( portalSky || portalDist > 0.0f ) ? rb_hzmSkyFogLatch.color : rb_globalFog.color;
 	fogStart = portalSky ? rb_hzmSkyFogLatch.start : rb_globalFog.start;
 	fogEnd   = portalSky ? rb_hzmSkyFogLatch.end   : rb_globalFog.end;
+	if ( portalDist > 0.0f ) {
+		fogStart = rb_hzmSkyFogLatch.start * portalDist;
+		fogEnd   = rb_hzmSkyFogLatch.end   * portalDist;
+	}
 	VectorCopy( fogRgb, fogColor );
 	fogColor[3] = r_globalFogScale ? r_globalFogScale->value : 1.0f;
 	if ( skyStorm > 0.0f ) {
@@ -1759,6 +1892,10 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 
 	fogParams[0] = rb_globalFog.projMat10;
 	fogParams[1] = rb_globalFog.projMat14;
+	if ( portalDist > 0.0f ) {	// this view's own depth -> eye z (sky units)
+		fogParams[0] = backEnd.viewParms.projectionMatrix[10];
+		fogParams[1] = backEnd.viewParms.projectionMatrix[14];
+	}
 	fogParams[2] = fogStart;
 	fogParams[3] = 1.0f / ( fogEnd - fogStart );
 
@@ -3514,6 +3651,7 @@ void RB_StageIteratorGeneric( void )
 	// the attribute upload below. Self-gating on shader->needsDistFade.
 	RB_FillDistFadeAlpha();
 	RB_FillSkyFadeAlpha();	// HZM coop [EA decode 2026-11-23]
+	RB_FillHeightFadeAlpha();	// HZM gl2 parity (sh_drop): alphaGen heightFade
 
 	// ^~^~^ SKELFLOOD (bug-1131): r_skeldiag >= 7 floods every char model's CPU lighting
 	// colors MAGENTA right before the attribute upload - a drawn-but-dark actor turns

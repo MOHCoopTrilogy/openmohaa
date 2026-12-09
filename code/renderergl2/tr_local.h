@@ -837,6 +837,9 @@ typedef struct shader_s {
     // upload. Deliberately NOT set for tikiDistFade / oneMinusTikiDistFade: those
     // are constant per draw and are handled entirely in ComputeShaderColors.
     int needsDistFade;
+    // HZM gl2 parity (sh_drop): a stage uses alphaGen heightFade - per-vertex alpha from the vertical eye
+    // distance, written into tess.color by RB_FillHeightFadeAlpha (gl1 RB_CalcAlphaFromHeightFade).
+    int needsHeightFade;
     // Latch so the unimplemented-alphaGen warning in ComputeShaderColors prints
     // once per shader instead of once per batch per frame.
     qboolean alphaGenWarned;
@@ -5052,6 +5055,8 @@ qboolean R_HZM_ReflectPlanarTaken( void );
 void     R_HZM_ReflectPlanarView( viewParms_t *mainParms, const refdef_t *fd );
 extern qboolean hzmReflNoBody;
 void R_HZM_RenderWaterPlanar( viewParms_t *mainParms, const refdef_t *fd );
+float R_HZM_SkyFogPortalScale( void );   // tr_sky_portal.cpp: r_hzmSkyFogPortalMaps 'world=skybox_speed' for the loaded world, 0 = none
+qboolean R_HZM_SkyKeepMap( void );   // tr_sky_portal.cpp: r_hzmSkyKeepMaps lists the loaded world
 void RB_HZMWaterDbg( const char *why );
 void R_HZMWaterLazyTag( shader_t *sh );
 void RB_HZMWaterPass( int deformGen, const vec5_t deformParams );

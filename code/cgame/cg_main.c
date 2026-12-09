@@ -1511,4 +1511,7 @@ void CG_ParseFogInfo(const char *str)
     } else {
         CG_ParseFogInfo_ver_6(str);
     }
+    // HZM [sh_drop 2026-12-07] the renderer's portal-sky fog scale follows the live skybox_speed (t1l1 changes it with
+    // the sky room at the barn crash); see R_HZM_SkyFogPortalScale
+    cgi.Cvar_Set("r_hzmSkyboxSpeedLive", va("%.7f", cg.skyboxSpeed));
 }

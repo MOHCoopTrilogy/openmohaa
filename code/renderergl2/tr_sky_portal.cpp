@@ -188,7 +188,12 @@ void R_Sky_Render()
     tr.viewParms = oldParms;
 
     tr.portalsky.numSurfs = 0;
-    tr.skyRendered        = qtrue;
+    // HZM [sh_drop 2026-12-07] a planar reflection view (VPF_HZMPLANAR, rendered BEFORE the main view) keeps its mirrored
+    // sky but does not take the scene's once-only latch on the maps in r_hzmSkyKeepMaps, so the main view draws its own
+    // 3D sky (see R_HZM_SkyKeepMap)
+    if (!(oldParms.flags & VPF_HZMPLANAR) || !R_HZM_SkyKeepMap()) {
+        tr.skyRendered = qtrue;
+    }
 
     // HZM gl2 re-port (bug-gl2-portalsky): re-derive the outer view's rotation,
     // projection and frustum after the nested portal-sky R_RenderView trashed
@@ -268,4 +273,110 @@ void R_Sky_ChangeFrustum()
             SetPlaneSignbits(frust);
         }
     }
+}
+
+/*
+=================
+R_HZM_SkyKeepMap
+
+HZM [sh_drop 2026-12-07] maps whose main view keeps its own 3D skybox when a planar reflection view (water / window
+pane, R_RenderView before the main one in RE_RenderScene) ran first in the same scene. r_hzmSkyKeepMaps: space/comma separated world base names, "*" = all,
+"" = none (retail: the reflection takes the frame's one sky render and the main view has none).
+=================
+*/
+/*
+=================
+R_HZM_SkyFogPortalScale
+
+HZM [sh_drop 2026-12-07] r_hzmSkyFogPortalMaps: space/comma separated "world=scale" (scale = the map's $world
+skybox_speed). On a listed world a portal-sky view's geometry is distance-fogged with the main view's fog x scale: the
+sky camera sits at skyorigin + scale * vieworg, so a sky-room point is scale x as far as the world point it stands for.
+Default "t1l1=0.01203 t1l1_sml=0.01203" (maps/t1l1.scr); "" = none (retail: a 3D skybox is never fogged).
+=================
+*/
+float R_HZM_SkyFogPortalScale()
+{
+    static cvar_t *maps = NULL;
+    static int     cachedMod = -1, cachedFrame = -1;
+    static float   cached = 0.0f;
+    const char    *p;
+    char           tok[MAX_QPATH];
+    int            n;
+
+    if (!maps) {
+        maps = ri.Cvar_Get("r_hzmSkyFogPortalMaps", "t1l1=0.01203 t1l1_sml=0.01203", 0);   // not archived (TRAPS T7)
+    }
+    if (cachedMod == maps->modificationCount && cachedFrame == tr.frameCount) {
+        return cached;
+    }
+    cachedMod   = maps->modificationCount;
+    cachedFrame = tr.frameCount;
+    cached      = 0.0f;
+    if (!tr.world || !maps->string[0]) {
+        return cached;
+    }
+    p = maps->string;
+    while (*p) {
+        const char *eq;
+        while (*p == ' ' || *p == ',') {
+            p++;
+        }
+        n = 0;
+        while (*p && *p != ' ' && *p != ',' && n < MAX_QPATH - 1) {
+            tok[n++] = *p++;
+        }
+        tok[n] = 0;
+        eq = strchr(tok, '=');
+        if (!eq) {
+            continue;
+        }
+        tok[eq - tok] = 0;
+        if (!Q_stricmp(tok, tr.world->baseName)) {
+            static cvar_t *live = NULL;
+            cached = (float)atof(eq + 1);
+            if (cached < 0.0f) {
+                cached = 0.0f;
+            }
+            // [sh_drop item 6] a listed world fogs at the LIVE skybox_speed when cgame publishes it (the room and
+            // its speed can change mid-map: t1l1's barn crash); 0 / unset (older cgame) keeps the list value
+            if (!live) {
+                live = ri.Cvar_Get("r_hzmSkyboxSpeedLive", "0", 0);
+            }
+            if (cached > 0.0f && live->value > 0.0f) {
+                cached = live->value;
+            }
+            return cached;
+        }
+    }
+    return cached;
+}
+
+qboolean R_HZM_SkyKeepMap()
+{
+    static cvar_t *maps = NULL;
+    const char    *p;
+    char           tok[MAX_QPATH];
+    int            n;
+
+    if (!maps) {
+        maps = ri.Cvar_Get("r_hzmSkyKeepMaps", "t1l1 t1l1_sml", 0);   // not archived: the default ships (TRAPS T7)
+    }
+    if (!tr.world || !maps->string[0]) {
+        return qfalse;
+    }
+    p = maps->string;
+    while (*p) {
+        while (*p == ' ' || *p == ',') {
+            p++;
+        }
+        n = 0;
+        while (*p && *p != ' ' && *p != ',' && n < MAX_QPATH - 1) {
+            tok[n++] = *p++;
+        }
+        tok[n] = 0;
+        if (n && (!strcmp(tok, "*") || !Q_stricmp(tok, tr.world->baseName))) {
+            return qtrue;
+        }
+    }
+    return qfalse;
 }
