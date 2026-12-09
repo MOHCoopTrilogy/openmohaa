@@ -469,7 +469,8 @@ Event EV_Actor_HeadLookLimit
     "fI",
     "yaw_limit notorso",
     "HZM coop: how far the head turns for a look (degrees either way, 60 = stock, max 170); notorso 1 keeps the body "
-    "(torso controller) out of the look, so only the head turns.",
+    "(torso controller) out of the look, so only the head turns. -1 = no look controllers at all (the clips own the "
+    "head and body).",
     EV_NORMAL
 );
 Event EV_Actor_LookAt
@@ -3330,6 +3331,7 @@ Actor::Actor()
     m_fHeadMaxTurnSpeed   = 520;
     m_fHeadLookYawLimit   = 60;
     m_bHeadLookNoTorso    = false;
+    m_bHeadLookOff        = false;
     m_bHeadAnglesAchieved = true;
     VectorClear(m_vHeadDesiredAngles);
 
@@ -4270,6 +4272,14 @@ void Actor::UpdateBoneControllers(void)
         VectorClear(LocalLookAngles);
     }
 
+    if (m_bHeadLookOff) {
+        // HZM coop (nij31 9t): no look - nothing to turn toward, both controllers held at zero
+        VectorClear(LocalLookAngles);
+        SetControllerAngles(HEAD_TAG, vec_zero);
+        SetControllerAngles(TORSO_TAG, vec_zero);
+        m_fTorsoCurrentTurnSpeed = 0;
+    }
+
     torsoAngles = GetControllerAngles(TORSO_TAG);
     headAngles  = GetControllerAngles(HEAD_TAG);
 
@@ -4409,6 +4419,7 @@ void Actor::UpdateBoneControllers(void)
     new_angles[1] = tmp_angles[1] + max_change;
     new_angles[2] = 0;
     SetControllerAngles(ARMS_TAG, new_angles);
+
 }
 
 /*
@@ -5560,6 +5571,14 @@ Look at event.
 void Actor::EventHeadLookLimit(Event *ev)
 {
     float f = ev->GetFloat(1);
+    // HZM coop (nij31 9t): -1 = no look controllers at all (the clips own the head and body)
+    m_bHeadLookOff = f < 0;
+    if (m_bHeadLookOff) {
+        SetControllerAngles(HEAD_TAG, vec_zero);
+        SetControllerAngles(TORSO_TAG, vec_zero);
+        m_fTorsoCurrentTurnSpeed = 0;
+        return;
+    }
     if (f < 1) {
         f = 60;
     }

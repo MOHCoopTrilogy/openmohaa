@@ -529,6 +529,12 @@ void SimpleActor::UpdateEmotion(void)
         m_eEmotionMode = EMOTION_DEAD;
     }
 
+    // HZM coop (nij31 9t): `headlooklimit -1` = the actor's own clips own the head and body - no stock emotion idle
+    // (its Bip01 Neck / Head channels blend into the clip's; converted Frontline soldiers, FIDELITY NB56)
+    if (IsSubclassOfActor() && static_cast<Actor *>(this)->m_bHeadLookOff) {
+        return;
+    }
+
     anim = GetEmotionAnim();
 
     if (anim == -1) {
