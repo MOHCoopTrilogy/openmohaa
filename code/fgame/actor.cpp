@@ -4419,7 +4419,6 @@ void Actor::UpdateBoneControllers(void)
     new_angles[1] = tmp_angles[1] + max_change;
     new_angles[2] = 0;
     SetControllerAngles(ARMS_TAG, new_angles);
-
 }
 
 /*
