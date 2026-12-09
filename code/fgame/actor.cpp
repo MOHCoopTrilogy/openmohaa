@@ -4419,6 +4419,48 @@ void Actor::UpdateBoneControllers(void)
     new_angles[1] = tmp_angles[1] + max_change;
     new_angles[2] = 0;
     SetControllerAngles(ARMS_TAG, new_angles);
+
+    // HZM coop (nij31 9t) dev probe: g_hzmAnimDump <entnum> - this actor's anim slots and bone controllers, 2 per second
+    {
+        static cvar_t *g_hzmAnimDump = NULL;
+        static float   s_fNextDump   = 0;
+        if (!g_hzmAnimDump) {
+            g_hzmAnimDump = gi.Cvar_Get("g_hzmAnimDump", "0", 0);
+        }
+        if (g_hzmAnimDump->integer == entnum && entnum > 0 && level.time >= s_fNextDump) {
+            s_fNextDump = level.time + 0.5f;
+            for (int i = 0; i < MAX_FRAMEINFOS; i++) {
+                if (edict->s.frameInfo[i].weight <= 0) {
+                    continue;
+                }
+                gi.Printf(
+                    "^~^~^ ANIMDUMP %d t %.2f slot %d anim %s weight %.3f time %.3f\n",
+                    entnum,
+                    level.time,
+                    i,
+                    gi.Anim_NameForNum(edict->tiki, edict->s.frameInfo[i].index),
+                    edict->s.frameInfo[i].weight,
+                    edict->s.frameInfo[i].time
+                );
+            }
+            for (int i = 0; i < NUM_BONE_CONTROLLERS; i++) {
+                gi.Printf(
+                    "^~^~^ ANIMDUMP %d t %.2f ctl %d tag %d angles %.2f %.2f %.2f quat %.3f %.3f %.3f %.3f\n",
+                    entnum,
+                    level.time,
+                    i,
+                    edict->s.bone_tag[i],
+                    edict->s.bone_angles[i][0],
+                    edict->s.bone_angles[i][1],
+                    edict->s.bone_angles[i][2],
+                    edict->s.bone_quat[i][0],
+                    edict->s.bone_quat[i][1],
+                    edict->s.bone_quat[i][2],
+                    edict->s.bone_quat[i][3]
+                );
+            }
+        }
+    }
 }
 
 /*
