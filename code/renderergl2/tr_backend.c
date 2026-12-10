@@ -651,7 +651,7 @@ static void RB_SetupCharLighting(void)
 
 	// HZM fl-linear-eng [nij31 NB57] the disc maps light characters per vertex (ambient + max(N.L,0) x directional, the
 	// disc's vertex program 3) - keep RB_Light_Real's colours, no per-pixel restatement (wrap, normal maps)
-	if (R_HZM_DiscMap()) {
+	if (R_HZM_CharSunActive()) {
 		return;
 	}
 

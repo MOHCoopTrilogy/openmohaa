@@ -620,7 +620,14 @@ static struct {
 
 qboolean R_HZM_DiscMap(void)
 {
-    return (qboolean)(tr.world && !Q_stricmpn(tr.world->name, "maps/coop_fl_", 13));
+    return R_HZM_IsDiscMap();
+}
+
+// HZM fl-linear-eng [nij31 NB57] a disc map whose converter split the light rig (hzm_charsun_* keys): its characters are
+// lit per vertex by the rig's ambient + directional, so the gl2 per-pixel char light stays off there
+qboolean R_HZM_CharSunActive(void)
+{
+    return (qboolean)(s_hzmCharSun.exists && R_HZM_IsDiscMap());
 }
 
 static void RB_Sphere_Light_Sun()

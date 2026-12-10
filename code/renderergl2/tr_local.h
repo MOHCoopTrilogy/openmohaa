@@ -4409,7 +4409,10 @@ void RB_SetupEntityGridLighting();
 void RB_SetupStaticModelGridLighting(trRefdef_t* refdef, cStaticModelUnpacked_t* ent, const vec3_t lightOrigin);
 
 void RB_Light_Real(unsigned char* colors);
-qboolean R_HZM_DiscMap(void);   // HZM fl-linear-eng [nij31 NB57] maps/coop_fl_* (tr_sphere_shade.cpp)
+qboolean R_HZM_DiscMap(void);
+qboolean R_HZM_IsDiscMap(void);       // HZM fl-linear-eng: maps/coop_fl_* or maps/coop_ea_* (tr_postprocess.c)
+qboolean R_HZM_CharSunActive(void);   // HZM fl-linear-eng [nij31 NB57] disc map with a split rig (tr_sphere_shade.cpp)
+// ^ R_HZM_DiscMap: = R_HZM_IsDiscMap (HZM fl-linear-eng [nij31 NB57], tr_sphere_shade.cpp)
 void RB_Sphere_BuildDLights();
 void RB_Sphere_SetupEntity();
 void RB_Grid_SetupEntity();

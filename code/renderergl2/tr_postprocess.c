@@ -169,6 +169,26 @@ qboolean RB_HZMMapGradeActive(void)
 // never take it.
 static cvar_t *r_ppDiscLinear = NULL;
 
+// HZM fl-linear-eng [nij31 user 2026-12-10] THE converted-disc-map gate: the converter's own names - Frontline
+// (maps/coop_fl_*) and EA (maps/coop_ea_*). Used by the linear tone path, the post SSAO / DoF skip and the char sun.
+qboolean R_HZM_IsDiscMap(void)
+{
+	static char lastWorld[MAX_QPATH];
+	qboolean disc;
+
+	if (!tr.world) {
+		return qfalse;
+	}
+	disc = (qboolean)(Q_stricmpn(tr.world->name, "maps/coop_fl_", 13) == 0 || Q_stricmpn(tr.world->name, "maps/coop_ea_", 13) == 0);
+	if (Q_stricmp(tr.world->name, lastWorld)) {   // by name: a new world can reuse the old world_t address
+		Q_strncpyz(lastWorld, tr.world->name, sizeof(lastWorld));
+		ri.Printf(PRINT_ALL, "^~^~^ HZMDISCMAP %s disc=%d linear=%d ssao=%s dof=%s\n", tr.world->name, disc,
+			disc && (!r_ppDiscLinear || r_ppDiscLinear->integer), disc ? "skipped" : ((r_ppSSAO && r_ppSSAO->integer) ? "on" : "off"),
+			disc ? "skipped" : ((r_ppDoF && r_ppDoF->integer) ? "on" : "off"));
+	}
+	return disc;
+}
+
 qboolean RB_HZMDiscLinear(void)
 {
 	if (!r_ppDiscLinear) {
@@ -177,7 +197,7 @@ qboolean RB_HZMDiscLinear(void)
 	if (!r_ppDiscLinear->integer || !tr.world) {
 		return qfalse;
 	}
-	return (qboolean)(Q_stricmpn(tr.world->name, "maps/coop_fl_", 13) == 0);
+	return R_HZM_IsDiscMap();
 }
 
 qboolean RB_HZMToneUsesGrade(void)
@@ -2141,6 +2161,10 @@ void RB_HZMSsao(FBO_t *srcFbo, ivec4_t srcBox)
 	if (!(r_ssao->integer || (r_ppSSAO && r_ppSSAO->integer)))
 		return;
 
+	// HZM fl-linear-eng [nij31 NB60, user 2026-12-10] converted disc maps: no AO (the disc draws one pass, t0 x v0)
+	if (R_HZM_IsDiscMap())
+		return;
+
 	if (!srcFbo || !tr.hdrDepthImage || !tr.hdrDepthFbo || !tr.renderDepthImage
 	    || !tr.screenSsaoImage || !tr.screenSsaoFbo
 	    || !tr.quarterImage[0] || !tr.quarterImage[1]
@@ -2322,6 +2346,10 @@ void RB_HZMDof(FBO_t *srcFbo, ivec4_t srcBox)
 	}
 
 	if (!r_ppDoF || !r_ppDoF->integer)
+		return;
+
+	// HZM fl-linear-eng [nij31 NB60, user 2026-12-10] converted disc maps: no depth of field (the disc has none)
+	if (R_HZM_IsDiscMap())
 		return;
 
 	if (!srcFbo || !tr.quarterFbo[0] || !tr.quarterFbo[1] || !tr.hdrDepthFbo || !tr.hdrDepthImage)
