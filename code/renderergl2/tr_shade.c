@@ -3278,6 +3278,34 @@ static void RB_FillModelLightingColors( void )
 		tess.color[i][3] = (uint16_t)((int)lightColors[i][3] * 257);
 	}
 
+	// HZM fl-linear-eng [nij31 NB57 diag] r_charLightDebug 2: dump one frame of lit character batches near the view
+	// (entity-space xyz, normal, light), then drop the cvar back to 1
+	if (r_charLightDebug && r_charLightDebug->integer == 2 && backEnd.currentEntity) {
+		static int dumpFrame = -1;
+		vec3_t dv;
+		if (dumpFrame < 0) {
+			dumpFrame = tr.frameCount;
+		}
+		if (tr.frameCount != dumpFrame) {
+			dumpFrame = -1;
+			ri.Cvar_Set("r_charLightDebug", "1");
+		} else {
+			VectorSubtract(backEnd.currentEntity->e.origin, backEnd.viewParms.or.origin, dv);
+			if (VectorLength(dv) < 600.0f) {
+				const float *ax = &backEnd.currentEntity->e.axis[0][0];
+				ri.Printf(PRINT_ALL, "VDUMPB %s %d %.3f %.3f %.3f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f\n",
+					tess.shader->name, tess.numVertexes, backEnd.currentEntity->e.origin[0], backEnd.currentEntity->e.origin[1],
+					backEnd.currentEntity->e.origin[2], ax[0], ax[1], ax[2], ax[3], ax[4], ax[5], ax[6], ax[7], ax[8]);
+				for (i = 0; i < tess.numVertexes; i++) {
+					vec3_t nn;
+					R_VaoUnpackNormal(nn, tess.normal[i]);
+					ri.Printf(PRINT_ALL, "VD %.2f %.2f %.2f %.4f %.4f %.4f %d %d %d %.5f %.5f\n", tess.xyz[i][0], tess.xyz[i][1], tess.xyz[i][2],
+						nn[0], nn[1], nn[2], lightColors[i][0], lightColors[i][1], lightColors[i][2], tess.texCoords[i][0], tess.texCoords[i][1]);
+				}
+			}
+		}
+	}
+
 	// ^~^~^ SKELCLR: sphere path filled - keep the first raw color for the print
 	g_clrFillResult  = 0;
 	g_clrFillFirst[0] = lightColors[0][0];
