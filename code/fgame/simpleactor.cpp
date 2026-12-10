@@ -79,6 +79,8 @@ SimpleActor::SimpleActor()
     m_csPathGoalEndAnimScript = STRING_EMPTY;
     m_bNextForceStart         = false;
     m_fCrossblendTime         = 0.5f;
+    m_pCoopRootTiki           = NULL; // HZM coop [fl-root-eng]
+    m_iCoopRootCvarMod        = -1;
     m_csCurrentPosition       = STRING_STAND;
     m_fPathGoalTime           = 0.0f;
     m_bStartPathGoalEndAnim   = false;
@@ -826,6 +828,42 @@ void SimpleActor::StartAimAnimSlot(int slot, int anim)
     UpdateNormalAnimSlot(slot);
 }
 
+/*
+HZM coop [fl-root-eng 2026-12-09] the Frontline disc's own clip blending, decoded from the XBE and measured in xemu
+(fl_beats/tools/discblend.py): PLAYANIMATION -> 0x394b0 fades the old track out and the new one in with interpolator
+0x3a020(.., 0xa) = linear over 10 ticks (60 / s); the entity moves by the newest clip's root delta only (0x37f80).
+Gate: a disc map (coop_fl_* / coop_ea_*) and a converted disc model (models/human/fl_* / ea_*), g_hzmDiscRoot != 0.
+*/
+bool SimpleActor::CoopDiscRootGate(void)
+{
+    static cvar_t *g_hzmDiscRoot = NULL;
+
+    if (!g_hzmDiscRoot) {
+        g_hzmDiscRoot = gi.Cvar_Get("g_hzmDiscRoot", "1", 0);
+    }
+    if (edict->tiki != m_pCoopRootTiki || g_hzmDiscRoot->modificationCount != m_iCoopRootCvarMod) {
+        const char *m = level.mapname.c_str();
+        const char *t = model.c_str();
+
+        m_pCoopRootTiki    = edict->tiki;
+        m_iCoopRootCvarMod = g_hzmDiscRoot->modificationCount;
+        m_bCoopDiscRoot    = g_hzmDiscRoot->integer != 0 && edict->tiki
+                       && (!Q_stricmpn(m, "coop_fl_", 8) || !Q_stricmpn(m, "coop_ea_", 8))
+                       && (!Q_stricmpn(t, "models/human/fl_", 16) || !Q_stricmpn(t, "models/human/ea_", 16));
+    }
+    return m_bCoopDiscRoot;
+}
+
+float SimpleActor::CoopCrossblendTime(void)
+{
+    return CoopDiscRootGate() ? 10.0f / 60.0f : m_fCrossblendTime;
+}
+
+bool SimpleActor::CoopRootSlotOk(int slot) const
+{
+    return m_weightType[slot] == ANIM_WEIGHT_MOTION || m_weightType[slot] == ANIM_WEIGHT_ACTION;
+}
+
 void SimpleActor::SetBlendedWeight(int slot)
 {
     m_bUpdateAnimDoneFlags |= 1 << slot;
@@ -834,6 +872,9 @@ void SimpleActor::SetBlendedWeight(int slot)
         float w;
 
         w = (3.0 - m_weightCrossBlend[slot] - m_weightCrossBlend[slot]) * Square(m_weightCrossBlend[slot]);
+        if (m_bCoopDiscRoot) {
+            w = m_weightCrossBlend[slot]; // HZM coop [fl-root-eng] the disc's fade is linear
+        }
         SetWeight(slot, m_weightBase[slot] * w);
     } else {
         m_weightCrossBlend[slot] = 1.0;
@@ -843,8 +884,10 @@ void SimpleActor::SetBlendedWeight(int slot)
 
 void SimpleActor::UpdateNormalAnimSlot(int slot)
 {
-    if (m_fCrossblendTime) {
-        m_weightCrossBlend[slot] += level.frametime / m_fCrossblendTime;
+    float fBlend = CoopCrossblendTime(); // HZM coop [fl-root-eng] stock: m_fCrossblendTime
+
+    if (fBlend) {
+        m_weightCrossBlend[slot] += level.frametime / fBlend;
     } else {
         m_weightCrossBlend[slot] += 1.f;
     }
@@ -853,8 +896,10 @@ void SimpleActor::UpdateNormalAnimSlot(int slot)
 
 void SimpleActor::UpdateCrossBlendAnimSlot(int slot)
 {
-    if (m_fCrossblendTime) {
-        m_weightCrossBlend[slot] -= level.frametime / m_fCrossblendTime;
+    float fBlend = CoopCrossblendTime(); // HZM coop [fl-root-eng] stock: m_fCrossblendTime
+
+    if (fBlend) {
+        m_weightCrossBlend[slot] -= level.frametime / fBlend;
     } else {
         m_weightCrossBlend[slot] -= 1.f;
     }

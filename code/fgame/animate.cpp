@@ -188,6 +188,12 @@ Animate::Animate()
     frame_delta   = vec_zero;
     angular_delta = 0;
     m_bCoopNoEndedWeight = false; // HZM coop [animgaps-8]
+    m_bCoopDiscRoot      = false; // HZM coop [fl-root-eng]
+    m_iCoopAnimSeqNext   = 0;
+    for (int k = 0; k < MAX_FRAMEINFOS; k++) {
+        m_iCoopAnimSeq[k] = 0;
+        m_fCoopSlotYaw[k] = 0;
+    }
 
     if (!LoadingSavegame) {
         edict->s.actionWeight = 1.0f;
@@ -272,6 +278,8 @@ void Animate::NewAnim(int animnum, int slot, float weight)
     CancelFlaggedEvents(1 << slot);
 
     edict->s.frameInfo[slot].index = animnum;
+    m_iCoopAnimSeq[slot]           = ++m_iCoopAnimSeqNext; // HZM coop [fl-root-eng] the newest clip owns the root
+    m_fCoopSlotYaw[slot]           = angles[1];             // and moves him in the frame he had when it started
 
     animFlags[slot] = ANIM_LOOP | ANIM_NODELTA | ANIM_NOEXIT;
 
@@ -662,6 +670,19 @@ void Animate::PostAnimate(void)
     total_weight        = 0;
     total_angular_delta = 0;
 
+    // HZM coop [fl-root-eng] the disc's root rule: only the newest playing clip moves the entity
+    int iCoopRootSlot = -1;
+    if (m_bCoopDiscRoot) {
+        for (int i = 0; i < MAX_FRAMEINFOS; i++) {
+            if (edict->s.frameInfo[i].weight <= 0.0f || !CoopRootSlotOk(i)) {
+                continue;
+            }
+            if (iCoopRootSlot < 0 || m_iCoopAnimSeq[i] > m_iCoopAnimSeq[iCoopRootSlot]) {
+                iCoopRootSlot = i;
+            }
+        }
+    }
+
     for (int i = 0; i < MAX_FRAMEINFOS; i++) {
         if (edict->s.frameInfo[i].weight > 0.0f && !(animFlags[i] & ANIM_NOACTION)) {
             hasAction = true;
@@ -684,6 +705,35 @@ void Animate::PostAnimate(void)
             animFlags[i] |= ANIM_FINISHED;
             RestartAnimSlot(i);
         } else {
+            if (m_bCoopDiscRoot) {
+                // HZM coop [fl-root-eng] the newest clip's root delta, unweighted, from its first frame (the disc's
+                // fresh slot starts at root 0); a one-shot stops at its end (no wrap into frame 0); others add nothing.
+                // A slot changed without a restart (NODELTA with a stale time) gives no first-frame delta, as stock
+                if (i == iCoopRootSlot && !((animFlags[i] & ANIM_NODELTA) && startTime > 0.0f)
+                    && gi.Anim_HasDelta(edict->tiki, edict->s.frameInfo[i].index)) {
+                    float  t2 = edict->s.frameInfo[i].time;
+                    vec3_t vDelta;
+                    float  angleDelta = 0;
+
+                    if (!IsRepeatType(i) && t2 > animtimes[i]) {
+                        t2 = animtimes[i];
+                    }
+                    if (t2 > startTime) {
+                        gi.Anim_DeltaOverTime(edict->tiki, edict->s.frameInfo[i].index, startTime, t2, vDelta);
+                        vFrameDelta += vDelta;
+                        // the turn as A(0, t2) - A(0, t1): stock AngularDeltaOverTime gives a frame's whole turn
+                        // when both times fall inside that frame (skeletor.cpp; the xy delta scales it)
+                        float a1 = 0, a2 = 0;
+                        gi.Anim_AngularDeltaOverTime(edict->tiki, edict->s.frameInfo[i].index, 0, t2, &a2);
+                        if (startTime > 0.0f) {
+                            gi.Anim_AngularDeltaOverTime(edict->tiki, edict->s.frameInfo[i].index, 0, startTime, &a1);
+                        }
+                        angleDelta = a2 - a1;
+                        total_angular_delta += angleDelta;
+                    }
+                    total_weight = 1.0f;
+                }
+            } else
             // HZM coop [animgaps-8] an ended one-shot clip blending out carries no motion: with the flag it adds no
             // weight either (else the new clip's delta is divided by both weights - the disc start -> loop dip)
             if (m_bCoopNoEndedWeight && !IsRepeatType(i) && startTime >= animtimes[i]) {
@@ -755,7 +805,17 @@ void Animate::PostAnimate(void)
         total_angular_delta *= 1.f / total_weight;
     }
 
-    MatrixTransformVector(vFrameDelta, orientation, frame_delta);
+    if (m_bCoopDiscRoot && iCoopRootSlot >= 0) {
+        // HZM coop [fl-root-eng] the disc turns the root delta by the yaw at the clip's start (0x37f80 -> 0x55430)
+        float a = DEG2RAD(m_fCoopSlotYaw[iCoopRootSlot]);
+        float c = cos(a), s = sin(a);
+
+        frame_delta[0] = c * vFrameDelta[0] - s * vFrameDelta[1];
+        frame_delta[1] = s * vFrameDelta[0] + c * vFrameDelta[1];
+        frame_delta[2] = vFrameDelta[2];
+    } else {
+        MatrixTransformVector(vFrameDelta, orientation, frame_delta);
+    }
     angular_delta = total_angular_delta;
 
     while (syncTime >= 1.0f) {

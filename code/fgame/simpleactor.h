@@ -203,6 +203,12 @@ public:
     void                StartSayAnimSlot(int anim);
     void                StartAimAnimSlot(int slot, int anim);
     void                SetBlendedWeight(int slot);
+    // HZM coop [fl-root-eng] converted disc soldier on a disc map: the disc's root rule + its 10-tick linear crossfade
+    bool                CoopDiscRootGate(void);
+    float               CoopCrossblendTime(void);
+    bool                CoopRootSlotOk(int slot) const override;
+    dtiki_t            *m_pCoopRootTiki;
+    int                 m_iCoopRootCvarMod;
     void                EventSetAnimLength(Event *ev);
     void                UpdateNormalAnimSlot(int slot);
     void                UpdateCrossBlendAnimSlot(int slot);

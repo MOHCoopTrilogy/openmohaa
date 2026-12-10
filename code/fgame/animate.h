@@ -73,6 +73,14 @@ public:
        one-shot motion clip that has ENDED and is only blending out adds no weight to the frame delta, so the start ->
        loop switch carries him at the loop's speed instead of dipping by the dead clip's share (stock: false) */
     bool   m_bCoopNoEndedWeight;
+    /* [HZM coop fl-root-eng 2026-12-09] a converted Frontline / EA disc soldier (SimpleActor::CoopDiscRootGate): the
+       frame delta is the newest clip's own root delta at full size, a clip blending out adds neither motion nor weight
+       (the disc's 0x37f80; FIDELITY row closed by fl-root). m_iCoopAnimSeq orders the slots by NewAnim */
+    bool   m_bCoopDiscRoot;
+    int    m_iCoopAnimSeqNext;
+    int    m_iCoopAnimSeq[MAX_FRAMEINFOS];
+    float  m_fCoopSlotYaw[MAX_FRAMEINFOS]; // his yaw when the slot's clip started (the disc's S.0x78)
+    virtual bool CoopRootSlotOk(int slot) const { return true; }
 
 public:
     CLASS_PROTOTYPE(Animate);

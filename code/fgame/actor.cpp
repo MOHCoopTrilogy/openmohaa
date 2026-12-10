@@ -4518,6 +4518,14 @@ void Actor::DoMove(void)
 
     switch (m_eAnimMode) {
     case ANIM_MODE_NORMAL:
+        // HZM coop [fl-root-eng] a converted disc soldier turns by his clip's own root yaw (the disc's 0x37db0); a turn
+        // already under way keeps its goal relative to him
+        if (m_bCoopDiscRoot && angular_delta != 0.0f) {
+            setAngles(angles + Vector(0, angular_delta, 0));
+            if (!m_YawAchieved) {
+                m_DesiredYaw = AngleMod(m_DesiredYaw + angular_delta);
+            }
+        }
         SetMoveInfo(&mm);
 
         // HZM coop [eatactic] coop_coverslide: the original's cover side-step under the hide pose
@@ -10813,7 +10821,8 @@ void Actor::FaceMotion(void)
 {
     vec2_t vDelta;
 
-    if (VectorLength2DSquared(velocity) > 1) {
+    // HZM coop [fl-root-eng] a converted disc soldier carried by his clip's own root (normal mode) keeps the clip's yaw
+    if (VectorLength2DSquared(velocity) > 1 && !(m_bCoopDiscRoot && m_eAnimMode == ANIM_MODE_NORMAL)) {
         vec3_t dir;
 
         VectorCopy2D(velocity, dir);
