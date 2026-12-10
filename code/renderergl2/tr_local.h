@@ -4409,6 +4409,7 @@ void RB_SetupEntityGridLighting();
 void RB_SetupStaticModelGridLighting(trRefdef_t* refdef, cStaticModelUnpacked_t* ent, const vec3_t lightOrigin);
 
 void RB_Light_Real(unsigned char* colors);
+qboolean R_HZM_DiscMap(void);   // HZM fl-linear-eng [nij31 NB57] maps/coop_fl_* (tr_sphere_shade.cpp)
 void RB_Sphere_BuildDLights();
 void RB_Sphere_SetupEntity();
 void RB_Grid_SetupEntity();
