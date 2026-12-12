@@ -1022,6 +1022,9 @@ public:
     // Not archived: a load restores the stock values (no save-format change).
     float m_fHeadLookYawLimit;
     bool  m_bHeadLookNoTorso;
+    // HZM coop (nij31 9t): `headlooklimit -1` - no look controllers at all, the actor's clips own the head and body
+    // (converted Frontline disc soldiers; the disc has none). Not archived, as above.
+    bool  m_bHeadLookOff;
     /* desired head angles */
     vec3_t m_vHeadDesiredAngles;
     /* up arm turn speed */

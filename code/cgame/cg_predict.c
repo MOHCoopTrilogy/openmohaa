@@ -309,6 +309,32 @@ int CG_PointContents(const vec3_t point, int passEntityNum)
 }
 
 /*
+HZM coop [nij31 FIDELITY NB59, user 2026-12-10] converted disc maps (maps/coop_fl_*, maps/coop_ea_*) are seen through
+the disc's own vertical field of view: 52.5 degrees (gpu_s31 projection), i.e. fov 66.65 on the 4:3 basis the Hor+ code
+below widens for the screen's aspect. Every camera fov at or above that becomes it; a narrower one is a zoom (scope,
+binoculars, turret) and passes through, so the lerp into a zoom starts from the disc fov. The player's own fov cvar /
+userinfo is never written, so a stock map (or a reconnect) has their fov again with nothing to restore.
+cg_hzmDiscFov: the 4:3-basis fov (default 66.65), 0 = the player's fov on disc maps too.
+*/
+static float CG_HzmDiscFov(float fov)
+{
+    static cvar_t *cv = NULL;
+    if (!cv) {
+        cv = cgi.Cvar_Get("cg_hzmDiscFov", "66.65", CVAR_ARCHIVE);
+    }
+    static char last[MAX_QPATH];
+    int disc = cv->value > 0.0f && (strstr(cgs.mapname, "maps/coop_fl_") || strstr(cgs.mapname, "maps/coop_ea_"));
+    if (Q_stricmp(last, cgs.mapname)) {
+        Q_strncpyz(last, cgs.mapname, sizeof(last));
+        cgi.Printf("^~^~^ HZMDISCFOV %s disc=%d fov %g -> %g\n", cgs.mapname, disc, fov, disc && fov >= cv->value ? cv->value : fov);
+    }
+    if (!disc) {
+        return fov;
+    }
+    return fov >= cv->value ? cv->value : fov;
+}
+
+/*
 ========================
 CG_InterpolatePlayerStateCamera
 
@@ -337,15 +363,15 @@ static void CG_InterpolatePlayerStateCamera(void)
     //  when zooming
     //
     if (cg.predicted_player_state.stats[STAT_INZOOM]) {
-        cg.camera_fov = cg.predicted_player_state.fov;
+        cg.camera_fov = CG_HzmDiscFov(cg.predicted_player_state.fov);
     } else if (cg.predicted_player_state.fov > 0) {
         // HZM coop - honor the server-applied fov (the "fov" userinfo cvar the video-options slider
         // archives, clamped 80-160 in G_ClientUserinfoChanged) OUTSIDE zoom too. Upstream OPM only
         // trusted ps.fov while zoomed and pinned everything else to cg_fov (80), so the slider never
         // changed the live first-person view. Zoom/turret fovs still come through the branch above.
-        cg.camera_fov = cg.predicted_player_state.fov;
+        cg.camera_fov = CG_HzmDiscFov(cg.predicted_player_state.fov);
     } else {
-        cg.camera_fov = cg_fov->value;
+        cg.camera_fov = CG_HzmDiscFov(cg_fov->value);
     }
 
     // if the next frame is a teleport, we can't lerp to it
@@ -361,12 +387,12 @@ static void CG_InterpolatePlayerStateCamera(void)
 
     if (cg.predicted_player_state.stats[STAT_INZOOM]) {
         // interpolate fov
-        cg.camera_fov = prev->ps.fov + f * (next->ps.fov - prev->ps.fov);
+        cg.camera_fov = CG_HzmDiscFov(prev->ps.fov) + f * (CG_HzmDiscFov(next->ps.fov) - CG_HzmDiscFov(prev->ps.fov));
     } else if (cg.predicted_player_state.fov > 0) {
         // HZM coop - same server-fov honor as above for the interpolated path
-        cg.camera_fov = prev->ps.fov + f * (next->ps.fov - prev->ps.fov);
+        cg.camera_fov = CG_HzmDiscFov(prev->ps.fov) + f * (CG_HzmDiscFov(next->ps.fov) - CG_HzmDiscFov(prev->ps.fov));
     } else {
-        cg.camera_fov = cg_fov->value;
+        cg.camera_fov = CG_HzmDiscFov(cg_fov->value);
     }
 
     if (!(cg.snap->ps.pm_flags & PMF_CAMERA_VIEW)) {

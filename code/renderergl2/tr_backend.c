@@ -649,6 +649,12 @@ static void RB_SetupCharLighting(void)
 
 	backEnd.charLight.active = qfalse;
 
+	// HZM fl-linear-eng [nij31 NB57] the disc maps light characters per vertex (ambient + max(N.L,0) x directional, the
+	// disc's vertex program 3) - keep RB_Light_Real's colours, no per-pixel restatement (wrap, normal maps)
+	if (R_HZM_CharSunActive()) {
+		return;
+	}
+
 	// RB_Sphere_SetupEntity has three outcomes; only one of them leaves real light data
 	// behind. r_light_nolight -> RB_Light_Fullbright, a non-TIKI/failed sphere ->
 	// RB_CalcLightGridColor (flat, no direction), success -> RB_Light_Real. In either of the

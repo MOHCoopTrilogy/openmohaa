@@ -161,6 +161,45 @@ qboolean RB_HZMMapGradeActive(void)
 		|| r_ppMapSaturation->value != 1.0f || r_ppMapTemp->value != 0.0f);
 }
 
+// HZM fl-linear-eng [nij31 NB48] the converted Frontline disc maps draw texture x vertex colour LINEARLY, as the disc
+// does (its framebuffer is a plain modulate; the converter restores the disc's vertex light exactly: light_gain 1/2.84
+// against the map overbright). The ACES grade could only meet the original at one luma (the map row's exposure point);
+// this path skips it: out = clamp(scene) ^ display gamma, so after the hardware ramp (r_gamma) the screen shows the
+// scene value itself. Gate: maps/coop_fl_* only (the converter's own names) and r_ppDiscLinear (default 1). Stock maps
+// never take it.
+static cvar_t *r_ppDiscLinear = NULL;
+
+// HZM fl-linear-eng [nij31 user 2026-12-10] THE converted-disc-map gate: the converter's own names - Frontline
+// (maps/coop_fl_*) and EA (maps/coop_ea_*). Used by the linear tone path, the post SSAO / DoF skip and the char sun.
+qboolean R_HZM_IsDiscMap(void)
+{
+	static char lastWorld[MAX_QPATH];
+	qboolean disc;
+
+	if (!tr.world) {
+		return qfalse;
+	}
+	disc = (qboolean)(Q_stricmpn(tr.world->name, "maps/coop_fl_", 13) == 0 || Q_stricmpn(tr.world->name, "maps/coop_ea_", 13) == 0);
+	if (Q_stricmp(tr.world->name, lastWorld)) {   // by name: a new world can reuse the old world_t address
+		Q_strncpyz(lastWorld, tr.world->name, sizeof(lastWorld));
+		ri.Printf(PRINT_ALL, "^~^~^ HZMDISCMAP %s disc=%d linear=%d ssao=%s dof=%s\n", tr.world->name, disc,
+			disc && (!r_ppDiscLinear || r_ppDiscLinear->integer), disc ? "skipped" : ((r_ppSSAO && r_ppSSAO->integer) ? "on" : "off"),
+			disc ? "skipped" : ((r_ppDoF && r_ppDoF->integer) ? "on" : "off"));
+	}
+	return disc;
+}
+
+qboolean RB_HZMDiscLinear(void)
+{
+	if (!r_ppDiscLinear) {
+		r_ppDiscLinear = ri.Cvar_Get("r_ppDiscLinear", "1", CVAR_ARCHIVE);
+	}
+	if (!r_ppDiscLinear->integer || !tr.world) {
+		return qfalse;
+	}
+	return R_HZM_IsDiscMap();
+}
+
 qboolean RB_HZMToneUsesGrade(void)
 {
 	static cvar_t *r_tonemapMode = NULL, *r_ppTonemap = NULL, *r_ppGrade = NULL;
@@ -171,7 +210,7 @@ qboolean RB_HZMToneUsesGrade(void)
 		r_ppGrade     = ri.Cvar_Get("r_ppGrade",     "0", CVAR_ARCHIVE);
 	}
 
-	if (r_tonemapMode->integer == 1 || r_ppTonemap->integer || r_ppGrade->integer)
+	if (r_tonemapMode->integer == 1 || r_ppTonemap->integer || r_ppGrade->integer || RB_HZMDiscLinear())
 		return qtrue;
 
 	return (qboolean)(RB_HZMNightGradeActive() || RB_HZMMapGradeActive() || RB_HZMDemoGrade());
@@ -341,7 +380,9 @@ void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, in
 			{
 				// .x storm darkness (0 = none), .y the fire tone (HZM smoke&fire, 0 = off); cleared after
 				vec4_t hp;
-				VectorSet4(hp, R_HZM_Storm()->active ? 1.0f - R_HZM_Storm()->gain : 0.0f, RB_HZM_FireToneGain(), RB_HZM_FireToneLdr(), 0.0f);
+				// .w > 0: the disc-map linear path, carrying the display gamma the hardware ramp will apply (fl-linear-eng)
+				VectorSet4(hp, R_HZM_Storm()->active ? 1.0f - R_HZM_Storm()->gain : 0.0f, RB_HZM_FireToneGain(), RB_HZM_FireToneLdr(),
+					RB_HZMDiscLinear() ? (glConfig.deviceSupportsGamma && r_gamma->value > 0.0f ? r_gamma->value : 1.0f) : 0.0f);
 				FBO_SetHzmParams(hp);
 				FBO_Blit(hdrFbo, hdrBox, NULL, ldrFbo, ldrBox, &tr.tonemapHzmShader, grade, 0);
 				FBO_SetHzmParams(NULL);
@@ -2120,6 +2161,10 @@ void RB_HZMSsao(FBO_t *srcFbo, ivec4_t srcBox)
 	if (!(r_ssao->integer || (r_ppSSAO && r_ppSSAO->integer)))
 		return;
 
+	// HZM fl-linear-eng [nij31 NB60, user 2026-12-10] converted disc maps: no AO (the disc draws one pass, t0 x v0)
+	if (R_HZM_IsDiscMap())
+		return;
+
 	if (!srcFbo || !tr.hdrDepthImage || !tr.hdrDepthFbo || !tr.renderDepthImage
 	    || !tr.screenSsaoImage || !tr.screenSsaoFbo
 	    || !tr.quarterImage[0] || !tr.quarterImage[1]
@@ -2301,6 +2346,10 @@ void RB_HZMDof(FBO_t *srcFbo, ivec4_t srcBox)
 	}
 
 	if (!r_ppDoF || !r_ppDoF->integer)
+		return;
+
+	// HZM fl-linear-eng [nij31 NB60, user 2026-12-10] converted disc maps: no depth of field (the disc has none)
+	if (R_HZM_IsDiscMap())
 		return;
 
 	if (!srcFbo || !tr.quarterFbo[0] || !tr.quarterFbo[1] || !tr.hdrDepthFbo || !tr.hdrDepthImage)

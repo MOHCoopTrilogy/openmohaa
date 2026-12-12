@@ -612,6 +612,24 @@ void RB_Light_Real(unsigned char *colors)
     }
 }
 
+// HZM fl-linear-eng [nij31 NB57] the disc rig's directional light, characters only (see R_Sphere_InitLights)
+static struct {
+    qboolean exists, hasGrid;
+    vec3_t   color, direction, grid;
+} s_hzmCharSun;
+
+qboolean R_HZM_DiscMap(void)
+{
+    return R_HZM_IsDiscMap();
+}
+
+// HZM fl-linear-eng [nij31 NB57] a disc map whose converter split the light rig (hzm_charsun_* keys): its characters are
+// lit per vertex by the rig's ambient + directional, so the gl2 per-pixel char light stays off there
+qboolean R_HZM_CharSunActive(void)
+{
+    return (qboolean)(s_hzmCharSun.exists && R_HZM_IsDiscMap());
+}
+
 static void RB_Sphere_Light_Sun()
 {
     int      curleaf;
@@ -619,6 +637,35 @@ static void RB_Sphere_Light_Sun()
     vec3_t   end;
     mnode_t *leaf;
     trace_t  trace;
+
+    // HZM fl-linear-eng [nij31 NB57] disc maps: the rig's directional, unoccluded, outside lighting volumes only
+    if (s_hzmCharSun.exists && R_HZM_DiscMap()) {
+        vec3_t g, sunnormal;
+        reallightinfo_t *pL;
+        if (s_hzmCharSun.hasGrid) {
+            R_GetLightingGridValueSingle(tr.world, backEnd.currentSphere->traceOrigin, g);
+            if (r_charLightDebug && r_charLightDebug->integer && !(tr.frameCount & 63)) {
+                ri.Printf(PRINT_ALL, "CHARSUN ent at %.0f %.0f %.0f grid %.1f %.1f %.1f\n",
+                    backEnd.currentSphere->traceOrigin[0], backEnd.currentSphere->traceOrigin[1],
+                    backEnd.currentSphere->traceOrigin[2], g[0], g[1], g[2]);
+            }
+            if (fabs(g[0] - s_hzmCharSun.grid[0]) > 0.5f || fabs(g[1] - s_hzmCharSun.grid[1]) > 0.5f
+                || fabs(g[2] - s_hzmCharSun.grid[2]) > 0.5f) {
+                return;
+            }
+        }
+        if (backEnd.currentSphere->numRealLights >= MAX_REAL_LIGHTS) {
+            return;
+        }
+        MatrixTransformVectorRight(backEnd.currentEntity->e.axis, s_hzmCharSun.direction, sunnormal);
+        pL = &backEnd.currentSphere->light[backEnd.currentSphere->numRealLights];
+        VectorScale(s_hzmCharSun.color, r_entlight_scale->value, pL->color);
+        VectorCopy(sunnormal, pL->vDirection);
+        pL->eType      = LIGHT_DIRECTIONAL;
+        pL->fIntensity = pL->color[0] * 0.299f + pL->color[1] * 0.587f + pL->color[2] * 0.114f;
+        backEnd.currentSphere->numRealLights++;
+        return;
+    }
 
     if (!s_sun.exists) {
         return;
@@ -1317,6 +1364,7 @@ void R_Sphere_InitLights()
 
     s_sun.szFlareName[0] = 0;
     s_sun.exists         = qfalse;
+    Com_Memset(&s_hzmCharSun, 0, sizeof(s_hzmCharSun));   // HZM fl-linear-eng [nij31 NB57] per map
     // HZM bug-3014/bug-3101: s_sun is a static that outlives the map. suncolor alone sets exists, so a
     // map with suncolor but no sundirection used to keep the PREVIOUS map's direction (and the
     // sun bridge in RE_LoadWorldMap copied it into tr.sunDirection). Reset per map to the same
@@ -1395,6 +1443,26 @@ void R_Sphere_InitLights()
             sscanf(COM_Parse((char **)&ents), "%f %f %f", &dir[0], &dir[1], &dir[2]);
             AngleVectorsLeft(dir, s_sun.flaredirection, 0, 0);
             bFlareDirSet = qtrue;
+        } else if (!strcmp(ret, "hzm_charsun_color")) {   // HZM fl-linear-eng [nij31 NB57]
+            if (bWorldProcessed) {
+                continue;
+            }
+            sscanf(COM_Parse((char **)&ents), "%f %f %f", &s_hzmCharSun.color[0], &s_hzmCharSun.color[1], &s_hzmCharSun.color[2]);
+            VectorScale(s_hzmCharSun.color, tr.overbrightMult, s_hzmCharSun.color);
+            s_hzmCharSun.exists = qtrue;
+        } else if (!strcmp(ret, "hzm_charsun_dir")) {
+            vec3_t dir;
+            if (bWorldProcessed) {
+                continue;
+            }
+            sscanf(COM_Parse((char **)&ents), "%f %f %f", &dir[0], &dir[1], &dir[2]);
+            AngleVectorsLeft(dir, s_hzmCharSun.direction, 0, 0);
+        } else if (!strcmp(ret, "hzm_charsun_grid")) {
+            if (bWorldProcessed) {
+                continue;
+            }
+            sscanf(COM_Parse((char **)&ents), "%f %f %f", &s_hzmCharSun.grid[0], &s_hzmCharSun.grid[1], &s_hzmCharSun.grid[2]);
+            s_hzmCharSun.hasGrid = qtrue;
         } else if (!strcmp(ret, "sunflarename")) {
             if (bWorldProcessed) {
                 continue;

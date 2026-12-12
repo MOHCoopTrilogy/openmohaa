@@ -469,7 +469,8 @@ Event EV_Actor_HeadLookLimit
     "fI",
     "yaw_limit notorso",
     "HZM coop: how far the head turns for a look (degrees either way, 60 = stock, max 170); notorso 1 keeps the body "
-    "(torso controller) out of the look, so only the head turns.",
+    "(torso controller) out of the look, so only the head turns. -1 = no look controllers at all (the clips own the "
+    "head and body).",
     EV_NORMAL
 );
 Event EV_Actor_LookAt
@@ -3330,6 +3331,7 @@ Actor::Actor()
     m_fHeadMaxTurnSpeed   = 520;
     m_fHeadLookYawLimit   = 60;
     m_bHeadLookNoTorso    = false;
+    m_bHeadLookOff        = false;
     m_bHeadAnglesAchieved = true;
     VectorClear(m_vHeadDesiredAngles);
 
@@ -4270,6 +4272,14 @@ void Actor::UpdateBoneControllers(void)
         VectorClear(LocalLookAngles);
     }
 
+    if (m_bHeadLookOff) {
+        // HZM coop (nij31 9t): no look - nothing to turn toward, both controllers held at zero
+        VectorClear(LocalLookAngles);
+        SetControllerAngles(HEAD_TAG, vec_zero);
+        SetControllerAngles(TORSO_TAG, vec_zero);
+        m_fTorsoCurrentTurnSpeed = 0;
+    }
+
     torsoAngles = GetControllerAngles(TORSO_TAG);
     headAngles  = GetControllerAngles(HEAD_TAG);
 
@@ -4409,6 +4419,48 @@ void Actor::UpdateBoneControllers(void)
     new_angles[1] = tmp_angles[1] + max_change;
     new_angles[2] = 0;
     SetControllerAngles(ARMS_TAG, new_angles);
+
+    // HZM coop (nij31 9t) dev probe: g_hzmAnimDump <entnum> - this actor's anim slots and bone controllers, 2 per second
+    {
+        static cvar_t *g_hzmAnimDump = NULL;
+        static float   s_fNextDump   = 0;
+        if (!g_hzmAnimDump) {
+            g_hzmAnimDump = gi.Cvar_Get("g_hzmAnimDump", "0", 0);
+        }
+        if (g_hzmAnimDump->integer == entnum && entnum > 0 && level.time >= s_fNextDump) {
+            s_fNextDump = level.time + 0.5f;
+            for (int i = 0; i < MAX_FRAMEINFOS; i++) {
+                if (edict->s.frameInfo[i].weight <= 0) {
+                    continue;
+                }
+                gi.Printf(
+                    "^~^~^ ANIMDUMP %d t %.2f slot %d anim %s weight %.3f time %.3f\n",
+                    entnum,
+                    level.time,
+                    i,
+                    gi.Anim_NameForNum(edict->tiki, edict->s.frameInfo[i].index),
+                    edict->s.frameInfo[i].weight,
+                    edict->s.frameInfo[i].time
+                );
+            }
+            for (int i = 0; i < NUM_BONE_CONTROLLERS; i++) {
+                gi.Printf(
+                    "^~^~^ ANIMDUMP %d t %.2f ctl %d tag %d angles %.2f %.2f %.2f quat %.3f %.3f %.3f %.3f\n",
+                    entnum,
+                    level.time,
+                    i,
+                    edict->s.bone_tag[i],
+                    edict->s.bone_angles[i][0],
+                    edict->s.bone_angles[i][1],
+                    edict->s.bone_angles[i][2],
+                    edict->s.bone_quat[i][0],
+                    edict->s.bone_quat[i][1],
+                    edict->s.bone_quat[i][2],
+                    edict->s.bone_quat[i][3]
+                );
+            }
+        }
+    }
 }
 
 /*
@@ -5560,6 +5612,14 @@ Look at event.
 void Actor::EventHeadLookLimit(Event *ev)
 {
     float f = ev->GetFloat(1);
+    // HZM coop (nij31 9t): -1 = no look controllers at all (the clips own the head and body)
+    m_bHeadLookOff = f < 0;
+    if (m_bHeadLookOff) {
+        SetControllerAngles(HEAD_TAG, vec_zero);
+        SetControllerAngles(TORSO_TAG, vec_zero);
+        m_fTorsoCurrentTurnSpeed = 0;
+        return;
+    }
     if (f < 1) {
         f = 60;
     }
