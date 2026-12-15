@@ -2282,8 +2282,6 @@ Called directly from cgame
 =================
 */
 void RE_LoadWorldMap( const char *name ) {
-	// HZM coop: r_hzmForcePortalSky is per map (tr_sky_portal.cpp R_HZM_ForcePortalSky)
-	ri.Cvar_Set( "r_hzmForcePortalSky", "0" );
     int			i;
     dheader_t	header;
     fileHandle_t	h;

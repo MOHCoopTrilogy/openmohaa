@@ -108,27 +108,6 @@ void R_Sky_AddSurf(msurface_t *surf)
 
 /*
 =================
-R_HZM_ForcePortalSky
-
-HZM coop [t1l1 black sky, user 2026-12-14 "sometimes when I angle the camera up the sky turns pitch black"]: the portal sky is
-drawn only when a world sky surface is in vis and on screen. By t1l1's barn, looking up to the west, the BSP's vis holds none,
-so the 3D sky (its moon, clouds and the sky-room C-47s) vanished and the view cleared to the farplane colour. With
-r_hzmForcePortalSky 1 the main view renders the sky room anyway; the world then draws over it as usual. Default 0 = stock on
-every map; RE_LoadWorldMap resets it to 0, and the mod's t1l1 script sets it at landing (stufftext).
-=================
-*/
-qboolean R_HZM_ForcePortalSky(void)
-{
-    static cvar_t *force = NULL;
-
-    if (!force) {
-        force = ri.Cvar_Get("r_hzmForcePortalSky", "0", 0);   // not archived
-    }
-    return force->integer != 0;
-}
-
-/*
-=================
 R_Sky_Render
 
 =================
@@ -138,13 +117,8 @@ void R_Sky_Render()
     int         i;
     viewParms_t newParms, oldParms;
     mnode_t    *leaf;
-    qboolean    force;
 
-    // HZM coop: the main view only (not a sky view, a planar reflection or a world-less 2D scene)
-    force = (qboolean)(R_HZM_ForcePortalSky() && tr.refdef.sky_portal && !tr.viewParms.isPortalSky
-                       && !(tr.refdef.rdflags & RDF_NOWORLDMODEL) && !(tr.viewParms.flags & VPF_HZMPLANAR));
-
-    if (!tr.portalsky.numSurfs && !force) {
+    if (!tr.portalsky.numSurfs) {
         return;
     }
 
@@ -171,7 +145,7 @@ void R_Sky_Render()
         }
     }
 
-    if (i == tr.portalsky.numSurfs && !force) {
+    if (i == tr.portalsky.numSurfs) {
         return;
     }
 
