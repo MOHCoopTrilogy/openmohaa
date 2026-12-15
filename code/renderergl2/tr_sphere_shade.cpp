@@ -24,6 +24,67 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "tr_local.h"
 
+// HZM coop [2026-12-15] HUE-PRESERVING CLAMP for entity vertex lighting (r_hzmHueClamp, default 0; or a map's coop_lightFix 1).
+// Every light term is summed in 0..255 byte space and then clamped PER CHANNEL. A man close to a fire dlight
+// (orange 1 0.5 0.18 at 7500 * radius / dist) sums to several times 255 in R and G and often B too, so the
+// clamp turns orange into flat white: the white-hot / cream paratroopers in the t1l1 cabin at the hit and by the
+// windmill wreck (cab13-cab24, wm2). Scaling all three channels by 255 / max keeps the light's own colour at the
+// same peak brightness. 0 = the stock per-channel clamp.
+static cvar_t *r_hzmHueClamp;
+// HZM coop [2026-12-15] near-light floor (r_hzmLightNear, default 0 = stock; a map's coop_lightFix 1 = 64): a point light closer than this to
+// a vertex (or to the model's lighting centre) acts as if it were this far. Stock is 1/d there, so a muzzle flash
+// or a blast dlight a few units from a soldier lit him at many times 255: the white-hot man (t1l1 cabin, windmill).
+static cvar_t *r_hzmLightNear;
+// coop_lightFix: a coop_ cvar the server may stuff (SEC2 admits coop_*); cgame clears it on every level load, so it is
+// map-scoped. It turns both fixes on until the user decides whether they become the default everywhere.
+static cvar_t *coop_lightFix;
+static qboolean HZM_MapLightFix( void )
+{
+    if ( !coop_lightFix ) {
+        coop_lightFix = ri.Cvar_Get( "coop_lightFix", "0", 0 );
+    }
+    return coop_lightFix->integer ? qtrue : qfalse;
+}
+static float HZM_NearFloor( void )
+{
+    if ( !r_hzmLightNear ) {
+        r_hzmLightNear = ri.Cvar_Get( "r_hzmLightNear", "0", CVAR_ARCHIVE );
+    }
+    if ( r_hzmLightNear->value > 0.0f ) {
+        return r_hzmLightNear->value;
+    }
+    return HZM_MapLightFix() ? 64.0f : 0.0f;
+}
+// fDot / fDistSquared for a point light, with the floor: |v|^2 below f^2 becomes |v| * f
+static float HZM_NearDist2( float fDistSquared )
+{
+    float f = HZM_NearFloor();
+    if ( f > 0.0f && fDistSquared < f * f ) {
+        return sqrt( fDistSquared ) * f + 0.001f;
+    }
+    return fDistSquared;
+}
+
+static void HZM_LightClamp( unsigned char *out, const float *in, const unsigned char *amb )
+{
+    float c[3], m;
+    int   k;
+    for ( k = 0; k < 3; k++ ) {
+        c[k] = in[k] + ( amb ? (float)amb[k] : 0.0f );
+        if ( c[k] < 0.0f ) c[k] = 0.0f;
+    }
+    if ( !r_hzmHueClamp ) r_hzmHueClamp = ri.Cvar_Get( "r_hzmHueClamp", "0", CVAR_ARCHIVE );
+    m = c[0] > c[1] ? c[0] : c[1];
+    if ( c[2] > m ) m = c[2];
+    if ( ( r_hzmHueClamp->integer || HZM_MapLightFix() ) && m > 255.0f ) {
+        float f = 255.0f / m;
+        c[0] *= f; c[1] *= f; c[2] *= f;
+    }
+    for ( k = 0; k < 3; k++ ) {
+        out[k] = (unsigned char)( c[k] > 255.0f ? 255 : (int)c[k] );
+    }
+}
+
 typedef struct gatheredLight_s {
     spherel_t       *pLight;
     float            fIntensity;
@@ -200,7 +261,7 @@ static void RB_OptimizeLights()
                     VectorSubtract(pLight->vOrigin, backEnd.currentSphere->origin, v);
                     fDot = DotProduct(v, offsets[i]);
                     if (fDot > 0) {
-                        fDot /= VectorLengthSquared(v);
+                        fDot /= HZM_NearDist2(VectorLengthSquared(v));
                         VectorMA(colorout, fDot, pLight->color, colorout);
                     }
                     break;
@@ -210,6 +271,11 @@ static void RB_OptimizeLights()
                 }
             }
 
+            {   // HZM coop [2026-12-15] hue-preserving clamp, as HZM_LightClamp (r_hzmHueClamp)
+                float mx = Q_max(colorout[0], Q_max(colorout[1], colorout[2]));
+                if (!r_hzmHueClamp) r_hzmHueClamp = ri.Cvar_Get("r_hzmHueClamp", "0", CVAR_ARCHIVE);
+                if ((r_hzmHueClamp->integer || HZM_MapLightFix()) && mx > 255) { VectorScale(colorout, 255.0f / mx, colorout); }
+            }
             cubecolor[i][0] = Q_min(colorout[0], 255);
             cubecolor[i][1] = Q_min(colorout[1], 255);
             cubecolor[i][2] = Q_min(colorout[2], 255);
@@ -400,15 +466,13 @@ static void RB_Light_CubeMap(unsigned char *colors)
                 fDot = DotProduct(v, normal);
                 if (fDot > 0) {
                     fDistSquared = VectorLengthSquared(v);
-                    VectorMA(colorout, fDot / fDistSquared, pLight->color, colorout);
+                    VectorMA(colorout, fDot / HZM_NearDist2(fDistSquared), pLight->color, colorout);
                 }
                 break;
             }
         }
 
-        color[0] = Q_min(colorout[0], 255);
-        color[1] = Q_min(colorout[1], 255);
-        color[2] = Q_min(colorout[2], 255);
+        HZM_LightClamp( color, colorout, NULL );
         color[3] = 0xff;
     }
 }
@@ -493,15 +557,13 @@ void RB_Light_Real(unsigned char *colors)
                     fDot = DotProduct(v, normal);
                     if (fDot > 0) {
                         fDistSquared = VectorLengthSquared(v);
-                        VectorMA(colorout, fDot / fDistSquared, pLight->color, colorout);
+                        VectorMA(colorout, fDot / HZM_NearDist2(fDistSquared), pLight->color, colorout);
                     }
                     break;
                 }
             }
 
-            color[0] = Q_clamp_int((int)colorout[0] + backEnd.currentSphere->ambient.level[0], 0, 255);
-            color[1] = Q_clamp_int((int)colorout[1] + backEnd.currentSphere->ambient.level[1], 0, 255);
-            color[2] = Q_clamp_int((int)colorout[2] + backEnd.currentSphere->ambient.level[2], 0, 255);
+            HZM_LightClamp( color, colorout, backEnd.currentSphere->ambient.level );
             color[3] = 0xff;
         }
     } else {
@@ -518,9 +580,7 @@ void RB_Light_Real(unsigned char *colors)
                 if (fDot > 0) {
                     VectorScale(pLight->color, fDot, colorout);
 
-                    color[0] = Q_clamp_int((int)colorout[0] + backEnd.currentSphere->ambient.level[0], 0, 255);
-                    color[1] = Q_clamp_int((int)colorout[1] + backEnd.currentSphere->ambient.level[1], 0, 255);
-                    color[2] = Q_clamp_int((int)colorout[2] + backEnd.currentSphere->ambient.level[2], 0, 255);
+                    HZM_LightClamp( color, colorout, backEnd.currentSphere->ambient.level );
                     color[3] = 0xff;
                 } else {
                     color[0] = backEnd.currentSphere->ambient.level[0];
@@ -556,9 +616,7 @@ void RB_Light_Real(unsigned char *colors)
 
                         VectorScale(pLight->color, fDot, colorout);
 
-                        color[0] = Q_clamp_int((int)colorout[0] + backEnd.currentSphere->ambient.level[0], 0, 255);
-                        color[1] = Q_clamp_int((int)colorout[1] + backEnd.currentSphere->ambient.level[1], 0, 255);
-                        color[2] = Q_clamp_int((int)colorout[2] + backEnd.currentSphere->ambient.level[2], 0, 255);
+                        HZM_LightClamp( color, colorout, backEnd.currentSphere->ambient.level );
                         color[3] = 0xff;
                     }
                 }
@@ -579,9 +637,7 @@ void RB_Light_Real(unsigned char *colors)
                     fDistSquared = VectorLengthSquared(v);
                     VectorScale(pLight->color, fDot / fDistSquared, colorout);
 
-                    color[0] = Q_clamp_int((int)colorout[0] + backEnd.currentSphere->ambient.level[0], 0, 255);
-                    color[1] = Q_clamp_int((int)colorout[1] + backEnd.currentSphere->ambient.level[1], 0, 255);
-                    color[2] = Q_clamp_int((int)colorout[2] + backEnd.currentSphere->ambient.level[2], 0, 255);
+                    HZM_LightClamp( color, colorout, backEnd.currentSphere->ambient.level );
                     color[3] = 0xff;
                 }
             }
@@ -594,11 +650,9 @@ void RB_Light_Real(unsigned char *colors)
                     float fDistSquared;
 
                     fDistSquared = VectorLengthSquared(v);
-                    VectorScale(pLight->color, fDot / fDistSquared, colorout);
+                    VectorScale(pLight->color, fDot / HZM_NearDist2(fDistSquared), colorout);
 
-                    color[0] = Q_clamp_int((int)colorout[0] + backEnd.currentSphere->ambient.level[0], 0, 255);
-                    color[1] = Q_clamp_int((int)colorout[1] + backEnd.currentSphere->ambient.level[1], 0, 255);
-                    color[2] = Q_clamp_int((int)colorout[2] + backEnd.currentSphere->ambient.level[2], 0, 255);
+                    HZM_LightClamp( color, colorout, backEnd.currentSphere->ambient.level );
                     color[3] = 0xff;
                 } else {
                     color[0] = backEnd.currentSphere->ambient.level[0];
@@ -1164,7 +1218,7 @@ static void RB_Sphere_AddLight(const spherel_t *thislight)
 
                 fDist = VectorLength(newlight);
                 VectorScale(
-                    thislight->color, falloff * tr.overbrightMult * r_entlight_scale->value * fDist, pLight->color
+                    thislight->color, falloff * tr.overbrightMult * r_entlight_scale->value * fDist * ( fDist < HZM_NearFloor() ? fDist / HZM_NearFloor() : 1.0f ), pLight->color
                 );
 
                 VectorCopy(lightline, pLight->vOrigin);
