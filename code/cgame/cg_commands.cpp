@@ -6050,7 +6050,10 @@ void CG_ClientCommandDebugMessage(centity_t *cent, const char *fmt, ...)
 // the server for the whole shot, so its fire_N 'first sound' restarted every client frame (5-6 starts per 0.08 s
 // shot, each cutting the last: an onset thump, no crack). Fire 'first' once per anim run on a slot: again only after
 // an entry (new index, or the slot came back from weight 0) or once the time has passed the first frame.
-// cg_hzmFirstOnce 0 = stock.
+// The server is right (HZMANIM: the slot's time is 0.025 then 0.033 every shot, the same on every gun); the client
+// holds it at 0: CG_InterpolateAnimParms starts a new anim at sNext.time - (nextSnap - cg.time), clamped to 0, so
+// while the next snapshot is more than ~25 ms ahead the time sits at 0.000 for every client frame in between.
+// cg_hzmFirstOnce: 0 = stock, 1 (default) = fixed turrets only (models/statweapons/), 2 = every entity.
 static int s_hzmFirstAnim[MAX_GENTITIES][MAX_FRAMEINFOS];
 static int s_hzmFirstInit = 0;
 
@@ -6126,6 +6129,12 @@ void CG_ClientCommands(refEntity_t *ent, centity_t *cent, int slot)
             }
             bFresh = iAnim != lastAnim || !((cent->animLastWeight >> slot) & 1)
                   || s_hzmFirstAnim[iEntNumber][slot] != iAnim;
+            if (!bFresh && pFirstOnce->integer == 1) {
+                const char *tn = cgi.TIKI_Name(tiki);
+                if (!tn || !strstr(tn, "statweapons/")) {
+                    bFresh = 1; // scope 1: only fixed turrets get the once-only rule
+                }
+            }
             if (!pFirstOnce->integer || bFresh) {
                 CG_ProcessEntityCommands(TIKI_FRAME_FIRST, iAnim, iEntNumber, ent, cent);
             }
