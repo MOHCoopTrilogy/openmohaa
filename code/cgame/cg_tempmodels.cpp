@@ -843,6 +843,39 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
         p->ent.shaderRGBA[3] = (int)(p->ent.shaderRGBA[3] * f * f * (3 - 2 * f));
     }
 
+    // HZM coop [2026-12-15] coop_smokeFix (map-scoped; cg_hzmTempNearFade 1 = everywhere): smoke puffs (vsssource.spr,
+    // or any grid-lit sprite) fade with the view's distance to each - none inside 0.3 x the puff's radius, full beyond
+    // 1.2 x. Standing in a screen of them drew the nearest across the whole lens as a flat bright wall (smk8).
+    {
+        static cvar_t   *s_fixMap, *s_fixAll;
+        static qhandle_t s_vssSpr = -1;
+        if (!s_fixMap) {
+            s_fixMap = cgi.Cvar_Get("coop_smokeFix", "0", 0);
+            s_fixAll = cgi.Cvar_Get("cg_hzmTempNearFade", "0", CVAR_ARCHIVE);
+        }
+        if ((s_fixMap->integer || s_fixAll->integer) && p->ent.reType == RT_SPRITE) {
+            if (s_vssSpr == -1) {
+                s_vssSpr = cgi.R_RegisterModel("vsssource.spr");
+            }
+            if (p->ent.hModel == s_vssSpr || (p->cgd.flags2 & T2_SPRITEGRIDLIGHTING)) {
+                float r = p->ent.scale * 64.0f;
+                if (r > 24.0f) {
+                    vec3_t d;
+                    float  dist, f;
+                    VectorSubtract(p->ent.origin, cg.refdef.vieworg, d);
+                    dist = VectorLength(d);
+                    f    = (dist - 0.3f * r) / (0.9f * r);
+                    if (f < 1.0f) {
+                        if (f < 0.0f) {
+                            f = 0.0f;
+                        }
+                        p->ent.shaderRGBA[3] = (int)(p->ent.shaderRGBA[3] * f * f * (3.0f - 2.0f * f));
+                    }
+                }
+            }
+        }
+    }
+
     // Check for completely faded out model
     if (fade <= 0 && p->addedOnce) {
         return false;
