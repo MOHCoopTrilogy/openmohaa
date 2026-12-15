@@ -1981,6 +1981,21 @@ Projectile *ProjectileAttack(
         return NULL;
     }
 
+    // HZM coop [eapass 2026-12-14] a map may give a projectile another tik: level.coop_proj_<name> = "models/...tik"
+    // (<name> = the file name, lower case, no extension). The converted disc missions throw the disc's own grenade this way.
+    // Nothing set (every other map): the model asked for, as always.
+    if (level.Vars()) {
+        char szBase[MAX_QPATH];
+
+        COM_StripExtension(COM_SkipPath(projectileModel.c_str()), szBase, sizeof(szBase));
+        Q_strlwr(szBase);
+
+        ScriptVariable *pSwap = level.Vars()->GetVariable(str("coop_proj_") + szBase);
+        if (pSwap && pSwap->GetType() == VARIABLE_STRING && pSwap->stringValue().length()) {
+            projectileModel = pSwap->stringValue();
+        }
+    }
+
     args.setArg("model", projectileModel);
     // Added in 2.0
     //  Set the projectile targetname

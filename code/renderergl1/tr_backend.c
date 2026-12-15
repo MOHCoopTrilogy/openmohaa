@@ -327,6 +327,12 @@ void GL_State( unsigned long stateBits )
 		}
 	}
 
+	// HZM [eapass 2026-12-14] blendFunc subtract: dest - src
+	if ( ( diff & GLS_HZM_REVSUB ) && qglBlendEquationSeparate )
+	{
+		qglBlendEquationSeparate( ( stateBits & GLS_HZM_REVSUB ) ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD, GL_FUNC_ADD );
+	}
+
 	//
 	// check depthmask
 	//

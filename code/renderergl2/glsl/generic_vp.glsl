@@ -174,6 +174,10 @@ vec2 GenTexCoords(int TCGen, vec3 position, vec3 normal, vec3 TCGenVector0, vec3
 		tex.s = 0.5 + reflected.y * 0.5;
 		tex.t = 0.5 - reflected.z * 0.5;
 	}
+	else if (TCGen == TCGEN_HZM_VIEWDIR)
+	{
+		tex = normalize(position - u_LocalViewOrigin).xz;	// HZM [eapass]
+	}
 	else if (TCGen == TCGEN_VECTOR)
 	{
 		tex = vec2(dot(position, TCGenVector0), dot(position, TCGenVector1));
@@ -295,6 +299,16 @@ vec4 CalcColor(vec3 position, vec3 normal)
 			f = 1.0 - f;
 		}
 		color.a = clamp((u_AlphaGenParams.y - u_AlphaGenParams.x) * f + u_AlphaGenParams.x, 0.0, 1.0);
+	}
+	else if (u_AlphaGen == AGEN_HZM_DIST_FADE2)
+	{
+		// HZM [eapass]: x = far^2, y = 1 / (far^2 - near^2) (R_HZM_DistFade2)
+		color.a = clamp((u_AlphaGenParams.x - dot(viewer, viewer)) * u_AlphaGenParams.y, 0.0, 1.0);
+	}
+	else if (u_AlphaGen == AGEN_HZM_DOT_CUBE)
+	{
+		float d = max(dot(normalize(normal), normalize(viewer)), 0.0);
+		color.a = d * d * d;
 	}
 	
 	return color;

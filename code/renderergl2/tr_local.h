@@ -408,6 +408,8 @@ typedef enum {
 	AGEN_DOT_VIEW,
 	AGEN_ONE_MINUS_DOT_VIEW,
 	AGEN_HEIGHT_FADE,
+	AGEN_HZM_DIST_FADE2,	// HZM [eapass]
+	AGEN_HZM_DOT_CUBE,		// HZM [eapass]
 } alphaGen_t;
 
 typedef enum {
@@ -450,7 +452,8 @@ typedef enum {
 	TCGEN_ENVIRONMENT_MAPPED,
 	TCGEN_FOG,
 	TCGEN_VECTOR,			// S and T from world coordinates
-	TCGEN_ENVIRONMENT_MAPPED2	// HZM gl2 re-port: MOHAA 'texgen environmentmodel' (model-space env map)
+	TCGEN_ENVIRONMENT_MAPPED2,	// HZM gl2 re-port: MOHAA 'texgen environmentmodel' (model-space env map)
+	TCGEN_HZM_VIEWDIR			// HZM [eapass] (x, z) of the unit vector eye -> vertex
 } texCoordGen_t;
 
 typedef enum {
@@ -3869,6 +3872,8 @@ void	GL_Cull( int cullType );
 // Set only by the MSAA code (P2b depth resolve, P4a alpha-to-coverage).
 #define GLS_ALPHA_TO_COVERAGE                   0x00000200
 #define GLS_DEPTHFUNC_ALWAYS                    0x00000400
+// HZM [eapass] blendFunc subtract: dest - src (with the stage's blend factors)
+#define GLS_HZM_REVSUB                          0x00000800
 
 #define GLS_ATEST_GT_0							0x10000000
 #define GLS_ATEST_LT_80							0x20000000
@@ -4273,6 +4278,7 @@ void GLSL_SetUniformVec4(shaderProgram_t *program, int uniformNum, const vec4_t 
 void GLSL_SetUniformMat4(shaderProgram_t *program, int uniformNum, const mat4_t matrix);
 void GLSL_SetUniformMat4BoneMatrix(shaderProgram_t *program, int uniformNum, /*const*/ mat4_t *matrix, int numMatricies);
 
+void R_HZM_DistFade2( const shaderStage_t *pStage, float *far2, float *invRange );	// HZM [eapass]
 shaderProgram_t *GLSL_GetGenericShaderProgram(int stage);
 qboolean GLSL_HzmAlphaGenDotEnabled(void);   // HZM coop (bug-2508): r_hzmAlphaGenDot, default 1
 

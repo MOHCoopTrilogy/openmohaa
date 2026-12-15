@@ -1092,6 +1092,76 @@ void RB_CalcAlphaFromDot(unsigned char* colors, float alphaMin, float alphaMax)
 }
 
 /*
+================
+R_HZM_DistFade2 - HZM [eapass 2026-12-14] alphaGen hzmDistFade2: the European Assault disc's level-cell fade.
+
+a = clamp((far^2 - d^2) / (far^2 - near^2)). A zoomed view moves both distances out by 2.5 far (1 - fov / unzoomed fov)
+(DEFAULT.XBE 0x135380 .. 0x1354ca, 0x71990). The view is Hor+, so the vertical fov against cg_fov's tells the zoom.
+================
+*/
+static void R_HZM_DistFade2( const shaderStage_t *pStage, float *far2, float *invRange )
+{
+	static cvar_t *cg_fov = NULL;
+	float n = pStage->alphaMin, f = pStage->alphaMax, base, k;
+
+	if ( !cg_fov ) {
+		cg_fov = ri.Cvar_Get( "cg_fov", "80", 0 );
+	}
+	base = cg_fov->value;
+	if ( base >= 1.0f && base < 170.0f && backEnd.refdef.fov_y > 0.0f && !( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) ) {
+		base = RAD2DEG( atan( tan( DEG2RAD( base * 0.5f ) ) * 0.75 ) ) * 2.0;
+		k = backEnd.refdef.fov_y / base;
+		if ( k < 0.995f ) {
+			n += 2.5f * pStage->alphaMax * ( 1.0f - k );
+			f += 2.5f * pStage->alphaMax * ( 1.0f - k );
+		}
+	}
+	*far2 = f * f;
+	*invRange = ( f > n ) ? 1.0f / ( f * f - n * n ) : 1.0f;
+}
+
+void RB_HZM_CalcAlphaDistFade2(unsigned char* colors, const shaderStage_t *pStage)
+{
+	int    i;
+	float  far2, inv, a;
+	vec3_t v;
+
+	R_HZM_DistFade2(pStage, &far2, &inv);
+	for (i = 0; i < tess.numVertexes; i++) {
+		VectorSubtract(backEnd.ori.viewOrigin, tess.xyz[i], v);
+		a = (far2 - DotProduct(v, v)) * inv;
+		colors[i * 4 + 3] = (unsigned char)(Q_clamp_float(a, 0.0f, 1.0f) * 255.0f + 0.5f);
+	}
+}
+
+void RB_HZM_CalcAlphaDotCube(unsigned char* colors)
+{
+	int    i;
+	float  d;
+	vec3_t v;
+
+	for (i = 0; i < tess.numVertexes; i++) {
+		VectorSubtract(backEnd.ori.viewOrigin, tess.xyz[i], v);
+		VectorNormalizeFast(v);
+		d = Q_clamp_float(DotProduct(v, tess.normal[i]), 0.0f, 1.0f);
+		colors[i * 4 + 3] = (unsigned char)(d * d * d * 255.0f + 0.5f);
+	}
+}
+
+void RB_HZM_CalcViewDirTexCoords(float* st)
+{
+	int    i;
+	vec3_t v;
+
+	for (i = 0; i < tess.numVertexes; i++, st += 2) {
+		VectorSubtract(tess.xyz[i], backEnd.ori.viewOrigin, v);
+		VectorNormalizeFast(v);
+		st[0] = v[0];
+		st[1] = v[2];
+	}
+}
+
+/*
 ** RB_CalcAlphaFromHeightFade
 */
 void RB_CalcAlphaFromHeightFade(unsigned char* colors, float alphaMin, float alphaMax)
