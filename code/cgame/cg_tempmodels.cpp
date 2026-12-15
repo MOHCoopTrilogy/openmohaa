@@ -508,10 +508,10 @@ void ClientGameCommandManager::InitializeTempModelCvars(void)
     // HZM coop [perf1 A1] see CG_HzmTempModelInView. Tuning switches, not archived.
     cg_hzmTempLeaf     = cgi.Cvar_Get("cg_hzmTempLeaf", "1", 0);
     cg_hzmSmokeGridLight = cgi.Cvar_Get("cg_hzmSmokeGridLight", "0", 0);
-    // HZM coop [2026-12-15] coop_lightFix (renderer gl2 entity lighting: hue clamp + near-light floor) is map-scoped:
-    // a map's script stuffs "set coop_lightFix 1" after spawn (SEC2 admits coop_*), every level load clears it here.
-    cgi.Cvar_Get("coop_lightFix", "0", 0);
-    cgi.Cvar_Set("coop_lightFix", "0");
+    // HZM coop [2026-12-15] coop_smokeFix (renderer gl2 smoke lighting + VSS / volumetric eye fade) is map-scoped:
+    // a map's script stuffs "set coop_smokeFix 1" after spawn (SEC2 admits coop_*), every level load clears it here.
+    cgi.Cvar_Get("coop_smokeFix", "0", 0);
+    cgi.Cvar_Set("coop_smokeFix", "0");
     cg_hzmTempLeafMs   = cgi.Cvar_Get("cg_hzmTempLeafMs", "100", 0);
     cg_hzmTempLeafDist = cgi.Cvar_Get("cg_hzmTempLeafDist", "24", 0);
 
