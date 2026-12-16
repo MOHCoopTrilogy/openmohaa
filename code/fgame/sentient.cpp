@@ -5056,7 +5056,7 @@ attached at the cut bone and aimed along it, on the script's clock (m_bCoopArter
 */
 // CUT BITS (int, 12): 0 R shoulder 1 R elbow 2 L shoulder 3 L elbow 4 R hip 5 R knee 6 L hip 7 L knee  -> s.surfaces[31]
 //                     8 R wrist 9 L wrist 10 R ankle 11 L ankle                                    -> s.surfaces[30] bits 4-7
-// (s.surfaces[30] bit 1 = the DYING cue; bits 0, 2, 3 stay free for C2 chunks.) Side s = 0 R arm, 1 L arm, 2 R leg,
+// (s.surfaces[30] bit 1 = the DYING cue; bit 0 = a C2 flying piece, never set on a body - bug dismember-28.) Side s = 0 R arm, 1 L arm, 2 R leg,
 // 3 L leg: proximal 2s, distal 2s+1, tip 8+s.
 #define COOP_LIMB_CUTS 12
 static const char *const s_coopLimbRoot[COOP_LIMB_CUTS] = {
@@ -5408,11 +5408,23 @@ void Sentient::CoopLimbDamage(
             mult = (dist < 300.0f) ? 2.0f : (dist < 600.0f ? 1.0f : 0.5f);
         }
         amount = damage;
-        if (li >= 8 && meansofdeath != MOD_SHOTGUN && !heavy && amount > 45.0f) {
-            amount = 45.0f; // a rifle round counts no more than this on a hand: 2-3 of them take it
+        if (li >= 8 && meansofdeath != MOD_SHOTGUN && !heavy) {
+            // a hand / foot counts ROUNDS, weighted by the gun - not damage, which reaches here already scaled by
+            // skill and coop player count (a 30-point pistol hit on an actor arrives as 15): pistol / SMG 24 (3-4 of
+            // them take a hand), rifle / MG 40 (2-3)
+            Weapon *w = (attacker && attacker->IsSubclassOfSentient())
+                          ? ((Sentient *)attacker)->GetActiveWeapon(WEAPON_MAIN) : NULL;
+            int wc = w ? w->GetWeaponClass() : 0;
+            if (wc & (WEAPON_CLASS_RIFLE | WEAPON_CLASS_MG)) {
+                amount = 40.0f;
+            } else if (wc & (WEAPON_CLASS_PISTOL | WEAPON_CLASS_SMG)) {
+                amount = 24.0f;
+            } else {
+                amount = amount < 24.0f ? 24.0f : (amount > 40.0f ? 40.0f : amount);
+            }
         }
-        // a hand / foot pool drains slower: aimed single shots a second apart still add up
-        m_fCoopLimbPool[li] -= pDecay->value * (li >= 8 ? 0.3f : 1.0f) * (level.time - m_fCoopLimbPoolTime[li]);
+        // a hand / foot pool drains slowly (5/s at the default): aimed single shots seconds apart still add up
+        m_fCoopLimbPool[li] -= pDecay->value * (li >= 8 ? 0.1f : 1.0f) * (level.time - m_fCoopLimbPoolTime[li]);
         if (m_fCoopLimbPool[li] < 0.0f) {
             m_fCoopLimbPool[li] = 0.0f;
         }
@@ -5639,10 +5651,10 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
     }
     s_iThis++;
     if (cut < 8 && !(cut & 1) && (prev & (1 << (cut + 1)))) {
-        keep |= 0x10; // the forearm / shin already went
+        keep |= 0x04; // the forearm / shin already went
     }
     if (cut < 8 && (prev & (1 << (8 + side)))) {
-        keep |= 0x20; // the hand / foot already went
+        keep |= 0x08; // the hand / foot already went
     }
     nextName = cut < 8 ? ((cut & 1) ? s_coopLimbRoot[8 + side] : s_coopLimbRoot[cut + 1]) : NULL;
     if (cut >= 10) {

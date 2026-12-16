@@ -1057,7 +1057,7 @@ void CoopLimbGib::Launch(
         }
     }
     edict->s.surfaces[31] = 0;
-    edict->s.surfaces[30] = (byte)(0x80 | (cut & 0xf) | keepBits);
+    edict->s.surfaces[30] = (byte)(0x01 | ((cut & 0xf) << 4) | keepBits); // bit 0 KEEP: 0x80 is a body's L-ankle cut (dismember-28)
 
     // bind pose, measured at angles 0
     setAngles(vec_zero);

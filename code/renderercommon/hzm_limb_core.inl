@@ -474,19 +474,21 @@ int R_LimbMaskFor(const trRefEntity_t *ent)
     if (ent->e.renderfx & (RF_FIRST_PERSON | RF_DEPTHHACK)) {
         return 0;
     }
-    if (ent->e.surfaces[30] & 0x80) {
+    if (ent->e.surfaces[30] & 0x01) {
         // C2 KEEP: a flying piece (game.dll CoopLimbGib) - the same model, only the cut's own chain drawn, capped at
-        // its root. s.surfaces[30]: bits 0-3 which cut, bit 4 its next joint already gone, bit 5 its hand/foot gone.
-        int k = ent->e.surfaces[30] & 0xf, side, minus = 0;
+        // its root. s.surfaces[30]: bit 0 KEEP, bits 4-7 which cut, bit 2 its next joint already gone, bit 3 its
+        // hand/foot gone. (Was 0x80 | cut in bits 0-3 - but a BODY keeps its wrist/ankle cuts in bits 4-7, so a
+        // living soldier losing his left foot (cut 11 = 0x80) drew as nothing but that foot: dismember-28.)
+        int k = (ent->e.surfaces[30] >> 4) & 0xf, side, minus = 0;
 
         if (k >= LIMB_NUM_CUTS) {
             return 0;
         }
         side = k < 8 ? k / 2 : k - 8;
-        if ((ent->e.surfaces[30] & 0x10) && k < 8 && !(k & 1)) {
+        if ((ent->e.surfaces[30] & 0x04) && k < 8 && !(k & 1)) {
             minus |= 1 << (2 * side + 1);
         }
-        if ((ent->e.surfaces[30] & 0x20) && k < 8) {
+        if ((ent->e.surfaces[30] & 0x08) && k < 8) {
             minus |= 1 << (8 + side);
         }
         return LIMB_KEEP | (k << 16) | minus;
