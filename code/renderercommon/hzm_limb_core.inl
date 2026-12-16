@@ -488,6 +488,7 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, qboolean
             LIMB_SET_TC(vi, 0.5f + 0.5f * DotProduct(d, ax) / maxr, 0.5f + 0.5f * DotProduct(d, ay) / maxr);
         }
         apex = tess.numVertexes++;
+        VectorMA(cen, -0.22f * maxr, nrm, cen); // sink the centre into the stump: a wet hollow, not a flat lid
         VectorCopy(cen, tess.xyz[apex]);
         tess.xyz[apex][3] = 1.0f;
         LIMB_SET_NORMAL(apex, nrm);
