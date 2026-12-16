@@ -5800,6 +5800,11 @@ void Sentient::CoopLimbCut(int bits, Entity *attacker, int meansofdeath, qboolea
             // no pain state from this hit (EV_Pain comes later in ArmorDamage) or any other: the DYING script's
             // anim_scripted owns his body from the next frame, and a pain anim would stand him up on the stump
             static_cast<Actor *>(this)->m_bNoLongPain = true;
+            // drop every higher think level now (attack, curious, pain...): anim_scripted only replaces the IDLE
+            // think, so the DYING script's first anim waited 4-7 s for the attack state to let go while he stood on
+            // the stump (dismember-32). Actor::Killed uses the same two calls.
+            static_cast<Actor *>(this)->ClearThinkStates();
+            static_cast<Actor *>(this)->SetThinkState(THINKSTATE_IDLE, THINKLEVEL_IDLE);
         }
         try {
             Event parms(EV_Listener_ExecuteScript, 5);
