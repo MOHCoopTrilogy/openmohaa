@@ -5899,7 +5899,7 @@ void Sentient::CoopGoreBloodBurst(int bits)
                 Decal *pool = new Decal;
                 Vector off  = k ? away * (6.0f + G_Random(8.0f)) : vec_zero;
                 pool->setShader("coop_bloodpool");
-                pool->setColor(0.06f, 0.0f, 0.0f);
+                pool->setColor(0.24f, 0.02f, 0.015f); // one layer dark red, the overlap near-black: on snow a 0.06 pool was a black hole (cu42)
                 pool->setOrigin(Vector(tr.endpos) + off + Vector(tr.plane.normal) * 0.25f);
                 pool->setDirection(tr.plane.normal);
                 pool->setOrientation("random");

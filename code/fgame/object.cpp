@@ -1253,7 +1253,8 @@ void CoopLimbGib::Think(Event *ev)
         if (!cl.startsolid && !cl.allsolid && cl.fraction < tr.fraction && cl.plane.normal[2] > 0.7f) {
             trace_t un = G_Trace(Vector(cl.endpos) - Vector(0, 0, 4), vec_zero, vec_zero, Vector(cl.endpos) - Vector(0, 0, 256),
                                  this, mask, qfalse, "CoopLimbGib::ClipUnder");
-            if (!un.startsolid && (un.fraction >= 1.0f || (un.surfaceFlags & (SURF_NODRAW | SURF_SKY)))) {
+            if (!un.startsolid
+                && (un.fraction >= 1.0f || ((un.surfaceFlags & (SURF_NODRAW | SURF_SKY)) && un.endpos[2] < cl.endpos[2] - 48.0f))) {
                 if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
                     gi.Printf("^~^~^ LIMBGIB clipfloor ent=%d at (%.0f %.0f %.1f) under=%.1f fl=%x\n", entnum, cl.endpos[0],
                               cl.endpos[1], cl.endpos[2], un.endpos[2], un.surfaceFlags);
@@ -1548,7 +1549,13 @@ qboolean CoopLimbGib::Settle(void)
         // ground it touched, or under the body it came off.
         trace_t fl = G_Trace(m_vPivot + Vector(0, 0, 1), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 64), this, mask,
                              qfalse, "CoopLimbGib::FloorKind");
-        if (!fl.startsolid && fl.fraction < 1.0f && (fl.surfaceFlags & (SURF_NODRAW | SURF_SKY))) {
+        trace_t sg = G_Trace(m_vSpawn, vec_zero, vec_zero, m_vSpawn - Vector(0, 0, 256), this, mask, qfalse,
+                             "CoopLimbGib::SpawnGround");
+        // [dismember-58] only a nodraw floor well BELOW the ground he stood on is the hidden hull: m2l1's snow ground
+        // is itself a nodraw brush (0x40000a0 = snow|nodraw|nomarks, the drawn snow is a separate surface), and every
+        // piece of a grenade there was "caught" and piled under the body (cu41)
+        if (!fl.startsolid && fl.fraction < 1.0f && (fl.surfaceFlags & (SURF_NODRAW | SURF_SKY))
+            && (sg.fraction >= 1.0f || fl.endpos[2] < sg.endpos[2] - 48.0f)) {
             Vector to;
             if (m_bVisGround) {
                 to = m_vVisGround;
@@ -1579,7 +1586,7 @@ qboolean CoopLimbGib::Settle(void)
         // [dismember-47] resting on an accepted clip slab (nothing but the hull under it): settle on the slab too
         trace_t m0 = G_Trace(m_vPivot + Vector(0, 0, 12), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 40), this, mask, qfalse,
                              "CoopLimbGib::SettleReal");
-        if (m0.fraction >= 1.0f || (m0.surfaceFlags & (SURF_NODRAW | SURF_SKY))) {
+        if (m0.fraction >= 1.0f) {
             mask |= CONTENTS_PLAYERCLIP | CONTENTS_MONSTERCLIP;
         }
     }
