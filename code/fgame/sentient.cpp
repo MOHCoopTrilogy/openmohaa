@@ -945,6 +945,9 @@ Sentient::Sentient()
     m_bCoopLimbDying       = qfalse;
     m_bCoopLimbFatal       = qfalse;
     m_bCoopLimbBlast       = qfalse;
+    m_iCoopLimbClass       = 0;
+    m_iCoopShotFrame       = -1;
+    m_iCoopShotChains      = 0;
     m_fCoopLimbPush        = 0.0f;
     m_bCoopArteryScripted  = qfalse;
     m_fCoopLimbBleedT      = 10.0f;
@@ -5536,6 +5539,21 @@ void Sentient::CoopLimbDamage(
         if (m_fCoopLimbPool[li] >= (need > 1.0f ? need : 1.0f)) {
             m_fCoopLimbPool[li] = 0.0f;
             newBits             = 1 << li;
+            if (meansofdeath == MOD_SHOTGUN) {
+                // [dismember-53] one blast is one tear: the pellets of the SAME shot (one frame) may not take a second
+                // piece of a limb it already tore (cu13: knee, then the hip a pellet later - the leg flew as two pieces),
+                // and take the other leg only point-blank, where both are inside the cone
+                int chain = li < 8 ? li / 2 : li - 8;
+                if (m_iCoopShotFrame != level.framenum) {
+                    m_iCoopShotFrame  = level.framenum;
+                    m_iCoopShotChains = 0;
+                }
+                if ((m_iCoopShotChains & (1 << chain)) || (m_iCoopShotChains && dist > 64.0f)) {
+                    newBits = 0;
+                } else {
+                    m_iCoopShotChains |= 1 << chain;
+                }
+            }
         }
     } else {
         return; // knife, bash, fire, falls, crush: never
@@ -5575,6 +5593,12 @@ void Sentient::CoopLimbDamage(
         m_bCoopLimbFatal = (!corpse && explosive && (direct || major >= 2)) ? qtrue : qfalse;
         m_bCoopLimbBlast = explosive;
         m_fCoopLimbPush  = explosive ? (direct ? 1.0f : 0.75f) : (meansofdeath == MOD_SHOTGUN ? 0.35f : 0.2f);
+        // [dismember-52] how far it throws a piece: a grenade / mine is medium, a shell / rocket / bomb / the Stuka
+        // round (or anything in the body, or a big blast) is heavy
+        m_iCoopLimbClass = !explosive ? 0
+                         : (meansofdeath == MOD_GRENADE || meansofdeath == MOD_LANDMINE || ((!inflictor || inflictor == world) && damage < 400.0f)) && !direct
+                             ? 1
+                             : 2; // grenade / mine / a scripted charge = 1; a shell, rocket, bomb, AA round (an Explosion inflictor) or a hit in the body = 2
         CoopLimbCut(newBits, attacker, meansofdeath, corpse);
         m_bCoopLimbFatal = qfalse;
     }
@@ -5749,7 +5773,7 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
     }
     GetTagPositionAndOrientation(t, &o);
     dir = Vector(o.origin) - m_vCoopLimbFrom;
-    if (!m_bCoopLimbBlast) {
+    {   // blasts too: out along the ground, the height from vel[2] alone (a blast from below threw a grenade-row arm 560 u up, cu33)
         dir[2] = 0.0f;
     }
     if (dir.length() < 0.01f) {
@@ -5759,14 +5783,22 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
     sp   = m_fCoopLimbPush;
     // a blast throws it; a shotgun / MG round only knocks it off him (the first close-up set slid a shotgun leg 290 u
     // down the road: dismember-34 QA)
-    if (m_bCoopLimbBlast) {
-        vel = dir * (120.0f + 380.0f * sp) * (0.8f + G_Random(0.4f));
-        vel[2] += 90.0f + 260.0f * sp + G_Random(60.0f);
+    // [dismember-52, user QA 2026-12-16] scaled by what hit him. Point-blank buckshot / a bullet knocks the limb low and
+    // short along the shot (0.5-2 m, barely off the ground, tumbling); a grenade throws it a few metres; a shell,
+    // rocket or bomb throws it high and far. Always a random tumble.
+    if (!m_bCoopLimbBlast) {
+        vel    = dir * (60.0f + 160.0f * sp) * (0.75f + G_Random(0.5f));
+        vel[2] = 25.0f + G_Random(30.0f);
+        avel   = Vector(G_CRandom(1.0f), G_CRandom(0.4f), G_CRandom(1.0f)) * (420.0f + G_Random(300.0f));
+    } else if (m_iCoopLimbClass < 2) {
+        vel = dir * (170.0f + 130.0f * sp) * (0.8f + G_Random(0.4f));
+        vel[2] += 140.0f + 90.0f * sp + G_Random(60.0f);
+        avel = Vector(G_CRandom(1.0f), G_CRandom(1.0f), G_CRandom(1.0f)) * (500.0f + G_Random(300.0f));
     } else {
-        vel = dir * (50.0f + 180.0f * sp) * (0.8f + G_Random(0.4f));
-        vel[2] += 50.0f + 120.0f * sp + G_Random(40.0f);
+        vel = dir * (300.0f + 250.0f * sp) * (0.8f + G_Random(0.4f));
+        vel[2] += 280.0f + 170.0f * sp + G_Random(80.0f);
+        avel = Vector(G_CRandom(1.0f), G_CRandom(1.0f), G_CRandom(1.0f)) * (600.0f + G_Random(400.0f));
     }
-    avel = Vector(G_CRandom(1.0f), G_CRandom(1.0f), G_CRandom(1.0f)) * (150.0f + 650.0f * sp);
 
     {
         static cvar_t *pT = NULL;
@@ -5857,6 +5889,25 @@ void Sentient::CoopGoreBloodBurst(int bits)
             laid++;
         }
     }
+    if (blast) {
+        // [dismember-50, QA 2026-12-16] "the blood under the body is barely visible on the grass": a blast now lays
+        // a wide pool under the body too, two overlapping layers (a modulate decal darkens with every layer)
+        tr = G_Trace(c + Vector(0, 0, 8), vec_zero, vec_zero, c - Vector(0, 0, 160), this, MASK_DEADSOLID, qfalse,
+                     "CoopGoreBloodBurst_blastpool");
+        if (CoopBloodTraceOk(tr) && tr.plane.normal[2] > 0.5f) {
+            for (k = 0; k < 2; k++) {
+                Decal *pool = new Decal;
+                Vector off  = k ? away * (6.0f + G_Random(8.0f)) : vec_zero;
+                pool->setShader("coop_bloodpool");
+                pool->setColor(0.06f, 0.0f, 0.0f);
+                pool->setOrigin(Vector(tr.endpos) + off + Vector(tr.plane.normal) * 0.25f);
+                pool->setDirection(tr.plane.normal);
+                pool->setOrientation("random");
+                pool->setRadius(k ? 16.0f + G_Random(6.0f) : 24.0f + G_Random(8.0f));
+                laid++;
+            }
+        }
+    }
     nGround = blast ? 4 + (int)G_Random(2.99f) : 2;
     for (k = 0; k < nGround; k++) {
         float yaw = G_CRandom(blast ? 110.0f : 40.0f), dist = (blast ? 25.0f + G_Random(100.0f) * push : 8.0f + G_Random(26.0f));
@@ -5868,7 +5919,7 @@ void Sentient::CoopGoreBloodBurst(int bits)
                      MASK_DEADSOLID, qfalse, "CoopGoreBloodBurst_ground");
         if (CoopBloodTraceOk(tr) && tr.plane.normal[2] > 0.5f
             && G_CoopBloodMark(Vector(tr.endpos), Vector(tr.plane.normal), Vector(r), blast ? (k & 1 ? 0 : 2) : 2,
-                               blast ? 20.0f + 18.0f * push + G_Random(10.0f) : 13.0f + G_Random(6.0f), 0)) {
+                               blast ? 26.0f + 22.0f * push + G_Random(10.0f) : 13.0f + G_Random(6.0f), 0)) {
             laid++;
         }
     }

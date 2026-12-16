@@ -333,6 +333,9 @@ public:
     float             m_fCoopLimbPoolTime[12];  // HZM coop [dismember C1] level.time the pool was last touched
     qboolean          m_bCoopLimbDying;        // HZM coop [dismember C1] the DYING state runs (coop_mod/dismember.scr::dying)
     qboolean          m_bCoopArteryScripted;   // HZM coop [dismember C1] a stump jet: its clock is the dying script's, it never kills
+    int               m_iCoopLimbClass;        // [dismember-52] 0 bullet / shotgun, 1 grenade, 2 shell / rocket / artillery: launch scale
+    int               m_iCoopShotFrame;        // [dismember-53] the frame of the last shotgun cut, and the limbs (bit per chain) it took
+    int               m_iCoopShotChains;
     qboolean          m_bCoopLimbBlast;        // HZM coop [dismember C2] this cut came from a blast (pieces fly from m_vCoopLimbFrom)
     float             m_fCoopLimbPush;         // HZM coop [dismember C2] 0..1 how hard the pieces are thrown
     Vector            m_vCoopLimbFrom;         // HZM coop [dismember C2] blast centre or shooter: the pieces fly away from it

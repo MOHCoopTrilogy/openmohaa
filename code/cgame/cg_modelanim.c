@@ -3737,6 +3737,14 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     // calculate the light origin
     VectorAdd(vMins, vMaxs, vTmp);
     VectorMA(model.origin, 0.5, vTmp, model.lightingOrigin);
+    // HZM coop [dismember-51] a severed limb piece is the whole body model posed so only the limb shows; its origin
+    // is the hidden body's root (often under the floor or in rubble), and it is SOLID_NOT so s.solid gives no box:
+    // the light grid was sampled there and the piece drew pure black. The game sends the piece's own lighting point
+    // in origin2 (s.surfaces[30] bit 0 = KEEP piece).
+    if ((s1->surfaces[30] & 0x01) && (s1->origin2[0] != 0 || s1->origin2[1] != 0 || s1->origin2[2] != 0)) {
+        VectorCopy(s1->origin2, model.lightingOrigin);
+        model.renderfx |= RF_LIGHTING_ORIGIN;
+    }
     // calculate the radius
     VectorSubtract(vMins, vMaxs, vTmp);
     model.radius = VectorLength(vTmp) * 0.5;

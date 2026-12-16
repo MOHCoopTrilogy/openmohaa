@@ -156,7 +156,9 @@ public:
                                // above any floor between them
     Vector          m_vVisGround; // [dismember-44] the last spot it touched VISIBLE ground (not nodraw / sky)
     qboolean        m_bVisGround;
-    void            Settle(void);
+    float           m_fWaterZ;  // [dismember-48] the water surface it went in at (-99999 = never): floats THERE
+    int             m_iSlides;  // [dismember-49] times it was pushed off a ledge it could not rest on
+    qboolean        Settle(void); // qtrue = it cannot rest here (thin ledge / steep): slide on
 };
 
 // HZM coop [user 2026-09-04] MAGAZINE EJECT. "on reload, magazines drop to the floor and bounce
