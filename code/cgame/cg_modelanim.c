@@ -3803,8 +3803,34 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     // nodraw clip slab that lies UNDER the drawn terrain (m5l1a rubble banks: the collision skips those terrain squares
     // and the slab is ~20 u lower) drew sunk into the ground: the corpse a black smudge, the piece gone. Draw it on the
     // drawn surface instead: lift by up to 32 u to the terrain height at its rest point. The server rest point is kept.
+    {
+        static cvar_t *pDbg0 = NULL;
+        static int     s_seen0[MAX_GENTITIES];
+        if (!pDbg0) {
+            pDbg0 = cgi.Cvar_Get("cg_hzmPieceDbg", "0", 0);
+        }
+        if (pDbg0->integer && s1->number >= MAX_CLIENTS && s_seen0[s1->number] != 1 + cg.time / 3000
+            && (s1->surfaces[30] || s1->origin2[0] != 0)) {
+            s_seen0[s1->number] = 1 + cg.time / 3000;
+            cgi.Printf("PIECEDBG0 ent=%d et=%d s30=%x o2=(%.0f %.0f %.0f) fx=%x\n", s1->number, s1->eType, s1->surfaces[30],
+                       s1->origin2[0], s1->origin2[1], s1->origin2[2], s1->eFlags);
+        }
+    }
     if ((s1->eFlags & EF_DEAD) || (s1->surfaces[30] & 0x01)) {
         float lift = CG_DrawnTerrainLift(s1, model.origin);
+        {
+            static cvar_t *pDbg = NULL;
+            if (!pDbg) {
+                pDbg = cgi.Cvar_Get("cg_hzmPieceDbg", "0", 0);
+            }
+            static int s_seen[MAX_GENTITIES];
+            if (pDbg->integer && s_seen[s1->number] != 1 + cg.time / 3000) {
+                s_seen[s1->number] = 1 + cg.time / 3000;
+                cgi.Printf("PIECEDBG s30=%x ent=%d org=(%.0f %.0f %.0f) o2=(%.0f %.0f %.0f) lift=%.1f fx=%x rfx=%x hide=%d\n", s1->surfaces[30], s1->number,
+                           model.origin[0], model.origin[1], model.origin[2], s1->origin2[0], s1->origin2[1], s1->origin2[2],
+                           lift, s1->eFlags, model.renderfx, model.hModel == 0);
+            }
+        }
         if (lift > 0) {
             model.origin[2] += lift;
             model.oldorigin[2] += lift;

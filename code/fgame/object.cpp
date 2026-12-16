@@ -1003,6 +1003,20 @@ void CoopLimbGib::Place(void)
     // [dismember-63] the piece is the WHOLE body model posed to show one limb: its blob shadow was a body-sized black
     // disc under every landed piece (cu44-cu49 top-down stills read as a black hole with a shard in it)
     edict->s.renderfx &= ~RF_SHADOW;
+    {
+        // [dismember-71] a piece that comes to rest inside a detail/solid volume (m5l1a rubble banks: the drawn bank
+        // sits over a solid brush, the piece rests on the terrain collision below its top) links its box only into
+        // solid leaves: no cluster in any PVS, and the server never sent it - the tank-shell pieces were invisible
+        // while their pools showed (cu62/cu63; pointcontents at pivot+16 = SOLID). Pieces are capped (coop_limbGibMax)
+        // and static once landed, so send them to every client: delta-compressed they cost next to nothing.
+        static cvar_t *pBc = NULL;
+        if (!pBc) {
+            pBc = gi.Cvar_Get("coop_limbGibBroadcast", "1", 0);
+        }
+        if (pBc->integer) {
+            edict->r.svFlags |= SVF_BROADCAST;
+        }
+    }
 
     AnglesToAxis(m_vAng, ax);
     {
@@ -1470,6 +1484,9 @@ void CoopLimbGib::Think(Event *ev)
                           "steps=%d stuck=%d smears=%d solid=%d\n",
                           entnum, m_vPivot[0], m_vPivot[1], m_vPivot[2], oc.origin[0], oc.origin[1], oc.origin[2],
                           origin[0], origin[1], origin[2], m_iSteps, m_iStuck, m_iSmears, (int)edict->solid);
+                gi.Printf("^~^~^ LIMBGIB link ent=%d abs=(%.0f %.0f %.0f)-(%.0f %.0f %.0f) cont_pivot+16=%x cont_origin=%x svf=%x\n",
+                          entnum, absmin[0], absmin[1], absmin[2], absmax[0], absmax[1], absmax[2],
+                          gi.pointcontents(m_vPivot + Vector(0, 0, 16), 0), gi.pointcontents(origin, 0), edict->r.svFlags);
                 {
                     // [dismember-54] the rest pose against the ground: the long axis must lie along the surface (never
                     // up on the cut end / a boot tip) and the piece must touch it (no hover). Flag > 25 deg or > 4 u.
