@@ -60,6 +60,21 @@ static float CG_DrawnTerrainLift(const entityState_t *s1, const vec3_t origin)
         z = s1->origin2[2] - 10.0f;
     }
     h = CG_DrawnTerrainHeight(x, y);
+    if (h != HZM_TER_NONE && (s1->eFlags & EF_DEAD) && !(s1->surfaces[30] & 0x01)) {
+        // a corpse is ~70 u long: on a bank the uphill half stayed inside the ground (cu58). Take the mean of the
+        // centre and four points 14 u out, weighted to the centre, so the body sits ON the slope, not hung over it
+        static const float o[4][2] = {{14, 0}, {-14, 0}, {0, 14}, {0, -14}};
+        float              sum = 2.0f * h, w = 2.0f, hh;
+        int                k;
+        for (k = 0; k < 4; k++) {
+            hh = CG_DrawnTerrainHeight(x + o[k][0], y + o[k][1]);
+            if (hh != HZM_TER_NONE) {
+                sum += hh > h ? hh : h; // never pulled below the centre
+                w += 1.0f;
+            }
+        }
+        h = sum / w;
+    }
     if (h == HZM_TER_NONE || h - z <= 0.5f || h - z > 32.0f) {
         return 0;
     }
