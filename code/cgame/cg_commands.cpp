@@ -5556,7 +5556,7 @@ void ClientGameCommandManager::UpdateEmitter(
             vec3_t         fd;
             float          fdist, fn, ft, ph, famt = m_spawnthing->cgd.alpha;
             if (!pFLD) {
-                pFLD = cgi.Cvar_Get("coop_fireLightDist", "1500", CVAR_ARCHIVE);
+                pFLD = cgi.Cvar_Get("coop_fireLightDist", "1500", 0);	// map-scoped: reset every level load (cg_tempmodels.cpp)
             }
             VectorSubtract(m_spawnthing->cgd.origin, cg.refdef.vieworg, fd);
             fdist = VectorLength(fd);

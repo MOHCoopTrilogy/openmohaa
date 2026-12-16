@@ -512,6 +512,10 @@ void ClientGameCommandManager::InitializeTempModelCvars(void)
     // a map's script stuffs "set coop_smokeFix 1" after spawn (SEC2 admits coop_*), every level load clears it here.
     cgi.Cvar_Get("coop_smokeFix", "0", 0);
     cgi.Cvar_Set("coop_smokeFix", "0");
+    // HZM coop [2026-12-15] coop_fireLightDist (HZM firelight cull range, cg_commands.cpp) is map-scoped too: t1l1 stuffs
+    // 4500 for the burning house; every level load puts the default back (a mission can end by disconnect or map change).
+    cgi.Cvar_Get("coop_fireLightDist", "1500", 0);
+    cgi.Cvar_Set("coop_fireLightDist", "1500");
     cg_hzmTempLeafMs   = cgi.Cvar_Get("cg_hzmTempLeafMs", "100", 0);
     cg_hzmTempLeafDist = cgi.Cvar_Get("cg_hzmTempLeafDist", "24", 0);
 
