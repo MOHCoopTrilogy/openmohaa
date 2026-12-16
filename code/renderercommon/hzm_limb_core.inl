@@ -236,7 +236,7 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
         }
     }
     (void)drop;
-    if (!c->numDropped) {
+    if (!c->numDropped || !c->numKept) { // untouched, or wholly on the limb (a glove/hand surface): no rim
         ri.Free(weld);
         ri.Free(C);
         return c;
@@ -260,7 +260,7 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
         ri.Free(nearV);
     }
     cap    = c->numKept * 3;
-    edgeA  = (int *)ri.Malloc(cap * sizeof(int) * 4);
+    edgeA  = (int *)ri.Malloc((cap + 1) * sizeof(int) * 4); // never Malloc(0): Z_TagMalloc errors out
     edgeB  = edgeA + cap;
     edgeKV = edgeB + cap;
     nextE  = edgeKV + cap;
