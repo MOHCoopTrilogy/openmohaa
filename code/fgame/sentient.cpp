@@ -2828,7 +2828,14 @@ bool G_CoopBloodMark(const Vector& end, const Vector& normal, const Vector& dir,
     aspect = (type == 3) ? (1.0f + 0.25f * G_Random()) : (aspect > 2.2f ? 2.2f : aspect) * (0.85f + 0.35f * G_Random());
     radius = radius < 4.0f ? 4.0f : (radius > 60.0f ? 60.0f : radius);
     decal  = new Decal;
-    decal->setShader(va("coop_wallblood_%s%d", s_t[type], 1 + (int)(G_Random() * 3.999f)));
+    if (vN[2] > 0.7f) {
+        // [dismember-64] a floor: the wall stains are multiply decals with near-black premultiplied RGB, which printed
+        // as black blots on snow and white gravel (cu51). The floor set alpha-blends a dark wet red, lit by the mark.
+        decal->setShader(va("coop_floorblood_%s%d", s_t[type], 1 + (int)(G_Random() * 3.999f)));
+        decal->setColor(0.21f, 0.014f, 0.009f);
+    } else {
+        decal->setShader(va("coop_wallblood_%s%d", s_t[type], 1 + (int)(G_Random() * 3.999f)));
+    }
     decal->setOrigin(end + vN * 0.2f);
     decal->setDirection(vN);
     decal->setAngles(Vector(0, 0, deg));

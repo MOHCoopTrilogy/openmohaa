@@ -1000,6 +1000,10 @@ void CoopLimbGib::Place(void)
 {
     float ax[3][3];
 
+    // [dismember-63] the piece is the WHOLE body model posed to show one limb: its blob shadow was a body-sized black
+    // disc under every landed piece (cu44-cu49 top-down stills read as a black hole with a shard in it)
+    edict->s.renderfx &= ~RF_SHADOW;
+
     AnglesToAxis(m_vAng, ax);
     {
         // link it by a box that holds the PIECE, not only the (hidden) body's origin: a SOLID_NOT entity is sent to the
@@ -1686,8 +1690,10 @@ void CoopLimbGib::Pool(Event *ev)
         return;
     }
     decal = new Decal;
-    decal->setShader("coop_bloodpool");
-    decal->setColor(0.082f, 0.008f, 0.0f);
+    // [dismember-65] the piece's own little pool: on coop_bloodpool (rgbGen identity, baked near-black) it was the
+    // black blot under every landed piece (cu44-cu53); the dismember pool shader takes the decal's dark red
+    decal->setShader("coop_limbbloodpool");
+    decal->setColor(0.19f, 0.012f, 0.008f);
     decal->setOrigin(Vector(tr.endpos) + Vector(tr.plane.normal) * 0.25f);
     decal->setDirection(tr.plane.normal);
     decal->setOrientation("random");
