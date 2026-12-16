@@ -2906,6 +2906,12 @@ void Sentient::DropBloodPool(void)
         if (pDbg->integer) { gi.Printf("^~^~^ GOREPOOL ent=%d BLOCKED coop_bloodPool=%.1f\n", entnum, rad); }
         return;
     }
+    // [dismember-68] a dismembered body has its own spreading dark-red pool (EventCoopLimbPoolGrow); the corpse pool's
+    // baked near-black layered over it as a black hole on light gravel (coordinator QA cu55/cu56)
+    if (CoopLimbBits()) {
+        if (pDbg->integer) { gi.Printf("^~^~^ GOREPOOL ent=%d SKIPPED dismembered (limb pool instead)\n", entnum); }
+        return;
+    }
 
     // green/blue bleeders (rare) keep their tint; everyone else is a dark red pool
     str splat = GetBloodSplatName();
@@ -2997,6 +3003,9 @@ void Sentient::EventCoopGorePoolGrow(Event *ev)
     if (!pDbg) { pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0); }
     rad = pBP->value;
     if (rad <= 1.0f || step < 1 || step > COOP_GORE_POOL_STEPS) {
+        return;
+    }
+    if (CoopLimbBits()) { // [dismember-68] cut after the pool began: stop it, the limb pool takes over
         return;
     }
 
@@ -5900,6 +5909,7 @@ void Sentient::CoopGoreBloodBurst(int bits)
     if (!blast) {
         tr = G_Trace(stump + Vector(0, 0, 8), vec_zero, vec_zero, stump - Vector(0, 0, 128), this, MASK_DEADSOLID, qfalse,
                      "CoopGoreBloodBurst_pool");
+        G_CoopDrawnFloor(tr);
         if (CoopBloodTraceOk(tr) && tr.plane.normal[2] > 0.5f) {
             Decal *pool = new Decal;
             pool->setShader("coop_limbbloodpool");
@@ -5912,10 +5922,16 @@ void Sentient::CoopGoreBloodBurst(int bits)
         }
     }
     if (blast) {
-        // [dismember-50, QA 2026-12-16] "the blood under the body is barely visible on the grass": a blast now lays
-        // a wide pool under the body too, two overlapping layers (a modulate decal darkens with every layer)
+        // [dismember-67] the wide blast pool goes down where the body comes to REST (1.6 s on), not where he stood
+        Event *e = new Event(EV_Sentient_CoopLimbPoolGrow);
+        e->AddInteger(0);
+        e->AddInteger(-1);
+        PostEvent(e, 1.6f);
+    }
+    if (0) {
         tr = G_Trace(c + Vector(0, 0, 8), vec_zero, vec_zero, c - Vector(0, 0, 160), this, MASK_DEADSOLID, qfalse,
                      "CoopGoreBloodBurst_blastpool");
+        G_CoopDrawnFloor(tr);
         if (CoopBloodTraceOk(tr) && tr.plane.normal[2] > 0.5f) {
             for (k = 0; k < 2; k++) {
                 Decal *pool = new Decal;
@@ -5939,6 +5955,7 @@ void Sentient::CoopGoreBloodBurst(int bits)
         // from his chest height down: a start inside a rubble bank's slope was startsolid and lost the mark
         tr = G_Trace(Vector(d[0], d[1], c[2] + 24.0f), vec_zero, vec_zero, Vector(d[0], d[1], c[2] - 160.0f), this,
                      MASK_DEADSOLID, qfalse, "CoopGoreBloodBurst_ground");
+        G_CoopDrawnFloor(tr);
         if (CoopBloodTraceOk(tr) && tr.plane.normal[2] > 0.5f
             && G_CoopBloodMark(Vector(tr.endpos), Vector(tr.plane.normal), Vector(r), blast ? (k & 1 ? 0 : 2) : 2,
                                blast ? 26.0f + 22.0f * push + G_Random(10.0f) : 13.0f + G_Random(6.0f), 0)) {
@@ -8329,42 +8346,63 @@ void Sentient::LandingSound(float volume, int iEquipment)
 // reads on white gravel and on grass - 0.06 was a black hole on snow, 0.082/0.008 near-black maroon.
 void Sentient::EventCoopLimbPoolGrow(Event *ev)
 {
+    // [dismember-60/67] step 1..10: one ring of the stump pool; step 0 (cut -1): the blast pool, laid once the body
+    // has come to rest (it used to go down at the hit, where he STOOD - coordinator QA 2026-12-16).
+    // The rings are not concentric discs any more (QA: "an almost perfect circle with ring banding"): each ring's
+    // centre walks a little downhill plus a random lobe offset, each has its own aspect and rotation, and the texture
+    // has no rim band, so the overlap reads as one uneven spill.
     static cvar_t *pDbg = NULL;
-    int            step = ev->GetInteger(1), cut = ev->GetInteger(2), t;
+    int            step = ev->GetInteger(1), cut = ev->GetInteger(2), t, k;
     orientation_t  o;
     trace_t        tr;
-    Vector         p;
+    Vector         p, downhill;
 
     if (!pDbg) {
         pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
     }
-    if (step < 1 || step > 10 || cut < 0 || cut >= COOP_LIMB_CUTS || !edict->tiki) {
+    if (step < 0 || step > 10 || cut < -1 || cut >= COOP_LIMB_CUTS || !edict->tiki || (step == 0) != (cut == -1)) {
         return;
     }
     p = centroid;
-    if ((t = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[cut])) >= 0) {
+    if (cut >= 0 && (t = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[cut])) >= 0) {
         GetTagPositionAndOrientation(t, &o);
         p = Vector(o.origin);
     }
     tr = G_Trace(p + Vector(0, 0, 16), vec_zero, vec_zero, p - Vector(0, 0, 128), this, MASK_DEADSOLID, qfalse,
                  "CoopLimbPoolGrow");
+    G_CoopDrawnFloor(tr);
     if (tr.fraction < 1.0f && !tr.startsolid && tr.plane.normal[2] > 0.5f) {
-        Decal *d = new Decal;
-        d->setShader("coop_limbbloodpool");
-        d->setColor(0.19f, 0.012f, 0.008f);
-        d->setOrigin(Vector(tr.endpos) + Vector(tr.plane.normal) * 0.25f + Vector(G_CRandom(3), G_CRandom(3), 0));
-        d->setDirection(tr.plane.normal);
-        d->setOrientation("random");
-        d->setRadius(10.0f + 26.0f * (float)(step - 1) / 9.0f + G_Random(3.0f));
+        int   n   = step ? 1 : 3;
+        float rad = step ? 10.0f + 26.0f * (float)(step - 1) / 9.0f : 0.0f;
+
+        downhill = Vector(tr.plane.normal[0], tr.plane.normal[1], 0);
+        if (downhill.length() > 0.02f) {
+            downhill.normalize();
+        } else {
+            downhill = vec_zero;
+        }
+        for (k = 0; k < n; k++) {
+            Decal *d = new Decal;
+            float  r = step ? rad * (0.85f + G_Random(0.3f)) : (k ? 14.0f + G_Random(8.0f) : 26.0f + G_Random(8.0f));
+            Vector off = downhill * (step ? 1.4f * step : 6.0f * k) + Vector(G_CRandom(r * 0.35f), G_CRandom(r * 0.35f), 0);
+
+            d->setShader("coop_limbbloodpool");
+            d->setColor(0.19f, 0.012f, 0.008f);
+            d->setOrigin(Vector(tr.endpos) + off + Vector(tr.plane.normal) * 0.25f);
+            d->setDirection(tr.plane.normal);
+            d->setOrientation("random");
+            d->setRadius(r);
+            d->edict->s.surfaces[2] = (int)((0.65f + G_Random(0.75f)) * 32.0f + 0.5f); // aspect: a lobe, not a disc
+        }
         if (pDbg->integer) {
-            gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d r=%.0f at (%.0f %.0f %.0f) surf=%x\n", entnum, step,
-                      10.0f + 26.0f * (float)(step - 1) / 9.0f, tr.endpos[0], tr.endpos[1], tr.endpos[2], tr.surfaceFlags);
+            gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d r=%.0f at (%.0f %.0f %.0f) surf=%x\n", entnum, step, step ? rad : 26.0f,
+                      tr.endpos[0], tr.endpos[1], tr.endpos[2], tr.surfaceFlags);
         }
     } else if (pDbg->integer) {
         gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d NO FLOOR under (%.0f %.0f %.0f) frac=%.2f ss=%d\n", entnum, step, p[0], p[1],
                   p[2], tr.fraction, tr.startsolid);
     }
-    if (step < 10) {
+    if (step >= 1 && step < 10) {
         Event *e = new Event(EV_Sentient_CoopLimbPoolGrow);
         e->AddInteger(step + 1);
         e->AddInteger(cut);
@@ -8372,3 +8410,42 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
     }
 }
 
+// [dismember-66] the drawn terrain of the current map, for blood that lands on a nodraw clip slab under it (m5l1a's
+// rubble banks: the collision skips those terrain squares and the slab is ~20 u lower). A pool laid on the slab was
+// invisible or showed through the bank; it now goes on the surface the player sees, up to 32 u above the slab.
+extern "C" {
+#include "../qcommon/hzm_terheight.h"
+}
+static hzmTerHeight_t s_gTer;
+
+void G_CoopDrawnFloor(trace_t& tr)
+{
+    float h;
+
+    if (tr.fraction >= 1.0f || tr.startsolid || !(tr.surfaceFlags & SURF_NODRAW)) {
+        return;
+    }
+    if (Q_stricmp(s_gTer.map, level.mapname.c_str())) {
+        void *buf = NULL;
+        long  len = gi.FS_ReadFile(va("maps/%s.bsp", level.mapname.c_str()), &buf, qtrue);
+        Q_strncpyz(s_gTer.map, level.mapname.c_str(), sizeof(s_gTer.map));
+        HZM_TerHeight_Parse(&s_gTer, (const unsigned char *)buf, buf ? len : 0);
+        if (buf) {
+            gi.FS_FreeFile(buf);
+        }
+    }
+    h = HZM_TerHeight_At(&s_gTer, tr.endpos[0], tr.endpos[1]);
+    if (h == HZM_TER_NONE || h - tr.endpos[2] <= 0.5f || h - tr.endpos[2] > 32.0f) {
+        return;
+    }
+    {
+        // the terrain normal from the heights 8 u around the point
+        float hx = HZM_TerHeight_At(&s_gTer, tr.endpos[0] + 8, tr.endpos[1]);
+        float hy = HZM_TerHeight_At(&s_gTer, tr.endpos[0], tr.endpos[1] + 8);
+        Vector n(hx == HZM_TER_NONE ? 0 : h - hx, hy == HZM_TER_NONE ? 0 : h - hy, 8.0f);
+        n.normalize();
+        n.copyTo(tr.plane.normal);
+    }
+    tr.endpos[2] = h;
+    tr.surfaceFlags &= ~SURF_NODRAW;
+}

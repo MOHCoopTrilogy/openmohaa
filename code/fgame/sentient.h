@@ -507,3 +507,6 @@ public:
 typedef SafePtr<Sentient> SentientPtr;
 
 extern Container<Sentient *> SentientList;
+
+// [dismember-66] a blood trace that landed on a nodraw clip slab under the DRAWN terrain is moved up onto it
+void G_CoopDrawnFloor(trace_t& tr);

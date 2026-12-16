@@ -193,7 +193,7 @@ void R_BoxSurfaces_r(mnode_t *node, vec3_t mins, vec3_t maxs, surfaceType_t **li
 	// no terrain fragment and EVERY decal on LOD terrain was dropped: bullet marks, blood splats, the corpse pools
 	// and the dismember pools/splash on m5l1a's grass and gravel (coordinator QA: "no pool under the body"). The
 	// back end (RE_AddTerrainMarkToScene, SF_MARK_FRAG, R_TerrainHeightForPoly) was all there.
-	if (tr.world->visTerraPatches) {
+	if (tr.world->visTerraPatches && r_hzmTerrainMarks->integer) {
 		for (c = 0; c < node->numTerraPatches; c++) {
 			cTerraPatchUnpacked_t *tp = tr.world->visTerraPatches[node->firstTerraPatch + c];
 			int k;
@@ -241,10 +241,9 @@ static void R_AddMarkFragmentsToTerrain(cTerraPatchUnpacked_t *tp, int numPlanes
 			if (x > maxs[0] + 1 || x + 64 < mins[0] - 1 || y > maxs[1] + 1 || y + 64 < mins[1] - 1) {
 				continue;
 			}
+			// iType 0 = a square the LOD tree splits both ways: the collision skips it (mappers put a clip slab under it)
+			// but it is DRAWN, so a mark must land on it - both triangles [dismember-66]
 			iType = ri.CM_TerrainSquareType(tp - tr.world->terraPatches, i, j);
-			if (!iType) {
-				continue;
-			}
 			h = &tp->heightmap[j * 9 + i];
 			VectorSet(v[0], x, y, (h[0] << 1) + tp->z0 + MARKER_OFFSET);
 			VectorSet(v[1], x + 64, y, (h[1] << 1) + tp->z0 + MARKER_OFFSET);

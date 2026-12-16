@@ -313,6 +313,7 @@ cvar_t	*r_printShaders;
 cvar_t	*r_saveFontData;
 
 cvar_t	*r_marksOnTriangleMeshes;
+cvar_t	*r_hzmTerrainMarks; // [dismember-59] 0 = no decals on terrain (the pre-port gl2 behaviour)
 
 cvar_t	*r_vaoCache;
 
@@ -2154,6 +2155,7 @@ void R_Register( void )
 	r_shadows = ri.Cvar_Get( "cg_shadows", "1", 0 );
 
 	r_marksOnTriangleMeshes = ri.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
+	r_hzmTerrainMarks = ri.Cvar_Get("r_hzmTerrainMarks", "1", CVAR_ARCHIVE);
 
 	r_vaoCache = ri.Cvar_Get("r_vaoCache", "0", CVAR_ARCHIVE);
 

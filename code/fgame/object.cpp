@@ -1684,8 +1684,9 @@ void CoopLimbGib::Pool(Event *ev)
     trace_t tr;
     Decal  *decal;
 
-    tr = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 40), this, MASK_SOLID, qfalse,
+    tr = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 40), this, MASK_SOLID | CONTENTS_PLAYERCLIP, qfalse,
                  "CoopLimbGib::Pool");
+    G_CoopDrawnFloor(tr); // [dismember-66]
     if (tr.fraction >= 1.0f || tr.startsolid) {
         return;
     }

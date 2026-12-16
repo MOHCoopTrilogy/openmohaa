@@ -25,7 +25,46 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "cg_local.h"
 #include "tiki.h"
-#include "../renderercommon/hzm_storm.h" // HZM coop [2026-09-28] storm darkness: the contact decal under cloud
+#include "../qcommon/hzm_terheight.h" // [dismember-66] drawn terrain height (corpses / pieces on clip slabs)
+#include "../renderercommon/hzm_storm.h"
+
+// [dismember-66] the drawn terrain of the current map (loaded once per map)
+static hzmTerHeight_t s_cgTer;
+
+static float CG_DrawnTerrainHeight(float x, float y)
+{
+    if (Q_stricmp(s_cgTer.map, cgs.mapname)) {
+        void *buf = NULL;
+        long  len = cgi.FS_ReadFile(cgs.mapname, &buf, qtrue);
+        Q_strncpyz(s_cgTer.map, cgs.mapname, sizeof(s_cgTer.map));
+        HZM_TerHeight_Parse(&s_cgTer, (const unsigned char *)buf, buf ? len : 0);
+        if (buf) {
+            cgi.FS_FreeFile(buf);
+        }
+    }
+    return HZM_TerHeight_At(&s_cgTer, x, y);
+}
+
+// how far to lift an entity resting under the drawn terrain: a piece samples at its limb (origin2 = pivot + 10),
+// a corpse at its origin; 0 when it is on or above the surface, or more than 32 u under it (a cellar, a tunnel)
+static float CG_DrawnTerrainLift(const entityState_t *s1, const vec3_t origin)
+{
+    float x = origin[0], y = origin[1], z = origin[2], h;
+
+    if (s1->surfaces[30] & 0x01) {
+        if (!s1->origin2[0] && !s1->origin2[1] && !s1->origin2[2]) {
+            return 0;
+        }
+        x = s1->origin2[0];
+        y = s1->origin2[1];
+        z = s1->origin2[2] - 10.0f;
+    }
+    h = CG_DrawnTerrainHeight(x, y);
+    if (h == HZM_TER_NONE || h - z <= 0.5f || h - z > 32.0f) {
+        return 0;
+    }
+    return h - z;
+} // HZM coop [2026-09-28] storm darkness: the contact decal under cloud
 
 // HZM coop [revolver chambers 2026-10-12] how many coop_round<N> surfaces the held gun draws this frame (-1 = untouched)
 static int s_coopRoundShow = -1, s_coopRoundEnt = -1;
@@ -3744,6 +3783,18 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     if ((s1->surfaces[30] & 0x01) && (s1->origin2[0] != 0 || s1->origin2[1] != 0 || s1->origin2[2] != 0)) {
         VectorCopy(s1->origin2, model.lightingOrigin);
         model.renderfx |= RF_LIGHTING_ORIGIN;
+    }
+    // HZM coop [dismember-66, user rule "realistic, never through the map"] a corpse or a severed piece resting on a
+    // nodraw clip slab that lies UNDER the drawn terrain (m5l1a rubble banks: the collision skips those terrain squares
+    // and the slab is ~20 u lower) drew sunk into the ground: the corpse a black smudge, the piece gone. Draw it on the
+    // drawn surface instead: lift by up to 32 u to the terrain height at its rest point. The server rest point is kept.
+    if ((s1->eFlags & EF_DEAD) || (s1->surfaces[30] & 0x01)) {
+        float lift = CG_DrawnTerrainLift(s1, model.origin);
+        if (lift > 0) {
+            model.origin[2] += lift;
+            model.oldorigin[2] += lift;
+            model.lightingOrigin[2] += lift;
+        }
     }
     // calculate the radius
     VectorSubtract(vMins, vMaxs, vTmp);

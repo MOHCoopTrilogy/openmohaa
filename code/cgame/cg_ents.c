@@ -496,7 +496,7 @@ void CG_Decal(centity_t *cent)
         // triangle-mesh marks at all.
         cvar_t *pTriMarks = NULL;
         // wall blood is stretched along its t axis (the bullet's line on the wall): surfaces[2] = aspect * 32
-        float fAspect = (bWallBlood && s1->surfaces[2] > 0) ? (float)s1->surfaces[2] / 32.0f : 1.0f;
+        float fAspect = (s1->surfaces[2] > 0) /* [dismember-67] the pools and floor blood too */ ? (float)s1->surfaces[2] / 32.0f : 1.0f;
         if (bWallBlood) {
             pTriMarks = cgi.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
             if (pTriMarks->integer) {
