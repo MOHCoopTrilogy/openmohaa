@@ -1659,6 +1659,52 @@ void CG_AddMarks(void)
         wbTotal = (int)(pWbTime->value * 1000.0f);
         if (wbTotal < 5000) { wbTotal = 5000; }
     }
+    // [dismember-69] profiling aid: cg_hzmTerMarkStress N lays N persistent blood pools on the ground in front of the view
+    {
+        static cvar_t *pStress = NULL;
+        if (!pStress) {
+            pStress = cgi.Cvar_Get("cg_hzmTerMarkStress", "0", CVAR_TEMP);
+        }
+        if (pStress->integer > 0) {
+            qhandle_t hPool = cgi.R_RegisterShader("coop_limbbloodpool");
+            int       k, laid = 0, nMiss[3] = {0, 0, 0};
+            for (k = 0; k < pStress->integer * 4 && laid < pStress->integer; k++) {
+                trace_t tr;
+                vec3_t  a, b, fwd;
+                float   d = 80.0f + random() * 620.0f, sd = crandom() * d * 0.7f;
+                VectorCopy(cg.refdef.viewaxis[0], fwd);
+                fwd[2] = 0;
+                VectorNormalize(fwd);
+                a[0] = cg.refdef.vieworg[0] + fwd[0] * d - fwd[1] * sd;
+                a[1] = cg.refdef.vieworg[1] + fwd[1] * d + fwd[0] * sd;
+                a[2] = cg.refdef.vieworg[2];
+                VectorCopy(a, b);
+                b[2] -= 16384;
+                CG_Trace(&tr, a, vec3_origin, vec3_origin, b, ENTITYNUM_NONE, CONTENTS_SOLID, qfalse, qfalse, "TerMarkStress");
+                if (tr.fraction >= 1.0f || tr.allsolid || tr.plane.normal[2] < 0.5f) {
+                    nMiss[tr.allsolid ? 0 : (tr.fraction >= 1.0f ? 1 : 2)]++;
+                    continue;
+                }
+                CG_ImpactMarkSimple(hPool, tr.endpos, tr.plane.normal, random() * 360, 20 + random() * 20, 0.19f, 0.012f,
+                                    0.008f, 1, qfalse, qfalse, qfalse, qfalse);
+                laid++;
+            }
+            cgi.Printf("TERMARKSTRESS laid %d (allsolid %d nohit %d steep %d) from %.0f %.0f %.0f\n", laid, nMiss[0], nMiss[1], nMiss[2],
+                       cg.refdef.vieworg[0], cg.refdef.vieworg[1], cg.refdef.vieworg[2]);
+            cgi.Cvar_Set("cg_hzmTerMarkStress", "0");
+        }
+    }
+    // [dismember-69] live terrain decals are capped, oldest out (the list runs newest first): on gl2 every terrain
+    // mark fragment is re-heighted to the LOD mesh each frame it is drawn, so their count is what the frame pays for
+    int terSeen = 0, terMax, lastTerTime = -1;
+    vec3_t lastTerPos = {0, 0, 0};
+    {
+        static cvar_t *pTerMax = NULL;
+        if (!pTerMax) {
+            pTerMax = cgi.Cvar_Get("coop_terrainMarkMax", "128", CVAR_ARCHIVE);
+        }
+        terMax = pTerMax->integer < 8 ? 8 : pTerMax->integer;
+    }
     viewleafnum = cgi.CM_PointLeafnum(cg.refdef.vieworg);
     for (pMark = cg_activeMarkObjs.nextMark; pMark != &cg_activeMarkObjs; pMark = pNext) {
         // grab next now, so if the local entity is freed we
@@ -1720,6 +1766,22 @@ void CG_AddMarks(void)
                 // but culled when its spatter is (the spatter is older in the list, so this lands a frame later)
                 total = wbTotal;
                 if (!pMark->killTime && CG_WbParentKilled(pMark->time)) {
+                    pMark->killTime = cg.time;
+                }
+                if (pMark->killTime && cg.time > pMark->killTime + 2000) {
+                    CG_FreeMarkObj(pMark);
+                    continue;
+                }
+            }
+            if (pMark->markPolys && pMark->markPolys->iIndex > 0) {
+                // one decal can be several mark objects (one per fragment group): count decals. Same-frame decals
+                // (a blast's lobes, a burst) share the time, so a neighbour only joins the group when it overlaps
+                if (pMark->time != lastTerTime || Distance(pMark->pos, lastTerPos) > pMark->radius * 2.0f + 8.0f) {
+                    lastTerTime = pMark->time;
+                    VectorCopy(pMark->pos, lastTerPos);
+                    terSeen++;
+                }
+                if (terSeen > terMax && !pMark->killTime) {
                     pMark->killTime = cg.time;
                 }
                 if (pMark->killTime && cg.time > pMark->killTime + 2000) {

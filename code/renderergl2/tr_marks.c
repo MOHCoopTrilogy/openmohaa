@@ -342,7 +342,20 @@ R_MarkFragments
 =================
 */
 // HZM [2026-11-01] fRadiusSquared added to match tr_local.h and refexport_t::MarkFragments (tr_public.h); unused here.
+static int R_MarkFragments_Real( int numPoints, const vec3_t *points, const vec3_t projection,
+				   int maxPoints, vec3_t pointBuffer, int maxFragments, markFragment_t *fragmentBuffer, float fRadiusSquared );
+// [dismember-69] timed wrapper (r_hzmTerMarkProf >= 3): the fragment generation cost per impact
 int R_MarkFragments( int numPoints, const vec3_t *points, const vec3_t projection,
+				   int maxPoints, vec3_t pointBuffer, int maxFragments, markFragment_t *fragmentBuffer, float fRadiusSquared ) {
+	double t0 = r_hzmTerMarkProf->integer >= 3 ? R_HzmTerUs() : 0;
+	int    n  = R_MarkFragments_Real( numPoints, points, projection, maxPoints, pointBuffer, maxFragments, fragmentBuffer, fRadiusSquared );
+	if (t0) {
+		r_hzmTerProfUs[2] += R_HzmTerUs() - t0;
+	}
+	return n;
+}
+
+static int R_MarkFragments_Real( int numPoints, const vec3_t *points, const vec3_t projection,
 				   int maxPoints, vec3_t pointBuffer, int maxFragments, markFragment_t *fragmentBuffer, float fRadiusSquared ) {
 	int				numsurfaces, numPlanes;
 	int				i, j, k, m, n;

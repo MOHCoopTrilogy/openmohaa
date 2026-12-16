@@ -1315,9 +1315,11 @@ void RB_SurfaceMarkFragment(srfMarkFragment_t* p) {
 	int i;
 	int numv;
 
+	double t0 = (p->iIndex > 0 && r_hzmTerMarkProf->integer >= 3) ? R_HzmTerUs() : 0;
+
 	RB_CHECKOVERFLOW( p->numVerts, 3*(p->numVerts - 2) );
 
-	if (p->iIndex <= 0 || R_TerrainHeightForPoly(&tr.world->terraPatches[p->iIndex - 1], p->verts, p->numVerts))
+	if (p->iIndex <= 0 || r_hzmTerMarkProf->integer == 1 || R_TerrainHeightForPoly(&tr.world->terraPatches[p->iIndex - 1], p->verts, p->numVerts))
 	{
 		// FIXME: from here on out, it's mostly the same code as in RB_SurfacePolychain,
 		// common part could be extracted into an inline func
@@ -1346,6 +1348,9 @@ void RB_SurfaceMarkFragment(srfMarkFragment_t* p) {
 		}
 
 		tess.numVertexes = numv;
+	}
+	if (t0) {
+		r_hzmTerProfUs[1] += R_HzmTerUs() - t0;
 	}
 }
 

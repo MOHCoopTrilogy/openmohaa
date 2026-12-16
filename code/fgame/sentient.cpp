@@ -8344,6 +8344,32 @@ void Sentient::LandingSound(float volume, int iEquipment)
 // and settles in the first 0.4 s, so the rings gather under the resting stump, never along the shot). Colour: the
 // pool decal's vertex colour IS the rendered colour (the texture only gives the alpha), so a dark wet red that
 // reads on white gravel and on grass - 0.06 was a black hole on snow, 0.082/0.008 near-black maroon.
+// [dismember-70] the decal roll that lines its t axis up with <want> on a surface (the G_CoopBloodMark recipe)
+static float CoopDecalDegAlong(const Vector& normal, Vector want)
+{
+    vec3_t nq, perp, rot, ax, c;
+    Vector vN(normal);
+    float  deg = G_Random(360.0f);
+
+    ByteToDir(DirToByte(vN), nq);
+    want = want - Vector(nq) * DotProduct(want, nq);
+    if (want.length() >= 0.2f) {
+        want.normalize();
+        want.copyTo(ax);
+        PerpendicularVector(perp, nq);
+        CrossProduct(perp, ax, c);
+        deg = RAD2DEG(atan2(DotProduct(c, nq), DotProduct(perp, ax)));
+        RotatePointAroundVector(rot, nq, perp, deg);
+        if (DotProduct(rot, ax) < 0.9f) {
+            deg = -deg;
+        }
+    }
+    if (deg < 0.0f) {
+        deg += 360.0f;
+    }
+    return deg < 0.01f ? 0.01f : deg;
+}
+
 void Sentient::EventCoopLimbPoolGrow(Event *ev)
 {
     // [dismember-60/67] step 1..10: one ring of the stump pool; step 0 (cut -1): the blast pool, laid once the body
@@ -8371,8 +8397,10 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
     tr = G_Trace(p + Vector(0, 0, 16), vec_zero, vec_zero, p - Vector(0, 0, 128), this, MASK_DEADSOLID, qfalse,
                  "CoopLimbPoolGrow");
     G_CoopDrawnFloor(tr);
-    if (tr.fraction < 1.0f && !tr.startsolid && tr.plane.normal[2] > 0.5f) {
+    // [dismember-70] up to ~50 deg (coordinator: blood runs downhill on steep rock), stretched downhill there
+    if (tr.fraction < 1.0f && !tr.startsolid && tr.plane.normal[2] > 0.64f) {
         int   n   = step ? 1 : 3;
+        bool  steep = tr.plane.normal[2] < 0.9f;
         float rad = step ? 10.0f + 26.0f * (float)(step - 1) / 9.0f : 0.0f;
 
         downhill = Vector(tr.plane.normal[0], tr.plane.normal[1], 0);
@@ -8384,19 +8412,27 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
         for (k = 0; k < n; k++) {
             Decal *d = new Decal;
             float  r = step ? rad * (0.85f + G_Random(0.3f)) : (k ? 14.0f + G_Random(8.0f) : 26.0f + G_Random(8.0f));
-            Vector off = downhill * (step ? 1.4f * step : 6.0f * k) + Vector(G_CRandom(r * 0.35f), G_CRandom(r * 0.35f), 0);
+            Vector off = downhill * (step ? (steep ? 2.4f : 1.4f) * step : (steep ? 10.0f : 6.0f) * k) + Vector(G_CRandom(r * 0.35f), G_CRandom(r * 0.35f), 0);
 
             d->setShader("coop_limbbloodpool");
             d->setColor(0.19f, 0.012f, 0.008f);
             d->setOrigin(Vector(tr.endpos) + off + Vector(tr.plane.normal) * 0.25f);
             d->setDirection(tr.plane.normal);
-            d->setOrientation("random");
-            d->setRadius(r);
-            d->edict->s.surfaces[2] = (int)((0.65f + G_Random(0.75f)) * 32.0f + 0.5f); // aspect: a lobe, not a disc
+            if (steep && downhill.length() > 0.5f) {
+                // [dismember-70] steep rock: long axis down the fall line, a tongue rather than a lobe
+                d->setAngles(Vector(0, 0, CoopDecalDegAlong(Vector(tr.plane.normal), Vector(0, 0, -1))));
+                d->setRadius(r);
+                d->edict->s.surfaces[2] = (int)((1.25f + G_Random(0.3f)) * 32.0f + 0.5f);
+            } else {
+                d->setOrientation("random");
+                d->setRadius(r);
+                d->edict->s.surfaces[2] = (int)((0.65f + G_Random(0.75f)) * 32.0f + 0.5f); // aspect: a lobe, not a disc
+            }
         }
         if (pDbg->integer) {
-            gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d r=%.0f at (%.0f %.0f %.0f) surf=%x\n", entnum, step, step ? rad : 26.0f,
-                      tr.endpos[0], tr.endpos[1], tr.endpos[2], tr.surfaceFlags);
+            gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d r=%.0f at (%.0f %.0f %.0f) surf=%x nz=%.2f%s\n", entnum, step,
+                      step ? rad : 26.0f, tr.endpos[0], tr.endpos[1], tr.endpos[2], tr.surfaceFlags, tr.plane.normal[2],
+                      steep ? " steep" : "");
         }
     } else if (pDbg->integer) {
         gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d NO FLOOR under (%.0f %.0f %.0f) frac=%.2f ss=%d\n", entnum, step, p[0], p[1],

@@ -3503,6 +3503,9 @@ extern	cvar_t	*r_printShaders;
 
 extern cvar_t	*r_marksOnTriangleMeshes;
 extern cvar_t	*r_hzmTerrainMarks;
+extern cvar_t	*r_hzmTerMarkProf;
+extern double r_hzmTerProfUs[3]; // [dismember-69] usec: scene add, back-end draw, fragment generation
+double R_HzmTerUs(void);
 
 //
 // OPENMOHAA-specific stuff
