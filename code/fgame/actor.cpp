@@ -9164,6 +9164,17 @@ void Actor::SetThinkState(eThinkState state, eThinkLevel level)
 {
     eThinkNum map;
 
+    // HZM dismember (dismember-32): a man dying of a lost limb is owned by coop_mod/dismember.scr::dying's
+    // anim_scripted, which only drives the IDLE think. A later hit (attack / curious / pain) would replace that think
+    // and stand him back up on the stump with his gun. Only IDLE, VOID and KILLED get through until he is dead.
+    if (m_bCoopLimbDying && health > 0 && state != THINKSTATE_VOID && state != THINKSTATE_IDLE
+        && state != THINKSTATE_KILLED) {
+        if (level != THINKLEVEL_IDLE) {
+            return;
+        }
+        state = THINKSTATE_IDLE;
+    }
+
     // HZM bug-1631: name whatever thinkstate replaces DISGUISE. The m2l2a papers-checker's
     // disguise think ended 50ms into ACCEPT with no alarm hook, no attack and no suspend on
     // record - this prints the actual transition. 0=VOID 1=IDLE 2=PAIN 3=KILLED 4=ATTACK
