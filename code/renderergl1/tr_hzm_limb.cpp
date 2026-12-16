@@ -28,4 +28,19 @@ the rim vertices plus a centroid apex, with radial UVs (apex = 0.5,0.5; rim on t
 #define LIMB_SET_TC(vi, u, v)  (tess.texCoords[(vi)][0][0] = (u), tess.texCoords[(vi)][0][1] = (v), \
                                 tess.texCoords[(vi)][1][0] = (u), tess.texCoords[(vi)][1][1] = (v))
 
+// a split vertex: lerp of two skinned vertices (exact - see hzm_limb_core.inl)
+static inline void LIMB_LERP_VERT(int d, int a, int b, float t)
+{
+    int k;
+    for (k = 0; k < 4; k++) {
+        tess.xyz[d][k]          = tess.xyz[a][k] + t * (tess.xyz[b][k] - tess.xyz[a][k]);
+        tess.normal[d][k]       = tess.normal[a][k] + t * (tess.normal[b][k] - tess.normal[a][k]);
+        tess.vertexColors[d][k] = tess.vertexColors[a][k];
+    }
+    for (k = 0; k < 2; k++) {
+        tess.texCoords[d][0][k] = tess.texCoords[a][0][k] + t * (tess.texCoords[b][0][k] - tess.texCoords[a][0][k]);
+        tess.texCoords[d][1][k] = tess.texCoords[a][1][k] + t * (tess.texCoords[b][1][k] - tess.texCoords[a][1][k]);
+    }
+}
+
 #include "../renderercommon/hzm_limb_core.inl"

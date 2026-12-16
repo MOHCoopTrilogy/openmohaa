@@ -23,6 +23,20 @@ the rim vertices plus a centroid apex, with radial UVs (apex = 0.5,0.5; rim on t
 
 #define LIMB_FIND_SHADER(n)    R_FindShader((n), LIGHTMAP_NONE, qtrue)
 #define LIMB_SET_NORMAL(vi, n) R_VaoPackNormal(tess.normal[(vi)], (n))
-#define LIMB_SET_TC(vi, u, v)  (tess.texCoords[(vi)][0] = (u), tess.texCoords[(vi)][1] = (v))
+#define LIMB_SET_TC(vi, u, v)  (tess.texCoords[(vi)][0] = (u), tess.texCoords[(vi)][1] = (v), \
+                                tess.color[(vi)][0] = tess.color[(vi)][1] = tess.color[(vi)][2] = tess.color[(vi)][3] = 0xffff)
+// a split vertex: lerp of two skinned vertices (exact - see hzm_limb_core.inl)
+static inline void LIMB_LERP_VERT(int d, int a, int b, float t)
+{
+    int k;
+    for (k = 0; k < 3; k++) tess.xyz[d][k] = tess.xyz[a][k] + t * (tess.xyz[b][k] - tess.xyz[a][k]);
+    tess.xyz[d][3] = 1.0f;
+    for (k = 0; k < 4; k++) {
+        tess.normal[d][k] = (int16_t)(tess.normal[a][k] + t * (tess.normal[b][k] - tess.normal[a][k]));
+        tess.color[d][k]  = tess.color[a][k];
+    }
+    tess.texCoords[d][0] = tess.texCoords[a][0] + t * (tess.texCoords[b][0] - tess.texCoords[a][0]);
+    tess.texCoords[d][1] = tess.texCoords[a][1] + t * (tess.texCoords[b][1] - tess.texCoords[a][1]);
+}
 
 #include "../renderercommon/hzm_limb_core.inl"

@@ -118,20 +118,36 @@ static const limbSkd_t *Limb_SkdFor(skelHeaderGame_t *skel)
 }
 
 // ------------------------------------------------------------------ per (surface, mask) cut
+//
+// The cut runs along the C = 0.5 isoline (C = the vertex's weight on the cut chain), exactly like
+// tools/segment_split.py: a triangle with no corner over 0.5 is kept whole, one with every corner over is
+// dropped, and a straddling one is clipped - the body-side polygon gets NEW vertices on its two crossing edges.
+// A new vertex is lerp(a, b, t) with C(a) + t (C(b) - C(a)) = 0.5. Skinning is linear in the per-bone
+// (weight, weight*offset) pairs, so lerping the two SKINNED positions every frame is exact in any pose: no new
+// skin data, nothing to re-weight. The rim is then the chain of those new vertices - one clean loop per tube.
 
 #define LIMB_MAX_CUTS 256
 
 typedef struct {
+    unsigned short a, b; // real vertex indices of the crossing edge
+    float          t;    // position along a->b
+} limbSplit_t;
+
+typedef struct {
     skelSurfaceGame_t *sf;
     int                mask;
-    int                numTris;
-    byte              *keep;      // [numTris]
-    int                numKept;
-    int                numDropped;
+    int                numTris; // sf->numTriangles at build (stale-pointer belt)
+    qboolean           built;
+    qboolean           cut;       // qfalse: draw the surface unchanged
+    int                numIdx;    // body index list: < nv = a real vertex, >= nv = split (idx - nv)
+    int               *idx;
+    int                numSplits; // body splits (per REAL edge, so UV seams keep their own UVs)
+    limbSplit_t       *splits;
+    int                numCapSplits; // cap splits (per WELDED edge: one rim vertex per position)
+    limbSplit_t       *capSplits;
     int                numLoops;
     int               *loopStart; // [numLoops + 1]
-    int               *loopVerts; // vertex indices, CCW as seen from the dropped side
-    qboolean           built;
+    int               *loopVerts; // capSplits indices, in body-boundary order (the cap fans them reversed)
 } limbCut_t;
 
 static limbCut_t s_cuts[LIMB_MAX_CUTS];
@@ -139,15 +155,11 @@ static int       s_cutNext;
 
 static void Limb_FreeCut(limbCut_t *c)
 {
-    if (c->keep) {
-        ri.Free(c->keep);
-    }
-    if (c->loopStart) {
-        ri.Free(c->loopStart);
-    }
-    if (c->loopVerts) {
-        ri.Free(c->loopVerts);
-    }
+    if (c->idx) ri.Free(c->idx);
+    if (c->splits) ri.Free(c->splits);
+    if (c->capSplits) ri.Free(c->capSplits);
+    if (c->loopStart) ri.Free(c->loopStart);
+    if (c->loopVerts) ri.Free(c->loopVerts);
     memset(c, 0, sizeof(*c));
 }
 
@@ -175,43 +187,67 @@ static float Limb_VertChain(const skeletorVertex_t *v, const limbSkd_t *sk, int 
     return c;
 }
 
+// split index for edge (a,b) in list; adds it when missing. key0/key1 = the ids the edge is matched by.
+static int Limb_SplitFor(limbSplit_t *list, int *keys, int *n, int key0, int key1, int a, int b, const float *C)
+{
+    int   i, lo = MIN(key0, key1), hi = MAX(key0, key1);
+    for (i = 0; i < *n; i++) {
+        if (keys[i * 2] == lo && keys[i * 2 + 1] == hi) {
+            return i;
+        }
+    }
+    keys[*n * 2]     = lo;
+    keys[*n * 2 + 1] = hi;
+    list[*n].a       = (unsigned short)a;
+    list[*n].b       = (unsigned short)b;
+    list[*n].t       = (0.5f - C[a]) / (C[b] - C[a]);
+    return (*n)++;
+}
+
 // xyz: the surface's skinned positions (stride 4) - only used to weld seam duplicates, so any pose works
 static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, const float *xyz)
 {
-    const limbSkd_t   *sk = Limb_SkdFor(skel);
-    limbCut_t         *c;
+    const limbSkd_t        *sk = Limb_SkdFor(skel);
+    limbCut_t              *c;
     const skeletorVertex_t *v;
-    int                nv = sf->numVerts, nt = sf->numTriangles;
-    int                i, j, k;
-    float             *C;
-    int               *weld;
-    byte              *drop;
-    int               *edgeA, *edgeB, *edgeKV, *nextE;
-    int                numEdges = 0;
-    byte              *used;
-    int                cap;
+    int                     nv = sf->numVerts, nt = sf->numTriangles;
+    int                     i, j, k, nIn = 0, nOut = 0;
+    float                  *C;
+    int                    *weld, *bKeys, *cKeys, *edgeA, *edgeB, *nextE;
+    int                     numEdges = 0;
+    byte                   *used;
 
-    // evict the slot (ring): a rebuild is deterministic and only costs a few ms
-    c = &s_cuts[s_cutNext];
+    c = &s_cuts[s_cutNext]; // ring eviction: a rebuild is deterministic and costs a few ms
     s_cutNext = (s_cutNext + 1) % LIMB_MAX_CUTS;
     Limb_FreeCut(c);
-    c->sf   = sf;
-    c->mask = mask;
-    c->built = qtrue;
-    if (!sk || nv <= 0 || nt <= 0) {
-        return c; // keep == NULL: draw unchanged
+    c->sf      = sf;
+    c->mask    = mask;
+    c->numTris = nt;
+    c->built   = qtrue;
+    if (!sk || nv <= 0 || nt <= 0 || nv > 65535) {
+        return c;
     }
 
-    C    = (float *)ri.Malloc(nv * sizeof(float));
-    weld = (int *)ri.Malloc(nv * sizeof(int));
-    v    = sf->pVerts;
+    C = (float *)ri.Malloc(nv * sizeof(float));
+    v = sf->pVerts;
     for (i = 0; i < nv; i++) {
         C[i] = Limb_VertChain(v, sk, mask);
-        v    = (const skeletorVertex_t *)((const byte *)v + sizeof(skeletorVertex_t)
+        if (C[i] > 0.5f) nIn++; else nOut++;
+        v = (const skeletorVertex_t *)((const byte *)v + sizeof(skeletorVertex_t)
                                        + sizeof(skeletorMorph_t) * v->numMorphs + sizeof(skelWeight_t) * v->numWeights);
     }
-    // weld by position (n^2 over a surface is ~1-5k verts; built once per surface+mask)
-    for (i = 0; i < nv; i++) {
+    if (!nIn) {
+        ri.Free(C);
+        return c; // untouched by this cut
+    }
+    c->cut = qtrue;
+    if (!nOut) {
+        ri.Free(C);
+        return c; // wholly on the limb (a glove/hand surface): numIdx 0, the surface stops drawing
+    }
+
+    weld = (int *)ri.Malloc(nv * sizeof(int));
+    for (i = 0; i < nv; i++) { // n^2 weld, once per (surface, cut)
         weld[i] = i;
         for (j = 0; j < i; j++) {
             if (weld[j] == j && fabs(xyz[i * 4] - xyz[j * 4]) < 0.01f && fabs(xyz[i * 4 + 1] - xyz[j * 4 + 1]) < 0.01f
@@ -222,85 +258,56 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
         }
     }
 
-    c->numTris = nt;
-    c->keep    = (byte *)ri.Malloc(nt);
-    drop       = c->keep;
-    for (i = 0; i < nt; i++) {
-        const skelIndex_t *t = &sf->pTriangles[i * 3];
-        qboolean           d = (qboolean)(C[t[0]] > 0.5f || C[t[1]] > 0.5f || C[t[2]] > 0.5f);
-        c->keep[i]           = d ? 0 : 1;
-        if (d) {
-            c->numDropped++;
-        } else {
-            c->numKept++;
-        }
-    }
-    (void)drop;
-    if (!c->numDropped || !c->numKept) { // untouched, or wholly on the limb (a glove/hand surface): no rim
-        ri.Free(weld);
-        ri.Free(C);
-        return c;
-    }
+    // worst case: every triangle becomes a quad (6 indexes), 2 splits each
+    c->idx       = (int *)ri.Malloc(nt * 6 * sizeof(int));
+    c->splits    = (limbSplit_t *)ri.Malloc(nt * 2 * sizeof(limbSplit_t));
+    c->capSplits = (limbSplit_t *)ri.Malloc(nt * 2 * sizeof(limbSplit_t));
+    bKeys        = (int *)ri.Malloc(nt * 4 * sizeof(int));
+    cKeys        = (int *)ri.Malloc(nt * 4 * sizeof(int));
+    edgeA        = (int *)ri.Malloc(nt * 3 * sizeof(int));
+    edgeB        = edgeA + nt;
+    nextE        = edgeB + nt;
 
-    // rim edges: a kept triangle's edge whose welded twin belongs to a dropped triangle. Only edges whose two
-    // welded ends both touch a dropped triangle can qualify, which keeps the scan to the cut's own ring.
-    {
-        byte *nearV = (byte *)ri.Malloc(nv);
-        memset(nearV, 0, nv);
-        for (i = 0; i < nt; i++) {
-            if (!c->keep[i]) {
-                for (k = 0; k < 3; k++) {
-                    nearV[weld[sf->pTriangles[i * 3 + k]]] = 1;
-                }
-            }
-        }
-        for (i = 0; i < nv; i++) {
-            C[i] = nearV[weld[i]] ? 1.0f : 0.0f; // C is reused as the "nearV the cut" flag from here on
-        }
-        ri.Free(nearV);
-    }
-    cap    = c->numKept * 3;
-    edgeA  = (int *)ri.Malloc((cap + 1) * sizeof(int) * 4); // never Malloc(0): Z_TagMalloc errors out
-    edgeB  = edgeA + cap;
-    edgeKV = edgeB + cap;
-    nextE  = edgeKV + cap;
     for (i = 0; i < nt; i++) {
         const skelIndex_t *t = &sf->pTriangles[i * 3];
-        if (!c->keep[i]) {
+        int                in[3], cnt = 0, poly[4], np = 0, sExitC = -1, sEnterC = -1;
+        for (k = 0; k < 3; k++) {
+            in[k] = C[t[k]] > 0.5f;
+            cnt += in[k];
+        }
+        if (cnt == 3) {
             continue;
         }
+        if (cnt == 0) {
+            for (k = 0; k < 3; k++) c->idx[c->numIdx++] = t[k];
+            continue;
+        }
+        // walk the winding: keep the outside corners, insert a split on every crossing edge
         for (k = 0; k < 3; k++) {
-            int a = weld[t[k]], b = weld[t[(k + 1) % 3]];
-            int hasDrop = 0, hasKeep = 0, m;
-            if (C[t[k]] == 0.0f || C[t[(k + 1) % 3]] == 0.0f) {
-                continue;
+            int p = t[k], q = t[(k + 1) % 3];
+            if (!in[k]) {
+                poly[np++] = p;
             }
-            for (m = 0; m < nt && !(hasDrop && hasKeep); m++) {
-                const skelIndex_t *u = &sf->pTriangles[m * 3];
-                int                q;
-                if (m == i) {
-                    continue;
-                }
-                for (q = 0; q < 3; q++) {
-                    if (weld[u[q]] == b && weld[u[(q + 1) % 3]] == a) {
-                        if (c->keep[m]) {
-                            hasKeep = 1;
-                        } else {
-                            hasDrop = 1;
-                        }
-                    }
-                }
+            if (in[k] != in[(k + 1) % 3]) {
+                int sb = Limb_SplitFor(c->splits, bKeys, &c->numSplits, p, q, in[k] ? q : p, in[k] ? p : q, C);
+                int sc = Limb_SplitFor(c->capSplits, cKeys, &c->numCapSplits, weld[p], weld[q], in[k] ? q : p,
+                                       in[k] ? p : q, C);
+                poly[np++] = nv + sb;
+                if (in[k]) sEnterC = sc; else sExitC = sc;
             }
-            if (hasDrop && !hasKeep) {
-                edgeA[numEdges]  = a;
-                edgeB[numEdges]  = b;
-                edgeKV[numEdges] = t[k]; // a real vertex at welded a
-                numEdges++;
-            }
+        }
+        for (k = 1; k + 1 < np; k++) { // fan the 3- or 4-gon (convex: a triangle with a corner cut off)
+            c->idx[c->numIdx++] = poly[0];
+            c->idx[c->numIdx++] = poly[k];
+            c->idx[c->numIdx++] = poly[k + 1];
+        }
+        if (sExitC >= 0 && sEnterC >= 0 && sExitC != sEnterC) {
+            edgeA[numEdges]   = sExitC; // body boundary runs exit -> enter
+            edgeB[numEdges++] = sEnterC;
         }
     }
 
-    // chain into loops: the cap walks the rim reversed (b -> a) so it faces away from the kept skin
+    // chain the rim edges into closed loops (open chains = mesh borders: no cap, never a stray fan)
     c->loopStart = (int *)ri.Malloc((numEdges + 1) * sizeof(int));
     c->loopVerts = (int *)ri.Malloc((numEdges + 1) * sizeof(int));
     used         = (byte *)ri.Malloc(numEdges + 1);
@@ -308,7 +315,7 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
     for (i = 0; i < numEdges; i++) {
         nextE[i] = -1;
         for (j = 0; j < numEdges; j++) {
-            if (!used[j] && j != i && edgeA[j] == edgeB[i]) {
+            if (j != i && edgeA[j] == edgeB[i]) {
                 nextE[i] = j;
                 break;
             }
@@ -322,15 +329,15 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
                 continue;
             }
             while (e >= 0 && !used[e] && n < numEdges) {
-                used[e]                  = 1;
-                c->loopVerts[nvLoop++]   = edgeKV[e];
+                used[e]                = 1;
+                c->loopVerts[nvLoop++] = edgeA[e];
                 n++;
                 e = nextE[e];
             }
-            if (e == i && n >= 3) { // closed loop
+            if (e == i && n >= 3) {
                 c->loopStart[nl++] = start;
             } else {
-                nvLoop = start; // open chain (mesh seam / bad topology): no cap, never a stray fan
+                nvLoop = start;
             }
         }
         c->loopStart[nl] = nvLoop;
@@ -339,6 +346,8 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
 
     ri.Free(used);
     ri.Free(edgeA);
+    ri.Free(cKeys);
+    ri.Free(bKeys);
     ri.Free(weld);
     ri.Free(C);
     return c;
@@ -348,8 +357,7 @@ static limbCut_t *Limb_Find(skelSurfaceGame_t *sf, int mask)
 {
     int i;
     for (i = 0; i < LIMB_MAX_CUTS; i++) {
-        if (s_cuts[i].built && s_cuts[i].sf == sf && s_cuts[i].mask == mask
-            && (!s_cuts[i].keep || s_cuts[i].numTris == sf->numTriangles)) {
+        if (s_cuts[i].built && s_cuts[i].sf == sf && s_cuts[i].mask == mask && s_cuts[i].numTris == sf->numTriangles) {
             return &s_cuts[i];
         }
     }
@@ -398,12 +406,12 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, qboolean
                unsigned int baseIndex)
 {
     limbCut_t *c = Limb_Find(sf, mask);
-    int        i, n = 0, l;
+    int        i, n = 0, l, nv = sf->numVerts;
 
     if (!c) {
         c = Limb_Build(skel, sf, mask, tess.xyz[baseVertex]);
     }
-    if (!c->keep) {
+    if (!c->cut) {
         if (capPass) {
             return 0;
         }
@@ -413,38 +421,49 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, qboolean
         return sf->numTriangles * 3;
     }
     if (!capPass) {
-        for (i = 0; i < sf->numTriangles; i++) {
-            if (c->keep[i]) {
-                tess.indexes[baseIndex + n]     = baseVertex + sf->pTriangles[i * 3];
-                tess.indexes[baseIndex + n + 1] = baseVertex + sf->pTriangles[i * 3 + 1];
-                tess.indexes[baseIndex + n + 2] = baseVertex + sf->pTriangles[i * 3 + 2];
-                n += 3;
-            }
+        unsigned int first = tess.numVertexes;
+        if (first + c->numSplits >= SHADER_MAX_VERTEXES || baseIndex + c->numIdx >= SHADER_MAX_INDEXES) {
+            return 0;
         }
-        return n;
+        for (i = 0; i < c->numSplits; i++) {
+            LIMB_LERP_VERT(first + i, baseVertex + c->splits[i].a, baseVertex + c->splits[i].b, c->splits[i].t);
+        }
+        tess.numVertexes += c->numSplits;
+        for (i = 0; i < c->numIdx; i++) {
+            int x = c->idx[i];
+            tess.indexes[baseIndex + i] = x < nv ? baseVertex + x : first + (x - nv);
+        }
+        return c->numIdx;
     }
 
-    // cap pass: per loop, copies of the rim vertices + an apex, appended after the skinned block
+    // cap pass: per loop, the rim (lerped positions) + a centroid apex, with radial UVs
     for (l = 0; l < c->numLoops; l++) {
         int    s0 = c->loopStart[l], cnt = c->loopStart[l + 1] - s0;
         vec3_t cen, nrm, ax, ay;
         int    apex, first;
         float  maxr = 0.0f;
+        vec3_t P[256];
 
-        if (tess.numVertexes + cnt + 1 >= SHADER_MAX_VERTEXES || baseIndex + n + cnt * 3 >= SHADER_MAX_INDEXES) {
-            break;
+        if (cnt > 256 || tess.numVertexes + cnt + 1 >= SHADER_MAX_VERTEXES || baseIndex + n + cnt * 3 >= SHADER_MAX_INDEXES) {
+            continue;
         }
         VectorClear(cen);
-        VectorClear(nrm);
         for (i = 0; i < cnt; i++) {
-            const float *p = tess.xyz[baseVertex + c->loopVerts[s0 + i]];
-            const float *q = tess.xyz[baseVertex + c->loopVerts[s0 + (i + 1) % cnt]];
-            VectorAdd(cen, p, cen);
-            nrm[0] += (p[1] - q[1]) * (p[2] + q[2]); // Newell
+            const limbSplit_t *sp = &c->capSplits[c->loopVerts[s0 + i]];
+            const float       *pa = tess.xyz[baseVertex + sp->a], *pb = tess.xyz[baseVertex + sp->b];
+            P[i][0] = pa[0] + sp->t * (pb[0] - pa[0]);
+            P[i][1] = pa[1] + sp->t * (pb[1] - pa[1]);
+            P[i][2] = pa[2] + sp->t * (pb[2] - pa[2]);
+            VectorAdd(cen, P[i], cen);
+        }
+        VectorScale(cen, 1.0f / cnt, cen);
+        VectorClear(nrm);
+        for (i = 0; i < cnt; i++) { // Newell, in cap (reversed) order
+            const float *p = P[(i + 1) % cnt], *q = P[i];
+            nrm[0] += (p[1] - q[1]) * (p[2] + q[2]);
             nrm[1] += (p[2] - q[2]) * (p[0] + q[0]);
             nrm[2] += (p[0] - q[0]) * (p[1] + q[1]);
         }
-        VectorScale(cen, 1.0f / cnt, cen);
         if (VectorNormalize(nrm) < 1e-6f) {
             continue;
         }
@@ -452,7 +471,7 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, qboolean
         CrossProduct(nrm, ax, ay);
         for (i = 0; i < cnt; i++) {
             vec3_t d;
-            VectorSubtract(tess.xyz[baseVertex + c->loopVerts[s0 + i]], cen, d);
+            VectorSubtract(P[i], cen, d);
             maxr = MAX(maxr, VectorLength(d));
         }
         if (maxr < 0.01f) {
@@ -462,10 +481,10 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, qboolean
         for (i = 0; i < cnt; i++) {
             int    vi = tess.numVertexes++;
             vec3_t d;
-            VectorCopy(tess.xyz[baseVertex + c->loopVerts[s0 + i]], tess.xyz[vi]);
+            VectorCopy(P[i], tess.xyz[vi]);
             tess.xyz[vi][3] = 1.0f;
             LIMB_SET_NORMAL(vi, nrm);
-            VectorSubtract(tess.xyz[vi], cen, d);
+            VectorSubtract(P[i], cen, d);
             LIMB_SET_TC(vi, 0.5f + 0.5f * DotProduct(d, ax) / maxr, 0.5f + 0.5f * DotProduct(d, ay) / maxr);
         }
         apex = tess.numVertexes++;
@@ -474,8 +493,7 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, qboolean
         LIMB_SET_NORMAL(apex, nrm);
         LIMB_SET_TC(apex, 0.5f, 0.5f);
         for (i = 0; i < cnt; i++) {
-            // rim edge a->b on the kept side; the cap runs b->a
-            tess.indexes[baseIndex + n]     = first + (i + 1) % cnt;
+            tess.indexes[baseIndex + n]     = first + (i + 1) % cnt; // the body boundary runs i -> i+1: cap reversed
             tess.indexes[baseIndex + n + 1] = first + i;
             tess.indexes[baseIndex + n + 2] = apex;
             n += 3;
