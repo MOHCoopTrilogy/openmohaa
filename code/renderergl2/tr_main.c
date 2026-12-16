@@ -2083,6 +2083,7 @@ void R_GenerateDrawSurfs( void ) {
 	R_AddWorldSurfaces ();
 
 	R_AddPolygonSurfaces();
+	R_AddTerrainMarkSurfaces(); // HZM [dismember-59] decals on terrain (never called in the gl2 port)
 	}
 
 	// set the projection matrix with the minimum zfar

@@ -693,6 +693,14 @@ Event EV_Sentient_CoopArteryBeat
     "gen",
     "HZM coop - internal: one heartbeat of an open artery"
 );
+Event EV_Sentient_CoopLimbPoolGrow
+(
+    "_coop_limb_pool_grow",
+    EV_DEFAULT,
+    "ii",
+    "step cut",
+    "HZM coop - internal: one ring of the pool spreading under a severed limb's stump"
+);
 Event EV_Sentient_CoopGorePoolGrow
 (
     "_coop_gore_pool_grow",
@@ -853,6 +861,7 @@ CLASS_DECLARATION(Animate, Sentient, NULL) {
     {&EV_Sentient_GetNewActiveWeaponHand, &Sentient::GetNewActiveWeaponHand       },
     {&EV_Sentient_Client_Landing,         &Sentient::EventClientLanding           },
     {&EV_Sentient_CoopGorePoolGrow,       &Sentient::EventCoopGorePoolGrow        }, // HZM coop - gore tier 2
+    {&EV_Sentient_CoopLimbPoolGrow,       &Sentient::EventCoopLimbPoolGrow        }, // [dismember-60]
     {&EV_Sentient_CoopGoreReset,          &Sentient::EventCoopGoreReset           }, // HZM coop - gore tier 1
     {&EV_Sentient_CoopGoreGibMark,        &Sentient::EventCoopGoreGibMark         }, // HZM coop - gore tier 1e
     {&EV_Sentient_CoopGoreDecapMark,      &Sentient::EventCoopGoreDecapMark       }, // HZM coop [user 2026-09-03]
@@ -5875,13 +5884,19 @@ void Sentient::CoopGoreBloodBurst(int bits)
     away.normalize();
 
     // the ground: a pool under the stump (cut) or a wide spray around him (blast)
+    if (first >= 0) {
+        Event *e = new Event(EV_Sentient_CoopLimbPoolGrow); // [dismember-60] the spreading stump pool
+        e->AddInteger(1);
+        e->AddInteger(first);
+        PostEvent(e, 0.25f);
+    }
     if (!blast) {
         tr = G_Trace(stump + Vector(0, 0, 8), vec_zero, vec_zero, stump - Vector(0, 0, 128), this, MASK_DEADSOLID, qfalse,
                      "CoopGoreBloodBurst_pool");
         if (CoopBloodTraceOk(tr) && tr.plane.normal[2] > 0.5f) {
             Decal *pool = new Decal;
-            pool->setShader("coop_bloodpool");
-            pool->setColor(0.082f, 0.008f, 0.0f);
+            pool->setShader("coop_limbbloodpool");
+            pool->setColor(0.19f, 0.012f, 0.008f);
             pool->setOrigin(Vector(tr.endpos) + Vector(tr.plane.normal) * 0.25f);
             pool->setDirection(tr.plane.normal);
             pool->setOrientation("random");
@@ -5898,8 +5913,8 @@ void Sentient::CoopGoreBloodBurst(int bits)
             for (k = 0; k < 2; k++) {
                 Decal *pool = new Decal;
                 Vector off  = k ? away * (6.0f + G_Random(8.0f)) : vec_zero;
-                pool->setShader("coop_bloodpool");
-                pool->setColor(0.24f, 0.02f, 0.015f); // one layer dark red, the overlap near-black: on snow a 0.06 pool was a black hole (cu42)
+                pool->setShader("coop_limbbloodpool");
+                pool->setColor(0.19f, 0.012f, 0.008f); // one layer dark red, the overlap near-black: on snow a 0.06 pool was a black hole (cu42)
                 pool->setOrigin(Vector(tr.endpos) + off + Vector(tr.plane.normal) * 0.25f);
                 pool->setDirection(tr.plane.normal);
                 pool->setOrientation("random");
@@ -8299,3 +8314,54 @@ void Sentient::LandingSound(float volume, int iEquipment)
         PlayNonPvsSound("snd_step_equipment", volume);
     }
 }
+
+// [dismember-60, coordinator QA 2026-12-16] "an unmistakable pool, 40-80 u across, spreading under the stump within
+// ~5 s". Ten rings 0.5 s apart, r 10 -> 36, each traced straight DOWN from where the stump is NOW (the body falls
+// and settles in the first 0.4 s, so the rings gather under the resting stump, never along the shot). Colour: the
+// pool decal's vertex colour IS the rendered colour (the texture only gives the alpha), so a dark wet red that
+// reads on white gravel and on grass - 0.06 was a black hole on snow, 0.082/0.008 near-black maroon.
+void Sentient::EventCoopLimbPoolGrow(Event *ev)
+{
+    static cvar_t *pDbg = NULL;
+    int            step = ev->GetInteger(1), cut = ev->GetInteger(2), t;
+    orientation_t  o;
+    trace_t        tr;
+    Vector         p;
+
+    if (!pDbg) {
+        pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
+    }
+    if (step < 1 || step > 10 || cut < 0 || cut >= COOP_LIMB_CUTS || !edict->tiki) {
+        return;
+    }
+    p = centroid;
+    if ((t = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[cut])) >= 0) {
+        GetTagPositionAndOrientation(t, &o);
+        p = Vector(o.origin);
+    }
+    tr = G_Trace(p + Vector(0, 0, 16), vec_zero, vec_zero, p - Vector(0, 0, 128), this, MASK_DEADSOLID, qfalse,
+                 "CoopLimbPoolGrow");
+    if (tr.fraction < 1.0f && !tr.startsolid && tr.plane.normal[2] > 0.5f) {
+        Decal *d = new Decal;
+        d->setShader("coop_limbbloodpool");
+        d->setColor(0.19f, 0.012f, 0.008f);
+        d->setOrigin(Vector(tr.endpos) + Vector(tr.plane.normal) * 0.25f + Vector(G_CRandom(3), G_CRandom(3), 0));
+        d->setDirection(tr.plane.normal);
+        d->setOrientation("random");
+        d->setRadius(10.0f + 26.0f * (float)(step - 1) / 9.0f + G_Random(3.0f));
+        if (pDbg->integer) {
+            gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d r=%.0f at (%.0f %.0f %.0f) surf=%x\n", entnum, step,
+                      10.0f + 26.0f * (float)(step - 1) / 9.0f, tr.endpos[0], tr.endpos[1], tr.endpos[2], tr.surfaceFlags);
+        }
+    } else if (pDbg->integer) {
+        gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d NO FLOOR under (%.0f %.0f %.0f) frac=%.2f ss=%d\n", entnum, step, p[0], p[1],
+                  p[2], tr.fraction, tr.startsolid);
+    }
+    if (step < 10) {
+        Event *e = new Event(EV_Sentient_CoopLimbPoolGrow);
+        e->AddInteger(step + 1);
+        e->AddInteger(cut);
+        PostEvent(e, 0.5f);
+    }
+}
+

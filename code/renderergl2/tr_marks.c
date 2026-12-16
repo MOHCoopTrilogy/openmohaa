@@ -188,6 +188,92 @@ void R_BoxSurfaces_r(mnode_t *node, vec3_t mins, vec3_t maxs, surfaceType_t **li
 		}
 		mark++;
 	}
+
+	// HZM [dismember-59] terrain patches in this leaf. The gl2 port never walked them, so R_MarkFragments returned
+	// no terrain fragment and EVERY decal on LOD terrain was dropped: bullet marks, blood splats, the corpse pools
+	// and the dismember pools/splash on m5l1a's grass and gravel (coordinator QA: "no pool under the body"). The
+	// back end (RE_AddTerrainMarkToScene, SF_MARK_FRAG, R_TerrainHeightForPoly) was all there.
+	if (tr.world->visTerraPatches) {
+		for (c = 0; c < node->numTerraPatches; c++) {
+			cTerraPatchUnpacked_t *tp = tr.world->visTerraPatches[node->firstTerraPatch + c];
+			int k;
+
+			if (!tp || *listlength >= listsize) {
+				break;
+			}
+			if (tp->x0 > maxs[0] || tp->x0 + 512.f < mins[0] || tp->y0 > maxs[1] || tp->y0 + 512.f < mins[1]) {
+				continue;
+			}
+			for (k = 0; k < *listlength; k++) {
+				if (list[k] == &tp->drawinfo.surfaceType) {
+					break;
+				}
+			}
+			if (k == *listlength) {
+				list[(*listlength)++] = &tp->drawinfo.surfaceType;
+			}
+		}
+	}
+}
+
+/*
+=================
+R_AddMarkFragmentsToTerrain   (HZM [dismember-59], after renderergl1/tr_marks.c)
+
+Every 64 u square of the patch whose bounds meet the mark box: its two triangles (the split the collision uses,
+CM_TerrainSquareType) chopped by the mark's planes. Fragments carry iIndex = patch + 1 so cgame sends them through
+RE_AddTerrainMarkToScene and the back end re-heights them to the patch's current LOD (R_TerrainHeightForPoly).
+=================
+*/
+void R_AddMarkFragments(int numClipPoints, vec3_t clipPoints[2][MAX_VERTS_ON_POLY], int numPlanes, vec3_t *normals, float *dists, int maxPoints, vec3_t pointBuffer, int maxFragments, markFragment_t *fragmentBuffer, int *returnedPoints, int *returnedFragments, vec3_t mins, vec3_t maxs);
+static void R_AddMarkFragmentsToTerrain(cTerraPatchUnpacked_t *tp, int numPlanes, vec3_t *normals, float *dists,
+										int maxPoints, vec3_t pointBuffer, int maxFragments,
+										markFragment_t *fragmentBuffer, int *returnedPoints, int *returnedFragments,
+										vec3_t mins, vec3_t maxs) {
+	int i, j, k, iType, first = *returnedFragments;
+	vec3_t v[4], clipPoints[2][MAX_VERTS_ON_POLY];
+	const byte *h;
+
+	for (i = 0; i < 8; i++) {
+		for (j = 0; j < 8; j++) {
+			float x = tp->x0 + (i << 6), y = tp->y0 + (j << 6);
+
+			if (x > maxs[0] + 1 || x + 64 < mins[0] - 1 || y > maxs[1] + 1 || y + 64 < mins[1] - 1) {
+				continue;
+			}
+			iType = ri.CM_TerrainSquareType(tp - tr.world->terraPatches, i, j);
+			if (!iType) {
+				continue;
+			}
+			h = &tp->heightmap[j * 9 + i];
+			VectorSet(v[0], x, y, (h[0] << 1) + tp->z0 + MARKER_OFFSET);
+			VectorSet(v[1], x + 64, y, (h[1] << 1) + tp->z0 + MARKER_OFFSET);
+			VectorSet(v[2], x + 64, y + 64, (h[10] << 1) + tp->z0 + MARKER_OFFSET);
+			VectorSet(v[3], x, y + 64, (h[9] << 1) + tp->z0 + MARKER_OFFSET);
+			for (k = 0; k < 2; k++) {
+				if ((i + j) & 1) {
+					if (k == 0 && iType == 3) continue;
+					if (k == 1 && iType == 6) continue;
+					if (k == 0) { VectorCopy(v[0], clipPoints[0][0]); VectorCopy(v[3], clipPoints[0][1]); VectorCopy(v[1], clipPoints[0][2]); }
+					else { VectorCopy(v[2], clipPoints[0][0]); VectorCopy(v[1], clipPoints[0][1]); VectorCopy(v[3], clipPoints[0][2]); }
+				} else {
+					if (k == 0 && iType == 5) continue;
+					if (k == 1 && iType == 4) continue;
+					if (k == 0) { VectorCopy(v[3], clipPoints[0][0]); VectorCopy(v[2], clipPoints[0][1]); VectorCopy(v[0], clipPoints[0][2]); }
+					else { VectorCopy(v[1], clipPoints[0][0]); VectorCopy(v[0], clipPoints[0][1]); VectorCopy(v[2], clipPoints[0][2]); }
+				}
+				R_AddMarkFragments(3, clipPoints, numPlanes, normals, dists, maxPoints, pointBuffer, maxFragments,
+								   fragmentBuffer, returnedPoints, returnedFragments, mins, maxs);
+				if (*returnedFragments >= maxFragments) {
+					goto done;
+				}
+			}
+		}
+	}
+done:
+	for (i = first; i < *returnedFragments; i++) {
+		fragmentBuffer[i].iIndex = tp - tr.world->terraPatches + 1;
+	}
 }
 
 /*
@@ -440,6 +526,14 @@ int R_MarkFragments( int numPoints, const vec3_t *points, const vec3_t projectio
 				if ( returnedFragments == maxFragments ) {
 					return returnedFragments;	// not enough space for more fragments
 				}
+			}
+		}
+		else if (*surfaces[i] == SF_TERRAIN_PATCH) {
+			R_AddMarkFragmentsToTerrain((cTerraPatchUnpacked_t *)surfaces[i], numPlanes, normals, dists, maxPoints,
+										pointBuffer, maxFragments, fragmentBuffer, &returnedPoints, &returnedFragments,
+										mins, maxs);
+			if (returnedFragments >= maxFragments) {
+				return returnedFragments;
 			}
 		}
 		else if(*surfaces[i] == SF_TRIANGLES && r_marksOnTriangleMeshes->integer) {

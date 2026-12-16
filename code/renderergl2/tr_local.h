@@ -1924,6 +1924,7 @@ typedef struct srfMarkFragment_s {
 	int iIndex;
 	int numVerts;
 	polyVert_t* verts;
+	qhandle_t hShader; // HZM [dismember-59] terrain marks: the shader kept apart (surfaceType becomes SF_MARK_FRAG)
 } srfMarkFragment_t;
 
 typedef struct cStaticModelUnpacked_s {

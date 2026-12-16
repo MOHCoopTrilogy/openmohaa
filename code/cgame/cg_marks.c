@@ -679,16 +679,16 @@ static int CG_WallBloodFilterFragments(vec3_t *markPoints, markFragment_t *markF
 // HZM coop - the mod's blood marks (see CG_ImpactMark): wall blood + the blood decal shaders the game and the gore tikis lay
 static int CG_IsModBloodShader(int shader)
 {
-    static int         s_h[4], s_reg = 0;
-    static const char *names[4] = {"coop_bloodsplat", "coop_bloodpool", "coop_artery_splat", "bloodsplat"};
+    static int         s_h[5], s_reg = 0;
+    static const char *names[5] = {"coop_bloodsplat", "coop_bloodpool", "coop_artery_splat", "bloodsplat", "coop_limbbloodpool"};
     int                i;
     if (!s_reg) {
         s_reg = 1;
-        for (i = 0; i < 4; i++) {
+        for (i = 0; i < 5; i++) {
             s_h[i] = cgi.R_RegisterShader(names[i]);
         }
     }
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 5; i++) {
         if (s_h[i] > 0 && shader == s_h[i]) {
             return 1;
         }

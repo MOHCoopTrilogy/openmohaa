@@ -158,7 +158,8 @@ protected:
     void             CoopAuditHeldWeapon(void); // HZM coop - bug-2546: an active weapon must be in a hand
     void             DropBloodPool(void);     // HZM coop - persistent blood pool under a killed sentient
     void             CoopGoreTryDripAttach(qboolean corpse); // HZM coop - gore tier 2: attach looping drip FX
-    void             EventCoopGorePoolGrow(Event *ev);       // HZM coop - gore tier 2: growing corpse pool step
+    void             EventCoopGorePoolGrow(Event *ev);
+    void             EventCoopLimbPoolGrow(Event *ev);       // [dismember-60] the pool spreading under a fresh stump       // HZM coop - gore tier 2: growing corpse pool step
     void             CoopGoreUpdateSkinTier(void);           // HZM coop - gore tier 1: flip blood-skin bits
     void             EventCoopGoreReset(Event *ev);          // HZM coop - gore tier 1: script heal hook
     void             CoopGoreTryGibSkins(int meansofdeath, Entity *inflictor); // HZM coop - gore tier 1e: extreme explosion-death skins (index 3)
