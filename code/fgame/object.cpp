@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "sentient.h"
 #include "misc.h"
 #include "explosion.h"
+#include "decals.h" // HZM coop [dismember C2] the landed limb's pool
 #include "gibs.h"
 #include "specialfx.h"
 #include "g_phys.h"
@@ -901,4 +902,379 @@ void HelmetObject::HelmetTouch(Event *ev)
         }
     }
     CoopPropLandSound(this, "coop_helmland");
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// HZM coop [dismember C2] CoopLimbGib - a flying limb (see object.h)
+// ------------------------------------------------------------------------------------------------------------------
+Event EV_CoopLimbGib_Think
+(
+    "_coop_limbgib_think",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop - one physics step of a flying limb",
+    EV_NORMAL
+);
+Event EV_CoopLimbGib_Pool
+(
+    "_coop_limbgib_pool",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop - one ring of the small pool under a landed limb",
+    EV_NORMAL
+);
+
+CLASS_DECLARATION(Entity, CoopLimbGib, "coop_limbgib") {
+    {&EV_CoopLimbGib_Think, &CoopLimbGib::Think},
+    {&EV_CoopLimbGib_Pool,  &CoopLimbGib::Pool },
+    {NULL,                  NULL               }
+};
+
+#define COOP_LIMBGIB_RING 24
+static SafePtr<Entity> s_coopLimbGibs[COOP_LIMBGIB_RING];
+static int             s_coopLimbGibNext = 0;
+
+CoopLimbGib::CoopLimbGib()
+{
+    if (LoadingSavegame) {
+        return;
+    }
+    setSolidType(SOLID_NOT);
+    setMoveType(MOVETYPE_NONE); // Think() moves it
+    m_iSteps  = 0;
+    m_iPools  = 0;
+    m_bLanded = qfalse;
+}
+
+CoopLimbGib::~CoopLimbGib()
+{
+    if (m_pDrip) {
+        m_pDrip->PostEvent(EV_Remove, 0);
+    }
+}
+
+static void CoopLimbGib_Register(Entity *gib)
+{
+    static cvar_t *pMax = NULL;
+    int            cap, i, live = 0;
+
+    if (!pMax) {
+        pMax = gi.Cvar_Get("coop_limbGibMax", "24", CVAR_ARCHIVE);
+    }
+    cap = pMax->integer < 1 ? 1 : (pMax->integer > COOP_LIMBGIB_RING ? COOP_LIMBGIB_RING : pMax->integer);
+    for (i = 0; i < COOP_LIMBGIB_RING; i++) {
+        if (s_coopLimbGibs[i]) {
+            live++;
+        }
+    }
+    if (live >= cap) { // retire the oldest: the piece just thrown is the one the player is watching
+        for (i = 0; i < COOP_LIMBGIB_RING; i++) {
+            int idx = (s_coopLimbGibNext + i) % COOP_LIMBGIB_RING;
+            if (s_coopLimbGibs[idx]) {
+                Event *fade = new Event(EV_Fade);
+                fade->AddFloat(1.0f);
+                s_coopLimbGibs[idx]->PostEvent(fade, 0.0f);
+                s_coopLimbGibs[idx] = NULL;
+                break;
+            }
+        }
+    }
+    s_coopLimbGibs[s_coopLimbGibNext] = gib;
+    s_coopLimbGibNext                 = (s_coopLimbGibNext + 1) % COOP_LIMBGIB_RING;
+}
+
+static Vector CoopLimbGib_RowMul(const Vector& m, const float ax[3][3])
+{
+    return Vector(ax[0]) * m[0] + Vector(ax[1]) * m[1] + Vector(ax[2]) * m[2];
+}
+
+void CoopLimbGib::Place(void)
+{
+    float ax[3][3];
+
+    AnglesToAxis(m_vAng, ax);
+    setOrigin(m_vPivot - CoopLimbGib_RowMul(m_vJ, ax));
+    setAngles(m_vAng);
+    if (m_bLanded) {
+        Vars()->SetVariable("pivot", m_vPivot); // dev hooks: where the piece itself lies (the origin is not on it)
+    }
+}
+
+// victim: the body it came off (same model); rootName / nextName: the cut joint and the next joint down the limb
+// (NULL for a hand / foot: the pivot is then a little past the wrist / ankle)
+void CoopLimbGib::Launch(
+    Entity *victim, const str& modelName, int cut, int keepBits, const char *rootName, const char *nextName, const Vector& vel,
+    const Vector& avel, qboolean bleeds
+)
+{
+    static cvar_t *pDrip = NULL;
+    orientation_t  ob, ov, on;
+    int            tR, tN, i, j, k, ns, nv;
+    float          E[3][3];
+    Vector         nextM, J;
+
+    if (!pDrip) {
+        pDrip = gi.Cvar_Get("coop_limbDripTime", "30", CVAR_ARCHIVE);
+    }
+    model                                  = modelName;
+    level.skel_index[edict->s.number]      = -1;
+    gi.setmodel(edict, model.c_str()); // gi.setmodel directly: Entity::setModel would prefix "models/" (decap notes)
+    setScale(victim->edict->s.scale);
+    // FROZEN in the victim's pose at the cut. Not the bind pose (the head gib's trick): a skd bind pose is every bone
+    // at identity rotation, fine for a one-bone head but a crushed ribbon for a multi-bone arm (measured 2026-12-16).
+    // An Entity never advances s.frameInfo, so the copied times hold and client and server keep this pose.
+    for (i = 0; i < MAX_FRAMEINFOS; i++) {
+        edict->s.frameInfo[i] = victim->edict->s.frameInfo[i];
+    }
+    edict->s.actionWeight = victim->edict->s.actionWeight;
+    // no bone controllers (head / torso aim): the client applies them to the spine and everything under it, the
+    // server tag maths need not - one disagreement there and the piece lands where the server does not think it is
+    for (i = 0; i < NUM_BONE_CONTROLLERS; i++) {
+        edict->s.bone_tag[i] = -1;
+        VectorClear(edict->s.bone_angles[i]);
+        edict->s.bone_quat[i][0] = edict->s.bone_quat[i][1] = edict->s.bone_quat[i][2] = 0.0f;
+        edict->s.bone_quat[i][3] = 1.0f;
+    }
+    if (!edict->tiki || (tR = gi.Tag_NumForName(edict->tiki, rootName)) < 0) {
+        PostEvent(EV_Remove, 0);
+        return;
+    }
+    // the victim's skin tier (soaked / tier-2 gore skins) on the piece, matched by surface name
+    ns = gi.TIKI_NumSurfaces(edict->tiki);
+    nv = gi.TIKI_NumSurfaces(victim->edict->tiki);
+    ns = ns > 30 ? 30 : ns;
+    nv = nv > 30 ? 30 : nv;
+    for (i = 0; i < ns; i++) {
+        const char *sn = gi.Surface_NumToName(edict->tiki, i);
+        for (j = 0; sn && j < nv; j++) {
+            const char *vn = gi.Surface_NumToName(victim->edict->tiki, j);
+            if (vn && !Q_stricmp(sn, vn)) {
+                edict->s.surfaces[i] = victim->edict->s.surfaces[j] & (MDL_SURFACE_SKINOFFSET_BIT0 | MDL_SURFACE_SKINOFFSET_BIT1);
+                break;
+            }
+        }
+    }
+    edict->s.surfaces[31] = 0;
+    edict->s.surfaces[30] = (byte)(0x80 | (cut & 0xf) | keepBits);
+
+    // bind pose, measured at angles 0
+    setAngles(vec_zero);
+    setOrigin(victim->origin);
+    GetTagPositionAndOrientation(tR, &ob);
+    m_vRootM = Vector(ob.origin) - origin;
+    tN       = nextName ? gi.Tag_NumForName(edict->tiki, nextName) : -1;
+    if (tN >= 0) {
+        GetTagPositionAndOrientation(tN, &on);
+        nextM = Vector(on.origin) - origin;
+    } else {
+        nextM = m_vRootM + Vector(ob.axis[0]) * 7.0f; // a hand / foot: its bone runs along its own +X
+    }
+    m_vAxisM = nextM - m_vRootM;
+    if (m_vAxisM.length() < 0.01f) {
+        m_vAxisM = Vector(ob.axis[0]);
+    }
+    m_vAxisM.normalize();
+    m_vJ = m_vRootM + (nextM - m_vRootM) * 0.5f;
+
+    // the victim's joint, now: the piece starts exactly where it was, turned the way it was
+    ((Animate *)victim)->GetTagPositionAndOrientation(tR, &ov);
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            E[i][j] = 0.0f;
+            for (k = 0; k < 3; k++) {
+                E[i][j] += ob.axis[k][i] * ov.axis[k][j]; // Mb^T * Mv (rows = forward / left / up)
+            }
+        }
+    }
+    MatrixToEulerAngles(E, m_vAng);
+    J        = m_vJ - m_vRootM;
+    m_vPivot = Vector(ov.origin) + CoopLimbGib_RowMul(J, E);
+    m_vVel   = vel;
+    m_vAvel  = avel;
+    Place();
+    m_iRootTag = tR;
+    {
+        static cvar_t *pDbg = NULL;
+        orientation_t  oc;
+
+        if (!pDbg) {
+            pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
+        }
+        if (pDbg->integer) {
+            GetTagPositionAndOrientation(tR, &oc);
+            gi.Printf(
+                "^~^~^ LIMBGIB launch ent=%d cut=%d victim_joint=(%.1f %.1f %.1f) gib_joint=(%.1f %.1f %.1f) pivot=(%.1f %.1f %.1f) "
+                "rootM=(%.1f %.1f %.1f) ang=(%.0f %.0f %.0f)\n",
+                entnum, cut, ov.origin[0], ov.origin[1], ov.origin[2], oc.origin[0], oc.origin[1], oc.origin[2],
+                m_vPivot[0], m_vPivot[1], m_vPivot[2], m_vRootM[0], m_vRootM[1], m_vRootM[2], m_vAng[0], m_vAng[1], m_vAng[2]
+            );
+        }
+    }
+
+    if (bleeds && pDrip->value > 0.0f) {
+        Animate *drip = new Animate;
+
+        drip->setModel("models/fx/coop_blooddrip.tik");
+        drip->setSolidType(SOLID_NOT);
+        if (drip->attach(entnum, tR, qfalse, Vector(1.0f, 0, 0))) {
+            drip->PostEvent(EV_Remove, pDrip->value);
+            m_pDrip = drip;
+        } else {
+            delete drip;
+        }
+    }
+    Vars()->SetVariable("pivot", m_vPivot);
+    SetTargetName("coop_limbgib"); // $coop_limbgib: the dev hooks look at the pieces (dismember.scr "viewgib")
+    CoopLimbGib_Register(this);
+    PostEvent(EV_CoopLimbGib_Think, level.frametime);
+}
+
+void CoopLimbGib::Think(Event *ev)
+{
+    float   dt = level.frametime, ax[3][3];
+    Vector  np;
+    trace_t tr;
+    int     mask = MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP);
+
+    if (m_bLanded) {
+        return;
+    }
+    m_vVel[2] -= 800.0f * dt;
+    np = m_vPivot + m_vVel * dt;
+    tr = G_Trace(m_vPivot, Vector(-3, -3, -3), Vector(3, 3, 3), np, this, mask, qfalse, "CoopLimbGib::Think");
+    m_vAng += m_vAvel * dt;
+    if (tr.startsolid || tr.allsolid) {
+        m_bLanded = qtrue; // started inside something: stop where it is rather than sink through
+    } else if (tr.fraction < 1.0f) {
+        Vector n(tr.plane.normal);
+
+        m_vPivot = Vector(tr.endpos);
+        if (n[2] > 0.7f && m_vVel.length() < 140.0f) {
+            m_bLanded = qtrue;
+        } else {
+            m_vVel = (m_vVel - n * (1.6f * (m_vVel * n))) * 0.5f;
+            m_vAvel *= 0.6f;
+            if (n[2] > 0.7f) {
+                m_vAvel[0] *= 0.5f; // it rolls rather than flips once it is skidding
+                m_vAvel[2] *= 0.5f;
+            }
+        }
+    } else {
+        m_vPivot = np;
+    }
+    if (++m_iSteps > 300) {
+        m_bLanded = qtrue; // ~15 s of falling: off a cliff, stop thinking
+    }
+    if (m_bLanded && gi.Cvar_Get("coop_limbGibTest", "0", 0)->integer >= 2) {
+        Place(); // dev: no lie-down, the piece keeps the pose it came off in
+        return;
+    }
+    if (m_bLanded) {
+        // lie it down: turn the bone level so neither end sinks into the floor or sticks up in the air
+        Vector d, r;
+        float  rows[3][3];
+
+        AnglesToAxis(m_vAng, ax);
+        d = CoopLimbGib_RowMul(m_vAxisM, ax);
+        r = Vector(d[1], -d[0], 0.0f); // d x up
+        if (r.length() <= 0.01f) {
+            r = Vector(1, 0, 0); // it came down end-on: any level axis tips it over
+        }
+        if (fabs(d[2]) > 0.03f) {
+            float deg = RAD2DEG(asin(fabs(d[2]) > 1.0f ? 1.0f : fabs(d[2])));
+            vec3_t dd;
+
+            r.normalize();
+            RotatePointAroundVector(dd, r, d, deg);
+            if (fabs(dd[2]) > fabs(d[2])) {
+                deg = -deg;
+            }
+            for (int i = 0; i < 3; i++) {
+                RotatePointAroundVector(rows[i], r, ax[i], deg);
+            }
+            MatrixToEulerAngles(rows, m_vAng);
+        }
+        // then roll it about its own bone so the rest of the (hidden) body sits ABOVE it: the entity is lit from its
+        // origin's light grid, and an origin under the floor lit the piece black
+        {
+            Vector o, op, up(0, 0, 1);
+            float  rows2[3][3], th;
+            vec3_t t;
+
+            AnglesToAxis(m_vAng, ax);
+            d = CoopLimbGib_RowMul(m_vAxisM, ax);
+            d.normalize();
+            o  = Vector(0, 0, 0) - CoopLimbGib_RowMul(m_vJ, ax);
+            op = o - d * (o * d);
+            if (op.length() > 0.5f) {
+                Vector upp = up - d * (up * d), cr;
+
+                op.normalize();
+                if (upp.length() > 0.01f) {
+                    upp.normalize();
+                    cr.CrossProduct(op, upp);
+                    th = RAD2DEG(atan2(cr * d, op * upp));
+                    RotatePointAroundVector(t, d, op, th);
+                    if (Vector(t) * upp < 0.99f) {
+                        th = -th;
+                    }
+                    for (int i = 0; i < 3; i++) {
+                        RotatePointAroundVector(rows2[i], d, ax[i], th);
+                    }
+                    MatrixToEulerAngles(rows2, m_vAng);
+                }
+            }
+        }
+        tr = G_Trace(m_vPivot + Vector(0, 0, 8), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 24), this, mask, qfalse,
+                     "CoopLimbGib::Land");
+        if (tr.fraction < 1.0f && !tr.startsolid) {
+            m_vPivot = Vector(tr.endpos) + Vector(0, 0, 3.5f); // a limb's half-thickness
+        }
+        m_vVel = m_vAvel = vec_zero;
+        Place();
+        {
+            static cvar_t *pDbg = NULL;
+            orientation_t  oc;
+
+            if (!pDbg) {
+                pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
+            }
+            if (pDbg->integer) {
+                GetTagPositionAndOrientation(m_iRootTag, &oc);
+                gi.Printf("^~^~^ LIMBGIB land ent=%d pivot=(%.1f %.1f %.1f) joint=(%.1f %.1f %.1f) origin=(%.1f %.1f %.1f)\n",
+                          entnum, m_vPivot[0], m_vPivot[1], m_vPivot[2], oc.origin[0], oc.origin[1], oc.origin[2],
+                          origin[0], origin[1], origin[2]);
+            }
+        }
+        if (m_pDrip) {
+            PostEvent(EV_CoopLimbGib_Pool, 0.2f);
+        }
+        return;
+    }
+    Place();
+    PostEvent(EV_CoopLimbGib_Think, dt);
+}
+
+void CoopLimbGib::Pool(Event *ev)
+{
+    trace_t tr;
+    Decal  *decal;
+
+    tr = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 40), this, MASK_SOLID, qfalse,
+                 "CoopLimbGib::Pool");
+    if (tr.fraction >= 1.0f || tr.startsolid) {
+        return;
+    }
+    decal = new Decal;
+    decal->setShader("coop_bloodpool");
+    decal->setColor(0.082f, 0.008f, 0.0f);
+    decal->setOrigin(Vector(tr.endpos) + Vector(tr.plane.normal) * 0.25f);
+    decal->setDirection(tr.plane.normal);
+    decal->setOrientation("random");
+    decal->setRadius(5.0f + 2.5f * m_iPools + G_Random(1.5f));
+    if (++m_iPools < 5) {
+        PostEvent(EV_CoopLimbGib_Pool, 1.2f + 0.6f * m_iPools);
+    }
 }

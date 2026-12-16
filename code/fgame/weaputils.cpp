@@ -41,6 +41,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "scriptmaster.h"
 
 #include <chrono> // HZM coop [shrapnel] coop_shrapnelDbg burst cost
+extern int    g_iCoopBlastCtx;     // HZM coop [dismember C1] sentient.cpp: the blast in progress
+extern vec3_t g_vCoopBlastOrigin;
 
 constexpr unsigned long MAX_TRAVEL_DIST = 16216;
 
@@ -4082,7 +4084,10 @@ static void CoopShrapFragment(coopShrapBurst_t& b, const Vector& dir, float len)
         }
 
         int loc = tr.location;
-        ent->Damage(
+        {
+            int iPrevCtx = g_iCoopBlastCtx; // HZM coop [dismember C1]: a fragment pools by its hit location
+            g_iCoopBlastCtx = 2;
+            ent->Damage(
             b.inflictor ? b.inflictor : world,
             b.attacker ? b.attacker : world,
             pts,
@@ -4094,6 +4099,8 @@ static void CoopShrapFragment(coopShrapBurst_t& b, const Vector& dir, float len)
             b.mod,
             loc
         );
+            g_iCoopBlastCtx = iPrevCtx;
+        }
         b.hits++;
         b.dmg += pts;
 
@@ -4601,7 +4608,19 @@ void RadiusDamage(
                     }
                 }
 
-                ent->Damage(inflictor, attacker, points, org, dir, vec_zero, knockback, DAMAGE_RADIUS, mod);
+                {
+                    // HZM coop [dismember C1]: the victim's limb rule needs the REAL blast centre (the position
+                    // passed on is his centroid); nested blasts (a pain script blowing a barrel) save / restore.
+                    int    iPrevCtx = g_iCoopBlastCtx;
+                    vec3_t vPrevOrg;
+
+                    VectorCopy(g_vCoopBlastOrigin, vPrevOrg);
+                    g_iCoopBlastCtx = 1;
+                    VectorCopy(origin, g_vCoopBlastOrigin);
+                    ent->Damage(inflictor, attacker, points, org, dir, vec_zero, knockback, DAMAGE_RADIUS, mod);
+                    g_iCoopBlastCtx = iPrevCtx;
+                    VectorCopy(vPrevOrg, g_vCoopBlastOrigin);
+                }
 
                 if (bBlastStamped && blastPtr) {
                     blastPtr->Vars()->SetVariable("coop_blastTier", 0);

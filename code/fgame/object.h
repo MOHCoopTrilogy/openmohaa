@@ -110,6 +110,42 @@ public:
     void   CoopHeadSettle(Event *ev);
 };
 
+// HZM coop [dismember C2] A FLYING LIMB. The victim's own model frozen in his pose at the cut, drawn through the renderer's
+// KEEP mask (s.surfaces[30] = 0x80 | cut | 0x10 next joint gone | 0x20 hand/foot gone): only the severed chain, capped.
+// Physics is its own and simple, on the limb's PIVOT (mid-bone), not on the origin: the bind-pose limb hangs far from
+// the model origin, so the origin is re-derived every think from the pivot and the spin - origin = pivot - J * axis.
+// SOLID_NOT (nothing walks into it, nothing shoots it); it traces its own pivot with the world-only mask. It leaks: a
+// drip emitter rides the root (the trail), and a small pool grows where it lands. A global ring (coop_limbGibMax)
+// fades the oldest.
+class CoopLimbGib : public Entity
+{
+public:
+    CLASS_PROTOTYPE(CoopLimbGib);
+
+    CoopLimbGib();
+    ~CoopLimbGib();
+    void Launch(
+        Entity *victim, const str& modelName, int cut, int keepBits, const char *rootName, const char *nextName, const Vector& vel,
+        const Vector& avel, qboolean bleeds
+    );
+    void Think(Event *ev);
+    void Pool(Event *ev);
+
+    Vector          m_vPivot;    // world pivot
+    Vector          m_vVel;
+    Vector          m_vAng;      // entity angles
+    Vector          m_vAvel;
+    Vector          m_vJ;        // model-space pivot (scaled)
+    Vector          m_vAxisM;    // model-space bone direction (root -> next joint), unit
+    Vector          m_vRootM;    // model-space root joint (scaled)
+    int             m_iSteps;
+    int             m_iRootTag;
+    int             m_iPools;
+    qboolean        m_bLanded;
+    SafePtr<Entity> m_pDrip;
+    void            Place(void);
+};
+
 // HZM coop [user 2026-09-04] MAGAZINE EJECT. "on reload, magazines drop to the floor and bounce
 // realistically ... enemies and allies do it too ... lets make sure people dont be getting stuck on
 // them." Same family as HelmetObject / HeadGibObject above, with three deliberate differences:

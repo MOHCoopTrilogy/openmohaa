@@ -3,7 +3,8 @@
 
 static cvar_t *r_coopLimbTest = NULL;
 
-#define LIMB_NUM_CUTS 8
+#define LIMB_NUM_CUTS 12 // 0-7 shoulder/elbow/hip/knee (s.surfaces[31]), 8-11 wrists/ankles (s.surfaces[30] bits 4-7)
+#define LIMB_KEEP     0x40000000 // mask flag: draw ONLY cut (mask >> 16) & 0xf minus the low bits (a flying piece)
 static const char *const s_cutRoots[LIMB_NUM_CUTS][2] = {
     {"Bip01 R UpperArm", "helper Relbow"},
     {"Bip01 R Forearm", NULL},
@@ -13,6 +14,10 @@ static const char *const s_cutRoots[LIMB_NUM_CUTS][2] = {
     {"Bip01 R Calf", NULL},
     {"Bip01 L Thigh", NULL},
     {"Bip01 L Calf", NULL},
+    {"Bip01 R Hand", NULL},
+    {"Bip01 L Hand", NULL},
+    {"Bip01 R Foot", NULL},
+    {"Bip01 L Foot", NULL},
 };
 
 // ------------------------------------------------------------------ per-skd bone chain masks (from the file)
@@ -23,7 +28,7 @@ static const char *const s_cutRoots[LIMB_NUM_CUTS][2] = {
 typedef struct {
     skelHeaderGame_t *skel;
     int               numBones;
-    byte              chain[LIMB_MAX_BONES]; // cut bits whose chain contains this skd bone
+    unsigned short    chain[LIMB_MAX_BONES]; // cut bits whose chain contains this skd bone
     qboolean          ok;
 } limbSkd_t;
 
@@ -107,8 +112,11 @@ static const limbSkd_t *Limb_SkdFor(skelHeaderGame_t *skel)
         int guard = 0;
         for (k = b; k >= 0 && guard < LIMB_MAX_BONES; k = parent[k], guard++) {
             for (c = 0; c < LIMB_NUM_CUTS; c++) {
-                if (!Q_stricmp(names[k], s_cutRoots[c][0]) || (s_cutRoots[c][1] && !Q_stricmp(names[k], s_cutRoots[c][1]))) {
-                    e->chain[b] |= (byte)(1 << c);
+                if (!Q_stricmp(names[k], s_cutRoots[c][0]) || (s_cutRoots[c][1] && !Q_stricmp(names[k], s_cutRoots[c][1]))
+                    || (parent[k] < 0 && !Q_stricmp(parents[k], s_cutRoots[c][0]))) {
+                    // (the last test: a part skd - hands, boots - holds only the fingers / toes, whose parent is the
+                    // body skd's Bip01 R Hand; the walk ends there, so the root is matched by its name)
+                    e->chain[b] |= (unsigned short)(1 << c);
                 }
             }
         }
@@ -255,7 +263,15 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
     C = (float *)ri.Malloc(nv * sizeof(float));
     v = sf->pVerts;
     for (i = 0; i < nv; i++) {
-        C[i] = Limb_VertChain(v, sk, mask);
+        if (mask & LIMB_KEEP) {
+            // the piece: "removed" = off the kept chain, or on a part already gone below it. Same isoline rule, so
+            // the root rim and any lower rim are cut and capped exactly like a stump.
+            float ck = Limb_VertChain(v, sk, 1 << ((mask >> 16) & 0xf)), cm = Limb_VertChain(v, sk, mask & 0xfff);
+            C[i] = 1.0f - ck + cm;
+            C[i] = C[i] < 0.0f ? 0.0f : (C[i] > 1.0f ? 1.0f : C[i]);
+        } else {
+            C[i] = Limb_VertChain(v, sk, mask);
+        }
         if (C[i] > 0.5f) nIn++; else nOut++;
         v = (const skeletorVertex_t *)((const byte *)v + sizeof(skeletorVertex_t)
                                        + sizeof(skeletorMorph_t) * v->numMorphs + sizeof(skelWeight_t) * v->numWeights);
@@ -458,8 +474,25 @@ int R_LimbMaskFor(const trRefEntity_t *ent)
     if (ent->e.renderfx & (RF_FIRST_PERSON | RF_DEPTHHACK)) {
         return 0;
     }
-    mask = ent->e.surfaces[31] | (r_coopLimbTest->integer & 0xff);
-    return mask & 0xff;
+    if (ent->e.surfaces[30] & 0x80) {
+        // C2 KEEP: a flying piece (game.dll CoopLimbGib) - the same model, only the cut's own chain drawn, capped at
+        // its root. s.surfaces[30]: bits 0-3 which cut, bit 4 its next joint already gone, bit 5 its hand/foot gone.
+        int k = ent->e.surfaces[30] & 0xf, side, minus = 0;
+
+        if (k >= LIMB_NUM_CUTS) {
+            return 0;
+        }
+        side = k < 8 ? k / 2 : k - 8;
+        if ((ent->e.surfaces[30] & 0x10) && k < 8 && !(k & 1)) {
+            minus |= 1 << (2 * side + 1);
+        }
+        if ((ent->e.surfaces[30] & 0x20) && k < 8) {
+            minus |= 1 << (8 + side);
+        }
+        return LIMB_KEEP | (k << 16) | minus;
+    }
+    mask = ent->e.surfaces[31] | (((ent->e.surfaces[30] >> 4) & 0xf) << 8) | (r_coopLimbTest->integer & 0xfff);
+    return mask & 0xfff;
 }
 
 static shader_t *s_capShader, *s_bloodShader;
@@ -568,6 +601,78 @@ static void Limb_CapVert(int vi, const vec3_t p, vec3_t n, float u, float v)
 #define LIMB_CAP_RING   0.58f // inner ring at this fraction of the rim radius
 #define LIMB_BONE_SIDES 6
 
+// The cloth below a fresh cut takes the gore tier 4 wound (tr_gore.c): its stamp carries a gravity-aligned trickle,
+// so blood runs DOWN the uniform from the stump. Fed as two synthetic bullet segments into the same pending queue the
+// cgame's real impacts use, ending on band vertices right at the rim (the stamp lands on the kept side), once per new
+// cut per entity. No new system: R_GoreSkelSurfaceCheck finds the triangle, R_GoreCommitPending paints it.
+static int s_limbSeenMask[MAX_GENTITIES], s_limbSeenFrame[MAX_GENTITIES], s_limbPrevMask[MAX_GENTITIES];
+
+static void Limb_WoundRuns(limbCut_t *c, int nv, unsigned int baseVertex, int mask)
+{
+    trRefEntity_t *ent = backEnd.currentEntity;
+    int            en, i, k, cnt = 0, pick[2], got = 0;
+
+    if (!ent || ent == &tr.worldEntity || !c->bandA || !c->numLoops) {
+        return;
+    }
+    en = ent->e.entityNumber;
+    if (en < 0 || en >= MAX_GENTITIES) {
+        return;
+    }
+    if (s_limbSeenFrame[en] != tr.frameCount) {
+        s_limbPrevMask[en]  = (s_limbSeenFrame[en] == tr.frameCount - 1 || s_limbSeenMask[en]) ? s_limbSeenMask[en] : 0;
+        s_limbSeenMask[en]  = mask;
+        s_limbSeenFrame[en] = tr.frameCount;
+    }
+    if (!(mask & ~s_limbPrevMask[en])) {
+        return; // not new on this entity
+    }
+    for (i = 0; i < nv; i++) {
+        cnt += c->bandA[i] > 0.55f;
+    }
+    if (!cnt) {
+        return;
+    }
+    pick[0] = cnt / 3;
+    pick[1] = (2 * cnt) / 3;
+    for (i = 0, k = 0; i < nv && got < 2; i++) {
+        if (c->bandA[i] <= 0.55f) {
+            continue;
+        }
+        if (k == pick[got]) {
+            const float *p = tess.xyz[baseVertex + i];
+            const float *G = c->loopGeo;
+            float        best = 1e9f, d, dn;
+            vec3_t       r, ls, le, ws, we;
+            int          l, a;
+
+            for (l = 0; l < c->numLoops; l++) { // the nearest rim loop gives the outward direction
+                d = Distance(p, &c->loopGeo[l * 7]);
+                if (d < best) {
+                    best = d;
+                    G    = &c->loopGeo[l * 7];
+                }
+            }
+            VectorSubtract(p, G, r);
+            dn = DotProduct(r, &G[3]);
+            VectorMA(r, -dn, &G[3], r);
+            if (VectorNormalize(r) > 0.01f) {
+                VectorMA(p, 10.0f, r, ls);
+                VectorMA(p, -0.5f, r, le);
+                VectorCopy(ent->e.origin, ws);
+                VectorCopy(ent->e.origin, we);
+                for (a = 0; a < 3; a++) {
+                    VectorMA(ws, ls[a], ent->e.axis[a], ws);
+                    VectorMA(we, le[a], ent->e.axis[a], we);
+                }
+                RE_GoreImpact(ws, we);
+            }
+            got++;
+        }
+        k++;
+    }
+}
+
 int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass, unsigned int baseVertex,
                unsigned int baseIndex)
 {
@@ -591,6 +696,11 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass
     }
     if (c->numLoops) {
         Limb_RimCompute(c, baseVertex);
+        if (pass == LIMB_PASS_BODY) {
+            if (!(mask & LIMB_KEEP)) {
+                Limb_WoundRuns(c, nv, baseVertex, mask);
+            }
+        }
     }
 
     if (pass == LIMB_PASS_BODY || pass == LIMB_PASS_BLOOD) {
