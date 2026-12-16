@@ -5280,6 +5280,18 @@ void Sentient::CoopLimbDamage(
         k     = damage / 120.0f;
         k     = k < 0.25f ? 0.25f : (k > 1.0f ? 1.0f : k);
 
+        {
+            // chunks: meat off the blast-facing side - a direct hit or a close blast always, a near one usually, a
+            // medium one sometimes (chunks only, no limb); far: nothing. Shared art, the gore-chunk frame budget.
+            float  dd = (centroid - blast).length(), cl = 1.0f - dd / (reach * 1.6f);
+            int    n  = direct ? 4 : (cl > 0.6f ? 3 : (cl > 0.35f ? 2 : (cl > 0.15f && G_Random(1.0f) < 0.6f ? 1 : 0)));
+            Vector cd = centroid - blast;
+
+            if (n > 0 && cd.length() > 0.01f) {
+                cd.normalize();
+                CoopGoreThrowChunks(centroid, cd, n, "models/fx/coop_gorechunk.tik", 0.8f);
+            }
+        }
         if (direct) {
             int   nearSide = -1, extra = 0;
             float nd       = 1e9f;
