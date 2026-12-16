@@ -92,6 +92,10 @@ public:
     void Archive(Archiver& arc);
 };
 
+// HZM coop [dismember C2] one wall-blood spatter mark at a trace end (the CoopWallBloodFx layout: spread type 0 mist,
+// 1 streak, 2 splash, 3 drip; laid along dir projected on the surface; runs = cgame runs down a wall). False = budget.
+bool G_CoopBloodMark(const Vector& end, const Vector& normal, const Vector& dir, int type, float radius, int runs);
+
 class Sentient : public Animate
 {
 protected:
@@ -173,6 +177,7 @@ protected:
     void             CoopLimbDamage(Entity *attacker, Entity *inflictor, float damage, const Vector &position, int meansofdeath, int location, qboolean corpse); // HZM coop [dismember C1] the weapon rule table
     void             CoopLimbCut(int bits, Entity *attacker, int meansofdeath, qboolean corpse); // HZM coop [dismember C1] apply a cut (s.surfaces[31])
     void             CoopLimbThrow(int cut, int prev, qboolean corpse); // HZM coop [dismember C2] the piece flies
+    void             CoopGoreBloodBurst(int bits); // HZM coop [dismember C2] ground splash + wall spatter of a cut / blast
     int              CoopLimbBits(void); // HZM coop [dismember C1] all 12 cut bits (s.surfaces[31] + [30] bits 4-7)
     int              CoopLimbIndexForPos(const Vector &pos); // HZM coop [dismember C1] a corpse hit -> the nearest limb segment
     void             CoopLimbAttachDrip(int cut, qboolean corpse); // HZM coop [dismember C1] the stump ooze

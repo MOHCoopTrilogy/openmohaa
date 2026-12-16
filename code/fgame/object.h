@@ -144,6 +144,19 @@ public:
     qboolean        m_bLanded;
     SafePtr<Entity> m_pDrip;
     void            Place(void);
+    // [dismember-34, user 2026-12-16] "never fall off the map": a real bounce / roll / slide on its pivot, a last good
+    // position it snaps back to whenever it ends up in solid, smears where it hits, floats in water
+    Vector          m_vGood;
+    float           m_fHalf;   // half the bone length (rest: both ends traced to the floor)
+    int             m_iRest;
+    int             m_iStuck;
+    int             m_iSmears;
+    float           m_fSpawnZ;
+    Vector          m_vSpawn;  // [dismember-43] where it came off (open air): the rest spot must be in sight of it or
+                               // above any floor between them
+    Vector          m_vVisGround; // [dismember-44] the last spot it touched VISIBLE ground (not nodraw / sky)
+    qboolean        m_bVisGround;
+    void            Settle(void);
 };
 
 // HZM coop [user 2026-09-04] MAGAZINE EJECT. "on reload, magazines drop to the floor and bounce

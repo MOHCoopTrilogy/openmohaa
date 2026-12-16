@@ -2760,6 +2760,93 @@ void Sentient::CoopWallBloodFx(Entity *attacker, int location, int meansofdeath,
 }
 #undef WB_WHY
 
+// HZM coop [dismember C2, user 2026-12-16] "explosions and gore should create pools of blood on the ground and hit
+// objects nearby". The CoopWallBloodFx mark, callable from anywhere (the burst below, the flying limbs' smears).
+// Budget: 24 marks a server frame across every caller; cgame caps the live coop_wallblood_* marks (coop_wallBloodMax).
+bool G_CoopBloodMark(const Vector& end, const Vector& normal, const Vector& dir, int type, float radius, int runs)
+{
+    static const char *s_t[4] = {"mist", "streak", "splash", "drip"};
+    static int         s_iFrame = -1, s_iThis = 0;
+    vec3_t             nq, perp, rot, ax, c;
+    Vector             vN(normal), vWant;
+    float              deg, cosi, aspect;
+    Decal             *decal;
+
+    if (!com_blood->integer) {
+        return false;
+    }
+    if (s_iFrame != level.framenum) {
+        s_iFrame = level.framenum;
+        s_iThis  = 0;
+    }
+    if (s_iThis >= 24) {
+        return false;
+    }
+    s_iThis++;
+    type = type < 0 ? 0 : (type > 3 ? 3 : type);
+    if (type == 3 && fabs(normal[2]) >= 0.3f) {
+        type = 2; // a drip only runs on a wall
+    }
+    ByteToDir(DirToByte(vN), nq);
+    vWant = (type == 3) ? Vector(0, 0, -1) : dir;
+    if (vWant.length() > 0.01f) {
+        vWant.normalize();
+    }
+    cosi  = -DotProduct(vWant, nq);
+    vWant = vWant - Vector(nq) * DotProduct(vWant, nq);
+    deg   = G_Random(360.0f);
+    if (vWant.length() >= 0.2f) {
+        vWant.normalize();
+        vWant.copyTo(ax);
+        PerpendicularVector(perp, nq);
+        CrossProduct(perp, ax, c);
+        deg = RAD2DEG(atan2(DotProduct(c, nq), DotProduct(perp, ax)));
+        RotatePointAroundVector(rot, nq, perp, deg);
+        if (DotProduct(rot, ax) < 0.9f) {
+            deg = -deg;
+        }
+    }
+    if (deg < 0.0f) {
+        deg += 360.0f;
+    }
+    if (deg < 0.01f) {
+        deg = 0.01f;
+    }
+    aspect = 1.0f / (cosi > 0.45f ? cosi : 0.45f);
+    aspect = (type == 3) ? (1.0f + 0.25f * G_Random()) : (aspect > 2.2f ? 2.2f : aspect) * (0.85f + 0.35f * G_Random());
+    radius = radius < 4.0f ? 4.0f : (radius > 60.0f ? 60.0f : radius);
+    decal  = new Decal;
+    decal->setShader(va("coop_wallblood_%s%d", s_t[type], 1 + (int)(G_Random() * 3.999f)));
+    decal->setOrigin(end + vN * 0.2f);
+    decal->setDirection(vN);
+    decal->setAngles(Vector(0, 0, deg));
+    decal->setRadius(radius);
+    decal->edict->s.surfaces[2] = (int)(aspect * 32.0f + 0.5f);
+    decal->edict->s.surfaces[3] = (fabs(nq[2]) < 0.3f) ? runs : 0;
+    decal->edict->s.surfaces[4] = decal->edict->s.surfaces[3] ? 1 + (int)(G_Random() * 254.0f) : 0;
+    decal->CancelEventsOfType(EV_Remove);
+    decal->PostEvent(EV_Remove, 0.15f);
+    return true;
+}
+
+static bool CoopBloodTraceOk(const trace_t& tr)
+{
+    if (tr.fraction >= 1.0f || tr.startsolid || tr.allsolid) {
+        return false;
+    }
+    if (tr.surfaceFlags & (SURF_SKY | SURF_NOIMPACT | SURF_NOMARKS | SURF_GRILL | SURF_GLASS | SURF_PUDDLE)) {
+        return false;
+    }
+    if (tr.contents & (CONTENTS_FENCE | CONTENTS_FLUID)) {
+        return false;
+    }
+    if (tr.ent && tr.ent->entity && tr.ent->entity->IsSubclassOfSentient()) {
+        return false;
+    }
+    return true;
+}
+
+
 // HZM coop - PERSISTENT BLOOD POOL under a body where it dies. Unlike the impact splats (which the client
 // fades out in ~10s), this uses the "coop_bloodpool" decal shader, which CG_Decal renders WITHOUT the fade
 // (it lasts until the mark pool recycles it), so blood is actually there when you walk up to a corpse. Big +
@@ -5670,8 +5757,15 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
     }
     dir.normalize();
     sp   = m_fCoopLimbPush;
-    vel  = dir * (120.0f + 380.0f * sp) * (0.8f + G_Random(0.4f));
-    vel[2] += 90.0f + 260.0f * sp + G_Random(60.0f);
+    // a blast throws it; a shotgun / MG round only knocks it off him (the first close-up set slid a shotgun leg 290 u
+    // down the road: dismember-34 QA)
+    if (m_bCoopLimbBlast) {
+        vel = dir * (120.0f + 380.0f * sp) * (0.8f + G_Random(0.4f));
+        vel[2] += 90.0f + 260.0f * sp + G_Random(60.0f);
+    } else {
+        vel = dir * (50.0f + 180.0f * sp) * (0.8f + G_Random(0.4f));
+        vel[2] += 50.0f + 120.0f * sp + G_Random(40.0f);
+    }
     avel = Vector(G_CRandom(1.0f), G_CRandom(1.0f), G_CRandom(1.0f)) * (150.0f + 650.0f * sp);
 
     {
@@ -5709,6 +5803,108 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
     }
 }
 
+// The blood of a cut or a blast (dismember C2): a CUT leaves a pool under the stump and a splash or two beside it, and a
+// few spatters on whatever stands within ~160 u the way the hit pushed him; a BLAST throws a wide spray on the ground
+// around him and 5-7 spatters, with runs, on the walls, props and vehicles within ~240 u in the blast direction.
+// coop_limbBlood 0 / com_blood 0 = off. Per event <= 11 marks, per frame <= 24 (G_CoopBloodMark).
+void Sentient::CoopGoreBloodBurst(int bits)
+{
+    static cvar_t *pOn = NULL, *pDbg = NULL;
+    Vector         c, stump, away, d;
+    orientation_t  o;
+    trace_t        tr;
+    int            i, k, first = -1, nGround, nWall, laid = 0;
+    float          push = m_fCoopLimbPush, range;
+    qboolean       blast = m_bCoopLimbBlast;
+
+    if (!pOn) {
+        pOn  = gi.Cvar_Get("coop_limbBlood", "1", CVAR_ARCHIVE);
+        pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
+    }
+    if (!com_blood->integer || !pOn->integer) {
+        return;
+    }
+    for (i = 0; i < COOP_LIMB_CUTS; i++) {
+        if ((bits & (1 << i)) && (first < 0 || (i < 8 && first >= 8))) {
+            first = i;
+        }
+    }
+    c     = centroid;
+    stump = c;
+    if (first >= 0 && (k = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[first])) >= 0) {
+        GetTagPositionAndOrientation(k, &o);
+        stump = Vector(o.origin);
+    }
+    away    = c - m_vCoopLimbFrom;
+    away[2] = 0.0f;
+    if (away.length() < 0.01f) {
+        away = Vector(G_CRandom(1.0f), G_CRandom(1.0f), 0.0f);
+    }
+    away.normalize();
+
+    // the ground: a pool under the stump (cut) or a wide spray around him (blast)
+    if (!blast) {
+        tr = G_Trace(stump + Vector(0, 0, 8), vec_zero, vec_zero, stump - Vector(0, 0, 128), this, MASK_DEADSOLID, qfalse,
+                     "CoopGoreBloodBurst_pool");
+        if (CoopBloodTraceOk(tr) && tr.plane.normal[2] > 0.5f) {
+            Decal *pool = new Decal;
+            pool->setShader("coop_bloodpool");
+            pool->setColor(0.082f, 0.008f, 0.0f);
+            pool->setOrigin(Vector(tr.endpos) + Vector(tr.plane.normal) * 0.25f);
+            pool->setDirection(tr.plane.normal);
+            pool->setOrientation("random");
+            pool->setRadius(11.0f + G_Random(5.0f));
+            laid++;
+        }
+    }
+    nGround = blast ? 4 + (int)G_Random(2.99f) : 2;
+    for (k = 0; k < nGround; k++) {
+        float yaw = G_CRandom(blast ? 110.0f : 40.0f), dist = (blast ? 25.0f + G_Random(100.0f) * push : 8.0f + G_Random(26.0f));
+        vec3_t r;
+        RotatePointAroundVector(r, Vector(0, 0, 1), away, yaw);
+        d  = c + Vector(r) * dist;
+        // from his chest height down: a start inside a rubble bank's slope was startsolid and lost the mark
+        tr = G_Trace(Vector(d[0], d[1], c[2] + 24.0f), vec_zero, vec_zero, Vector(d[0], d[1], c[2] - 160.0f), this,
+                     MASK_DEADSOLID, qfalse, "CoopGoreBloodBurst_ground");
+        if (CoopBloodTraceOk(tr) && tr.plane.normal[2] > 0.5f
+            && G_CoopBloodMark(Vector(tr.endpos), Vector(tr.plane.normal), Vector(r), blast ? (k & 1 ? 0 : 2) : 2,
+                               blast ? 20.0f + 18.0f * push + G_Random(10.0f) : 13.0f + G_Random(6.0f), 0)) {
+            laid++;
+        }
+    }
+    // walls, props, vehicles: outward along the push
+    nWall = blast ? 5 + (int)G_Random(2.99f) : 3;
+    range = blast ? 240.0f : 160.0f;
+    for (k = 0; k < nWall; k++) {
+        vec3_t r;
+        RotatePointAroundVector(r, Vector(0, 0, 1), away, G_CRandom(blast ? 80.0f : 35.0f));
+        d    = Vector(r);
+        d[2] = blast ? G_CRandom(0.25f) + 0.1f : G_CRandom(0.2f);
+        d.normalize();
+        tr = G_Trace(c + d * 4.0f, vec_zero, vec_zero, c + d * range, this, CONTENTS_SOLID, qfalse, "CoopGoreBloodBurst_wall");
+        if (!CoopBloodTraceOk(tr)) {
+            continue;
+        }
+        {
+            float frac = tr.fraction, rad, power = blast ? 0.5f + 0.5f * push : 0.6f;
+            int   type = (frac > 0.65f) ? 0 : (G_Random() < 0.5f ? 2 : 1);
+            int   runs = (fabs(tr.plane.normal[2]) < 0.3f && type != 0 && G_Random() < 0.5f) ? 1 + (int)G_Random(1.99f) : 0;
+            rad        = (blast ? 30.0f : 22.0f) * (0.75f + 0.5f * power) * (1.2f - 0.5f * frac) * (0.85f + 0.3f * G_Random());
+            if (G_CoopBloodMark(Vector(tr.endpos), Vector(tr.plane.normal), d, type, rad, runs)) {
+                laid++;
+                if (pDbg->integer) {
+                    gi.Printf("^~^~^ LIMBBLOOD wall ent=%d at (%.0f %.0f %.0f) n=(%.2f %.2f %.2f) dist=%.0f type=%d r=%.0f runs=%d hit=%d\n",
+                              entnum, tr.endpos[0], tr.endpos[1], tr.endpos[2], tr.plane.normal[0], tr.plane.normal[1],
+                              tr.plane.normal[2], tr.fraction * range, type, rad, runs, tr.ent ? tr.ent->s.number : -1);
+                }
+            }
+        }
+    }
+    if (pDbg->integer) {
+        gi.Printf("^~^~^ LIMBBLOOD ent=%d blast=%d marks=%d push=%.2f\n", entnum, blast ? 1 : 0, laid, push);
+    }
+}
+
 void Sentient::CoopLimbCut(int bits, Entity *attacker, int meansofdeath, qboolean corpse)
 {
     static cvar_t *pDying = NULL, *pBleed = NULL, *pDbg = NULL;
@@ -5731,6 +5927,7 @@ void Sentient::CoopLimbCut(int bits, Entity *attacker, int meansofdeath, qboolea
                 CoopLimbThrow(i, prev, corpse);
             }
         }
+        CoopGoreBloodBurst(bits);
     }
 
     // the jet goes on the biggest wound: a hip or shoulder, then a knee or elbow, then a wrist or ankle
@@ -5807,12 +6004,19 @@ void Sentient::CoopLimbCut(int bits, Entity *attacker, int meansofdeath, qboolea
             static_cast<Actor *>(this)->SetThinkState(THINKSTATE_IDLE, THINKLEVEL_IDLE);
         }
         try {
-            Event parms(EV_Listener_ExecuteScript, 5);
+            // which side lost it (0 right, 1 left): a man losing a leg falls toward the missing support (dismember-33).
+            // Bits: 0-1 R arm, 2-3 L arm, 4-5 R leg, 6-7 L leg, 8 R hand, 9 L hand, 10 R foot, 11 L foot
+            int side = (kind == 1) ? ((now & 0xc0) && !(now & 0x30) ? 1 : 0)
+                     : (kind == 3) ? ((now & 0x800) && !(now & 0x400) ? 1 : 0)
+                     : (kind == 0) ? ((now & 0x0c) && !(now & 0x03) ? 1 : 0)
+                                   : ((now & 0x200) && !(now & 0x100) ? 1 : 0);
+            Event parms(EV_Listener_ExecuteScript, 6);
             parms.AddEntity(this);
             parms.AddEntity(attacker ? attacker : (Entity *)world);
             parms.AddInteger(kind);
             parms.AddFloat(m_fCoopLimbBleedT);
             parms.AddInteger(meansofdeath);
+            parms.AddInteger(side);
             Director.ExecuteThread("coop_mod/dismember.scr", "dying", parms);
         } catch (ScriptException& exc) {
             gi.Printf("^~^~^ LIMBCUT dying script failed: %s\n", exc.string.c_str());
