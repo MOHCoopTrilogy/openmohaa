@@ -130,7 +130,8 @@ static const limbSkd_t *Limb_SkdFor(skelHeaderGame_t *skel)
 
 typedef struct {
     unsigned short a, b; // real vertex indices of the crossing edge
-    float          t;    // position along a->b
+    float          t;    // position along a->b (jittered per welded edge: a ragged, not a ruled, rim)
+    int            cap;  // body split: its cap split (same welded edge, same t); cap split: -1
 } limbSplit_t;
 
 typedef struct {
@@ -148,6 +149,13 @@ typedef struct {
     int                numLoops;
     int               *loopStart; // [numLoops + 1]
     int               *loopVerts; // capSplits indices, in body-boundary order (the cap fans them reversed)
+    // stump look (per frame scratch + build-time constants)
+    float             *rimP;      // [numCapSplits * 3] rim positions this frame (lerp + jitter + cloth pull)
+    byte              *inLoop;    // [numCapSplits] on a closed rim loop
+    float             *loopGeo;   // [numLoops * 7] centre xyz, normal xyz, radius
+    float             *bandA;     // [nv] blood-band alpha of each real vertex (0 = outside the band)
+    int                numBand;   // blood band index list, same convention as idx
+    int               *bandIdx;
 } limbCut_t;
 
 static limbCut_t s_cuts[LIMB_MAX_CUTS];
@@ -160,6 +168,11 @@ static void Limb_FreeCut(limbCut_t *c)
     if (c->capSplits) ri.Free(c->capSplits);
     if (c->loopStart) ri.Free(c->loopStart);
     if (c->loopVerts) ri.Free(c->loopVerts);
+    if (c->rimP) ri.Free(c->rimP);
+    if (c->inLoop) ri.Free(c->inLoop);
+    if (c->loopGeo) ri.Free(c->loopGeo);
+    if (c->bandA) ri.Free(c->bandA);
+    if (c->bandIdx) ri.Free(c->bandIdx);
     memset(c, 0, sizeof(*c));
 }
 
@@ -187,6 +200,16 @@ static float Limb_VertChain(const skeletorVertex_t *v, const limbSkd_t *sk, int 
     return c;
 }
 
+// deterministic 0..1 noise from two integer keys (welded ids: seam duplicates get the same value)
+static float Limb_Hash(int a, int b)
+{
+    unsigned int h = (unsigned int)a * 73856093u ^ (unsigned int)b * 19349663u ^ 0x9e3779b9u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return (float)(h & 0xffff) / 65535.0f;
+}
+
 // split index for edge (a,b) in list; adds it when missing. key0/key1 = the ids the edge is matched by.
 static int Limb_SplitFor(limbSplit_t *list, int *keys, int *n, int key0, int key1, int a, int b, const float *C)
 {
@@ -201,6 +224,7 @@ static int Limb_SplitFor(limbSplit_t *list, int *keys, int *n, int key0, int key
     list[*n].a       = (unsigned short)a;
     list[*n].b       = (unsigned short)b;
     list[*n].t       = (0.5f - C[a]) / (C[b] - C[a]);
+    list[*n].cap     = -1;
     return (*n)++;
 }
 
@@ -292,6 +316,13 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
                 int sb = Limb_SplitFor(c->splits, bKeys, &c->numSplits, p, q, in[k] ? q : p, in[k] ? p : q, C);
                 int sc = Limb_SplitFor(c->capSplits, cKeys, &c->numCapSplits, weld[p], weld[q], in[k] ? q : p,
                                        in[k] ? p : q, C);
+                if (c->capSplits[sc].cap == -1) { // first sight of this welded edge: jitter its t once
+                    float t = c->capSplits[sc].t + 0.42f * (Limb_Hash(MIN(weld[p], weld[q]), MAX(weld[p], weld[q])) - 0.5f);
+                    c->capSplits[sc].t   = t < 0.06f ? 0.06f : (t > 0.94f ? 0.94f : t);
+                    c->capSplits[sc].cap = -2;
+                }
+                c->splits[sb].t   = c->capSplits[sc].t; // same edge, same t: the body rim and the cap rim coincide
+                c->splits[sb].cap = sc;
                 poly[np++] = nv + sb;
                 if (in[k]) sEnterC = sc; else sExitC = sc;
             }
@@ -344,6 +375,50 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
         c->numLoops      = nl;
     }
 
+    // stump-look scratch, and the blood band: kept vertices within ~5u (noisy) of the rim, alpha falling off
+    c->rimP    = (float *)ri.Malloc((c->numCapSplits + 1) * 3 * sizeof(float));
+    c->inLoop  = (byte *)ri.Malloc(c->numCapSplits + 1);
+    c->loopGeo = (float *)ri.Malloc((c->numLoops + 1) * 7 * sizeof(float));
+    memset(c->inLoop, 0, c->numCapSplits + 1);
+    for (i = 0; i < (c->numLoops ? c->loopStart[c->numLoops] : 0); i++) {
+        c->inLoop[c->loopVerts[i]] = 1;
+    }
+    c->bandA   = (float *)ri.Malloc(nv * sizeof(float));
+    c->bandIdx = (int *)ri.Malloc((c->numIdx + 1) * sizeof(int));
+    for (i = 0; i < nv; i++) {
+        float d2 = 1e18f, R;
+        c->bandA[i] = 0.0f;
+        if (C[i] > 0.5f || !c->numLoops) {
+            continue;
+        }
+        for (j = 0; j < c->numCapSplits; j++) {
+            const limbSplit_t *sp = &c->capSplits[j];
+            float               dx, dy, dz;
+            if (!c->inLoop[j]) continue;
+            dx = xyz[sp->a * 4] + sp->t * (xyz[sp->b * 4] - xyz[sp->a * 4]) - xyz[i * 4];
+            dy = xyz[sp->a * 4 + 1] + sp->t * (xyz[sp->b * 4 + 1] - xyz[sp->a * 4 + 1]) - xyz[i * 4 + 1];
+            dz = xyz[sp->a * 4 + 2] + sp->t * (xyz[sp->b * 4 + 2] - xyz[sp->a * 4 + 2]) - xyz[i * 4 + 2];
+            d2 = MIN(d2, dx * dx + dy * dy + dz * dz);
+        }
+        R = 3.0f + 4.0f * Limb_Hash(weld[i], 7); // soaked further down some folds than others
+        if (d2 < R * R) {
+            float a = 1.0f - sqrtf(d2) / R;
+            c->bandA[i] = a * (0.45f + 0.55f * a) * (0.7f + 0.3f * Limb_Hash(weld[i], 9));
+        }
+    }
+    for (i = 0; i + 2 < c->numIdx; i += 3) {
+        int k2, keep = 0;
+        for (k2 = 0; k2 < 3; k2++) {
+            int x = c->idx[i + k2];
+            if (x >= nv || c->bandA[x] > 0.0f) keep = 1;
+        }
+        if (keep) {
+            c->bandIdx[c->numBand++] = c->idx[i];
+            c->bandIdx[c->numBand++] = c->idx[i + 1];
+            c->bandIdx[c->numBand++] = c->idx[i + 2];
+        }
+    }
+
     ri.Free(used);
     ri.Free(edgeA);
     ri.Free(cKeys);
@@ -366,21 +441,28 @@ static limbCut_t *Limb_Find(skelSurfaceGame_t *sf, int mask)
 
 // ------------------------------------------------------------------ API
 
+// C1: the cut mask is the entity's s.surfaces[31] (set by game.dll, Sentient::CoopLimbCut), OR the dev cvar.
+// r_coopLimbs 0 is the client kill switch: bodies draw whole.
+static cvar_t *r_coopLimbs = NULL;
+
 int R_LimbMaskFor(const trRefEntity_t *ent)
 {
+    int mask;
     if (!r_coopLimbTest) {
         r_coopLimbTest = ri.Cvar_Get("r_coopLimbTest", "0", CVAR_CHEAT);
+        r_coopLimbs    = ri.Cvar_Get("r_coopLimbs", "1", CVAR_ARCHIVE);
     }
-    if (!r_coopLimbTest->integer || !ent->e.tiki || !ent->e.tiki->a || !ent->e.tiki->a->bIsCharacter) {
+    if (!r_coopLimbs->integer || !ent->e.tiki || !ent->e.tiki->a || !ent->e.tiki->a->bIsCharacter) {
         return 0;
     }
     if (ent->e.renderfx & (RF_FIRST_PERSON | RF_DEPTHHACK)) {
         return 0;
     }
-    return r_coopLimbTest->integer & 0xff;
+    mask = ent->e.surfaces[31] | (r_coopLimbTest->integer & 0xff);
+    return mask & 0xff;
 }
 
-static shader_t *s_capShader;
+static shader_t *s_capShader, *s_bloodShader;
 
 shader_t *R_LimbCapShader(void)
 {
@@ -389,9 +471,24 @@ shader_t *R_LimbCapShader(void)
     return s_capShader;
 }
 
+shader_t *R_LimbBloodShader(void)
+{
+    shader_t *s = LIMB_FIND_SHADER("coop_limbblood");
+    s_bloodShader = (s && !s->defaultShader) ? s : NULL;
+    return s_bloodShader;
+}
+
+int R_LimbPassOf(const shader_t *s)
+{
+    if (!s) return LIMB_PASS_BODY;
+    if (s == s_capShader) return LIMB_PASS_CAP;
+    if (s == s_bloodShader) return LIMB_PASS_BLOOD;
+    return LIMB_PASS_BODY;
+}
+
 qboolean R_LimbIsCapPass(const shader_t *s)
 {
-    return (qboolean)(s && s == s_capShader);
+    return (qboolean)(R_LimbPassOf(s) != LIMB_PASS_BODY); // any extra pass: not body UVs (no gore ray test)
 }
 
 qboolean R_LimbSurfaceHasCap(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask)
@@ -402,7 +499,76 @@ qboolean R_LimbSurfaceHasCap(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
     return (qboolean)(!c || c->numLoops > 0);
 }
 
-int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, qboolean capPass, unsigned int baseVertex,
+// This frame's rim: per closed loop, lerp the welded crossing edges at their (jittered) t, then roughen it - an
+// axial wobble and, on some vertices, the cloth edge pulled in over the stump. Body and cap read the same
+// positions, so the two sides stay watertight. Also leaves each loop's centre / normal / radius in loopGeo.
+static void Limb_RimCompute(limbCut_t *c, unsigned int baseVertex)
+{
+    int l, i;
+    for (l = 0; l < c->numLoops; l++) {
+        int    s0 = c->loopStart[l], cnt = c->loopStart[l + 1] - s0;
+        float *G = &c->loopGeo[l * 7];
+        vec3_t cen, nrm;
+        float  maxr = 0.0f;
+
+        VectorClear(cen);
+        for (i = 0; i < cnt; i++) {
+            int                sc = c->loopVerts[s0 + i];
+            const limbSplit_t *sp = &c->capSplits[sc];
+            const float       *pa = tess.xyz[baseVertex + sp->a], *pb = tess.xyz[baseVertex + sp->b];
+            float             *P  = &c->rimP[sc * 3];
+            P[0] = pa[0] + sp->t * (pb[0] - pa[0]);
+            P[1] = pa[1] + sp->t * (pb[1] - pa[1]);
+            P[2] = pa[2] + sp->t * (pb[2] - pa[2]);
+            VectorAdd(cen, P, cen);
+        }
+        VectorScale(cen, 1.0f / cnt, cen);
+        VectorClear(nrm);
+        for (i = 0; i < cnt; i++) { // Newell, in cap (reversed) order: points out of the stump
+            const float *p = &c->rimP[c->loopVerts[s0 + (i + 1) % cnt] * 3], *q = &c->rimP[c->loopVerts[s0 + i] * 3];
+            nrm[0] += (p[1] - q[1]) * (p[2] + q[2]);
+            nrm[1] += (p[2] - q[2]) * (p[0] + q[0]);
+            nrm[2] += (p[0] - q[0]) * (p[1] + q[1]);
+        }
+        if (VectorNormalize(nrm) < 1e-6f) {
+            VectorSet(nrm, 0, 0, 1);
+        }
+        for (i = 0; i < cnt; i++) {
+            vec3_t d;
+            VectorSubtract(&c->rimP[c->loopVerts[s0 + i] * 3], cen, d);
+            maxr = MAX(maxr, VectorLength(d));
+        }
+        for (i = 0; i < cnt; i++) {
+            int    sc = c->loopVerts[s0 + i];
+            float *P  = &c->rimP[sc * 3];
+            float  h1 = Limb_Hash(sc, 11), h2 = Limb_Hash(sc, 23);
+            float  pull = h1 > 0.55f ? 0.10f + 0.30f * (h1 - 0.55f) / 0.45f : 0.0f; // cloth tucked in over the meat
+            vec3_t d;
+            VectorSubtract(cen, P, d);
+            VectorMA(P, pull, d, P);
+            VectorMA(P, (h2 - 0.5f) * 0.30f * maxr, nrm, P); // torn, not sawn: the edge wanders along the limb
+        }
+        VectorCopy(cen, G);
+        VectorCopy(nrm, G + 3);
+        G[6] = maxr;
+    }
+}
+
+static void Limb_CapVert(int vi, const vec3_t p, vec3_t n, float u, float v)
+{
+    VectorCopy(p, tess.xyz[vi]);
+    tess.xyz[vi][3] = 1.0f;
+    LIMB_SET_NORMAL(vi, n);
+    LIMB_SET_TC(vi, u, v);
+}
+
+// cap texture layout (coop_limbcap.tga): the radial stump in the r <= 0.5 disc; the bone-shaft strip in the top-left
+// corner square [0.01, 0.13]; the marrow end in the top-right corner (centre 0.93, 0.07). The corners are outside
+// the disc, so the radial UVs never reach them.
+#define LIMB_CAP_RING   0.58f // inner ring at this fraction of the rim radius
+#define LIMB_BONE_SIDES 6
+
+int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass, unsigned int baseVertex,
                unsigned int baseIndex)
 {
     limbCut_t *c = Limb_Find(sf, mask);
@@ -412,7 +578,7 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, qboolean
         c = Limb_Build(skel, sf, mask, tess.xyz[baseVertex]);
     }
     if (!c->cut) {
-        if (capPass) {
+        if (pass != LIMB_PASS_BODY) {
             return 0;
         }
         for (i = 0; i < sf->numTriangles * 3; i++) {
@@ -420,84 +586,145 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, qboolean
         }
         return sf->numTriangles * 3;
     }
-    if (!capPass) {
+    if (pass == LIMB_PASS_BLOOD && (!c->bandA || !c->numBand)) {
+        return 0; // a surface wholly on the limb (glove) or with no closed rim: nothing soaks
+    }
+    if (c->numLoops) {
+        Limb_RimCompute(c, baseVertex);
+    }
+
+    if (pass == LIMB_PASS_BODY || pass == LIMB_PASS_BLOOD) {
         unsigned int first = tess.numVertexes;
-        if (first + c->numSplits >= SHADER_MAX_VERTEXES || baseIndex + c->numIdx >= SHADER_MAX_INDEXES) {
+        const int   *list  = pass == LIMB_PASS_BODY ? c->idx : c->bandIdx;
+        int          cntI  = pass == LIMB_PASS_BODY ? c->numIdx : c->numBand;
+        if (first + c->numSplits >= SHADER_MAX_VERTEXES || baseIndex + cntI >= SHADER_MAX_INDEXES) {
             return 0;
         }
         for (i = 0; i < c->numSplits; i++) {
+            int sc = c->splits[i].cap;
             LIMB_LERP_VERT(first + i, baseVertex + c->splits[i].a, baseVertex + c->splits[i].b, c->splits[i].t);
+            if (sc >= 0 && c->inLoop[sc]) {
+                VectorCopy(&c->rimP[sc * 3], tess.xyz[first + i]);
+            }
         }
         tess.numVertexes += c->numSplits;
-        for (i = 0; i < c->numIdx; i++) {
-            int x = c->idx[i];
+        if (pass == LIMB_PASS_BLOOD) {
+            for (i = 0; i < nv; i++) {
+                LIMB_SET_BLOOD(baseVertex + i, c->bandA[i]);
+            }
+            for (i = 0; i < c->numSplits; i++) {
+                LIMB_SET_BLOOD(first + i, 1.0f);
+            }
+        }
+        for (i = 0; i < cntI; i++) {
+            int x = list[i];
             tess.indexes[baseIndex + i] = x < nv ? baseVertex + x : first + (x - nv);
         }
-        return c->numIdx;
+        return cntI;
     }
 
-    // cap pass: per loop, the rim (lerped positions) + a centroid apex, with radial UVs
+    // cap pass, per loop: rim -> a sunken, uneven inner ring -> a deep centre; then a short bone stub along the
+    // stump's axis (its end a marrow disc). Generic geometry, one shared texture: no per-model art.
     for (l = 0; l < c->numLoops; l++) {
-        int    s0 = c->loopStart[l], cnt = c->loopStart[l + 1] - s0;
-        vec3_t cen, nrm, ax, ay;
-        int    apex, first;
-        float  maxr = 0.0f;
-        vec3_t P[256];
+        int          s0 = c->loopStart[l], cnt = c->loopStart[l + 1] - s0;
+        const float *G  = &c->loopGeo[l * 7];
+        vec3_t       cen, nrm, ax, ay, p, d;
+        float        maxr = G[6], rb, h;
+        int          rim, ring, apex, bone, top;
+        int          needV = cnt * 2 + 1 + (LIMB_BONE_SIDES + 1) * 2 + LIMB_BONE_SIDES + 1;
+        int          needI = cnt * 9 + LIMB_BONE_SIDES * 9;
 
-        if (cnt > 256 || tess.numVertexes + cnt + 1 >= SHADER_MAX_VERTEXES || baseIndex + n + cnt * 3 >= SHADER_MAX_INDEXES) {
+        if (cnt > 256 || maxr < 0.01f || tess.numVertexes + needV >= SHADER_MAX_VERTEXES
+            || baseIndex + n + needI >= SHADER_MAX_INDEXES) {
             continue;
         }
-        VectorClear(cen);
-        for (i = 0; i < cnt; i++) {
-            const limbSplit_t *sp = &c->capSplits[c->loopVerts[s0 + i]];
-            const float       *pa = tess.xyz[baseVertex + sp->a], *pb = tess.xyz[baseVertex + sp->b];
-            P[i][0] = pa[0] + sp->t * (pb[0] - pa[0]);
-            P[i][1] = pa[1] + sp->t * (pb[1] - pa[1]);
-            P[i][2] = pa[2] + sp->t * (pb[2] - pa[2]);
-            VectorAdd(cen, P[i], cen);
-        }
-        VectorScale(cen, 1.0f / cnt, cen);
-        VectorClear(nrm);
-        for (i = 0; i < cnt; i++) { // Newell, in cap (reversed) order
-            const float *p = P[(i + 1) % cnt], *q = P[i];
-            nrm[0] += (p[1] - q[1]) * (p[2] + q[2]);
-            nrm[1] += (p[2] - q[2]) * (p[0] + q[0]);
-            nrm[2] += (p[0] - q[0]) * (p[1] + q[1]);
-        }
-        if (VectorNormalize(nrm) < 1e-6f) {
-            continue;
-        }
+        VectorCopy(G, cen);
+        VectorCopy(G + 3, nrm);
         PerpendicularVector(ax, nrm);
         CrossProduct(nrm, ax, ay);
+
+        rim = tess.numVertexes;
         for (i = 0; i < cnt; i++) {
-            vec3_t d;
-            VectorSubtract(P[i], cen, d);
-            maxr = MAX(maxr, VectorLength(d));
+            const float *P = &c->rimP[c->loopVerts[s0 + i] * 3];
+            float        r;
+            VectorSubtract(P, cen, d);
+            r = VectorLength(d);
+            Limb_CapVert(tess.numVertexes++, P, nrm, 0.5f + 0.5f * DotProduct(d, ax) / maxr,
+                         0.5f + 0.5f * DotProduct(d, ay) / maxr);
+            (void)r;
         }
-        if (maxr < 0.01f) {
-            continue;
-        }
-        first = tess.numVertexes;
+        ring = tess.numVertexes;
         for (i = 0; i < cnt; i++) {
-            int    vi = tess.numVertexes++;
-            vec3_t d;
-            VectorCopy(P[i], tess.xyz[vi]);
-            tess.xyz[vi][3] = 1.0f;
-            LIMB_SET_NORMAL(vi, nrm);
-            VectorSubtract(P[i], cen, d);
-            LIMB_SET_TC(vi, 0.5f + 0.5f * DotProduct(d, ax) / maxr, 0.5f + 0.5f * DotProduct(d, ay) / maxr);
+            const float *P = &c->rimP[c->loopVerts[s0 + i] * 3];
+            float        f = LIMB_CAP_RING * (0.85f + 0.3f * Limb_Hash(c->loopVerts[s0 + i], 31));
+            vec3_t       n2;
+            VectorSubtract(P, cen, d);
+            VectorMA(cen, f, d, p);
+            VectorMA(p, -(0.08f + 0.16f * Limb_Hash(c->loopVerts[s0 + i], 37)) * maxr, nrm, p); // lumpy, wet meat
+            VectorMA(nrm, 0.35f, d, n2); // tilt the ring's normals outward a little: the rim catches light
+            VectorNormalize(n2);
+            Limb_CapVert(tess.numVertexes++, p, n2, 0.5f + 0.5f * f * DotProduct(d, ax) / maxr,
+                         0.5f + 0.5f * f * DotProduct(d, ay) / maxr);
         }
         apex = tess.numVertexes++;
-        VectorMA(cen, -0.22f * maxr, nrm, cen); // sink the centre into the stump: a wet hollow, not a flat lid
-        VectorCopy(cen, tess.xyz[apex]);
-        tess.xyz[apex][3] = 1.0f;
-        LIMB_SET_NORMAL(apex, nrm);
-        LIMB_SET_TC(apex, 0.5f, 0.5f);
+        VectorMA(cen, -0.30f * maxr, nrm, p);
+        Limb_CapVert(apex, p, nrm, 0.5f, 0.5f);
         for (i = 0; i < cnt; i++) {
-            tess.indexes[baseIndex + n]     = first + (i + 1) % cnt; // the body boundary runs i -> i+1: cap reversed
-            tess.indexes[baseIndex + n + 1] = first + i;
-            tess.indexes[baseIndex + n + 2] = apex;
-            n += 3;
+            int i1 = (i + 1) % cnt;
+            tess.indexes[baseIndex + n++] = rim + i1; // the body boundary runs i -> i+1: cap reversed
+            tess.indexes[baseIndex + n++] = rim + i;
+            tess.indexes[baseIndex + n++] = ring + i;
+            tess.indexes[baseIndex + n++] = rim + i1;
+            tess.indexes[baseIndex + n++] = ring + i;
+            tess.indexes[baseIndex + n++] = ring + i1;
+            tess.indexes[baseIndex + n++] = ring + i1;
+            tess.indexes[baseIndex + n++] = ring + i;
+            tess.indexes[baseIndex + n++] = apex;
+        }
+
+        // bone stub: a hexagonal shaft from inside the stump to a little past the meat, off-centre a touch
+        h  = Limb_Hash(c->loopVerts[s0], 41);
+        rb = maxr * 0.16f;
+        if (rb < 0.45f) rb = 0.45f;
+        if (rb > 1.5f) rb = 1.5f;
+        {
+            vec3_t b0, b1;
+            VectorMA(cen, (h - 0.5f) * 0.25f * maxr, ax, b0);
+            VectorMA(b0, -0.35f * maxr, nrm, b0);
+            VectorMA(b0, (0.40f + 0.15f * h) * maxr, nrm, b1); // ~0.05-0.2 r proud of the rim plane
+            bone = tess.numVertexes;
+            for (i = 0; i <= LIMB_BONE_SIDES; i++) { // 7 per ring: the last duplicates the first for the UV wrap
+                float  ang = (float)i * (2.0f * (float)M_PI / LIMB_BONE_SIDES);
+                vec3_t rd;
+                VectorScale(ax, cosf(ang), rd);
+                VectorMA(rd, sinf(ang), ay, rd);
+                VectorMA(b0, rb, rd, p);
+                Limb_CapVert(tess.numVertexes++, p, rd, 0.01f + 0.12f * i / LIMB_BONE_SIDES, 0.13f);
+                VectorMA(b1, rb * (0.9f + 0.2f * Limb_Hash(i, 43)), rd, p); // a jagged break, not a lathe
+                VectorMA(p, (Limb_Hash(i, 47) - 0.5f) * 0.5f * rb, nrm, p);
+                Limb_CapVert(tess.numVertexes++, p, rd, 0.01f + 0.12f * i / LIMB_BONE_SIDES, 0.01f);
+            }
+            for (i = 0; i < LIMB_BONE_SIDES; i++) {
+                int a0 = bone + i * 2, a1 = a0 + 1, b0i = a0 + 2, b1i = a0 + 3;
+                tess.indexes[baseIndex + n++] = a0;
+                tess.indexes[baseIndex + n++] = b0i;
+                tess.indexes[baseIndex + n++] = a1;
+                tess.indexes[baseIndex + n++] = a1;
+                tess.indexes[baseIndex + n++] = b0i;
+                tess.indexes[baseIndex + n++] = b1i;
+            }
+            top = tess.numVertexes;
+            Limb_CapVert(tess.numVertexes++, b1, nrm, 0.93f, 0.07f);
+            for (i = 0; i < LIMB_BONE_SIDES; i++) {
+                float ang = (float)i * (2.0f * (float)M_PI / LIMB_BONE_SIDES);
+                VectorCopy(tess.xyz[bone + i * 2 + 1], p);
+                Limb_CapVert(tess.numVertexes++, p, nrm, 0.93f + 0.055f * cosf(ang), 0.07f + 0.055f * sinf(ang));
+            }
+            for (i = 0; i < LIMB_BONE_SIDES; i++) {
+                tess.indexes[baseIndex + n++] = top;
+                tess.indexes[baseIndex + n++] = top + 1 + i;
+                tess.indexes[baseIndex + n++] = top + 1 + (i + 1) % LIMB_BONE_SIDES;
+            }
         }
     }
     return n;

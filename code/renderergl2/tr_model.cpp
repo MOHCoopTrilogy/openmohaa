@@ -1882,6 +1882,7 @@ pm_bones_ready:
         //
         int       limbMask = R_LimbMaskFor(ent); // HZM coop dismember C0: 0 = nothing below changes
         shader_t *limbCap  = limbMask ? R_LimbCapShader() : NULL;
+        shader_t *limbBlood = limbMask ? R_LimbBloodShader() : NULL;
         surface = skelmodel->pSurfaces;
         for (i = 0; i < skelmodel->numSurfaces; i++, dsurf++, bsurf++, surface = surface->pNext) {
             if (*bsurf & 4) {
@@ -1937,6 +1938,9 @@ pm_bones_ready:
                 R_AddDrawSurf((surfaceType_t *)surface, shader, 0, 0, 0, 0);
                 if (limbCap && R_LimbSurfaceHasCap(skelmodel, surface, limbMask)) {
                     R_AddDrawSurf((surfaceType_t *)surface, limbCap, 0, 0, 0, 0); // the stump caps (same surface)
+                    if (limbBlood) {
+                        R_AddDrawSurf((surfaceType_t *)surface, limbBlood, 0, 0, 0, 0); // blood soaked into the cloth
+                    }
                 }
             }
 
@@ -3418,7 +3422,7 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     }
 skc_skinned:
     if (limbMask) {
-        int n = R_LimbEmit(skelmodel, sf, limbMask, R_LimbIsCapPass(tess.shader), baseVertex, baseIndex);
+        int n = R_LimbEmit(skelmodel, sf, limbMask, R_LimbPassOf(tess.shader), baseVertex, baseIndex);
         entityNumIndexes[backEnd.currentEntity - backEnd.refdef.entities] += n;
         tess.numIndexes += n;
     }

@@ -170,6 +170,10 @@ protected:
     void             CoopGoreTryWoundProp(int location, int meansofdeath, const Vector &position); // HZM coop - gore tier 3: wound prop at the hit point (bug-735: entry-point attach)
     void             CoopHeadshotKillFx(const Vector &pos, const Vector &dir); // HZM coop - guaranteed burst+wall-splat on a confirmed headshot kill
     void             CoopWallBloodFx(Entity *attacker, int location, int meansofdeath, const Vector &pos, const Vector &dir, float damage); // HZM coop [user 2026-11-29] wall spatter behind a bullet body hit
+    void             CoopLimbDamage(Entity *attacker, Entity *inflictor, float damage, const Vector &position, int meansofdeath, int location, qboolean corpse); // HZM coop [dismember C1] the weapon rule table
+    void             CoopLimbCut(int bits, Entity *attacker, int meansofdeath, qboolean corpse); // HZM coop [dismember C1] apply a cut (s.surfaces[31])
+    void             CoopLimbCleanAttachments(int bits);       // HZM coop [dismember C1] drop the gun / hide props riding the lost limb
+    void             CoopLimbOpenStump(int cut, Entity *attacker, int meansofdeath); // HZM coop [dismember C1] the artery jet on the stump
     void             CoopGoreDisfigureHead(void);             // HZM coop [user 2026-08-17] - headshot kill: force the HEAD surface to the gib-tier face
     void             CoopGoreThrowChunks(const Vector &pos, const Vector &dir, int n, const char *pszTik, float fScale); // HZM coop [user 2026-08-19] budgeted meat-chunk spray
     void             CoopGoreHeadshotExtras(const Vector &pos, const Vector &dir); // HZM coop [user 2026-08-19] brain chunks + dangling eyeball
@@ -316,6 +320,11 @@ public:
     int               m_iCoopArteryNext;       // HZM coop [gore phase A] stage entered when this one ends
     int               m_iCoopArteryFlip;       // HZM coop [gore phase A] a/b anim toggle - one flip per heartbeat
     float             m_fCoopArteryStageEnd;   // HZM coop [gore phase A] level.time the current stage ends
+    float             m_fCoopLimbPool[8];      // HZM coop [dismember C1] per-joint damage pool (decays; a cut at coop_limbPool)
+    float             m_fCoopLimbPoolTime[8];  // HZM coop [dismember C1] level.time the pool was last touched
+    qboolean          m_bCoopLimbDying;        // HZM coop [dismember C1] the DYING state runs (coop_mod/dismember.scr::dying)
+    qboolean          m_bCoopArteryScripted;   // HZM coop [dismember C1] a stump jet: its clock is the dying script's, it never kills
+    float             m_fCoopLimbBleedT;       // HZM coop [dismember C1] seconds this stump bleeds (artery T and the script's clock)
     bool              m_bForceDropHealth;
     bool              m_bForceDropWeapon;
     bool m_bCoopSidearmSwap;   // HZM coop - already swapped to a sidearm once (hand shot)

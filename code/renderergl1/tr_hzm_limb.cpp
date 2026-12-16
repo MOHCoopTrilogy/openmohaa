@@ -29,6 +29,11 @@ the rim vertices plus a centroid apex, with radial UVs (apex = 0.5,0.5; rim on t
                                 tess.texCoords[(vi)][1][0] = (u), tess.texCoords[(vi)][1][1] = (v))
 
 // a split vertex: lerp of two skinned vertices (exact - see hzm_limb_core.inl)
+// blood soak: a MULTIPLY colour, white (no change) far from the cut -> dark wet red at the rim
+#define LIMB_SET_BLOOD(vi, a)  (tess.vertexColors[(vi)][0] = (byte)((1.0f - (a) * 0.62f) * 255.0f), \
+                                tess.vertexColors[(vi)][1] = (byte)((1.0f - (a) * 0.93f) * 255.0f), \
+                                tess.vertexColors[(vi)][2] = (byte)((1.0f - (a) * 0.94f) * 255.0f), \
+                                tess.vertexColors[(vi)][3] = 255)
 static inline void LIMB_LERP_VERT(int d, int a, int b, float t)
 {
     int k;
