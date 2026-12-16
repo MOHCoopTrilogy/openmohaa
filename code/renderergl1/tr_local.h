@@ -2375,6 +2375,7 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex); // RB_SkelMesh tail:
 image_t *R_GoreOverrideImage(image_t *image);               // R_BindAnimatedImage: swap in wound copy
 void R_GoreCommitPending(void);                             // RE_EndFrame: stamp + upload
 void R_GoreLevelReset(void);                                // RE_BeginRegistration
+void R_LimbShutdown(void);                                  // HZM coop dismember C0 (tr_hzm_limb.cpp)
 void R_GoreShutdown(void);                                  // RE_Shutdown (before R_DeleteTextures)
 
 extern int g_nStaticSurfaces;

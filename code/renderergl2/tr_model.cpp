@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "tr_local.h"
 #include "tiki.h"
+#include "tr_hzm_limb.h" // HZM coop dismember C0
 #include <vector.h>
 #include <emmintrin.h>   // HZM gl2 [render-perf 6] SSE2 colour widen in RB_StaticMesh
 
@@ -1879,6 +1880,8 @@ pm_bones_ready:
         //
         // draw all surfaces
         //
+        int       limbMask = R_LimbMaskFor(ent); // HZM coop dismember C0: 0 = nothing below changes
+        shader_t *limbCap  = limbMask ? R_LimbCapShader() : NULL;
         surface = skelmodel->pSurfaces;
         for (i = 0; i < skelmodel->numSurfaces; i++, dsurf++, bsurf++, surface = surface->pNext) {
             if (*bsurf & 4) {
@@ -1932,6 +1935,9 @@ pm_bones_ready:
                 // so this branch has never executed in this game. The out-of-bounds guard it
                 // carried (bug from 07-31) is preserved by the single clamped path above.
                 R_AddDrawSurf((surfaceType_t *)surface, shader, 0, 0, 0, 0);
+                if (limbCap && R_LimbSurfaceHasCap(skelmodel, surface, limbMask)) {
+                    R_AddDrawSurf((surfaceType_t *)surface, limbCap, 0, 0, 0, 0); // the stump caps (same surface)
+                }
             }
 
             if ((ent->e.customShader) && (ent->e.renderfx & RF_CUSTOMSHADERPASS)) {
@@ -3209,7 +3215,8 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     // case the live actor selects a broken/empty LOD level that a frozen/dead actor does not.
     qboolean tskForceLod0 = (qboolean)(r_test_forcelod0 && r_test_forcelod0->integer && tiki
         && tiki->a && tiki->a->bIsCharacter);
-    if (skelmodel->pLOD && !tskForceLod0) {
+    int      limbMask     = R_LimbMaskFor(backEnd.currentEntity); // HZM coop dismember C0: cut bodies draw full LOD
+    if (skelmodel->pLOD && !tskForceLod0 && !limbMask) {
         float lod_val;
         int   renderfx;
 
@@ -3297,7 +3304,9 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     outNormal = tess.normal[baseVertex];
     newVerts  = sf->pVerts;
 
-    if (render_count == sf->numVerts) {
+    if (limbMask) {
+        // HZM coop dismember C0: the indexes are written after skinning (the cut is built from skinned positions)
+    } else if (render_count == sf->numVerts) {
         for (i = 0; i < indexes; i++) {
             tess.indexes[baseIndex + i] = baseVertex + triangles[i];
         }
@@ -3408,6 +3417,11 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
         SKC_Store(skc, (int)baseVertex, (int)render_count);
     }
 skc_skinned:
+    if (limbMask) {
+        int n = R_LimbEmit(skelmodel, sf, limbMask, R_LimbIsCapPass(tess.shader), baseVertex, baseIndex);
+        entityNumIndexes[backEnd.currentEntity - backEnd.refdef.entities] += n;
+        tess.numIndexes += n;
+    }
     if (r_hzmSkelCache->integer == 2 && tr.frameCount - s_skcStatFrame > 120) {
         ri.Printf(PRINT_ALL, "^~^~^ SKELCACHE hit=%d miss=%d store=%d over %d frames, %d KB held | threads=%d jobs=%d "
                   "prepared-hits=%d used=%d arena=%d KB\n", s_skcHit, s_skcMiss, s_skcStore, tr.frameCount - s_skcStatFrame,
@@ -3568,8 +3582,8 @@ skc_skinned:
         }
     }
 
-    if (tiki && tiki->a && tiki->a->bIsCharacter) {
-        R_GoreSkelSurfaceCheck((int)baseVertex, (int)baseIndex);
+    if (tiki && tiki->a && tiki->a->bIsCharacter && !(limbMask && R_LimbIsCapPass(tess.shader))) {
+        R_GoreSkelSurfaceCheck((int)baseVertex, (int)baseIndex); // (cap UVs are not body UVs: no gore test)
     }
 }
 

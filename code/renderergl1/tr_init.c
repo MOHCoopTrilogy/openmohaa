@@ -1922,6 +1922,7 @@ void RE_Shutdown( qboolean destroyWindow ) {
 		R_IssuePendingRenderCommands();
 		R_ShutdownPostFxGL1();	// HZM: free post-process GL resources while the context is valid
 		R_ShutdownGrass();		// HZM: clear the grass scatter set
+		R_LimbShutdown();		// HZM coop dismember C0: forget cached cuts (surface pointers die with the skels)
 		R_GoreShutdown();		// HZM coop - gore tier 4 (UV wounds): forget instance images before deletion
 		R_DeleteTextures();
 	}
@@ -1957,6 +1958,7 @@ void RE_BeginRegistration(glconfig_t* glconfigOut) {
 	//scr_initialized = 0;
 
 	R_IssuePendingRenderCommands();
+	R_LimbShutdown();	// HZM coop dismember C0: the cached cuts point into skels a new map may free
 
 	R_LevelMarksFree();
 	R_TerrainFree();

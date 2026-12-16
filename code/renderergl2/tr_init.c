@@ -2591,6 +2591,7 @@ void RE_Shutdown( qboolean destroyWindow ) {
 		R_ShutDownQueries();
 		if (glRefConfig.framebufferObject)
 			FBO_Shutdown();
+		R_LimbShutdown();		// HZM coop dismember C0: forget cached cuts (surface pointers die with the skels)
 		R_GoreShutdown();		// HZM coop - gore tier 4 (UV wounds): forget instance images before deletion
 		R_HZM_Clouds_Shutdown();	// HZM volumetric clouds: its raw GL textures + programs (targets go with the lists)
 		R_HZM_VolSmoke_Shutdown();	// HZM volumetric smoke: the same contract
@@ -2695,6 +2696,7 @@ void RE_BeginRegistration(glconfig_t* glconfigOut) {
         if ( glRefConfig.framebufferObject ) {
             FBO_Shutdown();
         }
+        R_LimbShutdown();
         R_GoreShutdown();
         {
             // HZM [menuload 2026-11-10] the menu's textures stay (tr_image.c R_HZM_DeleteTexturesKeepMenu)
