@@ -178,6 +178,7 @@ typedef struct {
     int               *cEdge;      // [numCEdges * 3] split a, split b (<= -2: real vertex -2 - v), slot | 0x100 border
     struct {
         int    zb, full;           // zone bone (skd index, -1 empty), 1 = this surface is the bowl's floor
+        int    zi, size;           // zone index (s_zbName), 0 small .. 2 large
         vec3_t c, o0;              // bone frame: the centre on the skin, the axis point
         float  r;
     } crz[5];
@@ -435,7 +436,7 @@ static void Limb_ClosestOnTri(const float *p, const float *a, const float *b, co
 }
 
 typedef struct {
-    int                zb, side, size;
+    int                zb, side, size, zi;
     vec3_t             c, o0; // bone frame: the centre on the skin, and the limb's cross-section centre (the axis point)
     float              ra, r;
     skelSurfaceGame_t *floorSf;
@@ -719,6 +720,7 @@ static const limbPlan_t *Limb_PlanFor(skelHeaderGame_t *skel, const limbSkd_t *s
                       zone, zi, side, size, R, best, Z->o0[0], Z->o0[1], Z->o0[2], hb);
         }
         Z->zb   = sk->zb[zi];
+        Z->zi   = zi;
         Z->side = side;
         Z->size = size;
 
@@ -844,6 +846,19 @@ static void Limb_ComboPos(const limbCombo_t *c, const float *X, int stride, floa
     }
 }
 
+// [C2 look] a ragged outline, never a circle: q scaled by exp(-A(angle)) round the centre - three lobes, a notch, a
+// torn edge. Seeded by the zone byte, so one zone always tears the same way (frame to frame, and in every .skd).
+static float Limb_CraterRag(const limbCrater_t *Z, float dx, float dy, float dz)
+{
+    float uy = Z->side == 0 ? 1.0f : (Z->side == 2 ? -1.0f : 0.0f), uz = Z->side == 1 ? 1.0f : (Z->side == 3 ? -1.0f : 0.0f);
+    float t  = (dy * -uz + dz * uy) / Z->r, a = atan2f(t, dx), A;
+    int   sd = 1 + Z->zi * 4 + Z->side + Z->size * 64;
+    A = 0.30f * sinf(2.0f * a + 6.283f * Limb_Hash(sd, 1)) + 0.22f * sinf(3.0f * a + 6.283f * Limb_Hash(sd, 2))
+      + 0.12f * sinf(7.0f * a + 6.283f * Limb_Hash(sd, 3)) + 0.08f * sinf(13.0f * a + 6.283f * Limb_Hash(sd, 4))
+      + 0.06f * sinf(23.0f * a + 6.283f * Limb_Hash(sd, 5));
+    return expf(-A);
+}
+
 // q of a combo in crater k (Lz: the surface's real vertices in the zone bone's frame, non-members pushed 1e4 out)
 static float Limb_ComboQ(const limbCombo_t *c, const float *Lz, const limbCrater_t *Z)
 {
@@ -853,7 +868,7 @@ static float Limb_ComboQ(const limbCombo_t *c, const float *Lz, const limbCrater
     dx = (l[0] - Z->c[0]) / Z->ra;
     dy = l[1] - Z->c[1];
     dz = l[2] - Z->c[2];
-    return dx * dx + (dy * dy + dz * dz) / (Z->r * Z->r);
+    return (dx * dx + (dy * dy + dz * dz) / (Z->r * Z->r)) * Limb_CraterRag(Z, dx, dy, dz);
 }
 
 static void Limb_SkdZones(limbSkd_t *e, char names[][32])
@@ -1339,6 +1354,8 @@ static limbCut_t *Limb_BuildChunks(skelHeaderGame_t *skel, skelSurfaceGame_t *sf
             VectorCopy(Z->c, c->crz[k].c);
             VectorCopy(Z->o0, c->crz[k].o0);
             c->crz[k].r = Z->r;
+            c->crz[k].zi   = Z->zi;
+            c->crz[k].size = Z->size;
         }
 
         // rim scratch, the blood band (real vertices AND splits: a refined interior vertex is not on the rim)
@@ -1820,12 +1837,23 @@ static void Limb_RimCompute(limbCut_t *c, unsigned int baseVertex)
     }
 }
 
+// coop_limbcap.tga is two squares stacked: the stump layout above (v 0..0.5), the crater strip below
 static void Limb_CapVert(int vi, const vec3_t p, vec3_t n, float u, float v)
 {
     VectorCopy(p, tess.xyz[vi]);
     tess.xyz[vi][3] = 1.0f;
     LIMB_SET_NORMAL(vi, n);
-    LIMB_SET_TC(vi, u, v);
+    LIMB_SET_TC(vi, u, 0.5f * v);
+}
+
+// crater strip (lower square): u wraps round the crater, v runs down the wound - frayed soaked cloth (0 .. 0.1), raw
+// fat and flesh (.. 0.32), dark wet meat darkening to the floor (.. 0.9), then a bone band (0.93 .. 0.99) for ribs
+static void Limb_CapVertC(int vi, const vec3_t p, const vec3_t n, float u, float v)
+{
+    VectorCopy(p, tess.xyz[vi]);
+    tess.xyz[vi][3] = 1.0f;
+    { vec3_t nc; VectorCopy(n, nc); LIMB_SET_NORMAL(vi, nc); }
+    LIMB_SET_TC(vi, u, 0.504f + 0.492f * v);
 }
 
 // cap texture layout (coop_limbcap.tga): the radial stump in the r <= 0.5 disc; the bone-shaft strip in the top-left
@@ -1907,6 +1935,62 @@ static void Limb_WoundRuns(limbCut_t *c, int nv, unsigned int baseVertex, int ma
 }
 
 
+typedef struct {
+    int    ok;
+    vec3_t cz, axp, nrm, bx; // centre on the skin, axis point, outward normal, along the bone (model space)
+    float  rz;
+} limbCrFrame_t;
+
+static void Limb_CraterFrames(const limbCut_t *c, skelHeaderGame_t *skel, limbCrFrame_t *F)
+{
+    int k;
+    for (k = 0; k < LIMB_NUM_CH; k++) {
+        limbBone_t B;
+        vec3_t     p1, o1;
+        F[k].ok = 0;
+        if (c->crz[k].zb < 0 || !Limb_Bone(skel, c->crz[k].zb, &B)) continue;
+        Limb_ToModel(&B, c->crz[k].c, F[k].cz);
+        Limb_ToModel(&B, c->crz[k].o0, F[k].axp);
+        VectorSubtract(F[k].cz, F[k].axp, F[k].nrm);
+        if (VectorNormalize(F[k].nrm) < 1e-4f) continue;
+        VectorCopy(c->crz[k].o0, o1);
+        o1[0] += 1.0f;
+        Limb_ToModel(&B, o1, p1);
+        VectorSubtract(p1, F[k].axp, F[k].bx);
+        VectorMA(F[k].bx, -DotProduct(F[k].bx, F[k].nrm), F[k].nrm, F[k].bx);
+        if (VectorNormalize(F[k].bx) < 1e-4f) PerpendicularVector(F[k].bx, F[k].nrm);
+        F[k].rz = c->crz[k].r * B.s;
+        F[k].ok = 1;
+    }
+}
+
+// the torn cloth lip: every crater-edge split pulled in toward the centre and down into the hole, by a per-split
+// amount - the uniform's own triangles curl over the edge (its own texture), frayed, not ruled
+static void Limb_CraterLip(const limbCrFrame_t *F, int split, int k, float *P)
+{
+    vec3_t w;
+    float  h = Limb_Hash(split, 53 + k), h2 = Limb_Hash(split, 59 + k);
+    VectorSubtract(P, F->cz, w);
+    VectorMA(w, -DotProduct(w, F->nrm), F->nrm, w);
+    VectorMA(P, -(0.08f + 0.22f * h), w, P);
+    VectorMA(P, -(0.06f + 0.22f * h2) * F->rz, F->nrm, P);
+}
+
+static int s_crSplitSlot[8192];
+
+// which crater each split is a rim point of (-1 none)
+static void Limb_CraterSplitSlots(const limbCut_t *c)
+{
+    int i, j;
+    for (i = 0; i < c->numSplits && i < 8192; i++) s_crSplitSlot[i] = -1;
+    for (i = 0; i < c->numCEdges; i++) {
+        for (j = 0; j < 2; j++) {
+            int e = c->cEdge[i * 3 + j];
+            if (e >= 0 && e < 8192) s_crSplitSlot[e] = c->cEdge[i * 3 + 2] & 0xff;
+        }
+    }
+}
+
 // C2: the crater caps of one surface. Per crater (its frame rebuilt from the zone bone this frame): every rim edge
 // gets a wall down to a ring 0.3 r in and 28% toward the axis - each ring point from ITS OWN rim point, so the wall
 // never comes forward of the rim where the body curves away (offline v11) - and on the FLOOR surface the ring fans to
@@ -1914,78 +1998,148 @@ static void Limb_WoundRuns(limbCut_t *c, int nv, unsigned int baseVertex, int ma
 // layer's own border inside the hole gets no wall (offline v14).
 static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int baseVertex, unsigned int baseIndex)
 {
-    int n = 0, k, i;
-    for (k = 0; k < LIMB_NUM_CH; k++) {
-        limbBone_t B;
-        vec3_t     cz, axp, nrm, ax, ay, apexP, d;
-        float      rz, uvs;
-        int        apex = -1, cnt = 0;
+    int           n = 0, k, i;
+    limbCrFrame_t F[LIMB_NUM_CH];
 
-        if (c->crz[k].zb < 0) continue;
+    Limb_CraterFrames(c, skel, F);
+    for (k = 0; k < LIMB_NUM_CH; k++) {
+        const limbCrFrame_t *f = &F[k];
+        vec3_t               ax, ay, d, apexP;
+        float                rz, depth, rhoM = 0.0f;
+        int                  cnt = 0, full = c->crz[k].full, nM = 0, ribs;
+
+        if (!f->ok) continue;
         for (i = 0; i < c->numCEdges; i++) {
-            if ((c->cEdge[i * 3 + 2] & 0xff) == k && (c->crz[k].full || !(c->cEdge[i * 3 + 2] & 0x100))) cnt++;
+            if ((c->cEdge[i * 3 + 2] & 0xff) == k && (full || !(c->cEdge[i * 3 + 2] & 0x100))) cnt++;
         }
-        if (!cnt || !Limb_Bone(skel, c->crz[k].zb, &B)) continue;
-        if (tess.numVertexes + cnt * 4 + 2 >= SHADER_MAX_VERTEXES || baseIndex + n + cnt * 9 >= SHADER_MAX_INDEXES) continue;
-        Limb_ToModel(&B, c->crz[k].c, cz);
-        Limb_ToModel(&B, c->crz[k].o0, axp);
-        VectorSubtract(cz, axp, nrm);
-        if (VectorNormalize(nrm) < 1e-4f) continue;
-        PerpendicularVector(ax, nrm);
-        CrossProduct(nrm, ax, ay);
-        rz  = c->crz[k].r * B.s;
-        uvs = 0.5f / (1.3f * rz);
-        if (c->crz[k].full) {
-            VectorMA(cz, -0.75f * rz, nrm, apexP);
-            apex = tess.numVertexes++;
-            Limb_CapVert(apex, apexP, nrm, 0.5f, 0.5f);
-        }
+        if (!cnt) continue;
+        ribs = full && c->crz[k].size >= 1 && (c->crz[k].zi == 2 || c->crz[k].zi == 3); // Spine1 / Spine2: the chest
+        if (tess.numVertexes + cnt * 7 + (ribs ? 3 * 18 : 0) >= SHADER_MAX_VERTEXES
+            || baseIndex + n + cnt * 15 + (ribs ? 3 * 90 : 0) >= SHADER_MAX_INDEXES) continue;
+        rz    = f->rz;
+        depth = (1.15f + 0.15f * c->crz[k].size) * rz; // the floor: a chunk gone, deep for a large one
+        VectorCopy(f->bx, ax);
+        CrossProduct(f->nrm, ax, ay);
+        VectorMA(f->cz, -depth, f->nrm, apexP);
+        Limb_CraterSplitSlots(c);
         for (i = 0; i < c->numCEdges; i++) {
             int    e0 = c->cEdge[i * 3], e1 = c->cEdge[i * 3 + 1], sl = c->cEdge[i * 3 + 2], v0, j;
-            vec3_t P[2], Rg[2];
-            if ((sl & 0xff) != k || ((sl & 0x100) && !c->crz[k].full)) continue;
+            vec3_t P[2], Fr[2], M[2], nn;
+            float  uu[2];
+            if ((sl & 0xff) != k || ((sl & 0x100) && !full)) continue;
             for (j = 0; j < 2; j++) {
-                int e = j ? e1 : e0;
+                int    e = j ? e1 : e0;
+                vec3_t la, w;
+                float  h = Limb_Hash(e, 61 + k);
                 if (e >= 0) {
                     Limb_SplitPos(&c->splits[e], tess.xyz[baseVertex], P[j]);
+                    Limb_CraterLip(f, e, k, P[j]); // the same lip the body drew
                 } else {
                     VectorCopy(tess.xyz[baseVertex + (-2 - e)], P[j]);
                 }
-                VectorSubtract(P[j], axp, d);
-                VectorMA(d, -DotProduct(d, nrm), nrm, d); // lateral
-                VectorMA(P[j], -0.28f, d, Rg[j]);
-                VectorMA(Rg[j], -0.3f * rz, nrm, Rg[j]);
+                VectorSubtract(P[j], f->axp, la);
+                VectorMA(la, -DotProduct(la, f->nrm), f->nrm, la); // lateral from the axis: inward never overshoots
+                VectorSubtract(P[j], f->cz, w);
+                VectorMA(w, -DotProduct(w, f->nrm), f->nrm, w);
+                uu[j] = atan2f(DotProduct(w, ay), DotProduct(w, ax)) * (3.0f / 6.2832f);
+                VectorMA(P[j], -(0.10f + 0.06f * h), la, Fr[j]);           // raw flesh ring under the cloth
+                VectorMA(Fr[j], -(0.22f + 0.08f * h) * rz, f->nrm, Fr[j]);
+                VectorMA(P[j], -(0.26f + 0.08f * h), la, M[j]);            // the meat wall
+                VectorMA(M[j], -(0.75f + 0.15f * h) * rz, f->nrm, M[j]);
+                if (full) {
+                    VectorSubtract(M[j], apexP, w);
+                    VectorMA(w, -DotProduct(w, f->nrm), f->nrm, w);
+                    rhoM += VectorLength(w);
+                    nM++;
+                }
             }
+            if (uu[1] - uu[0] > 1.5f) uu[1] -= 3.0f; // one edge never spans the wrap
+            if (uu[0] - uu[1] > 1.5f) uu[1] += 3.0f;
             v0 = tess.numVertexes;
-            for (j = 0; j < 2; j++) {
-                vec3_t ln, nn;
-                VectorSubtract(P[j], cz, d);
-                VectorMA(d, -DotProduct(d, nrm), nrm, ln);
-                VectorNormalize(ln);
-                VectorMA(nrm, 0.7f, ln, nn); // the torn lip catches the light
+            for (j = 0; j < 2; j++) { // lip: catches the light, facing up and out
+                VectorSubtract(P[j], f->cz, d);
+                VectorMA(d, -DotProduct(d, f->nrm), f->nrm, d);
+                VectorNormalize(d);
+                VectorMA(f->nrm, 0.5f, d, nn);
                 VectorNormalize(nn);
-                Limb_CapVert(tess.numVertexes++, P[j], nn, 0.5f + uvs * DotProduct(d, ax), 0.5f + uvs * DotProduct(d, ay));
+                Limb_CapVertC(tess.numVertexes++, P[j], nn, uu[j], 0.0f);
             }
-            for (j = 0; j < 2; j++) {
-                vec3_t ln, nn;
-                VectorSubtract(Rg[j], cz, d);
-                VectorMA(d, -DotProduct(d, nrm), nrm, ln);
-                VectorNormalize(ln);
-                VectorMA(nrm, -0.6f, ln, nn); // the wall faces in: lit on the far side, dark on the near
+            for (j = 0; j < 2; j++) { // flesh ring: the wall turns in
+                VectorSubtract(Fr[j], f->cz, d);
+                VectorMA(d, -DotProduct(d, f->nrm), f->nrm, d);
+                VectorNormalize(d);
+                VectorMA(f->nrm, -0.9f, d, nn);
                 VectorNormalize(nn);
-                Limb_CapVert(tess.numVertexes++, Rg[j], nn, 0.5f + 0.8f * uvs * DotProduct(d, ax), 0.5f + 0.8f * uvs * DotProduct(d, ay));
+                Limb_CapVertC(tess.numVertexes++, Fr[j], nn, uu[j], 0.3f);
             }
-            // body boundary runs e0 -> e1: the cap reversed (as the stump's)
-            tess.indexes[baseIndex + n++] = v0 + 1;
+            tess.indexes[baseIndex + n++] = v0 + 1; // body boundary runs e0 -> e1: the cap reversed (as the stump's)
             tess.indexes[baseIndex + n++] = v0;
             tess.indexes[baseIndex + n++] = v0 + 2;
             tess.indexes[baseIndex + n++] = v0 + 1;
             tess.indexes[baseIndex + n++] = v0 + 2;
             tess.indexes[baseIndex + n++] = v0 + 3;
-            if (apex >= 0) {
+            if (full) {
+                for (j = 0; j < 2; j++) {
+                    VectorSubtract(M[j], f->cz, d);
+                    VectorMA(d, -DotProduct(d, f->nrm), f->nrm, d);
+                    VectorNormalize(d);
+                    VectorMA(f->nrm, -0.6f, d, nn);
+                    VectorNormalize(nn);
+                    Limb_CapVertC(tess.numVertexes++, M[j], nn, uu[j], 0.62f);
+                }
+                Limb_CapVertC(tess.numVertexes++, apexP, f->nrm, 0.5f * (uu[0] + uu[1]), 0.9f);
                 tess.indexes[baseIndex + n++] = v0 + 3;
                 tess.indexes[baseIndex + n++] = v0 + 2;
-                tess.indexes[baseIndex + n++] = apex;
+                tess.indexes[baseIndex + n++] = v0 + 4;
+                tess.indexes[baseIndex + n++] = v0 + 3;
+                tess.indexes[baseIndex + n++] = v0 + 4;
+                tess.indexes[baseIndex + n++] = v0 + 5;
+                tess.indexes[baseIndex + n++] = v0 + 5;
+                tess.indexes[baseIndex + n++] = v0 + 4;
+                tess.indexes[baseIndex + n++] = v0 + 6;
+            }
+        }
+        // ribs: three pale ridges across a chest crater's floor, around the body (perpendicular to the spine),
+        // following the bowl (a cone from the apex to the meat wall) a touch proud of it - embedded, never floating
+        if (ribs && nM) {
+            int r;
+            rhoM /= nM;
+            for (r = 0; r < 2; r++) { // QA: three read as a ladder laid over the hole
+                float  xo = (r - 0.5f) * 0.36f * rhoM + (Limb_Hash(r, 71 + k) - 0.5f) * 0.1f * rhoM;
+                float  rr = 0.055f * rz, half = 0.5f * rhoM;
+                int    p, b0 = tess.numVertexes;
+                if (rr < 0.3f) rr = 0.3f;
+                if (fabsf(xo) > 0.8f * rhoM) continue;
+                for (p = 0; p < 6; p++) { // 6 stations along the rib, 3 verts round each
+                    float  s = -half + 2.0f * half * p / 5.0f, rho = sqrtf(s * s + xo * xo), dd, a;
+                    vec3_t cp;
+                    int    q;
+                    dd = depth - (depth - (0.75f + 0.07f) * rz) * (rho / rhoM < 1.0f ? rho / rhoM : 1.0f);
+                    dd += 0.015f * rz; // the centre sunk: only the top of the rib shows, a ridge in the meat
+                    VectorMA(f->cz, -dd, f->nrm, cp);
+                    VectorMA(cp, xo, ax, cp);
+                    VectorMA(cp, s, ay, cp);
+                    for (q = 0; q < 3; q++) {
+                        vec3_t rd, pp;
+                        a = q * 2.0944f;
+                        VectorScale(f->nrm, cosf(a), rd);
+                        VectorMA(rd, sinf(a), ax, rd);
+                        VectorMA(cp, rr * (0.85f + 0.3f * Limb_Hash(p * 3 + q, 73 + r)), rd, pp);
+                        Limb_CapVertC(tess.numVertexes++, pp, rd, (float)p / 5.0f, q == 0 ? 0.94f : 0.98f);
+                    }
+                }
+                for (p = 0; p < 5; p++) {
+                    int q;
+                    for (q = 0; q < 3; q++) {
+                        int a0 = b0 + p * 3 + q, a1 = b0 + p * 3 + (q + 1) % 3, c0 = a0 + 3, c1 = a1 + 3;
+                        tess.indexes[baseIndex + n++] = a0;
+                        tess.indexes[baseIndex + n++] = c0;
+                        tess.indexes[baseIndex + n++] = a1;
+                        tess.indexes[baseIndex + n++] = a1;
+                        tess.indexes[baseIndex + n++] = c0;
+                        tess.indexes[baseIndex + n++] = c1;
+                    }
+                }
             }
         }
     }
@@ -2042,6 +2196,17 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass
             }
             if (sc >= 0 && c->inLoop[sc]) {
                 VectorCopy(&c->rimP[sc * 3], tess.xyz[first + i]);
+            }
+        }
+        if (c->numCEdges) {
+            limbCrFrame_t F[LIMB_NUM_CH];
+            Limb_CraterFrames(c, skel, F);
+            Limb_CraterSplitSlots(c);
+            for (i = 0; i < c->numSplits && i < 8192; i++) {
+                int k = s_crSplitSlot[i];
+                if (k >= 0 && k < LIMB_NUM_CH && F[k].ok) {
+                    Limb_CraterLip(&F[k], i, k, tess.xyz[first + i]);
+                }
             }
         }
         tess.numVertexes += c->numSplits;
