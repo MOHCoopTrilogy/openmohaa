@@ -926,7 +926,18 @@ Event EV_CoopLimbGib_Pool
     EV_NORMAL
 );
 
+Event EV_CoopLimbGib_Drop
+(
+    "coop_limbgib_drop",
+    EV_DEFAULT,
+    "v",
+    "spot",
+    "HZM coop dev [dismember-72] - drop this piece from <spot> and let it come to rest (a chosen ground for a test)",
+    EV_NORMAL
+);
+
 CLASS_DECLARATION(Entity, CoopLimbGib, "coop_limbgib") {
+    {&EV_CoopLimbGib_Drop,  &CoopLimbGib::Drop },
     {&EV_CoopLimbGib_Think, &CoopLimbGib::Think},
     {&EV_CoopLimbGib_Pool,  &CoopLimbGib::Pool },
     {NULL,                  NULL               }
@@ -1065,6 +1076,11 @@ void CoopLimbGib::Launch(
     model                                  = modelName;
     level.skel_index[edict->s.number]      = -1;
     gi.setmodel(edict, model.c_str()); // gi.setmodel directly: Entity::setModel would prefix "models/" (decap notes)
+    // [dismember-72] ...which leaves the entity ET_GENERAL, and cgame draws ET_GENERAL with CG_General: frameInfo[0]
+    // alone (not the victim's blended pose the server's tag maths use, so the drawn limb was not where the server
+    // rested it), no lighting point, no drawn-terrain lift. Entity::setModel / attach promote skeletal models to
+    // ET_MODELANIM; do the same, so the piece takes CG_ModelAnim like any posed body.
+    edict->s.eType = ET_MODELANIM;
     setScale(victim->edict->s.scale);
     // FROZEN in the victim's pose at the cut. Not the bind pose (the head gib's trick): a skd bind pose is every bone
     // at identity rotation, fine for a one-bone head but a crushed ribbon for a multi-bone arm (measured 2026-12-16).
@@ -1202,6 +1218,24 @@ static bool CoopLimbGib_InSolid(Entity *self, const Vector& p)
     trace_t tr = G_Trace(p, vec_zero, vec_zero, p, self, MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP),
                          qfalse, "CoopLimbGib::InSolid");
     return tr.startsolid || tr.allsolid;
+}
+
+void CoopLimbGib::Drop(Event *ev)
+{
+    Vector v = ev->GetVector(1);
+
+    CancelEventsOfType(EV_CoopLimbGib_Think);
+    m_vPivot     = v;
+    m_vGood      = v;
+    m_vSpawn     = v;
+    m_fSpawnZ    = v[2];
+    m_vVel       = Vector(0, 0, -40);
+    m_vAvel      = vec_zero;
+    m_bLanded    = qfalse;
+    m_bVisGround = qfalse;
+    m_iSteps     = 0;
+    Place();
+    PostEvent(EV_CoopLimbGib_Think, level.frametime);
 }
 
 void CoopLimbGib::Think(Event *ev)
@@ -1478,6 +1512,7 @@ void CoopLimbGib::Think(Event *ev)
             if (!pDbg) {
                 pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
             }
+            Vars()->SetVariable("pivot", m_vPivot); // [dismember-72] the dev hooks' rest point, also after a re-drop
             if (pDbg->integer) {
                 GetTagPositionAndOrientation(m_iRootTag, &oc);
                 gi.Printf("^~^~^ LIMBGIB land ent=%d pivot=(%.1f %.1f %.1f) joint=(%.1f %.1f %.1f) origin=(%.1f %.1f %.1f) "

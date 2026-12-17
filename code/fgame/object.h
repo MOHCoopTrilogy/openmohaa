@@ -130,6 +130,7 @@ public:
     );
     void Think(Event *ev);
     void Pool(Event *ev);
+    void Drop(Event *ev); // [dismember-72] dev: drop from a chosen spot
 
     Vector          m_vPivot;    // world pivot
     Vector          m_vVel;

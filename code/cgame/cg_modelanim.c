@@ -47,7 +47,7 @@ static float CG_DrawnTerrainHeight(float x, float y)
 
 // how far to lift an entity resting under the drawn terrain: a piece samples at its limb (origin2 = pivot + 10),
 // a corpse at its origin; 0 when it is on or above the surface, or more than 32 u under it (a cellar, a tunnel)
-static float CG_DrawnTerrainLift(const entityState_t *s1, const vec3_t origin)
+float CG_DrawnTerrainLift(const entityState_t *s1, const vec3_t origin)
 {
     float x = origin[0], y = origin[1], z = origin[2], h;
 

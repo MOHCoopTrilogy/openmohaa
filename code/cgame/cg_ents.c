@@ -295,6 +295,38 @@ void CG_General(centity_t *cent)
     ent.frameInfo[0]    = s1->frameInfo[0];
     ent.actionWeight    = 1.0;
 
+    // HZM coop [dismember-72] a severed limb piece (s.surfaces[30] bit 0 = KEEP) is ET_GENERAL - the game sets its
+    // model with gi.setmodel, which never promotes it to ET_MODELANIM - so it is drawn HERE, and the dismember-51
+    // lighting point and the dismember-66 drawn-terrain lift, written into CG_ModelAnim, never ran for it (probe
+    // cu65/cu66: no piece ever reached CG_ModelAnim). Apply both here.
+    if (s1->surfaces[30] & 0x01) {
+        static cvar_t *pDbg = NULL;
+        static int     s_seen[MAX_GENTITIES];
+        float          lift = 0;
+        qboolean       bLit = qfalse;
+
+        if (s1->origin2[0] != 0 || s1->origin2[1] != 0 || s1->origin2[2] != 0) {
+            VectorCopy(s1->origin2, ent.lightingOrigin);
+            ent.renderfx |= RF_LIGHTING_ORIGIN;
+            bLit = qtrue;
+        }
+        lift = CG_DrawnTerrainLift(s1, ent.origin);
+        if (lift > 0) {
+            ent.origin[2] += lift;
+            ent.oldorigin[2] += lift;
+            ent.lightingOrigin[2] += lift;
+        }
+        if (!pDbg) {
+            pDbg = cgi.Cvar_Get("cg_hzmPieceDbg", "0", 0);
+        }
+        if (pDbg->integer && s_seen[s1->number] != 1 + cg.time / 3000) {
+            s_seen[s1->number] = 1 + cg.time / 3000;
+            cgi.Printf("PIECEGEN ent=%d s30=%x lit=%d o2=(%.0f %.0f %.0f) lift=%.1f org=(%.0f %.0f %.0f)\n", s1->number,
+                       s1->surfaces[30], bLit, s1->origin2[0], s1->origin2[1], s1->origin2[2], lift, ent.origin[0],
+                       ent.origin[1], ent.origin[2]);
+        }
+    }
+
     // add to refresh list
     cgi.R_AddRefEntityToScene(&ent, ENTITYNUM_NONE);
 
