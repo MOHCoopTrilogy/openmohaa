@@ -151,6 +151,7 @@ public:
     // position it snaps back to whenever it ends up in solid, smears where it hits, floats in water
     Vector          m_vGood;
     float           m_fHalf;   // half the bone length (rest: both ends traced to the floor)
+    float           m_fRad;    // [dismember C3] how far the pivot rides over its floor (a limb 3.5, the torso more)
     int             m_iRest;
     int             m_iStuck;
     int             m_iSmears;

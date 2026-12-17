@@ -30,6 +30,10 @@ the rim vertices plus a centroid apex, with radial UVs (apex = 0.5,0.5; rim on t
                                 tess.color[(vi)][1] = (uint16_t)((1.0f - (a) * 0.93f) * 65535.0f), \
                                 tess.color[(vi)][2] = (uint16_t)((1.0f - (a) * 0.94f) * 65535.0f), \
                                 tess.color[(vi)][3] = 0xffff)
+#define LIMB_VIEW_ORIGIN       backEnd.or.viewOrigin // the eye in the current entity's model space
+// depth shade of a crater cap vertex: a grey MULTIPLY colour (coop_limbcap stage 3)
+#define LIMB_SET_SHADE(vi, s)  (tess.color[(vi)][0] = tess.color[(vi)][1] = tess.color[(vi)][2] = (uint16_t)((s) * 65535.0f), \
+                                tess.color[(vi)][3] = 0xffff)
 // a split vertex: lerp of two skinned vertices (exact - see hzm_limb_core.inl)
 static inline void LIMB_LERP_VERT(int d, int a, int b, float t)
 {

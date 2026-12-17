@@ -971,6 +971,7 @@ CoopLimbGib::CoopLimbGib()
     m_iPools  = 0;
     m_bLanded = qfalse;
     m_fHalf   = 6.0f;
+    m_fRad    = 3.5f;
     m_iRest   = 0;
     m_iStuck  = 0;
     m_iSmears = 0;
@@ -1124,7 +1125,11 @@ void CoopLimbGib::Launch(
         for (j = 0; sn && j < nv; j++) {
             const char *vn = gi.Surface_NumToName(victim->edict->tiki, j);
             if (vn && !Q_stricmp(sn, vn)) {
-                edict->s.surfaces[i] = victim->edict->s.surfaces[j] & (MDL_SURFACE_SKINOFFSET_BIT0 | MDL_SURFACE_SKINOFFSET_BIT1);
+                // [dismember C3] the torso also keeps what was hidden on the body (a blast decap ran first on a corpse:
+                // no second head) and the third skin bit (gloves, bug-2080)
+                edict->s.surfaces[i] = victim->edict->s.surfaces[j]
+                                     & (MDL_SURFACE_SKINOFFSET_BIT0 | MDL_SURFACE_SKINOFFSET_BIT1
+                                        | (cut == 12 ? (MDL_SURFACE_NODRAW | MDL_SURFACE_SKINOFFSET_BIT2) : 0));
                 break;
             }
         }
@@ -1152,6 +1157,7 @@ void CoopLimbGib::Launch(
     m_vJ    = m_vRootM + (nextM - m_vRootM) * 0.5f;
     m_fHalf = (nextM - m_vRootM).length() * 0.5f;
     m_fHalf = m_fHalf < 3.0f ? 3.0f : (m_fHalf > 14.0f ? 14.0f : m_fHalf);
+    m_fRad  = cut == 12 ? 6.0f : 3.5f; // [dismember C3] a chest is ~11 u deep: its spine rides ~6 u over the floor
 
     // the victim's joint, now: the piece starts exactly where it was, turned the way it was
     ((Animate *)victim)->GetTagPositionAndOrientation(tR, &ov);
@@ -1219,6 +1225,7 @@ void CoopLimbGib::Launch(
         }
     }
     Vars()->SetVariable("pivot", m_vPivot);
+    Vars()->SetVariable("cut", cut); // dev hooks: which cut this piece is (12 = the torso, dismember.scr "viewcut")
     SetTargetName("coop_limbgib"); // $coop_limbgib: the dev hooks look at the pieces (dismember.scr "viewgib")
     CoopLimbGib_Register(this);
     PostEvent(EV_CoopLimbGib_Think, level.frametime);
@@ -1678,6 +1685,16 @@ void CoopLimbGib::Think(Event *ev)
             d.normalize();
             o  = Vector(0, 0, 0) - CoopLimbGib_RowMul(m_vJ, ax);
             op = o - d * (o * d);
+            if (((edict->s.surfaces[30] >> 4) & 0xf) == 12) {
+                // [dismember C3] the torso lies on its back or its front (whichever it is nearer), never on its side
+                // with an arm under it: its chest (the model's +X, square to the spine) turned straight up or down
+                o  = CoopLimbGib_RowMul(Vector(1, 0, 0), ax);
+                op = o - d * (o * d);
+                if (op * up < 0.0f) {
+                    op = op * -1.0f;
+                }
+                op = op * 10.0f;
+            }
             if (op.length() > 0.5f) {
                 Vector upp = up - d * (up * d), cr;
 
@@ -1781,7 +1798,7 @@ void CoopLimbGib::Think(Event *ev)
                               oc.origin[2]);
                     gi.Printf("^~^~^ LIMBPOSE ent=%d surf30=%x off=%.0f deg hover=%.1f water=%d %s\n", entnum, edict->s.surfaces[30], off, hov,
                               m_fWaterZ > -90000.0f ? 1 : 0,
-                              (m_fWaterZ < -90000.0f && (off > 25.0f || off < 0.0f || hov > 4.0f + 3.5f)) ? "BAD" : "ok");
+                              (m_fWaterZ < -90000.0f && (off > 25.0f || off < 0.0f || hov > 4.0f + m_fRad)) ? "BAD" : "ok");
                 }
             }
         }
@@ -1837,7 +1854,7 @@ qboolean CoopLimbGib::Settle(void)
             m_vPivot = m_vGood;
             continue;
         }
-        m_vPivot = Vector(up.endpos) + Vector(0, 0, 3.5f);
+        m_vPivot = Vector(up.endpos) + Vector(0, 0, m_fRad);
         break;
     }
     {
@@ -1859,7 +1876,7 @@ qboolean CoopLimbGib::Settle(void)
             } else {
                 trace_t sp = G_Trace(m_vSpawn, vec_zero, vec_zero, m_vSpawn - Vector(0, 0, 256), this, mask, qfalse,
                                      "CoopLimbGib::FloorSpawn");
-                to = Vector(sp.endpos) + Vector(0, 0, 3.5f);
+                to = Vector(sp.endpos) + Vector(0, 0, m_fRad);
             }
             if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
                 gi.Printf("^~^~^ LIMBGIB off-map ent=%d pivot=(%.0f %.0f %.0f) flags=%x back to (%.0f %.0f %.0f) vis=%d\n",
@@ -1945,7 +1962,7 @@ qboolean CoopLimbGib::Settle(void)
         } else if (dz < -1.2f * m_fHalf) {
             dz = -1.2f * m_fHalf;
         }
-        m_vPivot[2] = z + 3.5f;
+        m_vPivot[2] = z + m_fRad;
         if (fabs(dz) > 0.5f) {
             // tilt the bone to the slope: rotate every axis about (d x up) so the far end goes up/down by dz
             Vector want = d * (2.0f * m_fHalf) + Vector(0, 0, dz), r;

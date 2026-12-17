@@ -3532,10 +3532,13 @@ void Sentient::CoopGoreDeathKinetics(const Vector &pos, const Vector &dir, float
         if (bBoom) {
             fPush *= 1.35f;
         }
+        if (CoopLimbBits() & 0x1000) {
+            fPush *= 0.2f; // [dismember C3] split at the waist: the legs drop where he stood, the torso is the piece that flies
+        }
         Vector vDir = dir;
         vDir.z      = 0;
         vDir.normalize();
-        velocity += vDir * fPush + Vector(0, 0, bBoom ? 130.0f : 55.0f);
+        velocity += vDir * fPush + Vector(0, 0, (CoopLimbBits() & 0x1000) ? 20.0f : (bBoom ? 130.0f : 55.0f));
     }
     if (!bBoom || !com_blood->integer || !GetBloodSplatName().length()) {
         return;
@@ -4299,6 +4302,9 @@ void Sentient::CoopGoreTryDecapitate(int meansofdeath, Entity *inflictor)
     }
     if (!edict->tiki || !com_blood->integer) {
         return;
+    }
+    if (CoopLimbBits() & 0x1000) {
+        return; // [dismember C3] split at the waist: the head left with the torso
     }
     if (!pOn) {
         pOn     = gi.Cvar_Get("coop_decap", "1", CVAR_ARCHIVE);
@@ -5174,9 +5180,16 @@ attached at the cut bone and aimed along it, on the script's clock (m_bCoopArter
 // (s.surfaces[30] bit 1 = the DYING cue; bit 0 = a C2 flying piece, never set on a body - bug dismember-28.) Side s = 0 R arm, 1 L arm, 2 R leg,
 // 3 L leg: proximal 2s, distal 2s+1, tip 8+s.
 #define COOP_LIMB_CUTS 12
-static const char *const s_coopLimbRoot[COOP_LIMB_CUTS] = {
+// [dismember C3] the WAIST split is cut 12: not one of the 12 limb cuts the loops walk (it is never rolled by the limb
+// rules, never pooled, never a living cut), but it shares the tables so a stump, a drip and a piece find their joint.
+// Body bit: s.surfaces[30] bit 2 (0x04; on a body that bit is free - it means "next joint gone" only on a KEEP piece).
+#define COOP_LIMB_WAIST     12
+#define COOP_LIMB_WAISTBIT  0x1000
+#define COOP_LIMB_UPPERBITS (1 | 2 | 4 | 8 | 256 | 512) // the arms and hands: they go with the torso
+static const char *const s_coopLimbRoot[COOP_LIMB_CUTS + 1] = {
     "Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 R Thigh", "Bip01 R Calf",
-    "Bip01 L Thigh",    "Bip01 L Calf",    "Bip01 R Hand",     "Bip01 L Hand",    "Bip01 R Foot",  "Bip01 L Foot"};
+    "Bip01 L Thigh",    "Bip01 L Calf",    "Bip01 R Hand",     "Bip01 L Hand",    "Bip01 R Foot",  "Bip01 L Foot",
+    "Bip01 Spine1"}; // (not Bip01 Spine: the thighs hang off it in these rigs)
 static const int s_coopLimbLoc[COOP_LIMB_CUTS] = {
     HITLOC_R_ARM_UPPER, HITLOC_R_ARM_LOWER, HITLOC_L_ARM_UPPER, HITLOC_L_ARM_LOWER, HITLOC_R_LEG_UPPER, HITLOC_R_LEG_LOWER,
     HITLOC_L_LEG_UPPER, HITLOC_L_LEG_LOWER, HITLOC_R_HAND,      HITLOC_L_HAND,      HITLOC_R_FOOT,      HITLOC_L_FOOT};
@@ -5184,7 +5197,7 @@ static const int s_coopLimbLoc[COOP_LIMB_CUTS] = {
 static const int s_coopLimbCovers[COOP_LIMB_CUTS] = {
     1 | 2 | 256, 2 | 256, 4 | 8 | 512, 8 | 512, 16 | 32 | 1024, 32 | 1024, 64 | 128 | 2048, 128 | 2048, 256, 512, 1024, 2048};
 // tag-name pieces riding each cut (weapon tags hang off the hand bones)
-static const char *const s_coopLimbTags[COOP_LIMB_CUTS][8] = {
+static const char *const s_coopLimbTags[COOP_LIMB_CUTS + 1][8] = {
     {" r upperarm", " r forearm", " r hand", " r finger", "relbow", "rwrist", "weapon_right", NULL},
     {" r forearm", " r hand", " r finger", "rwrist", "weapon_right", NULL},
     {" l upperarm", " l forearm", " l hand", " l finger", "lelbow", "lwrist", "weapon_left", NULL},
@@ -5197,6 +5210,8 @@ static const char *const s_coopLimbTags[COOP_LIMB_CUTS][8] = {
     {" l hand", " l finger", "lwrist", "weapon_left", NULL},
     {" r foot", " r toe", "rankle", NULL},
     {" l foot", " l toe", "lankle", NULL},
+    // the waist: everything over the pelvis (the arm and hand cuts' tags are added by CoopLimbTagInCut)
+    {" spine1", " spine2", " neck", " head", "clavicle", "helmet", "eyes", NULL},
 };
 
 // The blast in progress (weaputils.cpp RadiusDamage / CoopShrapFragment set these around each victim's Damage(),
@@ -5244,7 +5259,10 @@ static qboolean CoopLimbTagInCut(const char *tagName, int bits)
 
     Q_strncpyz(low, tagName, sizeof(low));
     Q_strlwr(low);
-    for (i = 0; i < COOP_LIMB_CUTS; i++) {
+    if (bits & COOP_LIMB_WAISTBIT) {
+        bits |= COOP_LIMB_UPPERBITS;
+    }
+    for (i = 0; i <= COOP_LIMB_CUTS; i++) {
         if (!(bits & (1 << i))) {
             continue;
         }
@@ -5261,7 +5279,24 @@ static cvar_t *g_coopLimbDbgPool = NULL;
 
 int Sentient::CoopLimbBits(void)
 {
-    return edict->s.surfaces[31] | (((edict->s.surfaces[30] >> 4) & 0xf) << 8);
+    return edict->s.surfaces[31] | (((edict->s.surfaces[30] >> 4) & 0xf) << 8) | ((edict->s.surfaces[30] & 0x04) ? COOP_LIMB_WAISTBIT : 0);
+}
+
+// [dismember C3] the gore setting: 0 Off, 1 Low (limbs come off only to blasts, and only from the dead or the dying
+// blow: no living cuts, no waist split), 2 Full. com_blood 0 forces Off. Host side: game.dll decides every cut.
+int CoopGoreTier(void)
+{
+    static cvar_t *pTier = NULL;
+    int            t;
+
+    if (!pTier) {
+        pTier = gi.Cvar_Get("coop_gore", "2", CVAR_ARCHIVE | CVAR_SERVERINFO);
+    }
+    if (!com_blood || !com_blood->integer) {
+        return 0;
+    }
+    t = pTier->integer;
+    return t < 0 ? 0 : (t > 2 ? 2 : t);
 }
 
 // A corpse's hit location comes from its box, not its bones (a body on the ground reports torso for a shot in the
@@ -5335,7 +5370,8 @@ THE WEAPON RULE TABLE (by means of death; a new weapon falls into its class):
 static const char *const s_coopChunkBone[13] = {
     "Bip01 Pelvis", "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 R UpperArm", "Bip01 R Forearm",
     "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 R Thigh", "Bip01 R Calf", "Bip01 L Thigh", "Bip01 L Calf", "Bip01 Neck"};
-static const int s_coopChunkGone[13] = {0, 0, 0, 0, 1, 1 | 2, 4, 4 | 8, 16, 16 | 32, 64, 64 | 128, 0}; // cut bits that remove it
+static const int s_coopChunkGone[13] = {0,      0,      0x1000, 0x1000, 1 | 0x1000,   1 | 2 | 0x1000, 4 | 0x1000,
+                                        4 | 8 | 0x1000, 16, 16 | 32, 64, 64 | 128, 0x1000}; // cut bits that remove it
 
 void Sentient::CoopChunkAdd(const Vector &from, const Vector &nearPos, int size, int nth)
 {
@@ -5344,6 +5380,18 @@ void Sentient::CoopChunkAdd(const Vector &from, const Vector &nearPos, int size,
     orientation_t o[13];
     Vector        dir;
 
+    {
+        // [dismember C3, coordinator 2026-12-17] craters are gated OFF in every gore tier until their look passes QA
+        // (dismember-80); coop_limbCraters 1 turns them on for the look pass
+        static cvar_t *pCr = NULL;
+
+        if (!pCr) {
+            pCr = gi.Cvar_Get("coop_limbCraters", "0", CVAR_ARCHIVE);
+        }
+        if (!pCr->integer || CoopGoreTier() < 2) {
+            return;
+        }
+    }
     if (gi.TIKI_NumSurfaces(edict->tiki) > 25) {
         return; // the bytes are surface flags on a model that has a surface 25 (none do today)
     }
@@ -5421,6 +5469,8 @@ void Sentient::CoopLimbDamage(
 {
     int    chN = 0, chSz[3]; // [dismember C2] craters rolled by this hit, laid after its cuts (never on a cut bone)
     Vector chFrom, chNear;
+    int    tier  = CoopGoreTier();
+    qboolean waist = qfalse; // [dismember C3] this hit splits him at the waist
     static cvar_t *pOn = NULL, *pPool = NULL, *pDecay = NULL, *pTip = NULL;
     int            newBits = 0, have, i, side;
     float          dist;
@@ -5433,8 +5483,7 @@ void Sentient::CoopLimbDamage(
         pDecay            = gi.Cvar_Get("coop_limbDecay", "50", CVAR_ARCHIVE);
         pTip              = gi.Cvar_Get("coop_limbTipPool", "70", CVAR_ARCHIVE);
     }
-    if (!com_blood->integer || !pOn->integer || damage <= 0.0f || !edict->tiki || !edict->tiki->a
-        || !edict->tiki->a->bIsCharacter) {
+    if (!tier || !pOn->integer || damage <= 0.0f || !edict->tiki || !edict->tiki->a || !edict->tiki->a->bIsCharacter) {
         return;
     }
     if (IsSubclassOfPlayer() || !IsSubclassOfActor()) {
@@ -5464,6 +5513,9 @@ void Sentient::CoopLimbDamage(
     }
     if (g_iCoopBlastCtx == 2) {
         explosive = qfalse; // a shrapnel fragment: its own hit location, pooled like a bullet
+    }
+    if (tier < 2 && (!explosive || !(corpse || damage >= health))) {
+        return; // [dismember C3] Low: blasts only, and only the dead / the killing blast (no living cuts)
     }
     if (explosive) {
         Vector blast;
@@ -5510,6 +5562,38 @@ void Sentient::CoopLimbDamage(
                     chSz[chN++] = direct ? 2 : (n >= 3 ? 1 + (G_Random(1.0f) < 0.5f) : (n == 2 ? (int)G_Random(2.0f) : 0));
                 }
                 chFrom = chNear = blast;
+            }
+        }
+        {
+            // [dismember C3] THE WAIST SPLIT (REPORT.md C3): heavy ordnance only - a shell, rocket, bomb or AA round
+            // in or right beside the body. It kills outright (health is already taken when this runs: it goes to 0
+            // before the cuts, so no DYING script starts - there is no dying state for half a man). Full tier only.
+            // coop_limbWaistTest 1 (dev): every blast that may.
+            static cvar_t *pW = NULL, *pWT = NULL;
+            int            tS = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[COOP_LIMB_WAIST]);
+            qboolean       heavyOrd = direct
+                              || !(meansofdeath == MOD_GRENADE || meansofdeath == MOD_LANDMINE
+                                   || ((!inflictor || inflictor == world) && damage < 400.0f));
+
+            if (!pW) {
+                pW  = gi.Cvar_Get("coop_limbWaist", "1", CVAR_ARCHIVE);
+                pWT = gi.Cvar_Get("coop_limbWaistTest", "0", 0);
+            }
+            if (tier >= 2 && pW->integer && tS >= 0 && !(have & COOP_LIMB_WAISTBIT) && (heavyOrd || pWT->integer)) {
+                orientation_t oS;
+                float         dW, p;
+
+                GetTagPositionAndOrientation(tS, &oS);
+                dW = (Vector(oS.origin) - blast).length();
+                p  = direct ? (dW < 48.0f ? 0.6f : 0.25f) : (dW < 0.25f * reach ? 0.35f : (dW < 0.4f * reach ? 0.12f : 0.0f));
+                if (pWT->integer) {
+                    p = 1.0f;
+                }
+                waist = (G_Random(1.0f) < p) ? qtrue : qfalse;
+                if (g_coopLimbDbgPool && g_coopLimbDbgPool->integer) {
+                    gi.Printf("^~^~^ LIMBWAISTQ ent=%d direct=%d heavy=%d dW=%.0f reach=%.0f p=%.2f waist=%d\n", entnum,
+                              direct ? 1 : 0, heavyOrd ? 1 : 0, dW, reach, p, waist ? 1 : 0);
+                }
             }
         }
         if (direct) {
@@ -5704,6 +5788,9 @@ void Sentient::CoopLimbDamage(
     }
 
     newBits &= ~have;
+    if (have & COOP_LIMB_WAISTBIT) {
+        newBits &= ~COOP_LIMB_UPPERBITS; // the arms went with the torso
+    }
     for (i = 0; i < COOP_LIMB_CUTS; i++) {
         if (have & (1 << i)) {
             newBits &= ~(s_coopLimbCovers[i] & ~(1 << i));
@@ -5735,6 +5822,9 @@ void Sentient::CoopLimbDamage(
         // a shell / rocket / 20 mm round in the body, or a blast that took two whole limbs: no crawling away from
         // that - he goes down dead, the cuts and the leaking stumps stay on the body
         m_bCoopLimbFatal = (!corpse && explosive && (direct || major >= 2)) ? qtrue : qfalse;
+        if (waist && !corpse && health > 0) {
+            health = 0; // [dismember C3] the waist split kills outright: ArmorDamage's death check runs right after this
+        }
         m_bCoopLimbBlast = explosive;
         m_fCoopLimbPush  = explosive ? (direct ? 1.0f : 0.75f) : (meansofdeath == MOD_SHOTGUN ? 0.35f : 0.2f);
         // [dismember-52] how far it throws a piece: a grenade / mine is medium, a shell / rocket / bomb / the Stuka
@@ -5745,6 +5835,17 @@ void Sentient::CoopLimbDamage(
                              : 2; // grenade / mine / a scripted charge = 1; a shell, rocket, bomb, AA round (an Explosion inflictor) or a hit in the body = 2
         CoopLimbCut(newBits, attacker, meansofdeath, corpse);
         m_bCoopLimbFatal = qfalse;
+    }
+    if (waist) {
+        if (!corpse && health > 0) {
+            health = 0; // (no limb cut this hit: the same outright kill)
+        }
+        if (!newBits) { // the throw speed of the pieces, as CoopLimbCut would have set it
+            m_bCoopLimbBlast = qtrue;
+            m_fCoopLimbPush  = direct ? 1.0f : 0.75f;
+            m_iCoopLimbClass = 2;
+        }
+        CoopWaistSplit(attacker, meansofdeath, corpse);
     }
     for (i = 0; i < chN; i++) {
         CoopChunkAdd(chFrom, chNear, chSz[i], i * 2 + (int)G_Random(2.0f));
@@ -5904,8 +6005,8 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
         s_iFrame = level.framenum;
         s_iThis  = 0;
     }
-    if (s_iThis >= 4 || (t = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[cut])) < 0) {
-        return;
+    if (s_iThis >= (cut == COOP_LIMB_WAIST ? 6 : 4) || (t = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[cut])) < 0) {
+        return; // (the torso always gets through: it must never be left drawn nowhere)
     }
     s_iThis++;
     if (cut < 8 && !(cut & 1) && (prev & (1 << (cut + 1)))) {
@@ -5915,8 +6016,11 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
         keep |= 0x08; // the hand / foot already went
     }
     nextName = cut < 8 ? ((cut & 1) ? s_coopLimbRoot[8 + side] : s_coopLimbRoot[cut + 1]) : NULL;
-    if (cut >= 10) {
+    if (cut >= 10 && cut < 12) {
         nextName = side == 2 ? "Bip01 R Toe0" : "Bip01 L Toe0";
+    }
+    if (cut == COOP_LIMB_WAIST) {
+        nextName = "Bip01 Neck";
     }
     GetTagPositionAndOrientation(t, &o);
     dir = Vector(o.origin) - m_vCoopLimbFrom;
@@ -5945,6 +6049,13 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
         vel = dir * (300.0f + 250.0f * sp) * (0.8f + G_Random(0.4f));
         vel[2] += 280.0f + 170.0f * sp + G_Random(80.0f);
         avel = Vector(G_CRandom(1.0f), G_CRandom(1.0f), G_CRandom(1.0f)) * (600.0f + G_Random(400.0f));
+    }
+    if (cut == COOP_LIMB_WAIST) {
+        // half a man is ~40 kg: thrown lower and shorter than an arm, turning slowly end over end
+        vel[0] *= 0.45f;
+        vel[1] *= 0.45f;
+        vel[2] *= 0.55f;
+        avel = Vector(G_CRandom(1.0f), G_CRandom(0.3f), G_CRandom(0.5f)) * (200.0f + G_Random(150.0f));
     }
 
     {
@@ -5979,6 +6090,46 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
         }
         gib = new CoopLimbGib;
         gib->Launch(this, name, cut, keep, s_coopLimbRoot[cut], nextName, vel, avel, qtrue);
+        if (cut == COOP_LIMB_WAIST && gib->edict) {
+            // the torso: the arms / hands already cut off this body are left off it too (the renderer's KEEP minus
+            // set, s.surfaces[31] bits 0-3 = the arm cuts, bits 4-5 = the hand cuts)
+            gib->edict->s.surfaces[31] = (byte)((prev & 0x0f) | (((prev >> 8) & 3) << 4));
+        }
+    }
+}
+
+// [dismember C3] THE WAIST SPLIT: the torso (Bip01 Spine1 and everything over it - arms, head, gear) flies as one piece
+// capped at the cut; the body keeps the pelvis and legs, capped there too, with the stump pool, a drip and the blast's
+// blood. Fatal by construction: only rolled on the dead or the killing blow (CoopLimbDamage).
+void Sentient::CoopWaistSplit(Entity *attacker, int meansofdeath, qboolean corpse)
+{
+    int prev = CoopLimbBits(), i;
+
+    if ((prev & COOP_LIMB_WAISTBIT) || gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[COOP_LIMB_WAIST]) < 0) {
+        return;
+    }
+    edict->s.surfaces[30] |= 0x04;
+    CoopLimbCleanAttachments(COOP_LIMB_WAISTBIT);
+    if (m_pCoopArtery) {
+        CoopArteryStop(); // any jet rode an arm stump or the chest: it left with the torso
+    }
+    for (i = 0; i < 2; i++) {
+        if (m_pCoopLimbDrip[i]) {
+            const char *tn = gi.Tag_NameForNum(edict->tiki, m_pCoopLimbDrip[i]->edict->s.tag_num & TAG_MASK);
+            if (tn && CoopLimbTagInCut(tn, COOP_LIMB_WAISTBIT)) {
+                m_pCoopLimbDrip[i]->PostEvent(EV_Remove, 0); // an arm stump's ooze would drip out of thin air
+                m_pCoopLimbDrip[i] = NULL;
+            }
+        }
+    }
+    CoopLimbThrow(COOP_LIMB_WAIST, prev, corpse);
+    CoopGoreBloodBurst(COOP_LIMB_WAISTBIT);
+    CoopLimbAttachDrip(COOP_LIMB_WAIST, qtrue);
+    m_fCoopGoreDamage += 400.0f;
+    CoopGoreUpdateSkinTier();
+    if (g_coopLimbDbgPool && g_coopLimbDbgPool->integer) {
+        gi.Printf("^~^~^ LIMBWAIST ent=%d prev=%d now=%d mod=%d corpse=%d attacker=%d t=%.2f\n", entnum, prev, CoopLimbBits(),
+                  meansofdeath, corpse ? 1 : 0, attacker ? attacker->entnum : -1, level.time);
     }
 }
 
@@ -6007,6 +6158,9 @@ void Sentient::CoopGoreBloodBurst(int bits)
         if ((bits & (1 << i)) && (first < 0 || (i < 8 && first >= 8))) {
             first = i;
         }
+    }
+    if (bits & COOP_LIMB_WAISTBIT) {
+        first = COOP_LIMB_WAIST; // the waist outranks any limb
     }
     c     = centroid;
     stump = c;
@@ -8508,7 +8662,7 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
     if (!pDbg) {
         pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
     }
-    if (step < 0 || step > 10 || cut < -1 || cut >= COOP_LIMB_CUTS || !edict->tiki || (step == 0) != (cut == -1)) {
+    if (step < 0 || step > 10 || cut < -1 || cut > COOP_LIMB_WAIST || !edict->tiki || (step == 0) != (cut == -1)) {
         return;
     }
     p = centroid;
@@ -8524,6 +8678,7 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
         int   n   = step ? 1 : 3;
         bool  steep = tr.plane.normal[2] < 0.9f;
         float rad = step ? 10.0f + 26.0f * (float)(step - 1) / 9.0f : 0.0f;
+        rad *= (cut == COOP_LIMB_WAIST) ? 1.5f : 1.0f; // [dismember C3] the waist bleeds a lake
 
         downhill = Vector(tr.plane.normal[0], tr.plane.normal[1], 0);
         if (downhill.length() > 0.02f) {

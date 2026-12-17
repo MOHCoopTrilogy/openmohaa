@@ -28,6 +28,10 @@ the rim vertices plus a centroid apex, with radial UVs (apex = 0.5,0.5; rim on t
 #define LIMB_SET_TC(vi, u, v)  (tess.texCoords[(vi)][0][0] = (u), tess.texCoords[(vi)][0][1] = (v), \
                                 tess.texCoords[(vi)][1][0] = (u), tess.texCoords[(vi)][1][1] = (v))
 
+#define LIMB_VIEW_ORIGIN       backEnd.ori.viewOrigin // the eye in the current entity's model space
+// depth shade of a crater cap vertex: a grey MULTIPLY colour (coop_limbcap stage 3)
+#define LIMB_SET_SHADE(vi, s)  (tess.vertexColors[(vi)][0] = tess.vertexColors[(vi)][1] = tess.vertexColors[(vi)][2] = (byte)((s) * 255.0f), \
+                                tess.vertexColors[(vi)][3] = 255)
 // a split vertex: lerp of two skinned vertices (exact - see hzm_limb_core.inl)
 // blood soak: a MULTIPLY colour, white (no change) far from the cut -> dark wet red at the rim
 #define LIMB_SET_BLOOD(vi, a)  (tess.vertexColors[(vi)][0] = (byte)((1.0f - (a) * 0.62f) * 255.0f), \

@@ -3,7 +3,10 @@
 
 static cvar_t *r_coopLimbTest = NULL;
 
-#define LIMB_NUM_CUTS 12 // 0-7 shoulder/elbow/hip/knee (s.surfaces[31]), 8-11 wrists/ankles (s.surfaces[30] bits 4-7)
+#define LIMB_NUM_CUTS 13 // 0-7 shoulder/elbow/hip/knee (s.surfaces[31]), 8-11 wrists/ankles (s.surfaces[30] bits 4-7),
+                         // 12 the waist (C3: s.surfaces[30] bit 2 on a body)
+#define LIMB_CUTBITS  0x1fff
+#define LIMB_WAIST    12
 #define LIMB_KEEP     0x40000000 // mask flag: draw ONLY cut (mask >> 16) & 0xf minus the low bits (a flying piece)
 static const char *const s_cutRoots[LIMB_NUM_CUTS][2] = {
     {"Bip01 R UpperArm", "helper Relbow"},
@@ -18,7 +21,12 @@ static const char *const s_cutRoots[LIMB_NUM_CUTS][2] = {
     {"Bip01 L Hand", NULL},
     {"Bip01 R Foot", NULL},
     {"Bip01 L Foot", NULL},
+    {"Bip01 Spine1", NULL}, // NOT Bip01 Spine: in these rigs the thighs hang off Bip01 Spine (wehrmacht_nohead.skd)
 };
+// [C3] a part skd (the head, hands) has its own bones only; its root's parent names where it hangs on the body. Over
+// the waist: any of these, or any arm / hand chain.
+static const char *const s_waistParents[] = {"Bip01 Spine1", "Bip01 Spine2", "Bip01 Spine3", "Bip01 Neck",
+                                             "Bip01 Head",  "Bip01 L Clavicle", "Bip01 R Clavicle", NULL};
 
 // ------------------------------------------------------------------ per-skd bone chain masks (from the file)
 
@@ -123,6 +131,17 @@ static const limbSkd_t *Limb_SkdFor(skelHeaderGame_t *skel)
                     e->chain[b] |= (unsigned short)(1 << c);
                 }
             }
+            if (parent[k] < 0) {
+                int w;
+                for (w = 0; s_waistParents[w]; w++) {
+                    if (!Q_stricmp(parents[k], s_waistParents[w])) {
+                        e->chain[b] |= (unsigned short)(1 << LIMB_WAIST);
+                    }
+                }
+            }
+        }
+        if (e->chain[b] & (1 | 2 | 4 | 8 | 256 | 512)) {
+            e->chain[b] |= (unsigned short)(1 << LIMB_WAIST); // the arms and hands ride the torso
         }
     }
     Limb_SkdZones(e, names);
@@ -853,9 +872,9 @@ static float Limb_CraterRag(const limbCrater_t *Z, float dx, float dy, float dz)
     float uy = Z->side == 0 ? 1.0f : (Z->side == 2 ? -1.0f : 0.0f), uz = Z->side == 1 ? 1.0f : (Z->side == 3 ? -1.0f : 0.0f);
     float t  = (dy * -uz + dz * uy) / Z->r, a = atan2f(t, dx), A;
     int   sd = 1 + Z->zi * 4 + Z->side + Z->size * 64;
+    // [look pass 4, coordinator QA] low frequencies only: the 13x / 23x terms made starburst spikes
     A = 0.30f * sinf(2.0f * a + 6.283f * Limb_Hash(sd, 1)) + 0.22f * sinf(3.0f * a + 6.283f * Limb_Hash(sd, 2))
-      + 0.12f * sinf(7.0f * a + 6.283f * Limb_Hash(sd, 3)) + 0.08f * sinf(13.0f * a + 6.283f * Limb_Hash(sd, 4))
-      + 0.06f * sinf(23.0f * a + 6.283f * Limb_Hash(sd, 5));
+      + 0.12f * sinf(5.0f * a + 6.283f * Limb_Hash(sd, 3)) + 0.05f * sinf(7.0f * a + 6.283f * Limb_Hash(sd, 4));
     return expf(-A);
 }
 
@@ -978,7 +997,7 @@ static limbCut_t *Limb_BuildChunks(skelHeaderGame_t *skel, skelSurfaceGame_t *sf
     Cc = (float *)ri.Malloc(nv * sizeof(float));
     v  = sf->pVerts;
     for (i = 0; i < nv; i++, v = Limb_NextVert(v)) {
-        Cc[i] = Limb_VertChain(v, sk, mask & 0xfff);
+        Cc[i] = Limb_VertChain(v, sk, mask & LIMB_CUTBITS);
     }
     for (z = 0; z < nz; z++) {
         const limbCrater_t *Z = &pl->z[zs[z]];
@@ -1469,7 +1488,7 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
         if (mask & LIMB_KEEP) {
             // the piece: "removed" = off the kept chain, or on a part already gone below it. Same isoline rule, so
             // the root rim and any lower rim are cut and capped exactly like a stump.
-            float ck = Limb_VertChain(v, sk, 1 << ((mask >> 16) & 0xf)), cm = Limb_VertChain(v, sk, mask & 0xfff);
+            float ck = Limb_VertChain(v, sk, 1 << ((mask >> 16) & 0xf)), cm = Limb_VertChain(v, sk, mask & LIMB_CUTBITS);
             C[i] = 1.0f - ck + cm;
             C[i] = C[i] < 0.0f ? 0.0f : (C[i] > 1.0f ? 1.0f : C[i]);
         } else {
@@ -1695,11 +1714,17 @@ int R_LimbMaskFor(const trRefEntity_t *ent)
         if ((ent->e.surfaces[30] & 0x08) && k < 8) {
             minus |= 1 << (8 + side);
         }
+        if (k == LIMB_WAIST) {
+            // [C3] the torso: the arms / hands cut off the body before the split are left off it (game.dll
+            // CoopLimbThrow: s.surfaces[31] bits 0-3 arm cuts, bits 4-5 hand cuts)
+            minus = (ent->e.surfaces[31] & 0x0f) | (((ent->e.surfaces[31] >> 4) & 3) << 8);
+        }
         memset(s_chunk, 0, LIMB_NUM_CH);
         return LIMB_KEEP | (k << 16) | minus;
     }
-    mask = ent->e.surfaces[31] | (((ent->e.surfaces[30] >> 4) & 0xf) << 8) | (r_coopLimbTest->integer & 0xfff);
-    mask &= 0xfff;
+    mask = ent->e.surfaces[31] | (((ent->e.surfaces[30] >> 4) & 0xf) << 8) | ((ent->e.surfaces[30] & 0x04) ? (1 << LIMB_WAIST) : 0)
+         | (r_coopLimbTest->integer & LIMB_CUTBITS);
+    mask &= LIMB_CUTBITS;
     {
         // C2 craters: s.surfaces[25..29], one byte each (game.dll Sentient::CoopChunkAdd)
         static cvar_t *r_coopChunkTest = NULL;
@@ -1848,12 +1873,33 @@ static void Limb_CapVert(int vi, const vec3_t p, vec3_t n, float u, float v)
 
 // crater strip (lower square): u wraps round the crater, v runs down the wound - frayed soaked cloth (0 .. 0.1), raw
 // fat and flesh (.. 0.32), dark wet meat darkening to the floor (.. 0.9), then a bone band (0.93 .. 0.99) for ribs
-static void Limb_CapVertC(int vi, const vec3_t p, const vec3_t n, float u, float v)
+// sh: the depth shade, a MULTIPLY (coop_limbcap's third stage, white on every stump vertex): 1 at the lip, dark at the floor
+static void Limb_CapVertC(int vi, const vec3_t p, const vec3_t n, float u, float v, float sh)
 {
     VectorCopy(p, tess.xyz[vi]);
     tess.xyz[vi][3] = 1.0f;
     { vec3_t nc; VectorCopy(n, nc); LIMB_SET_NORMAL(vi, nc); }
     LIMB_SET_TC(vi, u, 0.504f + 0.492f * v);
+    LIMB_SET_SHADE(vi, sh < 0.0f ? 0.0f : (sh > 1.0f ? 1.0f : sh));
+}
+
+// [look pass 4] the wall NEAREST the eye is the one you look down past - its inside faces away from you and sits in the
+// hole's own shadow; the far wall faces you. 0 .. 1: how much p is on the near side, times how obliquely the eye looks
+// in (straight down into the hole, both walls read alike). LIMB_VIEW_ORIGIN (backEnd.or / .ori viewOrigin): the eye in this entity's model space.
+static float Limb_NearWall(const vec3_t cz, const vec3_t nrm, const vec3_t p)
+{
+    vec3_t e, w;
+    float  le, lw, lat;
+    VectorSubtract(LIMB_VIEW_ORIGIN, cz, e);
+    VectorSubtract(p, cz, w);
+    VectorMA(w, -DotProduct(w, nrm), nrm, w);
+    le = VectorLength(e);
+    VectorMA(e, -DotProduct(e, nrm), nrm, e);
+    lat = VectorLength(e);
+    lw  = VectorLength(w);
+    if (le < 0.01f || lat < 0.01f || lw < 0.01f) return 0.0f;
+    lw = DotProduct(w, e) / (lw * lat);
+    return lw > 0.0f ? lw * (lat / le) : 0.0f;
 }
 
 // cap texture layout (coop_limbcap.tga): the radial stump in the r <= 0.5 disc; the bone-shaft strip in the top-left
@@ -2013,7 +2059,8 @@ static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int ba
             if ((c->cEdge[i * 3 + 2] & 0xff) == k && (full || !(c->cEdge[i * 3 + 2] & 0x100))) cnt++;
         }
         if (!cnt) continue;
-        ribs = full && c->crz[k].size >= 1 && (c->crz[k].zi == 2 || c->crz[k].zi == 3); // Spine1 / Spine2: the chest
+        // [look pass 4] ribs off: guessed bars read as a ladder laid over the hole (QA x3); bone hints are texture-only now
+        ribs = 0 && full && c->crz[k].size >= 1 && (c->crz[k].zi == 2 || c->crz[k].zi == 3);
         if (tess.numVertexes + cnt * 7 + (ribs ? 3 * 18 : 0) >= SHADER_MAX_VERTEXES
             || baseIndex + n + cnt * 15 + (ribs ? 3 * 90 : 0) >= SHADER_MAX_INDEXES) continue;
         rz    = f->rz;
@@ -2062,7 +2109,7 @@ static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int ba
                 VectorNormalize(d);
                 VectorMA(f->nrm, 0.5f, d, nn);
                 VectorNormalize(nn);
-                Limb_CapVertC(tess.numVertexes++, P[j], nn, uu[j], 0.0f);
+                Limb_CapVertC(tess.numVertexes++, P[j], nn, uu[j], 0.0f, 1.0f);
             }
             for (j = 0; j < 2; j++) { // flesh ring: the wall turns in
                 VectorSubtract(Fr[j], f->cz, d);
@@ -2070,7 +2117,7 @@ static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int ba
                 VectorNormalize(d);
                 VectorMA(f->nrm, -0.9f, d, nn);
                 VectorNormalize(nn);
-                Limb_CapVertC(tess.numVertexes++, Fr[j], nn, uu[j], 0.3f);
+                Limb_CapVertC(tess.numVertexes++, Fr[j], nn, uu[j], 0.3f, 0.82f * (1.0f - 0.35f * Limb_NearWall(f->cz, f->nrm, Fr[j])));
             }
             tess.indexes[baseIndex + n++] = v0 + 1; // body boundary runs e0 -> e1: the cap reversed (as the stump's)
             tess.indexes[baseIndex + n++] = v0;
@@ -2085,9 +2132,9 @@ static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int ba
                     VectorNormalize(d);
                     VectorMA(f->nrm, -0.6f, d, nn);
                     VectorNormalize(nn);
-                    Limb_CapVertC(tess.numVertexes++, M[j], nn, uu[j], 0.62f);
+                    Limb_CapVertC(tess.numVertexes++, M[j], nn, uu[j], 0.62f, 0.5f * (1.0f - 0.6f * Limb_NearWall(f->cz, f->nrm, M[j])));
                 }
-                Limb_CapVertC(tess.numVertexes++, apexP, f->nrm, 0.5f * (uu[0] + uu[1]), 0.9f);
+                Limb_CapVertC(tess.numVertexes++, apexP, f->nrm, 0.5f * (uu[0] + uu[1]), 0.9f, 0.26f);
                 tess.indexes[baseIndex + n++] = v0 + 3;
                 tess.indexes[baseIndex + n++] = v0 + 2;
                 tess.indexes[baseIndex + n++] = v0 + 4;
@@ -2125,7 +2172,7 @@ static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int ba
                         VectorScale(f->nrm, cosf(a), rd);
                         VectorMA(rd, sinf(a), ax, rd);
                         VectorMA(cp, rr * (0.85f + 0.3f * Limb_Hash(p * 3 + q, 73 + r)), rd, pp);
-                        Limb_CapVertC(tess.numVertexes++, pp, rd, (float)p / 5.0f, q == 0 ? 0.94f : 0.98f);
+                        Limb_CapVertC(tess.numVertexes++, pp, rd, (float)p / 5.0f, q == 0 ? 0.94f : 0.98f, 0.45f);
                     }
                 }
                 for (p = 0; p < 5; p++) {
