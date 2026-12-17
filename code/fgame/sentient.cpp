@@ -8467,6 +8467,12 @@ static void G_CoopTerLoad(void)
     }
 }
 
+float G_CoopDrawnHeight(float x, float y)
+{
+    G_CoopTerLoad();
+    return HZM_TerHeight_At(&s_gTer, x, y);
+}
+
 // [dismember-74] dev: walk the box on a 16 u grid with the limb piece's own collision mask and print every spot where
 // the collision floor lies 4-32 u under the drawn terrain - where a landed piece needs the cgame's drawn-terrain lift
 void G_CoopTerLiftScan(Entity *ignore, float x0, float y0, float x1, float y1)

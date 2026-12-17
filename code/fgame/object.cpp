@@ -1233,6 +1233,193 @@ static bool CoopLimbGib_InSolid(Entity *self, const Vector& p)
     return tr.startsolid || tr.allsolid;
 }
 
+float G_CoopDrawnHeight(float x, float y);
+
+// [dismember-76] REST ON THE DRAWN GROUND. The lie-down (Settle) traces collision only. On m5l1a's rubble banks the
+// terrain squares have no collision (cm_terrain eMode 0, dismember-66): the pivot lay on real collision while the
+// forearm and hand ran on under the drawn rubble (cu81: only the stump end showed). Walk the kept chain's joints (and
+// the half-way points, and a hand / foot tip), and where one lies under the drawn terrain with no collision at that
+// height and no drawn solid face there (the cu78 sidewalk: heightmap over an undrawn square), raise it: the pivot by
+// a lift, the rest by a tilt about the pivot. Up to 3 passes, the tilt capped at 50 deg, a lift at 32 u.
+void CoopLimbGib::DrawnRest(void)
+{
+    static const char *const s_arm[3] = {"UpperArm", "Forearm", "Hand"};
+    static const char *const s_leg[4] = {"Thigh", "Calf", "Foot", "Toe0"};
+    int   fm = (MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP)) | CONTENTS_PLAYERCLIP | CONTENTS_MONSTERCLIP;
+    int   cut = (edict->s.surfaces[30] >> 4) & 0xf, side, arm, first, last, pass, i, k, n;
+    float lifted = 0, tilted = 0;
+    char  name[64];
+
+    if (cut >= 12 || !edict->tiki) {
+        return;
+    }
+    side  = cut < 8 ? cut / 2 : cut - 8;
+    arm   = side < 2;
+    first = cut < 8 ? (cut & 1) : 2;
+    last  = arm ? 2 : 3;
+    if ((edict->s.surfaces[30] & 0x04) && cut < 8 && !(cut & 1)) {
+        last = first + 1; // its next joint already went: the chain ends there
+    }
+    if ((edict->s.surfaces[30] & 0x08) && cut < 8) {
+        last = 2; // the hand / foot already went: the chain ends at the wrist / ankle
+    }
+    for (pass = 0; pass < 3; pass++) {
+        Vector pts[12];
+        float  need[12], bestAng = 0, pivNeed = 0;
+        int    np = 0, bi = -1;
+        Vector prev;
+        qboolean havePrev = qfalse;
+
+        for (k = first; k <= last && np < 10; k++) {
+            orientation_t o;
+            int           t;
+            Q_strncpyz(name, va("Bip01 %c %s", (side == 0 || side == 2) ? 'R' : 'L', arm ? s_arm[k] : s_leg[k]), sizeof(name));
+            t = gi.Tag_NumForName(edict->tiki, name);
+            if (t < 0) {
+                continue;
+            }
+            GetTagPositionAndOrientation(t, &o);
+            if (havePrev) {
+                pts[np++] = (prev + Vector(o.origin)) * 0.5f;
+            }
+            pts[np++] = Vector(o.origin);
+            if (k == last && arm && k == 2 && np >= 2 && np < 12) {
+                pts[np] = pts[np - 1] + (pts[np - 1] - pts[np - 2 >= 0 ? np - 2 : 0]) * 0.6f; // the fingers past the wrist
+                np++;
+            }
+            prev     = Vector(o.origin);
+            havePrev = qtrue;
+        }
+        pts[np++] = m_vPivot - Vector(0, 0, 1.0f); // the bone's middle (the pivot rides 3.5 over its floor)
+        for (i = 0; i < np; i++) {
+            float   h = G_CoopDrawnHeight(pts[i][0], pts[i][1]), nd, top;
+            trace_t c, v;
+            need[i] = 0;
+            if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer > 2) {
+                gi.Printf("^~^~^ LIMBDRS0 ent=%d pass=%d s=%d/%d p=(%.1f %.1f %.1f) drawn=%.1f\n", entnum, pass, i, np, pts[i][0], pts[i][1],
+                          pts[i][2], h);
+            }
+            // the joints past the bone's two ends (forearm, hand, foot) were never traced by the lie-down: a joint
+            // under a REAL floor (collision above it) goes up to that floor; under the DRAWN terrain where the
+            // collision is missing (eMode 0 squares), up to the drawn surface - unless a drawn solid face is the floor
+            // there (the cu78 sidewalk under an undrawn heightmap square). Joint centre 2.5 u over (the limb is ~4 u).
+            top = h < -90000.0f ? pts[i][2] + 24.0f : (h + 4.0f > pts[i][2] + 24.0f ? h + 4.0f : pts[i][2] + 24.0f);
+            c = G_Trace(Vector(pts[i][0], pts[i][1], top), vec_zero, vec_zero, Vector(pts[i][0], pts[i][1], pts[i][2] - 8), this, fm,
+                        qfalse, "CoopLimbGib::DrawnRestC");
+            if (c.startsolid) {
+                continue;
+            }
+            if (c.fraction < 1.0f && c.endpos[2] + 2.5f - pts[i][2] > 0.5f && c.endpos[2] - pts[i][2] < 12.0f && c.plane.normal[2] > 0.5f) {
+                nd = c.endpos[2] + 2.5f - pts[i][2]; // inside a real floor
+            } else if (h > -90000.0f) {
+                nd = h + 2.5f - pts[i][2];
+                if (nd <= 0.5f || (c.fraction < 1.0f && c.endpos[2] >= h - 3.0f)) {
+                    continue; // over the drawn surface, or real collision at the drawn height
+                }
+                v = G_Trace(Vector(pts[i][0], pts[i][1], h + 4), vec_zero, vec_zero, Vector(pts[i][0], pts[i][1], pts[i][2] - 8),
+                            this, CONTENTS_SOLID, qfalse, "CoopLimbGib::DrawnRestV");
+                if (v.fraction < 1.0f && !v.startsolid && !(v.surfaceFlags & SURF_NODRAW)) {
+                    continue; // a drawn solid floor under it (the heightmap lies over an undrawn square there)
+                }
+            } else {
+                continue;
+            }
+            if (nd > 32.0f) {
+                continue; // a cellar / tunnel: not this floor
+            }
+            need[i] = nd;
+            if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer > 1) {
+                gi.Printf("^~^~^ LIMBDRS ent=%d pass=%d s=%d p=(%.1f %.1f %.1f) drawn=%.1f floor=%.1f need=%.1f\n", entnum, pass, i,
+                          pts[i][0], pts[i][1], pts[i][2], h, c.fraction < 1.0f ? c.endpos[2] : -99999.0f, nd);
+            }
+        }
+        pivNeed = need[np - 1];
+        if (pivNeed > 0.5f) {
+            m_vPivot[2] += pivNeed;
+            lifted += pivNeed;
+            Place();
+            continue; // re-sample from the raised pivot
+        }
+        for (i = 0; i < np - 1; i++) {
+            Vector d = pts[i] - m_vPivot;
+            float  len = d.length(), a;
+            if (need[i] <= 0.5f || len < 4.0f) {
+                continue;
+            }
+            a = RAD2DEG(atan2(d[2] + need[i], sqrt(d[0] * d[0] + d[1] * d[1]))) - RAD2DEG(atan2(d[2], sqrt(d[0] * d[0] + d[1] * d[1])));
+            if (a > bestAng) {
+                bestAng = a;
+                bi      = i;
+            }
+        }
+        if (bi < 0 || tilted >= 50.0f) {
+            break;
+        }
+        if (tilted + bestAng > 50.0f) {
+            bestAng = 50.0f - tilted;
+        }
+        {
+            Vector cur = pts[bi] - m_vPivot, want, r;
+            float  ax[3][3], rows[3][3], deg = bestAng;
+            vec3_t t;
+            float  hl = sqrt(cur[0] * cur[0] + cur[1] * cur[1]);
+
+            want = cur;
+            want[2] = (float)(hl * tan(atan2(cur[2], hl) + DEG2RAD(bestAng)));
+            cur.normalize();
+            want.normalize();
+            r.CrossProduct(cur, want);
+            if (r.length() < 0.001f) {
+                break;
+            }
+            r.normalize();
+            RotatePointAroundVector(t, r, cur, deg);
+            if (Vector(t) * want < 0.99f) {
+                deg = -deg;
+            }
+            AnglesToAxis(m_vAng, ax);
+            for (n = 0; n < 3; n++) {
+                RotatePointAroundVector(rows[n], r, ax[n], deg);
+            }
+            MatrixToEulerAngles(rows, m_vAng);
+            tilted += bestAng;
+            Place();
+        }
+        {
+            // the other end must not go under its floor: raise the whole piece by what it sank (at most 8 u)
+            float sink = 0;
+            havePrev = qfalse;
+            for (k = first; k <= last; k++) {
+                orientation_t o;
+                int           t;
+                Q_strncpyz(name, va("Bip01 %c %s", (side == 0 || side == 2) ? 'R' : 'L', arm ? s_arm[k] : s_leg[k]), sizeof(name));
+                t = gi.Tag_NumForName(edict->tiki, name);
+                if (t < 0) {
+                    continue;
+                }
+                GetTagPositionAndOrientation(t, &o);
+                trace_t f = G_Trace(Vector(o.origin) + Vector(0, 0, 24), vec_zero, vec_zero, Vector(o.origin) - Vector(0, 0, 4), this, fm,
+                                    qfalse, "CoopLimbGib::DrawnRestF");
+                if (f.fraction < 1.0f && !f.startsolid && f.endpos[2] + 1.5f - o.origin[2] > sink) {
+                    sink = f.endpos[2] + 1.5f - o.origin[2];
+                }
+            }
+            if (sink > 0.5f) {
+                if (sink > 8.0f) {
+                    sink = 8.0f;
+                }
+                m_vPivot[2] += sink;
+                lifted += sink;
+                Place();
+            }
+        }
+    }
+    if ((lifted > 0 || tilted > 0) && gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+        gi.Printf("^~^~^ LIMBDRAWN ent=%d lift=%.1f tilt=%.1f pivot=(%.1f %.1f %.1f)\n", entnum, lifted, tilted, m_vPivot[0], m_vPivot[1],
+                  m_vPivot[2]);
+    }
+}
+
 void CoopLimbGib::LiftScan(Event *ev)
 {
     G_CoopTerLiftScan(this, ev->GetFloat(1), ev->GetFloat(2), ev->GetFloat(3), ev->GetFloat(4));
@@ -1524,6 +1711,7 @@ void CoopLimbGib::Think(Event *ev)
             return;
         }
         Place();
+        DrawnRest(); // [dismember-76]
         {
             static cvar_t *pDbg = NULL;
             orientation_t  oc;
