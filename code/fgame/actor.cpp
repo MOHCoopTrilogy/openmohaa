@@ -4066,13 +4066,20 @@ void Actor::GetMoveInfo(mmove_t *mm)
                 // boundary clip south of the church, the failsafe stepped him through it toward his path's next
                 // point and he fell into the void beyond (EAVOID 510 / 606 / 126). A waist-high world trace to the
                 // point the move heads for: blocked = no failsafe, the path is dropped as for no next node.
-                // coop_failsafeWallGuard 0 = stock
+                // coop_failsafeWallGuard: -1 (default) = on only on the converted disc maps (coop_ea_* / coop_fl_*,
+                // whose 1u walls the failsafe crosses), stock elsewhere; 1 = on everywhere; 0 = stock everywhere.
+                // A global default waits for the stock-map maptest comparison (coordinator 2026-12-16)
                 {
                     static cvar_t *coop_failsafeWallGuard = NULL;
                     if (!coop_failsafeWallGuard) {
-                        coop_failsafeWallGuard = gi.Cvar_Get("coop_failsafeWallGuard", "1", 0);
+                        coop_failsafeWallGuard = gi.Cvar_Get("coop_failsafeWallGuard", "-1", 0);
                     }
-                    if (coop_failsafeWallGuard->integer) {
+                    int guard = coop_failsafeWallGuard->integer;
+                    if (guard < 0) {
+                        const char *mn = level.mapname.c_str();
+                        guard = ( !Q_stricmpn(mn, "coop_ea_", 8) || !Q_stricmpn(mn, "coop_fl_", 8) ) ? 1 : 0;
+                    }
+                    if (guard > 0) {
                         Vector vFrom = origin + Vector(0, 0, 32);
                         Vector vTo   = Vector(node->point) + Vector(0, 0, 32);
                         if (!G_SightTrace(
