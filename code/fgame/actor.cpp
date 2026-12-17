@@ -4061,6 +4061,39 @@ void Actor::GetMoveInfo(mmove_t *mm)
                     );
                 }
 
+                // [HZM eawire 2026-12-16] the failsafe is a straight noclip move (Think_NoClip, no collision): it must
+                // not carry him through a world wall or a clip brush. Their Dying Breath: a German struck the 1u
+                // boundary clip south of the church, the failsafe stepped him through it toward his path's next
+                // point and he fell into the void beyond (EAVOID 510 / 606 / 126). A waist-high world trace to the
+                // point the move heads for: blocked = no failsafe, the path is dropped as for no next node.
+                // coop_failsafeWallGuard 0 = stock
+                {
+                    static cvar_t *coop_failsafeWallGuard = NULL;
+                    if (!coop_failsafeWallGuard) {
+                        coop_failsafeWallGuard = gi.Cvar_Get("coop_failsafeWallGuard", "1", 0);
+                    }
+                    if (coop_failsafeWallGuard->integer) {
+                        Vector vFrom = origin + Vector(0, 0, 32);
+                        Vector vTo   = Vector(node->point) + Vector(0, 0, 32);
+                        if (!G_SightTrace(
+                                vFrom, vec3_origin, vec3_origin, vTo, this, NULL,
+                                CONTENTS_SOLID | CONTENTS_MONSTERCLIP, false, "Actor::GetMoveInfo failsafe guard"
+                            )) {
+                            PathInfo *last = m_Path.LastNode();
+                            Com_Printf(
+                                "^~^~^ FAILSAFE WALL (entnum %d) at %.0f %.0f %.0f: next %.0f %.0f %.0f end %.0f %.0f %.0f "
+                                "is through a wall - no noclip\n",
+                                entnum, origin[0], origin[1], origin[2], node->point[0], node->point[1],
+                                node->point[2], last ? last->point[0] : 0.0f, last ? last->point[1] : 0.0f,
+                                last ? last->point[2] : 0.0f
+                            );
+                            m_Path.Clear();
+                            VectorClear(velocity);
+                            return;
+                        }
+                    }
+                }
+
                 DoFailSafeMove(node->point);
             }
         } else if (DotProduct2D(mm->velocity, velocity) < -0.7f && level.inttime >= m_Path.Time() + 1000) {
