@@ -55,6 +55,9 @@ float CG_DrawnTerrainLift(const entityState_t *s1, const vec3_t origin)
         if (!s1->origin2[0] && !s1->origin2[1] && !s1->origin2[2]) {
             return 0;
         }
+        if (!(s1->surfaces[30] & 0x02)) {
+            return 0; // [dismember-74] the game saw a visible floor under it (bit 1 = rests on a nodraw slab)
+        }
         x = s1->origin2[0];
         y = s1->origin2[1];
         z = s1->origin2[2] - 10.0f;
@@ -5708,6 +5711,56 @@ coopOthersDone:;
             g_dfLastRef[0] = model;
         } else if (s1->number == g_dfWatch[1]) {
             g_dfLastRef[1] = model;
+        }
+        if (s1->surfaces[30] & 0x01) {
+            // [dismember-74] the DRAWN pose of a limb piece, for the drawn-vs-rest check against the server's LIMBREST:
+            // the cut joint and the next joint down the limb as the renderer will place them (same table as the game's
+            // s_coopLimbRoot / nextName). Logged once per 3 s per piece under cg_hzmPieceDbg.
+            static cvar_t     *pPose = NULL;
+            static int         s_poseSeen[MAX_GENTITIES];
+            static const char *const s_root[12] = {"Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 L UpperArm", "Bip01 L Forearm",
+                                                   "Bip01 R Thigh",    "Bip01 R Calf",    "Bip01 L Thigh",    "Bip01 L Calf",
+                                                   "Bip01 R Hand",     "Bip01 L Hand",    "Bip01 R Foot",     "Bip01 L Foot"};
+            if (!pPose) {
+                pPose = cgi.Cvar_Get("cg_hzmPieceDbg", "0", 0);
+            }
+            if (pPose->integer && model.tiki && s_poseSeen[s1->number] != 1 + cg.time / 3000) {
+                int         cut = (s1->surfaces[30] >> 4) & 0xf, side = cut < 8 ? cut / 2 : cut - 8, tR, tN = -1, k;
+                const char *nn  = NULL;
+                vec3_t      pr, pn, ax;
+
+                s_poseSeen[s1->number] = 1 + cg.time / 3000;
+                if (cut < 12) {
+                    nn = cut < 8 ? ((cut & 1) ? s_root[8 + side] : s_root[cut + 1]) : NULL;
+                    if (cut >= 10) {
+                        nn = side == 2 ? "Bip01 R Toe0" : "Bip01 L Toe0";
+                    }
+                    tR = cgi.Tag_NumForName(model.tiki, s_root[cut]);
+                    if (nn) {
+                        tN = cgi.Tag_NumForName(model.tiki, nn);
+                    }
+                    if (tR >= 0) {
+                        orientation_t oR = cgi.TIKI_Orientation(&model, tR), oN;
+                        VectorCopy(model.origin, pr);
+                        for (k = 0; k < 3; k++) {
+                            VectorMA(pr, oR.origin[k] * model.scale, model.axis[k], pr);
+                        }
+                        VectorClear(ax);
+                        if (tN >= 0) {
+                            oN = cgi.TIKI_Orientation(&model, tN);
+                            VectorCopy(model.origin, pn);
+                            for (k = 0; k < 3; k++) {
+                                VectorMA(pn, oN.origin[k] * model.scale, model.axis[k], pn);
+                            }
+                            VectorSubtract(pn, pr, ax);
+                            VectorNormalize(ax);
+                        }
+                        cgi.Printf("PIECEPOSE ent=%d cut=%d tilt=%.0f axis=(%.2f %.2f %.2f) joint=(%.1f %.1f %.1f) org=(%.1f %.1f %.1f)\n",
+                                   s1->number, cut, RAD2DEG(asin(fabs(ax[2]) > 1.0f ? 1.0f : fabs(ax[2]))), ax[0], ax[1], ax[2],
+                                   pr[0], pr[1], pr[2], model.origin[0], model.origin[1], model.origin[2]);
+                    }
+                }
+            }
         }
         cgi.R_AddRefEntityToScene(&model, s1->parent);
         if (bCoopHandGun && cg.snap && s1->parent == cg.snap->ps.clientNum && (model.renderfx & RF_FIRST_PERSON)) {

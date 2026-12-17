@@ -8454,6 +8454,57 @@ extern "C" {
 }
 static hzmTerHeight_t s_gTer;
 
+static void G_CoopTerLoad(void)
+{
+    if (Q_stricmp(s_gTer.map, level.mapname.c_str())) {
+        void *buf = NULL;
+        long  len = gi.FS_ReadFile(va("maps/%s.bsp", level.mapname.c_str()), &buf, qtrue);
+        Q_strncpyz(s_gTer.map, level.mapname.c_str(), sizeof(s_gTer.map));
+        HZM_TerHeight_Parse(&s_gTer, (const unsigned char *)buf, buf ? len : 0);
+        if (buf) {
+            gi.FS_FreeFile(buf);
+        }
+    }
+}
+
+// [dismember-74] dev: walk the box on a 16 u grid with the limb piece's own collision mask and print every spot where
+// the collision floor lies 4-32 u under the drawn terrain - where a landed piece needs the cgame's drawn-terrain lift
+void G_CoopTerLiftScan(Entity *ignore, float x0, float y0, float x1, float y1)
+{
+    int   m = (MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP)) | CONTENTS_PLAYERCLIP | CONTENTS_MONSTERCLIP;
+    int   n = 0, tot = 0;
+    float x, y, h;
+
+    G_CoopTerLoad();
+    for (x = x0; x <= x1; x += 16.0f) {
+        for (y = y0; y <= y1; y += 16.0f) {
+            if (!fmodf(x, 64.0f) || !fmodf(y, 64.0f)) {
+                continue; // a patch seam / square edge: two surfaces meet there, not a skipped square
+            }
+            h = HZM_TerHeight_At(&s_gTer, x, y);
+            if (h == HZM_TER_NONE) {
+                continue;
+            }
+            tot++;
+            trace_t tr = G_Trace(Vector(x, y, h + 48), vec_zero, vec_zero, Vector(x, y, h - 64), ignore, m, qfalse,
+                                 "G_CoopTerLiftScan");
+            if (tr.fraction < 1.0f && !tr.startsolid && h - tr.endpos[2] >= 4.0f && h - tr.endpos[2] <= 32.0f && n < 1500) {
+                // the piece's own lift gate (object.cpp FloorKind): a nodraw floor with no drawn solid face at its height
+                trace_t vis = G_Trace(Vector(x, y, h + 48), vec_zero, vec_zero, Vector(x, y, h - 64), ignore, CONTENTS_SOLID, qfalse,
+                                      "G_CoopTerLiftScan");
+                if (!(tr.surfaceFlags & SURF_NODRAW)
+                    || (vis.fraction < 1.0f && !(vis.surfaceFlags & SURF_NODRAW) && fabs(vis.endpos[2] - tr.endpos[2]) < 4.0f)) {
+                    continue;
+                }
+                gi.Printf("^~^~^ LIFTSPOT %.0f %.0f drawn=%.1f floor=%.1f under=%.1f nodraw=%d\n", x, y, h, tr.endpos[2],
+                          h - tr.endpos[2], (tr.surfaceFlags & SURF_NODRAW) ? 1 : 0);
+                n++;
+            }
+        }
+    }
+    gi.Printf("^~^~^ LIFTSCAN done %d spots of %d\n", n, tot);
+}
+
 void G_CoopDrawnFloor(trace_t& tr)
 {
     float h;

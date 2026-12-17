@@ -936,7 +936,20 @@ Event EV_CoopLimbGib_Drop
     EV_NORMAL
 );
 
+Event EV_CoopLimbGib_LiftScan
+(
+    "coop_limbgib_liftscan",
+    EV_DEFAULT,
+    "ffff",
+    "x0 y0 x1 y1",
+    "HZM coop dev [dismember-74] - list the spots where a piece would rest under the drawn terrain (a lift case)",
+    EV_NORMAL
+);
+
+void G_CoopTerLiftScan(Entity *ignore, float x0, float y0, float x1, float y1);
+
 CLASS_DECLARATION(Entity, CoopLimbGib, "coop_limbgib") {
+    {&EV_CoopLimbGib_LiftScan, &CoopLimbGib::LiftScan},
     {&EV_CoopLimbGib_Drop,  &CoopLimbGib::Drop },
     {&EV_CoopLimbGib_Think, &CoopLimbGib::Think},
     {&EV_CoopLimbGib_Pool,  &CoopLimbGib::Pool },
@@ -1220,6 +1233,11 @@ static bool CoopLimbGib_InSolid(Entity *self, const Vector& p)
     return tr.startsolid || tr.allsolid;
 }
 
+void CoopLimbGib::LiftScan(Event *ev)
+{
+    G_CoopTerLiftScan(this, ev->GetFloat(1), ev->GetFloat(2), ev->GetFloat(3), ev->GetFloat(4));
+}
+
 void CoopLimbGib::Drop(Event *ev)
 {
     Vector v = ev->GetVector(1);
@@ -1234,6 +1252,7 @@ void CoopLimbGib::Drop(Event *ev)
     m_bLanded    = qfalse;
     m_bVisGround = qfalse;
     m_iSteps     = 0;
+    edict->s.surfaces[30] &= ~0x02;
     Place();
     PostEvent(EV_CoopLimbGib_Think, level.frametime);
 }
@@ -1513,6 +1532,27 @@ void CoopLimbGib::Think(Event *ev)
                 pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
             }
             Vars()->SetVariable("pivot", m_vPivot); // [dismember-72] the dev hooks' rest point, also after a re-drop
+            {
+                // [dismember-74] s.surfaces[30] bit 1 (the DYING cue on a body; unused on a piece) = it rests on a NODRAW
+                // floor (m5l1a's clip slab under skipped terrain squares), so the cgame may lift it to the drawn terrain.
+                // On a visible floor it must not: cu78 lifted a forearm 8 u off a concrete slab that the terrain
+                // heightmap lay over but did not draw over.
+                int     fm = (MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP)) | CONTENTS_PLAYERCLIP
+                       | CONTENTS_MONSTERCLIP;
+                trace_t fl = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 24), this, fm, qfalse,
+                                     "CoopLimbGib::FloorKind");
+                trace_t vis = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 24), this,
+                                      CONTENTS_SOLID, qfalse, "CoopLimbGib::FloorVis");
+                // a drawn solid face at the same height (a sidewalk brush under a coincident clip face, cu78) is a floor
+                // the player sees: no lift
+                qboolean bVis = vis.fraction < 1.0f && !vis.startsolid && !(vis.surfaceFlags & SURF_NODRAW)
+                             && fabs(vis.endpos[2] - fl.endpos[2]) < 4.0f;
+                if (fl.fraction < 1.0f && !fl.startsolid && (fl.surfaceFlags & SURF_NODRAW) && !bVis) {
+                    edict->s.surfaces[30] |= 0x02;
+                } else {
+                    edict->s.surfaces[30] &= ~0x02;
+                }
+            }
             if (pDbg->integer) {
                 GetTagPositionAndOrientation(m_iRootTag, &oc);
                 gi.Printf("^~^~^ LIMBGIB land ent=%d pivot=(%.1f %.1f %.1f) joint=(%.1f %.1f %.1f) origin=(%.1f %.1f %.1f) "
@@ -1538,6 +1578,11 @@ void CoopLimbGib::Think(Event *ev)
                                                                                                    : fabs(la * Vector(g.plane.normal))))
                                             : -1.0f;
                     hov = g.fraction < 1.0f ? m_vPivot[2] - g.endpos[2] : 99.0f;
+                    // [dismember-74] REST pose for the drawn-vs-rest comparison (cgame PIECEPOSE): tilt of the long axis from
+                    // the horizontal, the axis itself, and the cut joint where the server's tag maths put it
+                    gi.Printf("^~^~^ LIMBREST ent=%d tilt=%.0f axis=(%.2f %.2f %.2f) joint=(%.1f %.1f %.1f)\n", entnum,
+                              RAD2DEG(asin(fabs(la[2]) > 1.0f ? 1.0f : fabs(la[2]))), la[0], la[1], la[2], oc.origin[0], oc.origin[1],
+                              oc.origin[2]);
                     gi.Printf("^~^~^ LIMBPOSE ent=%d surf30=%x off=%.0f deg hover=%.1f water=%d %s\n", entnum, edict->s.surfaces[30], off, hov,
                               m_fWaterZ > -90000.0f ? 1 : 0,
                               (m_fWaterZ < -90000.0f && (off > 25.0f || off < 0.0f || hov > 4.0f + 3.5f)) ? "BAD" : "ok");
