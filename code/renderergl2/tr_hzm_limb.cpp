@@ -44,4 +44,20 @@ static inline void LIMB_LERP_VERT(int d, int a, int b, float t)
     tess.texCoords[d][1] = tess.texCoords[a][1] + t * (tess.texCoords[b][1] - tess.texCoords[a][1]);
 }
 
+
+// C2: a crater's derived vertex - three skinned vertices of one triangle, weights (1 - t - u, t, u)
+static inline void LIMB_BARY_VERT(int d, int a, int b, int c, float t, float u)
+{
+    int   k;
+    float s = 1.0f - t - u;
+    for (k = 0; k < 3; k++) tess.xyz[d][k] = s * tess.xyz[a][k] + t * tess.xyz[b][k] + u * tess.xyz[c][k];
+    tess.xyz[d][3] = 1.0f;
+    for (k = 0; k < 4; k++) {
+        tess.normal[d][k] = (int16_t)(s * tess.normal[a][k] + t * tess.normal[b][k] + u * tess.normal[c][k]);
+        tess.color[d][k]  = tess.color[a][k];
+    }
+    tess.texCoords[d][0] = s * tess.texCoords[a][0] + t * tess.texCoords[b][0] + u * tess.texCoords[c][0];
+    tess.texCoords[d][1] = s * tess.texCoords[a][1] + t * tess.texCoords[b][1] + u * tess.texCoords[c][1];
+}
+
 #include "../renderercommon/hzm_limb_core.inl"

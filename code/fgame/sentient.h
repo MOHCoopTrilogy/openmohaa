@@ -181,6 +181,7 @@ protected:
     void             CoopGoreBloodBurst(int bits); // HZM coop [dismember C2] ground splash + wall spatter of a cut / blast
     int              CoopLimbBits(void); // HZM coop [dismember C1] all 12 cut bits (s.surfaces[31] + [30] bits 4-7)
     int              CoopLimbIndexForPos(const Vector &pos); // HZM coop [dismember C1] a corpse hit -> the nearest limb segment
+    void             CoopChunkAdd(const Vector &from, const Vector &near, int size, int nth); // HZM coop [dismember C2] a crater byte (s.surfaces[25..29])
     void             CoopLimbAttachDrip(int cut, qboolean corpse); // HZM coop [dismember C1] the stump ooze
     void             CoopLimbCleanAttachments(int bits);       // HZM coop [dismember C1] drop the gun / hide props riding the lost limb
     void             CoopLimbOpenStump(int cut, Entity *attacker, int meansofdeath); // HZM coop [dismember C1] the artery jet on the stump

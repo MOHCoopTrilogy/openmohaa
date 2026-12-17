@@ -1199,7 +1199,7 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     }
 
     indexes = sf->numTriangles * 3;
-    RB_CHECKOVERFLOW(render_count, indexes);
+    RB_CHECKOVERFLOW(render_count + (limbMask ? 2600 : 0), indexes + (limbMask ? 9000 : 0)); // C2: derived + cap room
 
     collapse_map = sf->pCollapse;
     triangles    = sf->pTriangles;

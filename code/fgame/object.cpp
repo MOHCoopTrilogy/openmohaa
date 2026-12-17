@@ -1727,9 +1727,9 @@ void CoopLimbGib::Think(Event *ev)
                 // heightmap lay over but did not draw over.
                 int     fm = (MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP)) | CONTENTS_PLAYERCLIP
                        | CONTENTS_MONSTERCLIP;
-                trace_t fl = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 24), this, fm, qfalse,
-                                     "CoopLimbGib::FloorKind");
-                trace_t vis = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 24), this,
+                trace_t fl = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 48), this, fm, qfalse,
+                                     "CoopLimbGib::FloorKind"); // 48: DrawnRest may have lifted it 30 u off the slab (dismember-77)
+                trace_t vis = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 48), this,
                                       CONTENTS_SOLID, qfalse, "CoopLimbGib::FloorVis");
                 // a drawn solid face at the same height (a sidewalk brush under a coincident clip face, cu78) is a floor
                 // the player sees: no lift
@@ -1766,6 +1766,14 @@ void CoopLimbGib::Think(Event *ev)
                                                                                                    : fabs(la * Vector(g.plane.normal))))
                                             : -1.0f;
                     hov = g.fraction < 1.0f ? m_vPivot[2] - g.endpos[2] : 99.0f;
+                    // [dismember-77] a piece lifted to the DRAWN surface (s30 bit1: it rests over a nodraw floor) is measured
+                    // against what the player sees, not the hidden collision under it (river hole: false "BAD hover 25.1")
+                    if (edict->s.surfaces[30] & 0x02) {
+                        float hd = G_CoopDrawnHeight(m_vPivot[0], m_vPivot[1]);
+                        if (hd > -90000.0f && (g.fraction >= 1.0f || hd > g.endpos[2])) {
+                            hov = m_vPivot[2] - hd;
+                        }
+                    }
                     // [dismember-74] REST pose for the drawn-vs-rest comparison (cgame PIECEPOSE): tilt of the long axis from
                     // the horizontal, the axis itself, and the cut joint where the server's tag maths put it
                     gi.Printf("^~^~^ LIMBREST ent=%d tilt=%.0f axis=(%.2f %.2f %.2f) joint=(%.1f %.1f %.1f)\n", entnum,

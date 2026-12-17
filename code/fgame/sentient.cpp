@@ -5326,10 +5326,101 @@ THE WEAPON RULE TABLE (by means of death; a new weapon falls into its class):
   Shrapnel fragments feed the pools by their real hit location, like bullets.
   Knife, bash, fire, falls, scripted MOD_NONE kills: never.
 */
+// [dismember C2] craters: up to 5 bytes in s.surfaces[25..29] (REPORT.md "Encoding"; the renderer builds them,
+// hzm_limb_core.inl Limb_BuildChunks). Byte = (1 + bone * 4 + side) | size << 6. The bone: the nth nearest zone bone
+// to `near` that is still on the body; the side: the one of the bone frame's +y +z -y -z that faces `from` (tag axes:
+// axis[0] runs along the bone, so axis[1] / axis[2] span its cross-section, exactly the renderer's bone frame).
+// A repeat on the same zone grows it; with no free slot the smallest crater on the same bone grows; else it is
+// dropped and logged (never silently: coop_goreDebug).
+static const char *const s_coopChunkBone[13] = {
+    "Bip01 Pelvis", "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 R UpperArm", "Bip01 R Forearm",
+    "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 R Thigh", "Bip01 R Calf", "Bip01 L Thigh", "Bip01 L Calf", "Bip01 Neck"};
+static const int s_coopChunkGone[13] = {0, 0, 0, 0, 1, 1 | 2, 4, 4 | 8, 16, 16 | 32, 64, 64 | 128, 0}; // cut bits that remove it
+
+void Sentient::CoopChunkAdd(const Vector &from, const Vector &nearPos, int size, int nth)
+{
+    int           have = CoopLimbBits(), order[13], n = 0, i, j, b, side = 0, zone, slot = -1;
+    float         dist[13], best = -2.0f;
+    orientation_t o[13];
+    Vector        dir;
+
+    if (gi.TIKI_NumSurfaces(edict->tiki) > 25) {
+        return; // the bytes are surface flags on a model that has a surface 25 (none do today)
+    }
+    for (b = 0; b < 13; b++) {
+        int t = gi.Tag_NumForName(edict->tiki, s_coopChunkBone[b]);
+        if (t < 0 || (have & s_coopChunkGone[b])) {
+            continue;
+        }
+        GetTagPositionAndOrientation(t, &o[b]);
+        dist[b] = (Vector(o[b].origin) - nearPos).length();
+        for (i = n; i > 0 && dist[order[i - 1]] > dist[b]; i--) {
+            order[i] = order[i - 1];
+        }
+        order[i] = b;
+        n++;
+    }
+    if (!n) {
+        return;
+    }
+    b   = order[nth < n ? nth : n - 1];
+    dir = from - Vector(o[b].origin);
+    if (dir.length() < 0.01f) {
+        dir = Vector(o[b].axis[1]);
+    }
+    dir.normalize();
+    for (i = 0; i < 4; i++) {
+        float c = (i == 0 ? 1.0f : (i == 2 ? -1.0f : 0.0f)), s2 = (i == 1 ? 1.0f : (i == 3 ? -1.0f : 0.0f));
+        Vector u = Vector(o[b].axis[1]) * c + Vector(o[b].axis[2]) * s2;
+        if (u * dir > best) {
+            best = u * dir;
+            side = i;
+        }
+    }
+    size = size < 0 ? 0 : (size > 2 ? 2 : size);
+    zone = 1 + b * 4 + side;
+    for (j = 0; j < 5; j++) {
+        int cur = edict->s.surfaces[25 + j];
+        if ((cur & 63) == zone) {
+            int sz = (cur >> 6) & 3;
+            sz     = sz + 1 > size ? sz + 1 : size;
+            edict->s.surfaces[25 + j] = (byte)(zone | ((sz > 2 ? 2 : sz) << 6));
+            slot = j;
+            break;
+        }
+        if (!cur && slot < 0) {
+            slot = j + 100; // first free
+        }
+    }
+    if (slot >= 100) {
+        edict->s.surfaces[25 + slot - 100] = (byte)(zone | (size << 6));
+    } else if (slot < 0) {
+        int sm = -1;
+        for (j = 0; j < 5; j++) {
+            int cur = edict->s.surfaces[25 + j];
+            if (((cur & 63) - 1) / 4 == b && (sm < 0 || ((cur >> 6) & 3) < ((edict->s.surfaces[25 + sm] >> 6) & 3))) {
+                sm = j;
+            }
+        }
+        if (sm >= 0 && ((edict->s.surfaces[25 + sm] >> 6) & 3) < 2) {
+            edict->s.surfaces[25 + sm] += 64;
+        } else if (g_coopLimbDbgPool && g_coopLimbDbgPool->integer) {
+            gi.Printf("^~^~^ LIMBCHUNK ent=%d dropped zone=%d size=%d (5 slots full)\n", entnum, zone, size);
+        }
+    }
+    if (g_coopLimbDbgPool && g_coopLimbDbgPool->integer) {
+        gi.Printf("^~^~^ LIMBCHUNK ent=%d bone=%s side=%d size=%d bytes=%d %d %d %d %d\n", entnum, s_coopChunkBone[b], side,
+                  size, edict->s.surfaces[25], edict->s.surfaces[26], edict->s.surfaces[27], edict->s.surfaces[28],
+                  edict->s.surfaces[29]);
+    }
+}
+
 void Sentient::CoopLimbDamage(
     Entity *attacker, Entity *inflictor, float damage, const Vector &position, int meansofdeath, int location, qboolean corpse
 )
 {
+    int    chN = 0, chSz[3]; // [dismember C2] craters rolled by this hit, laid after its cuts (never on a cut bone)
+    Vector chFrom, chNear;
     static cvar_t *pOn = NULL, *pPool = NULL, *pDecay = NULL, *pTip = NULL;
     int            newBits = 0, have, i, side;
     float          dist;
@@ -5405,6 +5496,20 @@ void Sentient::CoopLimbDamage(
             if (n > 0 && cd.length() > 0.01f) {
                 cd.normalize();
                 CoopGoreThrowChunks(centroid, cd, n, "models/fx/coop_gorechunk.tik", 0.8f);
+            }
+            if (g_coopLimbDbgPool && g_coopLimbDbgPool->integer) {
+                gi.Printf("^~^~^ LIMBCHUNKQ ent=%d n=%d corpse=%d dmg=%.0f health=%.0f direct=%d\n", entnum, n, corpse ? 1 : 0,
+                          damage, health, direct ? 1 : 0);
+            }
+            // the killing blast too (health is taken after this), and any blast close enough to be fatal on its own
+            if ((corpse || damage >= health || direct || n >= 3) && n > 0) {
+                // [dismember C2] craters on the blast-facing side: direct 2 large, close 1-2 medium/large, near one
+                // small/medium, the edge one small (REPORT.md weapon rule). Spread over the nearest zone bones.
+                int k, nc = direct ? 2 : (n >= 3 ? 1 + (G_Random(1.0f) < 0.5f) : 1);
+                for (k = 0; k < nc; k++) {
+                    chSz[chN++] = direct ? 2 : (n >= 3 ? 1 + (G_Random(1.0f) < 0.5f) : (n == 2 ? (int)G_Random(2.0f) : 0));
+                }
+                chFrom = chNear = blast;
             }
         }
         if (direct) {
@@ -5500,7 +5605,21 @@ void Sentient::CoopLimbDamage(
                 }
             }
         }
+        if ((corpse || damage >= health) && position != vec_zero) {
+            // [dismember C2] a shotgun point-blank: a medium bite (half the time); a mounted MG burst on a body: now
+            // and then a small one. Rifles, SMGs and pistols: never (REPORT.md weapon rule).
+            if (meansofdeath == MOD_SHOTGUN && dist <= 96.0f && G_Random(1.0f) < 0.5f) {
+                chSz[chN++] = 1;
+            } else if (heavy && G_Random(1.0f) < 0.15f) {
+                chSz[chN++] = 0;
+            }
+            chFrom = m_vCoopLimbFrom;
+            chNear = position;
+        }
         if (li < 0) {
+            for (i = 0; i < chN; i++) {
+                CoopChunkAdd(chFrom, chNear, chSz[i], i * 2);
+            }
             return;
         }
         if (li >= 8 && (have & (1 << li))) {
@@ -5626,6 +5745,9 @@ void Sentient::CoopLimbDamage(
                              : 2; // grenade / mine / a scripted charge = 1; a shell, rocket, bomb, AA round (an Explosion inflictor) or a hit in the body = 2
         CoopLimbCut(newBits, attacker, meansofdeath, corpse);
         m_bCoopLimbFatal = qfalse;
+    }
+    for (i = 0; i < chN; i++) {
+        CoopChunkAdd(chFrom, chNear, chSz[i], i * 2 + (int)G_Random(2.0f));
     }
 }
 

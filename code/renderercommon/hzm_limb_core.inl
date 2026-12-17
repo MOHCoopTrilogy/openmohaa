@@ -29,11 +29,15 @@ typedef struct {
     skelHeaderGame_t *skel;
     int               numBones;
     unsigned short    chain[LIMB_MAX_BONES]; // cut bits whose chain contains this skd bone
+    short             zb[13], zc[13];        // C2 craters: the zone bones / their child joints (-1 = not in this skd)
+    unsigned short    zmem[LIMB_MAX_BONES];  // C2 craters: zone bits whose limb this bone belongs to
     qboolean          ok;
 } limbSkd_t;
 
 static limbSkd_t s_skd[LIMB_MAX_SKD];
 static int       s_skdNext;
+
+static void Limb_SkdZones(limbSkd_t *e, char names[][32]);
 
 static const limbSkd_t *Limb_SkdFor(skelHeaderGame_t *skel)
 {
@@ -121,6 +125,7 @@ static const limbSkd_t *Limb_SkdFor(skelHeaderGame_t *skel)
             }
         }
     }
+    Limb_SkdZones(e, names);
     e->ok = qtrue;
     return e;
 }
@@ -140,6 +145,8 @@ typedef struct {
     unsigned short a, b; // real vertex indices of the crossing edge
     float          t;    // position along a->b (jittered per welded edge: a ragged, not a ruled, rim)
     int            cap;  // body split: its cap split (same welded edge, same t); cap split: -1
+    unsigned short c;    // C2: a crater's derived vertex blends a third real vertex of the same triangle:
+    float          u;    //     pos = a + t (b - a) + u (c - a); a limb split has u = 0
 } limbSplit_t;
 
 typedef struct {
@@ -164,6 +171,16 @@ typedef struct {
     float             *bandA;     // [nv] blood-band alpha of each real vertex (0 = outside the band)
     int                numBand;   // blood band index list, same convention as idx
     int               *bandIdx;
+    // C2 craters (mask & LIMB_CHUNK)
+    byte               chunk[5];   // the crater bytes it was built for (part of the cache key)
+    float             *splitA;     // [numSplits] blood-band alpha of each split (NULL: 1, every split on the rim)
+    int                numCEdges;
+    int               *cEdge;      // [numCEdges * 3] split a, split b (<= -2: real vertex -2 - v), slot | 0x100 border
+    struct {
+        int    zb, full;           // zone bone (skd index, -1 empty), 1 = this surface is the bowl's floor
+        vec3_t c, o0;              // bone frame: the centre on the skin, the axis point
+        float  r;
+    } crz[5];
 } limbCut_t;
 
 static limbCut_t s_cuts[LIMB_MAX_CUTS];
@@ -181,6 +198,8 @@ static void Limb_FreeCut(limbCut_t *c)
     if (c->loopGeo) ri.Free(c->loopGeo);
     if (c->bandA) ri.Free(c->bandA);
     if (c->bandIdx) ri.Free(c->bandIdx);
+    if (c->splitA) ri.Free(c->splitA);
+    if (c->cEdge) ri.Free(c->cEdge);
     memset(c, 0, sizeof(*c));
 }
 
@@ -233,7 +252,1170 @@ static int Limb_SplitFor(limbSplit_t *list, int *keys, int *n, int key0, int key
     list[*n].b       = (unsigned short)b;
     list[*n].t       = (0.5f - C[a]) / (C[b] - C[a]);
     list[*n].cap     = -1;
+    list[*n].c       = (unsigned short)a;
+    list[*n].u       = 0.0f;
     return (*n)++;
+}
+
+// ------------------------------------------------------------------ C2 craters (s.surfaces[25..29])
+//
+// A crater is the C = 0.5 isoline of an ellipsoid field in a BONE frame - the same isoline rule as a limb cut, with
+// C(v) = max(chain weight, 1 - q/2), q = ((x - cx) / ra)^2 + |(y, z) - (cy, cz)|^2 / r^2 in the zone bone's frame.
+// Offline proof: H:/hzm_work/dismember/c2/crater_proto.py (closeup_set6/c2_offline_closeups_pass.png, 3 rigs).
+// One byte per crater: bits 0-5 zone = 1 + bone * 4 + side (bone = s_zbName index; side 0..3 = +y, +z, -y, -z of
+// the bone frame), bits 6-7 size (small / medium / large). Built once per (surface, mask, bytes):
+//   - the PLAN (per skd + bytes): every surface skinned with this frame's bones; per crater the bone-frame centre on
+//     the skin (a ray from the limb's real cross-section centre out along the side, first layer group), its radius
+//     (scaled to the limb's thickness), the FLOOR surface (the one the ray hit: only it fans to a bowl apex) and the
+//     GEAR set (small surfaces in front of the skin: belts, pouches - left whole, they span the wound);
+//   - the surface: triangles near a crater refined (red-green, crack-free, <= LIMB_MAX_DERIVED new vertices), then
+//     the shared isoline clip. A derived vertex blends up to 3 real vertices of ONE original triangle, so it skins
+//     exactly in any pose (linear skinning), like a limb split.
+// Cap pass: per crater rim edge a wall (rim -> a ring 0.3 r in, 28% toward the axis), and on the floor surface a fan
+// to an apex 0.75 r deep. The crater frame follows the zone bone every frame.
+
+#define LIMB_CHUNK       0x20000000 // mask flag: the entity carries crater bytes (s_chunk)
+#define LIMB_NUM_CH      5
+#define LIMB_NUM_ZB      13
+#define LIMB_MAX_DERIVED 2000
+#define LIMB_MAX_PLAN    32
+
+static byte s_chunk[LIMB_NUM_CH]; // the current entity's crater bytes, set by R_LimbMaskFor
+// [dismember-79] the one .skd of the current entity that takes craters: its body mesh (the most vertices). A gear /
+// pack .skd planned its own crater from its own ray (Heer mess kit: R 12.6 against the body's 10.9) and capped a red
+// bowl in the kit, standing out past the body. Gear meshes stay whole.
+static skelHeaderGame_t *s_chunkBody;
+
+static int Limb_ChunkMask(const skelHeaderGame_t *skel, int mask)
+{
+    return (skel == s_chunkBody) ? mask : (mask & ~LIMB_CHUNK);
+}
+
+static const char *const s_zbName[LIMB_NUM_ZB] = {
+    "Bip01 Pelvis", "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 R UpperArm", "Bip01 R Forearm",
+    "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 R Thigh", "Bip01 R Calf", "Bip01 L Thigh", "Bip01 L Calf", "Bip01 Neck"};
+static const char *const s_zbChild[LIMB_NUM_ZB] = {
+    "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 Neck", "Bip01 R Forearm", "Bip01 R Hand",
+    "Bip01 L Forearm", "Bip01 L Hand", "Bip01 R Calf", "Bip01 R Foot", "Bip01 L Calf", "Bip01 L Foot", "Bip01 Head"};
+// the bones whose vertices a crater on the zone bone may cut - a fixed table: the helper hierarchy is irregular
+// (helper Relbow hangs under helper Lshoulder02 under helper Rshoulder), and "shares vertices" pulled the spine into
+// the Frontline arm (offline v14). NULL row = the torso set.
+static const char *const s_zbTorso[] = {"Bip01 Pelvis", "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 Neck",
+                                        "Bip01 R Clavicle", "Bip01 L Clavicle", "helper Rshoulder", "helper Lshoulder",
+                                        "helper Rhip", "helper Rhip01", "helper Lhip", "helper Lhip01", NULL};
+static const char *const s_zbLimb[LIMB_NUM_ZB][5] = {
+    {NULL}, {NULL}, {NULL}, {NULL},
+    {"Bip01 R UpperArm", "helper Rshoulder", "helper Lshoulder02", "helper Relbow", NULL},
+    {"Bip01 R Forearm", "helper Relbow", NULL},
+    {"Bip01 L UpperArm", "helper Lshoulder", "helper Lshoulder01", "helper Lelbow", NULL},
+    {"Bip01 L Forearm", "helper Lelbow", NULL},
+    {"Bip01 R Thigh", "helper Rknee", "helper Rhip", "helper Rhip01", NULL},
+    {"Bip01 R Calf", "helper Rknee", "helper Rankle", NULL},
+    {"Bip01 L Thigh", "helper Lknee", "helper Lhip", "helper Lhip01", NULL},
+    {"Bip01 L Calf", "helper Lknee", "helper Lankle", NULL},
+    {NULL}};
+static const float s_chSize[3] = {7.0f, 10.0f, 14.0f}; // raw skeletor units
+static const float s_chFrac[3] = {0.5f, 0.65f, 0.8f};  // ... capped at this fraction of the limb's own radius
+
+typedef struct {
+    float  M[3][3];
+    vec3_t off;
+    float  s;
+    int    ok;
+} limbBone_t;
+
+static qboolean Limb_Bone(skelHeaderGame_t *skel, int b, limbBone_t *o)
+{
+    trRefEntity_t   *ent = backEnd.currentEntity;
+    dtiki_t         *tiki;
+    skelBoneCache_t *bc;
+    int              ch, i, j;
+
+    o->ok = 0;
+    if (!ent || !ent->e.tiki || b < 0 || b >= skel->numBones) {
+        return qfalse;
+    }
+    tiki = ent->e.tiki;
+    ch   = ri.TIKI_GetLocalChannel(tiki, skel->pBones[b].channel);
+    if (ch < 0) {
+        return qfalse;
+    }
+    bc = &TIKI_Skel_Bones[ent->e.bonestart + ch];
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            o->M[i][j] = bc->matrix[i][j];
+        }
+        o->off[i] = bc->offset[i];
+    }
+    o->s  = tiki->load_scale * (ent->e.scale > 0.0f ? ent->e.scale : 1.0f);
+    o->ok = 1;
+    return qtrue;
+}
+
+static void Limb_ToLocal(const limbBone_t *B, const float *p, float *loc)
+{
+    vec3_t q;
+    int    i;
+    for (i = 0; i < 3; i++) {
+        q[i] = p[i] / B->s - B->off[i];
+    }
+    for (i = 0; i < 3; i++) {
+        loc[i] = q[0] * B->M[i][0] + q[1] * B->M[i][1] + q[2] * B->M[i][2];
+    }
+}
+
+static void Limb_ToModel(const limbBone_t *B, const float *loc, float *p)
+{
+    int j;
+    for (j = 0; j < 3; j++) {
+        p[j] = B->s * (loc[0] * B->M[0][j] + loc[1] * B->M[1][j] + loc[2] * B->M[2][j] + B->off[j]);
+    }
+}
+
+static const skelWeight_t *Limb_Weights(const skeletorVertex_t *v)
+{
+    return (const skelWeight_t *)((const byte *)v + sizeof(skeletorVertex_t) + sizeof(skeletorMorph_t) * v->numMorphs);
+}
+
+static const skeletorVertex_t *Limb_NextVert(const skeletorVertex_t *v)
+{
+    return (const skeletorVertex_t *)((const byte *)v + sizeof(skeletorVertex_t) + sizeof(skeletorMorph_t) * v->numMorphs
+                                      + sizeof(skelWeight_t) * v->numWeights);
+}
+
+// a vertex is on zone z's limb: a weight >= 0.05 on a member bone
+static qboolean Limb_VertMember(const skeletorVertex_t *v, const limbSkd_t *sk, int z)
+{
+    const skelWeight_t *w = Limb_Weights(v);
+    int                 k;
+    for (k = 0; k < v->numWeights; k++, w++) {
+        if (w->boneIndex >= 0 && w->boneIndex < sk->numBones && (sk->zmem[w->boneIndex] & (1 << z)) && w->boneWeight >= 0.05f) {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
+// Ericson 5.1.5 - closest point on triangle abc to p
+static void Limb_ClosestOnTri(const float *p, const float *a, const float *b, const float *c, float *out)
+{
+    vec3_t ab, ac, ap, bp, cp;
+    float  d1, d2, d3, d4, d5, d6, va, vb, vc, den, v, w;
+    VectorSubtract(b, a, ab);
+    VectorSubtract(c, a, ac);
+    VectorSubtract(p, a, ap);
+    d1 = DotProduct(ab, ap);
+    d2 = DotProduct(ac, ap);
+    if (d1 <= 0 && d2 <= 0) { VectorCopy(a, out); return; }
+    VectorSubtract(p, b, bp);
+    d3 = DotProduct(ab, bp);
+    d4 = DotProduct(ac, bp);
+    if (d3 >= 0 && d4 <= d3) { VectorCopy(b, out); return; }
+    vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) { v = d1 / (d1 - d3); VectorMA(a, v, ab, out); return; }
+    VectorSubtract(p, c, cp);
+    d5 = DotProduct(ab, cp);
+    d6 = DotProduct(ac, cp);
+    if (d6 >= 0 && d5 <= d6) { VectorCopy(c, out); return; }
+    vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) { w = d2 / (d2 - d6); VectorMA(a, w, ac, out); return; }
+    va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        vec3_t bc;
+        w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        VectorSubtract(c, b, bc);
+        VectorMA(b, w, bc, out);
+        return;
+    }
+    den = 1.0f / (va + vb + vc);
+    v   = vb * den;
+    w   = vc * den;
+    VectorMA(a, v, ab, out);
+    VectorMA(out, w, ac, out);
+}
+
+typedef struct {
+    int                zb, side, size;
+    vec3_t             c, o0; // bone frame: the centre on the skin, and the limb's cross-section centre (the axis point)
+    float              ra, r;
+    skelSurfaceGame_t *floorSf;
+    unsigned int       gear[4]; // by surface index
+} limbCrater_t;
+
+typedef struct {
+    skelHeaderGame_t *skel;
+    int               numBones;
+    byte              key[LIMB_NUM_CH];
+    limbCrater_t      z[LIMB_NUM_CH]; // zb < 0: empty slot
+} limbPlan_t;
+
+static limbPlan_t s_plan[LIMB_MAX_PLAN];
+static int        s_planNext;
+
+static int Limb_SurfIndex(skelHeaderGame_t *skel, skelSurfaceGame_t *sf)
+{
+    skelSurfaceGame_t *s = skel->pSurfaces;
+    int                i;
+    for (i = 0; s && i < skel->numSurfaces; i++, s = s->pNext) {
+        if (s == sf) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static const limbPlan_t *Limb_PlanFor(skelHeaderGame_t *skel, const limbSkd_t *sk)
+{
+    limbPlan_t        *p;
+    limbBone_t        *bones;
+    float            **P;
+    int               *np, i, k, z, ns, b;
+    skelSurfaceGame_t *s;
+    float              area[128], amax;
+
+    for (i = 0; i < LIMB_MAX_PLAN; i++) {
+        if (s_plan[i].skel == skel && s_plan[i].numBones == skel->numBones && !memcmp(s_plan[i].key, s_chunk, LIMB_NUM_CH)) {
+            return &s_plan[i];
+        }
+    }
+    p          = &s_plan[s_planNext];
+    s_planNext = (s_planNext + 1) % LIMB_MAX_PLAN;
+    memset(p, 0, sizeof(*p));
+    p->skel     = skel;
+    p->numBones = skel->numBones;
+    memcpy(p->key, s_chunk, LIMB_NUM_CH);
+    for (k = 0; k < LIMB_NUM_CH; k++) {
+        p->z[k].zb = -1;
+    }
+    ns = skel->numSurfaces;
+    if (ns <= 0 || ns > 128) {
+        return p;
+    }
+
+    // skin every surface of this skd with this frame's bones (no morphs: craters never reach a face)
+    bones = (limbBone_t *)ri.Malloc(skel->numBones * sizeof(limbBone_t));
+    for (b = 0; b < skel->numBones; b++) {
+        Limb_Bone(skel, b, &bones[b]);
+    }
+    P  = (float **)ri.Malloc(ns * sizeof(float *));
+    np = (int *)ri.Malloc(ns * sizeof(int));
+    for (i = 0, s = skel->pSurfaces; i < ns && s; i++, s = s->pNext) {
+        const skeletorVertex_t *v = s->pVerts;
+        int                     j;
+        np[i] = s->numVerts;
+        P[i]  = (float *)ri.Malloc((s->numVerts + 1) * 3 * sizeof(float));
+        for (j = 0; j < s->numVerts; j++, v = Limb_NextVert(v)) {
+            const skelWeight_t *w = Limb_Weights(v);
+            float              *o = &P[i][j * 3];
+            int                 q;
+            VectorClear(o);
+            for (q = 0; q < v->numWeights; q++, w++) {
+                const limbBone_t *B = (w->boneIndex >= 0 && w->boneIndex < skel->numBones) ? &bones[w->boneIndex] : NULL;
+                int               a;
+                if (!B || !B->ok) {
+                    continue;
+                }
+                for (a = 0; a < 3; a++) {
+                    o[a] += (w->offset[0] * B->M[0][a] + w->offset[1] * B->M[1][a] + w->offset[2] * B->M[2][a] + B->off[a])
+                          * w->boneWeight;
+                }
+            }
+            VectorScale(o, bones[0].ok ? bones[0].s : 1.0f, o);
+        }
+        area[i] = 0.0f;
+        for (j = 0; j < s->numTriangles; j++) {
+            const skelIndex_t *t = &s->pTriangles[j * 3];
+            vec3_t             e1, e2, cr;
+            VectorSubtract(&P[i][t[1] * 3], &P[i][t[0] * 3], e1);
+            VectorSubtract(&P[i][t[2] * 3], &P[i][t[0] * 3], e2);
+            CrossProduct(e1, e2, cr);
+            area[i] += 0.5f * VectorLength(cr);
+        }
+    }
+
+    for (k = 0; k < LIMB_NUM_CH; k++) {
+        limbCrater_t     *Z  = &p->z[k];
+        int               zone = s_chunk[k] & 63, side, size, zi, nx = 0, nh = 0;
+        const limbBone_t *B;
+        float             Lb = 20.0f, ac, R, Rm, hits[256], best;
+        skelSurfaceGame_t *hitSf[256];
+        vec3_t            u, xs;
+        qboolean          torso;
+
+        if (!zone || (zone - 1) / 4 >= LIMB_NUM_ZB) {
+            continue;
+        }
+        zi   = (zone - 1) / 4;
+        side = (zone - 1) % 4;
+        size = (s_chunk[k] >> 6) & 3;
+        if (size > 2) size = 2;
+        if (sk->zb[zi] < 0 || !bones[sk->zb[zi]].ok) {
+            continue;
+        }
+        B     = &bones[sk->zb[zi]];
+        torso = (zi < 4 || zi == 12) ? qtrue : qfalse;
+        if (sk->zc[zi] >= 0 && bones[sk->zc[zi]].ok) {
+            vec3_t cm, cl;
+            VectorScale(bones[sk->zc[zi]].off, B->s, cm);
+            Limb_ToLocal(B, cm, cl);
+            if (cl[0] > 3.0f) {
+                Lb = cl[0];
+            }
+        }
+        ac = 0.5f * Lb;
+        VectorSet(u, 0.0f, side == 0 ? 1.0f : (side == 2 ? -1.0f : 0.0f), side == 1 ? 1.0f : (side == 3 ? -1.0f : 0.0f));
+
+        // the limb's real cross-section centre at ac (the retail arm's bone runs along the sleeve's inner side: a ray
+        // from the bone axis exited in the armpit, offline v15). Torso: the bone axis.
+        VectorClear(xs);
+        VectorSet(Z->o0, ac, 0.0f, 0.0f);
+        amax = 0.0f;
+        for (i = 0, s = skel->pSurfaces; i < ns && s; i++, s = s->pNext) {
+            const skeletorVertex_t *v   = s->pVerts;
+            byte                   *mem = (byte *)ri.Malloc(s->numVerts + 1);
+            int                     j, any = 0;
+            for (j = 0; j < s->numVerts; j++, v = Limb_NextVert(v)) {
+                mem[j] = Limb_VertMember(v, sk, zi);
+                any |= mem[j];
+            }
+            if (any && area[i] > amax) {
+                amax = area[i];
+            }
+            if (!torso) {
+                for (j = 0; j < s->numTriangles; j++) {
+                    const skelIndex_t *t = &s->pTriangles[j * 3];
+                    int                e;
+                    if (!(mem[t[0]] && mem[t[1]] && mem[t[2]])) {
+                        continue;
+                    }
+                    for (e = 0; e < 3; e++) {
+                        vec3_t la, lb;
+                        Limb_ToLocal(B, &P[i][t[e] * 3], la);
+                        Limb_ToLocal(B, &P[i][t[(e + 1) % 3] * 3], lb);
+                        if ((la[0] - ac) * (lb[0] - ac) < 0.0f) {
+                            float f = (ac - la[0]) / (lb[0] - la[0]), y = la[1] + f * (lb[1] - la[1]), zz = la[2] + f * (lb[2] - la[2]);
+                            if (y * y + zz * zz < 144.0f) {
+                                xs[1] += y;
+                                xs[2] += zz;
+                                nx++;
+                            }
+                        }
+                    }
+                }
+            }
+            ri.Free(mem);
+        }
+        if (nx >= 6) {
+            Z->o0[1] = xs[1] / nx;
+            Z->o0[2] = xs[2] / nx;
+        }
+
+        // the ray: Moller-Trumbore against every triangle with a member corner
+        for (i = 0, s = skel->pSurfaces; i < ns && s; i++, s = s->pNext) {
+            const skeletorVertex_t *v   = s->pVerts;
+            byte                   *mem = (byte *)ri.Malloc(s->numVerts + 1);
+            int                     j;
+            for (j = 0; j < s->numVerts; j++, v = Limb_NextVert(v)) {
+                mem[j] = Limb_VertMember(v, sk, zi);
+            }
+            for (j = 0; j < s->numTriangles && nh < 256; j++) {
+                const skelIndex_t *t = &s->pTriangles[j * 3];
+                vec3_t             A, Bv, Cv, e1, e2, h, sv, qv;
+                float              a, f, uu, vv, tt;
+                if (!(mem[t[0]] || mem[t[1]] || mem[t[2]])) {
+                    continue;
+                }
+                Limb_ToLocal(B, &P[i][t[0] * 3], A);
+                Limb_ToLocal(B, &P[i][t[1] * 3], Bv);
+                Limb_ToLocal(B, &P[i][t[2] * 3], Cv);
+                VectorSubtract(Bv, A, e1);
+                VectorSubtract(Cv, A, e2);
+                CrossProduct(u, e2, h);
+                a = DotProduct(e1, h);
+                if (fabs(a) < 1e-9f) continue;
+                f = 1.0f / a;
+                VectorSubtract(Z->o0, A, sv);
+                uu = f * DotProduct(sv, h);
+                if (uu < 0.0f || uu > 1.0f) continue;
+                CrossProduct(sv, e1, qv);
+                vv = f * DotProduct(u, qv);
+                if (vv < 0.0f || uu + vv > 1.0f) continue;
+                tt = f * DotProduct(e2, qv);
+                if (tt > 0.5f) {
+                    hits[nh]    = tt;
+                    hitSf[nh++] = s;
+                }
+            }
+            ri.Free(mem);
+        }
+        if (!nh) {
+            continue;
+        }
+        for (i = 1; i < nh; i++) { // insertion sort, nearest first
+            float              hv = hits[i];
+            skelSurfaceGame_t *hs = hitSf[i];
+            int                j  = i - 1;
+            while (j >= 0 && hits[j] > hv) {
+                hits[j + 1]  = hits[j];
+                hitSf[j + 1] = hitSf[j];
+                j--;
+            }
+            hits[j + 1]  = hv;
+            hitSf[j + 1] = hs;
+        }
+        // layer groups split by gaps over 4 u; the first group reaching past rmin is the body there (a group closer in
+        // is inner geometry - a sleeve's inside, a buckle); its outer face is the skin
+        {
+            // [dismember-79] the spine runs close under the back: there the skin is within 6 u of the bone axis and the
+            // first group past 6 u was the mess kit - the crater was centred on the kit and capped out past the body
+            float rmin = (torso && side != 2) ? 6.0f : 2.5f;
+            int   g0 = 0, sel = -1;
+            for (i = 1; i <= nh; i++) {
+                if (i == nh || hits[i] - hits[i - 1] > 4.0f) {
+                    if (hits[i - 1] >= rmin) {
+                        sel = i - 1;
+                        break;
+                    }
+                    g0 = i;
+                }
+            }
+            (void)g0;
+            if (sel < 0) {
+                sel = nh - 1;
+            }
+            R          = hits[sel];
+            Z->floorSf = hitSf[sel];
+            // [dismember-79] gear the ray met clear outside the skin (a mess kit, a pack, a roll over the back crater):
+            // left whole whatever its area - a big gear surface cut and capped stood out past the body as a red sheet
+            for (i = sel + 1; i < nh; i++) {
+                skelSurfaceGame_t *gs;
+                int                gi2;
+                if (hits[i] - R < 2.5f || hitSf[i] == Z->floorSf) {
+                    continue;
+                }
+                for (gi2 = 0, gs = skel->pSurfaces; gi2 < ns && gs; gi2++, gs = gs->pNext) {
+                    if (gs == hitSf[i] && gi2 < 128) {
+                        Z->gear[gi2 >> 5] |= 1u << (gi2 & 31);
+                    }
+                }
+            }
+        }
+        Rm   = R;
+        best = s_chSize[size];
+        if (best > s_chFrac[size] * Rm) best = s_chFrac[size] * Rm;
+        if (best < 3.4f) best = 3.4f;
+        if (best > s_chSize[size]) best = s_chSize[size];
+        Z->r  = best;
+        Z->ra = 1.3f * best;
+        VectorMA(Z->o0, R, u, Z->c);
+        if (ri.Cvar_VariableIntegerValue("r_coopChunkDbg")) { // dev: the plan of each crater, once per build
+            char hb[256];
+            int  hl = 0, hi;
+            hb[0] = 0;
+            for (hi = 0; hi < nh && hl < 220; hi++) {
+                hl += Com_sprintf(hb + hl, sizeof(hb) - hl, " %.1f", hits[hi]);
+            }
+            ri.Printf(PRINT_ALL, "^~^~^ CRATERPLAN zone=%d bone=%d side=%d size=%d R=%.1f r=%.1f o0=(%.1f %.1f %.1f) hits:%s\n",
+                      zone, zi, side, size, R, best, Z->o0[0], Z->o0[1], Z->o0[2], hb);
+        }
+        Z->zb   = sk->zb[zi];
+        Z->side = side;
+        Z->size = size;
+
+        // gear: a SMALL surface (< 12% of the biggest on the limb) with crater-region vertices in front of the skin -
+        // left whole, it spans the wound (a cut belt fanned into the bowl as red sheets, offline v7)
+        // [dismember-79] and a surface of ANY size whose vertices in the crater field mostly stand 3 u or more outside
+        // the skin (the Heer mess kit over the back crater was big enough to be cut and capped: a red sheet past it)
+        for (i = 0, s = skel->pSurfaces; i < ns && s; i++, s = s->pNext) {
+            int    j, nin = 0, nout = 0, small = area[i] < 0.12f * amax;
+            vec3_t nl;
+            if (s == Z->floorSf) {
+                continue;
+            }
+            VectorSubtract(Z->c, Z->o0, nl);
+            VectorNormalize(nl);
+            for (j = 0; j < np[i]; j++) {
+                vec3_t l, d;
+                float  q, dep;
+                Limb_ToLocal(B, &P[i][j * 3], l);
+                VectorSubtract(l, Z->c, d);
+                q = (d[0] / Z->ra) * (d[0] / Z->ra) + (d[1] * d[1] + d[2] * d[2]) / (Z->r * Z->r);
+                if (q >= 2.0f) {
+                    continue;
+                }
+                VectorSubtract(l, Z->o0, d);
+                dep = DotProduct(d, nl);
+                nin++;
+                nout += dep > R + 3.0f;
+                if (small && dep > R + 1.0f) {
+                    nout = nin = 1 << 20;
+                    break;
+                }
+            }
+            if (nin >= 3 && 2 * nout > nin) {
+                Z->gear[i >> 5] |= 1u << (i & 31);
+            }
+        }
+    }
+
+    for (i = 0; i < ns; i++) {
+        if (P[i]) ri.Free(P[i]);
+    }
+    ri.Free(np);
+    ri.Free(P);
+    ri.Free(bones);
+    return p;
+}
+
+// ---- derived vertices: up to 3 real sources of one original triangle
+typedef struct {
+    unsigned short v[3];
+    float          w[3];
+} limbCombo_t;
+
+typedef struct {
+    limbCombo_t *cb;
+    int          n, max;
+    // open-addressing map: (lo, hi, t) -> combo
+    unsigned int *hkA, *hkB;
+    int          *hv;
+    int           hsize;
+} limbCombos_t;
+
+static int Limb_ComboBlend(limbCombos_t *L, int a, int b, float t)
+{
+    unsigned int lo = (unsigned int)MIN(a, b), hi = (unsigned int)MAX(a, b);
+    unsigned int tq = (unsigned int)((a < b ? t : 1.0f - t) * 65535.0f + 0.5f);
+    unsigned int kA = (lo << 16) ^ hi, kB = tq ^ (hi << 16), h = (kA * 2654435761u ^ kB * 40503u) & (L->hsize - 1);
+    limbCombo_t  d;
+    int          i, j, n = 0;
+    float        ws[6];
+    int          vs[6];
+
+    while (L->hv[h] >= 0) {
+        if (L->hkA[h] == kA && L->hkB[h] == kB) {
+            return L->hv[h];
+        }
+        h = (h + 1) & (L->hsize - 1);
+    }
+    if (L->n >= L->max) {
+        return -1;
+    }
+    for (i = 0; i < 3; i++) {
+        const limbCombo_t *s = &L->cb[a];
+        if (s->w[i] <= 0.0f) continue;
+        vs[n] = s->v[i]; ws[n++] = (1.0f - t) * s->w[i];
+    }
+    for (i = 0; i < 3; i++) {
+        const limbCombo_t *s = &L->cb[b];
+        if (s->w[i] <= 0.0f) continue;
+        for (j = 0; j < n; j++) {
+            if (vs[j] == s->v[i]) { ws[j] += t * s->w[i]; break; }
+        }
+        if (j == n) { vs[n] = s->v[i]; ws[n++] = t * s->w[i]; }
+    }
+    while (n > 3) { // never within one original triangle; a seam-duplicate mix - keep the 3 strongest
+        int lo2 = 0;
+        for (j = 1; j < n; j++) if (ws[j] < ws[lo2]) lo2 = j;
+        vs[lo2] = vs[n - 1]; ws[lo2] = ws[n - 1]; n--;
+    }
+    {
+        float sum = 0.0f;
+        for (j = 0; j < n; j++) sum += ws[j];
+        memset(&d, 0, sizeof(d));
+        for (j = 0; j < n; j++) { d.v[j] = (unsigned short)vs[j]; d.w[j] = ws[j] / sum; }
+        for (; j < 3; j++) { d.v[j] = d.v[0]; d.w[j] = 0.0f; }
+    }
+    L->cb[L->n] = d;
+    L->hkA[h]   = kA;
+    L->hkB[h]   = kB;
+    L->hv[h]    = L->n;
+    return L->n++;
+}
+
+static void Limb_ComboPos(const limbCombo_t *c, const float *X, int stride, float *o)
+{
+    int i;
+    VectorClear(o);
+    for (i = 0; i < 3; i++) {
+        if (c->w[i] > 0.0f) {
+            VectorMA(o, c->w[i], &X[c->v[i] * stride], o);
+        }
+    }
+}
+
+// q of a combo in crater k (Lz: the surface's real vertices in the zone bone's frame, non-members pushed 1e4 out)
+static float Limb_ComboQ(const limbCombo_t *c, const float *Lz, const limbCrater_t *Z)
+{
+    vec3_t l;
+    float  dx, dy, dz;
+    Limb_ComboPos(c, Lz, 3, l);
+    dx = (l[0] - Z->c[0]) / Z->ra;
+    dy = l[1] - Z->c[1];
+    dz = l[2] - Z->c[2];
+    return dx * dx + (dy * dy + dz * dz) / (Z->r * Z->r);
+}
+
+static void Limb_SkdZones(limbSkd_t *e, char names[][32])
+{
+    int z, b, m;
+    for (z = 0; z < LIMB_NUM_ZB; z++) {
+        e->zb[z] = e->zc[z] = -1;
+        for (b = 0; b < e->numBones; b++) {
+            if (!Q_stricmp(names[b], s_zbName[z])) e->zb[z] = (short)b;
+            if (!Q_stricmp(names[b], s_zbChild[z])) e->zc[z] = (short)b;
+        }
+    }
+    for (b = 0; b < e->numBones; b++) {
+        e->zmem[b] = 0;
+        for (z = 0; z < LIMB_NUM_ZB; z++) {
+            const char *const *set = s_zbLimb[z][0] ? s_zbLimb[z] : s_zbTorso;
+            for (m = 0; set[m]; m++) {
+                if (!Q_stricmp(names[b], set[m])) {
+                    e->zmem[b] |= (unsigned short)(1 << z);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// chain the rim edges (capSplits indexes, body boundary exit -> enter) into closed loops (open chains = mesh borders:
+// no cap, never a stray fan). Shared by the limb cut and the crater builder.
+static void Limb_ChainLoops(limbCut_t *c, const int *edgeA, const int *edgeB, int *nextE, int numEdges)
+{
+    byte *used;
+    int   i, j, nl = 0, nvLoop = 0;
+
+    c->loopStart = (int *)ri.Malloc((numEdges + 1) * sizeof(int));
+    c->loopVerts = (int *)ri.Malloc((numEdges + 1) * sizeof(int));
+    used         = (byte *)ri.Malloc(numEdges + 1);
+    memset(used, 0, numEdges + 1);
+    for (i = 0; i < numEdges; i++) {
+        nextE[i] = -1;
+        for (j = 0; j < numEdges; j++) {
+            if (j != i && edgeA[j] == edgeB[i]) {
+                nextE[i] = j;
+                break;
+            }
+        }
+    }
+    for (i = 0; i < numEdges; i++) {
+        int e = i, n = 0, start = nvLoop;
+        if (used[i]) {
+            continue;
+        }
+        while (e >= 0 && !used[e] && n < numEdges) {
+            used[e]                = 1;
+            c->loopVerts[nvLoop++] = edgeA[e];
+            n++;
+            e = nextE[e];
+        }
+        if (e == i && n >= 3) {
+            c->loopStart[nl++] = start;
+        } else {
+            nvLoop = start;
+        }
+    }
+    c->loopStart[nl] = nvLoop;
+    c->numLoops      = nl;
+    ri.Free(used);
+}
+
+// position of split / capSplit sp from the stride-4 skinned array X
+static void Limb_SplitPos(const limbSplit_t *sp, const float *X, float *o)
+{
+    int k;
+    for (k = 0; k < 3; k++) {
+        o[k] = X[sp->a * 4 + k] + sp->t * (X[sp->b * 4 + k] - X[sp->a * 4 + k]) + sp->u * (X[sp->c * 4 + k] - X[sp->a * 4 + k]);
+    }
+}
+
+// Craters on one body surface (with any limb cuts of the same mask): refine near each crater, clip on
+// C = max(chain, crater) = 0.5, chain rims -> stump loops (as Limb_Build), crater rims -> crater edges.
+static limbCut_t *Limb_BuildChunks(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, const float *xyz,
+                                   const limbSkd_t *sk, const limbPlan_t *pl, limbCut_t *c)
+{
+    int                     nv = sf->numVerts, nt = sf->numTriangles, si = Limb_SurfIndex(skel, sf);
+    int                     i, j, k, z, nz = 0, zs[LIMB_NUM_CH];
+    const skeletorVertex_t *v;
+    float                  *Cc, *Lz[LIMB_NUM_CH], *C, *X;
+    limbBone_t              B[LIMB_NUM_CH];
+    limbCombos_t            L;
+    int                    *T, nT, maxT, *T2;
+    signed char            *lab;
+    int                    *wid, *remap, nSplit, numEdges = 0, *edgeA, *edgeB, *nextE, ce = 0;
+    unsigned int           *ekA;
+    int                    *ekN, ekSize;
+
+    // the craters this surface takes (a gear surface is left whole for that crater)
+    for (k = 0; k < LIMB_NUM_CH; k++) {
+        const limbCrater_t *Z = &pl->z[k];
+        if (Z->zb < 0 || (si >= 0 && si < 128 && (Z->gear[si >> 5] & (1u << (si & 31))))) {
+            continue;
+        }
+        if (!Limb_Bone(skel, Z->zb, &B[nz])) {
+            continue;
+        }
+        zs[nz++] = k;
+    }
+
+    Cc = (float *)ri.Malloc(nv * sizeof(float));
+    v  = sf->pVerts;
+    for (i = 0; i < nv; i++, v = Limb_NextVert(v)) {
+        Cc[i] = Limb_VertChain(v, sk, mask & 0xfff);
+    }
+    for (z = 0; z < nz; z++) {
+        const limbCrater_t *Z = &pl->z[zs[z]];
+        int                 zi = 0;
+        for (zi = 0; zi < LIMB_NUM_ZB; zi++) {
+            if (sk->zb[zi] == Z->zb) break;
+        }
+        Lz[z] = (float *)ri.Malloc(nv * 3 * sizeof(float));
+        v     = sf->pVerts;
+        for (i = 0; i < nv; i++, v = Limb_NextVert(v)) {
+            Limb_ToLocal(&B[z], &xyz[i * 4], &Lz[z][i * 3]);
+            if (zi >= LIMB_NUM_ZB || !Limb_VertMember(v, sk, zi)) {
+                Lz[z][i * 3 + 1] += 1e4f; // not on the zone's limb: far out of the field
+            }
+        }
+    }
+
+    // combos: the first nv are the real vertices
+    memset(&L, 0, sizeof(L));
+    L.max   = nv + LIMB_MAX_DERIVED + nt * 2 + 64;
+    L.cb    = (limbCombo_t *)ri.Malloc(L.max * sizeof(limbCombo_t));
+    L.hsize = 1;
+    while (L.hsize < L.max * 2) L.hsize <<= 1;
+    L.hkA = (unsigned int *)ri.Malloc(L.hsize * sizeof(unsigned int));
+    L.hkB = (unsigned int *)ri.Malloc(L.hsize * sizeof(unsigned int));
+    L.hv  = (int *)ri.Malloc(L.hsize * sizeof(int));
+    for (i = 0; i < L.hsize; i++) L.hv[i] = -1;
+    for (i = 0; i < nv; i++) {
+        L.cb[i].v[0] = L.cb[i].v[1] = L.cb[i].v[2] = (unsigned short)i;
+        L.cb[i].w[0] = 1.0f;
+        L.cb[i].w[1] = L.cb[i].w[2] = 0.0f;
+    }
+    L.n  = nv;
+    maxT = nt * 16 + 64;
+    T    = (int *)ri.Malloc(maxT * 3 * sizeof(int));
+    T2   = (int *)ri.Malloc(maxT * 3 * sizeof(int));
+    nT   = nt;
+    for (i = 0; i < nt * 3; i++) T[i] = sf->pTriangles[i];
+
+    // refine (red-green, crack-free: mids are shared by edge) where a triangle is longer than 0.45 r and comes within
+    // q < 2.2 of the crater at its CLOSEST point (a triangle bigger than the crater has no corner inside: Heer thigh)
+    for (z = 0; z < nz; z++) {
+        const limbCrater_t *Z = &pl->z[zs[z]];
+        int                 lev;
+        vec3_t              sc, csc;
+        VectorSet(sc, 1.0f / Z->ra, 1.0f / Z->r, 1.0f / Z->r);
+        for (i = 0; i < 3; i++) csc[i] = Z->c[i] * sc[i];
+        for (lev = 0; lev < 5; lev++) {
+            int   nT2 = 0, nred = 0;
+            byte *red = (byte *)ri.Malloc(nT + 1);
+            int  *mid = (int *)ri.Malloc(nT * 3 * sizeof(int));
+            for (i = 0; i < nT; i++) {
+                vec3_t lc[3], ls[3], cp, d;
+                float  e = 0.0f, q;
+                red[i] = 0;
+                for (k = 0; k < 3; k++) {
+                    int a;
+                    Limb_ComboPos(&L.cb[T[i * 3 + k]], Lz[z], 3, lc[k]);
+                    for (a = 0; a < 3; a++) ls[k][a] = lc[k][a] * sc[a];
+                }
+                if (fabs(lc[0][1]) > 5000.0f || fabs(lc[1][1]) > 5000.0f || fabs(lc[2][1]) > 5000.0f) {
+                    continue;
+                }
+                for (k = 0; k < 3; k++) {
+                    VectorSubtract(lc[k], lc[(k + 1) % 3], d);
+                    e = MAX(e, VectorLength(d));
+                }
+                if (e <= 0.45f * Z->r) {
+                    continue;
+                }
+                Limb_ClosestOnTri(csc, ls[0], ls[1], ls[2], cp);
+                VectorSubtract(cp, csc, d);
+                q = DotProduct(d, d);
+                if (q < 2.2f) {
+                    red[i] = 1;
+                    nred++;
+                }
+            }
+            if (!nred || L.n + nred * 3 > nv + LIMB_MAX_DERIVED || nT + nred * 4 > maxT / 2) {
+                ri.Free(red);
+                ri.Free(mid);
+                break;
+            }
+            // mids of red triangles' edges (shared through the combo map), then green splits of neighbours
+            for (i = 0; i < nT; i++) {
+                for (k = 0; k < 3; k++) mid[i * 3 + k] = -1;
+            }
+            for (i = 0; i < nT; i++) {
+                if (!red[i]) continue;
+                for (k = 0; k < 3; k++) {
+                    mid[i * 3 + k] = Limb_ComboBlend(&L, T[i * 3 + k], T[i * 3 + (k + 1) % 3], 0.5f);
+                }
+            }
+            // a neighbour finds its edge's mid in the map (lookup only: blend returns the existing combo)
+            for (i = 0; i < nT; i++) {
+                int a = T[i * 3], b = T[i * 3 + 1], cc = T[i * 3 + 2], ab, bc, ca, nm;
+                if (red[i]) {
+                    ab = mid[i * 3];
+                    bc = mid[i * 3 + 1];
+                    ca = mid[i * 3 + 2];
+                } else {
+                    // probe without inserting: a mid exists only if a red neighbour made it
+                    int pr[3], e2;
+                    for (e2 = 0; e2 < 3; e2++) {
+                        int          p0 = T[i * 3 + e2], p1 = T[i * 3 + (e2 + 1) % 3];
+                        unsigned int lo = (unsigned int)MIN(p0, p1), hi = (unsigned int)MAX(p0, p1);
+                        unsigned int kA = (lo << 16) ^ hi, kB = 32768u ^ (hi << 16);
+                        unsigned int h  = (kA * 2654435761u ^ kB * 40503u) & (L.hsize - 1);
+                        pr[e2] = -1;
+                        while (L.hv[h] >= 0) {
+                            if (L.hkA[h] == kA && L.hkB[h] == kB) {
+                                pr[e2] = L.hv[h];
+                                break;
+                            }
+                            h = (h + 1) & (L.hsize - 1);
+                        }
+                    }
+                    ab = pr[0];
+                    bc = pr[1];
+                    ca = pr[2];
+                }
+                nm = (ab >= 0) + (bc >= 0) + (ca >= 0);
+                if (nT2 + 4 > maxT) {
+                    nm = 0; ab = bc = ca = -1; // out of room: keep it whole (never happens under the caps)
+                }
+#define LT(x, y, w) (T2[nT2 * 3] = (x), T2[nT2 * 3 + 1] = (y), T2[nT2 * 3 + 2] = (w), nT2++)
+                if (nm == 3) {
+                    LT(a, ab, ca); LT(ab, b, bc); LT(ca, bc, cc); LT(ab, bc, ca);
+                } else if (nm == 2) {
+                    if (ab >= 0 && bc >= 0) { LT(a, ab, cc); LT(ab, bc, cc); LT(ab, b, bc); }
+                    else if (bc >= 0 && ca >= 0) { LT(a, b, bc); LT(a, bc, ca); LT(ca, bc, cc); }
+                    else { LT(a, ab, ca); LT(ab, b, cc); LT(ab, cc, ca); }
+                } else if (nm == 1) {
+                    if (ab >= 0) { LT(a, ab, cc); LT(ab, b, cc); }
+                    else if (bc >= 0) { LT(a, b, bc); LT(a, bc, cc); }
+                    else { LT(a, b, ca); LT(ca, b, cc); }
+                } else {
+                    LT(a, b, cc);
+                }
+#undef LT
+            }
+            {
+                int *tmp = T;
+                T        = T2;
+                T2       = tmp;
+                nT       = nT2;
+            }
+            ri.Free(red);
+            ri.Free(mid);
+        }
+    }
+
+    // the field on every combo (grows during the clip), its label (-1 chain, else the crater slot)
+    C   = (float *)ri.Malloc(L.max * sizeof(float));
+    lab = (signed char *)ri.Malloc(L.max);
+    X   = (float *)ri.Malloc(L.max * 4 * sizeof(float)); // positions (weld + band)
+    for (i = 0; i < L.n; i++) {
+        float cc2 = 0.0f;
+        for (k = 0; k < 3; k++) cc2 += L.cb[i].w[k] * Cc[L.cb[i].v[k]];
+        C[i]   = cc2;
+        lab[i] = -1;
+        for (z = 0; z < nz; z++) {
+            float q = Limb_ComboQ(&L.cb[i], Lz[z], &pl->z[zs[z]]), f = 1.0f - 0.5f * q;
+            if (f > C[i]) {
+                C[i]   = f > 1.0f ? 1.0f : f;
+                lab[i] = (signed char)zs[z];
+            }
+        }
+        Limb_ComboPos(&L.cb[i], xyz, 4, &X[i * 4]);
+    }
+    {
+        int nIn = 0;
+        for (i = 0; i < nT * 3; i++) nIn += C[T[i]] > 0.5f;
+        if (!nIn) {
+            goto done; // c->cut stays qfalse: the surface draws whole
+        }
+    }
+    c->cut = qtrue;
+    memcpy(c->chunk, s_chunk, LIMB_NUM_CH);
+
+    // welded ids by position (seam duplicates share one): rim vertices, borders
+    wid = (int *)ri.Malloc(L.max * sizeof(int));
+    for (i = 0; i < L.max; i++) wid[i] = i;
+    for (i = 0; i < L.n; i++) {
+        for (j = 0; j < i; j++) {
+            if (wid[j] == j && fabs(X[i * 4] - X[j * 4]) < 0.02f && fabs(X[i * 4 + 1] - X[j * 4 + 1]) < 0.02f
+                && fabs(X[i * 4 + 2] - X[j * 4 + 2]) < 0.02f) {
+                wid[i] = j;
+                break;
+            }
+        }
+    }
+    // edge use counts over welded ids: a count of 1 = the surface's own border
+    ekSize = 1;
+    while (ekSize < nT * 6) ekSize <<= 1;
+    ekA = (unsigned int *)ri.Malloc(ekSize * 2 * sizeof(unsigned int));
+    ekN = (int *)ri.Malloc(ekSize * sizeof(int));
+    memset(ekN, 0, ekSize * sizeof(int));
+    for (i = 0; i < nT; i++) {
+        for (k = 0; k < 3; k++) {
+            unsigned int lo = (unsigned int)MIN(wid[T[i * 3 + k]], wid[T[i * 3 + (k + 1) % 3]]);
+            unsigned int hi = (unsigned int)MAX(wid[T[i * 3 + k]], wid[T[i * 3 + (k + 1) % 3]]);
+            unsigned int h  = (lo * 2654435761u ^ hi * 40503u) & (ekSize - 1);
+            while (ekN[h] && (ekA[h * 2] != lo || ekA[h * 2 + 1] != hi)) h = (h + 1) & (ekSize - 1);
+            ekA[h * 2]     = lo;
+            ekA[h * 2 + 1] = hi;
+            ekN[h]++;
+        }
+    }
+
+    // clip: keep the outside, clip straddlers at C = 0.5; rim edges (exit -> enter) by label; a crater's border edges
+    // inside the hole (the hole runs off the surface's edge - a collar) are crater rim too (uncapped = see-through)
+    {
+        int *kept   = (int *)ri.Malloc((nT * 2 + 4) * 3 * sizeof(int));
+        int  nk     = 0, maxE = nT * 3 + 4;
+        int *cA     = (int *)ri.Malloc(maxE * 3 * sizeof(int)); // crater edges: a, b, slot (combo ids)
+        int *rA     = (int *)ri.Malloc(maxE * sizeof(int));     // chain rim edges (combo ids)
+        int *rB     = (int *)ri.Malloc(maxE * sizeof(int));
+        int  nr     = 0;
+
+        for (i = 0; i < nT; i++) {
+            int in[3], cnt = 0, poly[4], np = 0, sExit = -1, sEnter = -1, best = -1;
+            for (k = 0; k < 3; k++) {
+                in[k] = C[T[i * 3 + k]] > 0.5f;
+                cnt += in[k];
+                if (in[k] && (best < 0 || C[T[i * 3 + k]] > C[T[i * 3 + best]])) best = k;
+            }
+            // border edges inside the hole
+            for (k = 0; k < 3 && cnt; k++) {
+                int          p0 = T[i * 3 + k], p1 = T[i * 3 + (k + 1) % 3];
+                unsigned int lo = (unsigned int)MIN(wid[p0], wid[p1]), hi = (unsigned int)MAX(wid[p0], wid[p1]);
+                unsigned int h  = (lo * 2654435761u ^ hi * 40503u) & (ekSize - 1);
+                int          use = 0, l2;
+                if (!in[k] && !in[(k + 1) % 3]) continue;
+                while (ekN[h]) {
+                    if (ekA[h * 2] == lo && ekA[h * 2 + 1] == hi) { use = ekN[h]; break; }
+                    h = (h + 1) & (ekSize - 1);
+                }
+                l2 = in[k] ? lab[p0] : lab[p1];
+                if (use != 1 || l2 < 0 || ce >= maxE) continue;
+                if (in[k] && in[(k + 1) % 3]) {
+                    cA[ce * 3] = p0; cA[ce * 3 + 1] = p1; cA[ce * 3 + 2] = l2 | 0x100; ce++;
+                } else {
+                    float t  = (0.5f - C[p0]) / (C[p1] - C[p0]);
+                    int   sv = Limb_ComboBlend(&L, p0, p1, t);
+                    if (sv < 0) continue;
+                    C[sv] = 0.5f; lab[sv] = (signed char)l2; Limb_ComboPos(&L.cb[sv], xyz, 4, &X[sv * 4]); wid[sv] = sv;
+                    cA[ce * 3] = in[k] ? p0 : sv; cA[ce * 3 + 1] = in[k] ? sv : p1; cA[ce * 3 + 2] = l2 | 0x100; ce++;
+                }
+            }
+            if (cnt == 3) continue;
+            if (cnt == 0) {
+                kept[nk * 3] = T[i * 3]; kept[nk * 3 + 1] = T[i * 3 + 1]; kept[nk * 3 + 2] = T[i * 3 + 2]; nk++;
+                continue;
+            }
+            for (k = 0; k < 3; k++) {
+                int p0 = T[i * 3 + k], p1 = T[i * 3 + (k + 1) % 3];
+                if (!in[k]) poly[np++] = p0;
+                if (in[k] != in[(k + 1) % 3]) {
+                    int   o = in[k] ? p1 : p0, n2 = in[k] ? p0 : p1; // out, in
+                    float t = (0.5f - C[o]) / (C[n2] - C[o]);
+                    int   sv = Limb_ComboBlend(&L, o, n2, t);
+                    if (sv < 0) { np = 0; break; }
+                    C[sv]   = 0.5f;
+                    lab[sv] = lab[T[i * 3 + best]];
+                    Limb_ComboPos(&L.cb[sv], xyz, 4, &X[sv * 4]);
+                    wid[sv] = sv;
+                    poly[np++] = sv;
+                    if (in[k]) sEnter = sv; else sExit = sv;
+                }
+            }
+            for (k = 1; k + 1 < np; k++) {
+                kept[nk * 3] = poly[0]; kept[nk * 3 + 1] = poly[k]; kept[nk * 3 + 2] = poly[k + 1]; nk++;
+            }
+            if (sExit >= 0 && sEnter >= 0 && sExit != sEnter) {
+                int l2 = lab[T[i * 3 + best]];
+                if (l2 < 0) {
+                    rA[nr] = sExit; rB[nr++] = sEnter;
+                } else if (ce < maxE) {
+                    cA[ce * 3] = sExit; cA[ce * 3 + 1] = sEnter; cA[ce * 3 + 2] = l2; ce++;
+                }
+            }
+        }
+
+        // weld the clip's new vertices too (a rim vertex shared by two triangles across a UV seam)
+        for (i = 0; i < L.n; i++) {
+            if (wid[i] != i) continue;
+            for (j = 0; j < i; j++) {
+                if (wid[j] == j && fabs(X[i * 4] - X[j * 4]) < 0.02f && fabs(X[i * 4 + 1] - X[j * 4 + 1]) < 0.02f
+                    && fabs(X[i * 4 + 2] - X[j * 4 + 2]) < 0.02f) {
+                    wid[i] = j;
+                    break;
+                }
+            }
+        }
+
+        // derived combos -> splits (only the used ones)
+        remap = (int *)ri.Malloc(L.n * sizeof(int));
+        for (i = 0; i < L.n; i++) remap[i] = -1;
+        nSplit = 0;
+#define USE(x) do { if ((x) >= nv && remap[(x)] < 0) remap[(x)] = nSplit++; } while (0)
+        for (i = 0; i < nk * 3; i++) USE(kept[i]);
+        for (i = 0; i < ce; i++) { USE(cA[i * 3]); USE(cA[i * 3 + 1]); }
+        for (i = 0; i < nr; i++) { USE(rA[i]); USE(rB[i]); }
+#undef USE
+        c->splits    = (limbSplit_t *)ri.Malloc((nSplit + 1) * sizeof(limbSplit_t));
+        c->numSplits = nSplit;
+        for (i = nv; i < L.n; i++) {
+            limbSplit_t       *sp;
+            const limbCombo_t *cb = &L.cb[i];
+            if (remap[i] < 0) continue;
+            sp      = &c->splits[remap[i]];
+            sp->a   = cb->v[0];
+            sp->b   = cb->v[1];
+            sp->c   = cb->v[2];
+            sp->t   = cb->w[1];
+            sp->u   = cb->w[2];
+            sp->cap = -1;
+        }
+        c->idx    = (int *)ri.Malloc((nk * 3 + 1) * sizeof(int));
+        c->numIdx = nk * 3;
+        for (i = 0; i < nk * 3; i++) {
+            c->idx[i] = kept[i] < nv ? kept[i] : nv + remap[kept[i]];
+        }
+
+        // chain rims -> capSplits by welded id -> loops (the stump cap, unchanged)
+        c->capSplits = (limbSplit_t *)ri.Malloc((nr * 2 + 1) * sizeof(limbSplit_t));
+        edgeA        = (int *)ri.Malloc((nr + 1) * 3 * sizeof(int));
+        edgeB        = edgeA + nr + 1;
+        nextE        = edgeB + nr + 1;
+        {
+            int *capOf = (int *)ri.Malloc(L.n * sizeof(int));
+            for (i = 0; i < L.n; i++) capOf[i] = -1;
+            for (i = 0; i < nr; i++) {
+                int e2, ends[2];
+                ends[0] = rA[i];
+                ends[1] = rB[i];
+                for (e2 = 0; e2 < 2; e2++) {
+                    int w = wid[ends[e2]];
+                    if (capOf[w] < 0) {
+                        capOf[w]                          = c->numCapSplits;
+                        c->capSplits[c->numCapSplits]     = c->splits[remap[ends[e2]]];
+                        c->capSplits[c->numCapSplits].cap = -2;
+                        c->numCapSplits++;
+                    }
+                    c->splits[remap[ends[e2]]].cap = capOf[w];
+                }
+                edgeA[numEdges]   = capOf[wid[rA[i]]];
+                edgeB[numEdges++] = capOf[wid[rB[i]]];
+            }
+            ri.Free(capOf);
+        }
+        Limb_ChainLoops(c, edgeA, edgeB, nextE, numEdges);
+        ri.Free(edgeA);
+
+        // crater edges + each crater's frame data (the cap pass rebuilds the frame from the bone every frame)
+        c->numCEdges = ce;
+        c->cEdge     = (int *)ri.Malloc((ce + 1) * 3 * sizeof(int));
+        for (i = 0; i < ce; i++) {
+            c->cEdge[i * 3]     = remap[cA[i * 3]] >= 0 ? remap[cA[i * 3]] : -1;
+            c->cEdge[i * 3 + 1] = remap[cA[i * 3 + 1]] >= 0 ? remap[cA[i * 3 + 1]] : -1;
+            c->cEdge[i * 3 + 2] = cA[i * 3 + 2];
+            if (cA[i * 3] < nv || cA[i * 3 + 1] < nv) {
+                // a border edge whose end is a REAL vertex: store it as a degenerate split-free index (-2 - v)
+                if (cA[i * 3] < nv) c->cEdge[i * 3] = -2 - cA[i * 3];
+                if (cA[i * 3 + 1] < nv) c->cEdge[i * 3 + 1] = -2 - cA[i * 3 + 1];
+            }
+        }
+        for (k = 0; k < LIMB_NUM_CH; k++) {
+            const limbCrater_t *Z = &pl->z[k];
+            c->crz[k].zb   = Z->zb;
+            c->crz[k].full = (Z->zb >= 0 && Z->floorSf == sf) ? 1 : 0;
+            VectorCopy(Z->c, c->crz[k].c);
+            VectorCopy(Z->o0, c->crz[k].o0);
+            c->crz[k].r = Z->r;
+        }
+
+        // rim scratch, the blood band (real vertices AND splits: a refined interior vertex is not on the rim)
+        c->rimP    = (float *)ri.Malloc((c->numCapSplits + 1) * 3 * sizeof(float));
+        c->inLoop  = (byte *)ri.Malloc(c->numCapSplits + 1);
+        c->loopGeo = (float *)ri.Malloc((c->numLoops + 1) * 7 * sizeof(float));
+        memset(c->inLoop, 0, c->numCapSplits + 1);
+        for (i = 0; i < (c->numLoops ? c->loopStart[c->numLoops] : 0); i++) {
+            c->inLoop[c->loopVerts[i]] = 1;
+        }
+        {
+            int    nRim = 0;
+            float *rim  = (float *)ri.Malloc((nr * 2 + ce * 2 + 1) * 3 * sizeof(float));
+            for (i = 0; i < nr; i++) { VectorCopy(&X[rA[i] * 4], &rim[nRim * 3]); nRim++; }
+            for (i = 0; i < ce; i++) {
+                VectorCopy(&X[cA[i * 3] * 4], &rim[nRim * 3]); nRim++;
+                VectorCopy(&X[cA[i * 3 + 1] * 4], &rim[nRim * 3]); nRim++;
+            }
+            c->bandA  = (float *)ri.Malloc(nv * sizeof(float));
+            c->splitA = (float *)ri.Malloc((nSplit + 1) * sizeof(float));
+            for (i = 0; i < L.n; i++) {
+                float d2 = 1e18f, Rb, a = 0.0f;
+                if (i < nv || remap[i] >= 0) {
+                    for (j = 0; j < nRim; j++) {
+                        vec3_t d;
+                        VectorSubtract(&rim[j * 3], &X[i * 4], d);
+                        d2 = MIN(d2, DotProduct(d, d));
+                    }
+                    Rb = 3.0f + 4.0f * Limb_Hash(wid[i], 7);
+                    if (C[i] >= 0.5f && i >= nv) {
+                        a = 1.0f; // on the rim
+                    } else if (d2 < Rb * Rb && C[i] <= 0.5f) {
+                        float f = 1.0f - sqrtf(d2) / Rb;
+                        a       = f * (0.45f + 0.55f * f) * (0.7f + 0.3f * Limb_Hash(wid[i], 9));
+                    }
+                }
+                if (i < nv) c->bandA[i] = a;
+                else if (remap[i] >= 0) c->splitA[remap[i]] = a;
+            }
+            ri.Free(rim);
+        }
+        c->bandIdx = (int *)ri.Malloc((c->numIdx + 1) * sizeof(int));
+        for (i = 0; i + 2 < c->numIdx; i += 3) {
+            int k2, keep = 0;
+            for (k2 = 0; k2 < 3; k2++) {
+                int x = c->idx[i + k2];
+                if (x >= nv ? c->splitA[x - nv] > 0.0f : c->bandA[x] > 0.0f) keep = 1;
+            }
+            if (keep) {
+                c->bandIdx[c->numBand++] = c->idx[i];
+                c->bandIdx[c->numBand++] = c->idx[i + 1];
+                c->bandIdx[c->numBand++] = c->idx[i + 2];
+            }
+        }
+        ri.Free(remap);
+        ri.Free(rA);
+        ri.Free(rB);
+        ri.Free(cA);
+        ri.Free(kept);
+    }
+    ri.Free(ekA);
+    ri.Free(ekN);
+    ri.Free(wid);
+
+done:
+    ri.Free(X);
+    ri.Free(lab);
+    ri.Free(C);
+    ri.Free(T2);
+    ri.Free(T);
+    ri.Free(L.hv);
+    ri.Free(L.hkB);
+    ri.Free(L.hkA);
+    ri.Free(L.cb);
+    for (z = 0; z < nz; z++) ri.Free(Lz[z]);
+    ri.Free(Cc);
+    return c;
 }
 
 // xyz: the surface's skinned positions (stride 4) - only used to weld seam duplicates, so any pose works
@@ -256,8 +1438,12 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
     c->mask    = mask;
     c->numTris = nt;
     c->built   = qtrue;
+    memcpy(c->chunk, s_chunk, LIMB_NUM_CH);
     if (!sk || nv <= 0 || nt <= 0 || nv > 65535) {
         return c;
+    }
+    if ((mask & LIMB_CHUNK) && !(mask & LIMB_KEEP)) {
+        return Limb_BuildChunks(skel, sf, mask, xyz, sk, Limb_PlanFor(skel, sk), c);
     }
 
     C = (float *)ri.Malloc(nv * sizeof(float));
@@ -448,7 +1634,8 @@ static limbCut_t *Limb_Find(skelSurfaceGame_t *sf, int mask)
 {
     int i;
     for (i = 0; i < LIMB_MAX_CUTS; i++) {
-        if (s_cuts[i].built && s_cuts[i].sf == sf && s_cuts[i].mask == mask && s_cuts[i].numTris == sf->numTriangles) {
+        if (s_cuts[i].built && s_cuts[i].sf == sf && s_cuts[i].mask == mask && s_cuts[i].numTris == sf->numTriangles
+            && (!(mask & LIMB_CHUNK) || !memcmp(s_cuts[i].chunk, s_chunk, LIMB_NUM_CH))) {
             return &s_cuts[i];
         }
     }
@@ -491,10 +1678,51 @@ int R_LimbMaskFor(const trRefEntity_t *ent)
         if ((ent->e.surfaces[30] & 0x08) && k < 8) {
             minus |= 1 << (8 + side);
         }
+        memset(s_chunk, 0, LIMB_NUM_CH);
         return LIMB_KEEP | (k << 16) | minus;
     }
     mask = ent->e.surfaces[31] | (((ent->e.surfaces[30] >> 4) & 0xf) << 8) | (r_coopLimbTest->integer & 0xfff);
-    return mask & 0xfff;
+    mask &= 0xfff;
+    {
+        // C2 craters: s.surfaces[25..29], one byte each (game.dll Sentient::CoopChunkAdd)
+        static cvar_t *r_coopChunkTest = NULL;
+        int            k, any = 0, tv[LIMB_NUM_CH] = {0, 0, 0, 0, 0};
+        if (!r_coopChunkTest) {
+            r_coopChunkTest = ri.Cvar_Get("r_coopChunkTest", "", CVAR_CHEAT); // dev: "b0 b1 .." crater bytes on everyone
+        }
+        if (r_coopChunkTest->string[0]) {
+            sscanf(r_coopChunkTest->string, "%d %d %d %d %d", &tv[0], &tv[1], &tv[2], &tv[3], &tv[4]);
+        }
+        for (k = 0; k < LIMB_NUM_CH; k++) {
+            s_chunk[k] = (byte)(ent->e.surfaces[25 + k] ? ent->e.surfaces[25 + k] : (tv[k] & 0xff));
+            any |= s_chunk[k];
+        }
+        if (any) {
+            static const dtiki_t *bodyTiki;
+            mask |= LIMB_CHUNK;
+            if (bodyTiki != ent->e.tiki) {
+                int m, best = -1;
+                bodyTiki    = ent->e.tiki;
+                s_chunkBody = NULL;
+                for (m = 0; m < bodyTiki->numMeshes; m++) {
+                    skelHeaderGame_t  *sh = ri.TIKI_GetSkel(bodyTiki->mesh[m]);
+                    skelSurfaceGame_t *ss;
+                    int                j, nv = 0;
+                    if (!sh) {
+                        continue;
+                    }
+                    for (j = 0, ss = sh->pSurfaces; j < sh->numSurfaces && ss; j++, ss = ss->pNext) {
+                        nv += ss->numVerts;
+                    }
+                    if (nv > best) {
+                        best        = nv;
+                        s_chunkBody = sh;
+                    }
+                }
+            }
+        }
+    }
+    return mask;
 }
 
 static shader_t *s_capShader, *s_bloodShader;
@@ -528,10 +1756,12 @@ qboolean R_LimbIsCapPass(const shader_t *s)
 
 qboolean R_LimbSurfaceHasCap(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask)
 {
-    limbCut_t *c = Limb_Find(sf, mask);
+    limbCut_t *c;
+    mask = Limb_ChunkMask(skel, mask);
+    c    = Limb_Find(sf, mask);
     Limb_SkdFor(skel); // front end: the .skd read happens here, never on the backend
     // not built yet: say yes so the first frame's cap pass builds it (an empty cap pass emits nothing)
-    return (qboolean)(!c || c->numLoops > 0);
+    return (qboolean)(!c || c->numLoops > 0 || c->numCEdges > 0);
 }
 
 // This frame's rim: per closed loop, lerp the welded crossing edges at their (jittered) t, then roughen it - an
@@ -552,9 +1782,10 @@ static void Limb_RimCompute(limbCut_t *c, unsigned int baseVertex)
             const limbSplit_t *sp = &c->capSplits[sc];
             const float       *pa = tess.xyz[baseVertex + sp->a], *pb = tess.xyz[baseVertex + sp->b];
             float             *P  = &c->rimP[sc * 3];
-            P[0] = pa[0] + sp->t * (pb[0] - pa[0]);
-            P[1] = pa[1] + sp->t * (pb[1] - pa[1]);
-            P[2] = pa[2] + sp->t * (pb[2] - pa[2]);
+            const float       *pc = tess.xyz[baseVertex + sp->c];
+            P[0] = pa[0] + sp->t * (pb[0] - pa[0]) + sp->u * (pc[0] - pa[0]);
+            P[1] = pa[1] + sp->t * (pb[1] - pa[1]) + sp->u * (pc[1] - pa[1]);
+            P[2] = pa[2] + sp->t * (pb[2] - pa[2]) + sp->u * (pc[2] - pa[2]);
             VectorAdd(cen, P, cen);
         }
         VectorScale(cen, 1.0f / cnt, cen);
@@ -675,11 +1906,100 @@ static void Limb_WoundRuns(limbCut_t *c, int nv, unsigned int baseVertex, int ma
     }
 }
 
+
+// C2: the crater caps of one surface. Per crater (its frame rebuilt from the zone bone this frame): every rim edge
+// gets a wall down to a ring 0.3 r in and 28% toward the axis - each ring point from ITS OWN rim point, so the wall
+// never comes forward of the rim where the body curves away (offline v11) - and on the FLOOR surface the ring fans to
+// one apex 0.75 r deep (every layer fanned made crossing sheets: an open jacket front, offline v12). A non-floor
+// layer's own border inside the hole gets no wall (offline v14).
+static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int baseVertex, unsigned int baseIndex)
+{
+    int n = 0, k, i;
+    for (k = 0; k < LIMB_NUM_CH; k++) {
+        limbBone_t B;
+        vec3_t     cz, axp, nrm, ax, ay, apexP, d;
+        float      rz, uvs;
+        int        apex = -1, cnt = 0;
+
+        if (c->crz[k].zb < 0) continue;
+        for (i = 0; i < c->numCEdges; i++) {
+            if ((c->cEdge[i * 3 + 2] & 0xff) == k && (c->crz[k].full || !(c->cEdge[i * 3 + 2] & 0x100))) cnt++;
+        }
+        if (!cnt || !Limb_Bone(skel, c->crz[k].zb, &B)) continue;
+        if (tess.numVertexes + cnt * 4 + 2 >= SHADER_MAX_VERTEXES || baseIndex + n + cnt * 9 >= SHADER_MAX_INDEXES) continue;
+        Limb_ToModel(&B, c->crz[k].c, cz);
+        Limb_ToModel(&B, c->crz[k].o0, axp);
+        VectorSubtract(cz, axp, nrm);
+        if (VectorNormalize(nrm) < 1e-4f) continue;
+        PerpendicularVector(ax, nrm);
+        CrossProduct(nrm, ax, ay);
+        rz  = c->crz[k].r * B.s;
+        uvs = 0.5f / (1.3f * rz);
+        if (c->crz[k].full) {
+            VectorMA(cz, -0.75f * rz, nrm, apexP);
+            apex = tess.numVertexes++;
+            Limb_CapVert(apex, apexP, nrm, 0.5f, 0.5f);
+        }
+        for (i = 0; i < c->numCEdges; i++) {
+            int    e0 = c->cEdge[i * 3], e1 = c->cEdge[i * 3 + 1], sl = c->cEdge[i * 3 + 2], v0, j;
+            vec3_t P[2], Rg[2];
+            if ((sl & 0xff) != k || ((sl & 0x100) && !c->crz[k].full)) continue;
+            for (j = 0; j < 2; j++) {
+                int e = j ? e1 : e0;
+                if (e >= 0) {
+                    Limb_SplitPos(&c->splits[e], tess.xyz[baseVertex], P[j]);
+                } else {
+                    VectorCopy(tess.xyz[baseVertex + (-2 - e)], P[j]);
+                }
+                VectorSubtract(P[j], axp, d);
+                VectorMA(d, -DotProduct(d, nrm), nrm, d); // lateral
+                VectorMA(P[j], -0.28f, d, Rg[j]);
+                VectorMA(Rg[j], -0.3f * rz, nrm, Rg[j]);
+            }
+            v0 = tess.numVertexes;
+            for (j = 0; j < 2; j++) {
+                vec3_t ln, nn;
+                VectorSubtract(P[j], cz, d);
+                VectorMA(d, -DotProduct(d, nrm), nrm, ln);
+                VectorNormalize(ln);
+                VectorMA(nrm, 0.7f, ln, nn); // the torn lip catches the light
+                VectorNormalize(nn);
+                Limb_CapVert(tess.numVertexes++, P[j], nn, 0.5f + uvs * DotProduct(d, ax), 0.5f + uvs * DotProduct(d, ay));
+            }
+            for (j = 0; j < 2; j++) {
+                vec3_t ln, nn;
+                VectorSubtract(Rg[j], cz, d);
+                VectorMA(d, -DotProduct(d, nrm), nrm, ln);
+                VectorNormalize(ln);
+                VectorMA(nrm, -0.6f, ln, nn); // the wall faces in: lit on the far side, dark on the near
+                VectorNormalize(nn);
+                Limb_CapVert(tess.numVertexes++, Rg[j], nn, 0.5f + 0.8f * uvs * DotProduct(d, ax), 0.5f + 0.8f * uvs * DotProduct(d, ay));
+            }
+            // body boundary runs e0 -> e1: the cap reversed (as the stump's)
+            tess.indexes[baseIndex + n++] = v0 + 1;
+            tess.indexes[baseIndex + n++] = v0;
+            tess.indexes[baseIndex + n++] = v0 + 2;
+            tess.indexes[baseIndex + n++] = v0 + 1;
+            tess.indexes[baseIndex + n++] = v0 + 2;
+            tess.indexes[baseIndex + n++] = v0 + 3;
+            if (apex >= 0) {
+                tess.indexes[baseIndex + n++] = v0 + 3;
+                tess.indexes[baseIndex + n++] = v0 + 2;
+                tess.indexes[baseIndex + n++] = apex;
+            }
+        }
+    }
+    return n;
+}
+
 int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass, unsigned int baseVertex,
                unsigned int baseIndex)
 {
-    limbCut_t *c = Limb_Find(sf, mask);
+    limbCut_t *c;
     int        i, n = 0, l, nv = sf->numVerts;
+
+    mask = Limb_ChunkMask(skel, mask);
+    c    = Limb_Find(sf, mask);
 
     if (!c) {
         c = Limb_Build(skel, sf, mask, tess.xyz[baseVertex]);
@@ -714,7 +2034,12 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass
         }
         for (i = 0; i < c->numSplits; i++) {
             int sc = c->splits[i].cap;
-            LIMB_LERP_VERT(first + i, baseVertex + c->splits[i].a, baseVertex + c->splits[i].b, c->splits[i].t);
+            if (c->splits[i].u > 0.0f) {
+                LIMB_BARY_VERT(first + i, baseVertex + c->splits[i].a, baseVertex + c->splits[i].b,
+                               baseVertex + c->splits[i].c, c->splits[i].t, c->splits[i].u);
+            } else {
+                LIMB_LERP_VERT(first + i, baseVertex + c->splits[i].a, baseVertex + c->splits[i].b, c->splits[i].t);
+            }
             if (sc >= 0 && c->inLoop[sc]) {
                 VectorCopy(&c->rimP[sc * 3], tess.xyz[first + i]);
             }
@@ -725,7 +2050,7 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass
                 LIMB_SET_BLOOD(baseVertex + i, c->bandA[i]);
             }
             for (i = 0; i < c->numSplits; i++) {
-                LIMB_SET_BLOOD(first + i, 1.0f);
+                LIMB_SET_BLOOD(first + i, c->splitA ? c->splitA[i] : 1.0f);
             }
         }
         for (i = 0; i < cntI; i++) {
@@ -838,6 +2163,9 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass
                 tess.indexes[baseIndex + n++] = top + 1 + (i + 1) % LIMB_BONE_SIDES;
             }
         }
+    }
+    if (c->numCEdges) {
+        n += Limb_CraterCaps(c, skel, baseVertex, baseIndex + n);
     }
     return n;
 }
