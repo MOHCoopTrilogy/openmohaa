@@ -4061,14 +4061,14 @@ void Actor::GetMoveInfo(mmove_t *mm)
                     );
                 }
 
-                // [HZM eawire 2026-12-16] the failsafe is a straight noclip move (Think_NoClip, no collision): it must
-                // not carry him through a world wall or a clip brush. Their Dying Breath: a German struck the 1u
-                // boundary clip south of the church, the failsafe stepped him through it toward his path's next
-                // point and he fell into the void beyond (EAVOID 510 / 606 / 126). A waist-high world trace to the
-                // point the move heads for: blocked = no failsafe, the path is dropped as for no next node.
-                // coop_failsafeWallGuard: -1 (default) = on only on the converted disc maps (coop_ea_* / coop_fl_*,
-                // whose 1u walls the failsafe crosses), stock elsewhere; 1 = on everywhere; 0 = stock everywhere.
-                // A global default waits for the stock-map maptest comparison (coordinator 2026-12-16)
+                // [HZM eawire 2026-12-17] the failsafe is a straight noclip move (Think_NoClip, no collision). It must
+                // never carry him to a point with NO FLOOR: Their Dying Breath, a German blocked against the south
+                // boundary clip was stepped through it toward a path point in the void beyond and fell out of the
+                // world (EAVOID 510 / 606 / 126). The first version refused any move a waist-high trace found a wall
+                // across; walk2 showed that strands men whose path legitimately slides round a crate (559 refusals for
+                // one man) - stock lets those through, so this only checks the destination: open, and a floor under it
+                // within 96u. coop_failsafeWallGuard: -1 (default) = the converted disc maps only (coop_ea_* /
+                // coop_fl_*), 1 = every map, 0 = stock. A global default waits for the stock-map comparison
                 {
                     static cvar_t *coop_failsafeWallGuard = NULL;
                     if (!coop_failsafeWallGuard) {
@@ -4077,22 +4077,24 @@ void Actor::GetMoveInfo(mmove_t *mm)
                     int guard = coop_failsafeWallGuard->integer;
                     if (guard < 0) {
                         const char *mn = level.mapname.c_str();
-                        guard = ( !Q_stricmpn(mn, "coop_ea_", 8) || !Q_stricmpn(mn, "coop_fl_", 8) ) ? 1 : 0;
+                        guard = (!Q_stricmpn(mn, "coop_ea_", 8) || !Q_stricmpn(mn, "coop_fl_", 8)) ? 1 : 0;
                     }
                     if (guard > 0) {
-                        Vector vFrom = origin + Vector(0, 0, 32);
-                        Vector vTo   = Vector(node->point) + Vector(0, 0, 32);
-                        if (!G_SightTrace(
-                                vFrom, vec3_origin, vec3_origin, vTo, this, NULL,
-                                CONTENTS_SOLID | CONTENTS_MONSTERCLIP, false, "Actor::GetMoveInfo failsafe guard"
-                            )) {
+                        static const Vector fmins(-8, -8, 0);
+                        static const Vector fmaxs(8, 8, 8);
+                        Vector  vDest(node->point);
+                        trace_t tr = G_Trace(
+                            vDest + Vector(0, 0, 16), fmins, fmaxs, vDest - Vector(0, 0, 96), this,
+                            CONTENTS_SOLID | CONTENTS_MONSTERCLIP, qfalse, "Actor::GetMoveInfo failsafe floor"
+                        );
+                        if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f) {
                             PathInfo *last = m_Path.LastNode();
                             Com_Printf(
-                                "^~^~^ FAILSAFE WALL (entnum %d) at %.0f %.0f %.0f: next %.0f %.0f %.0f end %.0f %.0f %.0f "
-                                "is through a wall - no noclip\n",
-                                entnum, origin[0], origin[1], origin[2], node->point[0], node->point[1],
-                                node->point[2], last ? last->point[0] : 0.0f, last ? last->point[1] : 0.0f,
-                                last ? last->point[2] : 0.0f
+                                "^~^~^ FAILSAFE NOFLOOR (entnum %d) at %.0f %.0f %.0f: next %.0f %.0f %.0f end %.0f %.0f "
+                                "%.0f has %s - no noclip\n",
+                                entnum, origin[0], origin[1], origin[2], vDest[0], vDest[1], vDest[2],
+                                last ? last->point[0] : 0.0f, last ? last->point[1] : 0.0f,
+                                last ? last->point[2] : 0.0f, tr.startsolid ? "no room" : "no floor"
                             );
                             m_Path.Clear();
                             VectorClear(velocity);
