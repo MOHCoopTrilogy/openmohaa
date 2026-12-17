@@ -3597,6 +3597,9 @@ extern cvar_t  *r_ppSSAORadius;
 extern cvar_t  *r_ppSSAOIntensity;
 extern cvar_t  *r_ppSSAOBias;
 extern cvar_t  *r_ppSSAODepthAware;
+extern cvar_t  *r_ppSSAOFalloff;
+extern cvar_t  *r_ppSSAOFalloffLo;
+extern cvar_t  *r_ppSSAOFalloffHi;
 
 // HZM render-scale supersampling + AMD FSR 1 (r_renderScale)
 extern cvar_t  *r_renderScale;      // CVAR_ARCHIVE|CVAR_LATCH, 0.5-2.0, default 1.0 (launch-only, bug-1181)

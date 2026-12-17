@@ -1480,6 +1480,7 @@ extern cvar_t		*r_ppSSAORadius;		// HZM post-FX: SSAO radius
 extern cvar_t		*r_ppSSAOIntensity;		// HZM post-FX: SSAO intensity
 extern cvar_t		*r_ppSSAOBias;			// HZM post-FX: SSAO bias
 extern cvar_t		*r_ppSSAODepthAware;	// HZM post-FX: SSAO depth-aware (bilateral) blur
+extern cvar_t		*r_ppSSAOFalloff;	// HZM [dismember C3] steepness-weighted AO taps
 extern cvar_t		*r_ppDoF;			// HZM post-FX: depth-of-field on/off
 extern cvar_t		*r_ppDoFFocus;		// HZM post-FX: DoF focus distance (0 = auto)
 extern cvar_t		*r_ppDoFRange;		// HZM post-FX: DoF sharp-band falloff scale

@@ -2193,6 +2193,11 @@ void RB_HZMSsao(FBO_t *srcFbo, ivec4_t srcBox)
 	if (aoInt  < 0.0f)  aoInt  = 0.0f;  else if (aoInt  > 4.0f)  aoInt  = 4.0f;
 	if (aoBias < 0.01f) aoBias = 0.01f; else if (aoBias > 8.0f)  aoBias = 8.0f;
 	VectorSet4(ssaoParams, aoRad, aoInt, aoBias, 0.0f);
+	// HZM gl2 [dismember C3] r_ppSSAOFalloff (default 1): the steepness weighting in ssao_fp (no grey ring round a body
+	// lying on the ground). .w carries the AO target's width (the shader turns a tap's offset into world units); 0 = the
+	// old full-weight taps, byte for byte.
+	if (r_ppSSAOFalloff && r_ppSSAOFalloff->integer)
+		ssaoParams[3] = (float)tr.quarterImage[0]->width;
 
 	// depthBlurShader[0]/[1] are compiled WITH USE_DEPTH (edge-preserving, tr_glsl.c),
 	// [2]/[3] without - exactly gl1's ssaoBlurProgram-vs-blurProgram choice. The shadow-blur
@@ -2227,6 +2232,17 @@ void RB_HZMSsao(FBO_t *srcFbo, ivec4_t srcBox)
 
 	GLSL_SetUniformVec4(&tr.ssaoShader, UNIFORM_VIEWINFO, viewInfo);
 	GLSL_SetUniformVec4(&tr.ssaoShader, UNIFORM_HZMPARAMS, ssaoParams);
+	{
+		// HZM gl2 [dismember C3] r_ppSSAOFalloff: the view frustum (to rebuild view-space points) and the steepness ramp
+		vec4_t ft;
+		VectorSet4(ft, tan(backEnd.viewParms.fovX * M_PI / 360.0f), tan(backEnd.viewParms.fovY * M_PI / 360.0f),
+		           r_ppSSAOFalloffLo ? r_ppSSAOFalloffLo->value : 0.15f, r_ppSSAOFalloffHi ? r_ppSSAOFalloffHi->value : 0.6f);
+		if (ft[2] < 0.0f)
+			ft[2] = 0.0f;
+		if (ft[3] <= ft[2] + 0.01f)
+			ft[3] = ft[2] + 0.01f;
+		GLSL_SetUniformVec4(&tr.ssaoShader, UNIFORM_HZMSKYTAN, ft);
+	}
 
 	// HZM gl2 [2026-09-27] r_hzmFogAO (bug-3084, docs/proposals/fog_lod_pop_2026-09-27 plan piece A): hand ssao_fp
 	// the forward fog's own inputs so it can fade the occlusion by the fog fraction the surface already got. Only

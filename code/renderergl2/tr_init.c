@@ -115,6 +115,9 @@ cvar_t  *r_ppSSAORadius;      // world-scaled sample radius
 cvar_t  *r_ppSSAOIntensity;   // darkening strength
 cvar_t  *r_ppSSAOBias;        // depth bias (reduces self-occlusion)
 cvar_t  *r_ppSSAODepthAware;  // edge-preserving (bilateral) AO blur
+cvar_t  *r_ppSSAOFalloff;     // HZM [dismember C3] steepness-weighted taps: no grey ring round a body on the ground
+cvar_t  *r_ppSSAOFalloffLo;   // HZM [dismember C3] the steepness ramp (height / run) where a tap starts to count
+cvar_t  *r_ppSSAOFalloffHi;   // ... and where it counts fully (user 2026-12-17: the gentle ramp 0.15-0.6)
 cvar_t  *r_arb_seamless_cube_map;
 cvar_t  *r_arb_vertex_array_object;
 cvar_t  *r_ext_direct_state_access;
@@ -1623,6 +1626,9 @@ void R_Register( void )
 	r_ppSSAOIntensity  = ri.Cvar_Get( "r_ppSSAOIntensity",  "1.0", CVAR_ARCHIVE );
 	r_ppSSAOBias       = ri.Cvar_Get( "r_ppSSAOBias",       "0.5", CVAR_ARCHIVE );
 	r_ppSSAODepthAware = ri.Cvar_Get( "r_ppSSAODepthAware", "1",   CVAR_ARCHIVE );
+	r_ppSSAOFalloff    = ri.Cvar_Get( "r_ppSSAOFalloff",    "1",   CVAR_ARCHIVE );
+	r_ppSSAOFalloffLo  = ri.Cvar_Get( "r_ppSSAOFalloffLo",  "0.15", CVAR_ARCHIVE );
+	r_ppSSAOFalloffHi  = ri.Cvar_Get( "r_ppSSAOFalloffHi",  "0.6",   CVAR_ARCHIVE );
 
 	r_deluxeMapping = ri.Cvar_Get( "r_deluxeMapping", "1", CVAR_ARCHIVE | CVAR_LATCH );
 	r_parallaxMapping = ri.Cvar_Get( "r_parallaxMapping", "0", CVAR_ARCHIVE | CVAR_LATCH );

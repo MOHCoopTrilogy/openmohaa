@@ -60,6 +60,7 @@ cvar_t	*r_ppSSAORadius;		// HZM post-FX: SSAO sample radius (world-scaled)
 cvar_t	*r_ppSSAOIntensity;	// HZM post-FX: SSAO darkening strength
 cvar_t	*r_ppSSAOBias;		// HZM post-FX: SSAO depth bias (reduces self-occlusion)
 cvar_t	*r_ppSSAODepthAware;	// HZM post-FX: SSAO depth-aware (bilateral) blur to stop edge haloes
+cvar_t	*r_ppSSAOFalloff;	// HZM [dismember C3] steepness-weighted AO taps: no grey ring round a body on the ground
 cvar_t	*r_ppDoF;			// HZM post-FX: depth-of-field on/off
 cvar_t	*r_ppDoFFocus;		// HZM post-FX: DoF focus distance (linear units); 0 = auto (center-screen depth)
 cvar_t	*r_ppDoFRange;		// HZM post-FX: DoF sharp-band falloff scale (larger = more stays sharp)
@@ -1491,6 +1492,7 @@ void R_Register( void )
 	r_ppSSAOIntensity = ri.Cvar_Get( "r_ppSSAOIntensity", "1.0", CVAR_ARCHIVE );
 	r_ppSSAOBias      = ri.Cvar_Get( "r_ppSSAOBias",      "0.5", CVAR_ARCHIVE );
 	r_ppSSAODepthAware = ri.Cvar_Get( "r_ppSSAODepthAware", "1", CVAR_ARCHIVE );	// HZM: bilateral AO blur (edge-preserving)
+	r_ppSSAOFalloff = ri.Cvar_Get( "r_ppSSAOFalloff", "1", CVAR_ARCHIVE );	// HZM [dismember C3] steepness-weighted AO taps
 	r_ppDoF           = ri.Cvar_Get( "r_ppDoF",           "0",    CVAR_ARCHIVE );	// HZM post-FX DoF (off by default; opt-in)
 	r_ppDoFFocus      = ri.Cvar_Get( "r_ppDoFFocus",      "0",    CVAR_ARCHIVE );	// 0 = auto-focus on center-screen depth
 	r_ppDoFRange      = ri.Cvar_Get( "r_ppDoFRange",      "1200", CVAR_ARCHIVE );
