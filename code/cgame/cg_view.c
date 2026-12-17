@@ -3019,6 +3019,27 @@ void CG_UpdateEnvReverb(void)
     int        preset;
     float      level;
 
+    // HZM coop [eawire D3, 2026-12-17] a converted European Assault disc map: the disc sends only its speech to its
+    // DSP chain and leaves the world dry, indoors too (AUDIO.BUS / AUDIOFX0.FX). coop_discFx -1 (default) = on for
+    // coop_ea_ maps only, 0 = off, 1 = on everywhere (tests). The engine (s_hzmDiscFx) then routes the dialogue
+    // channels alone to the disc's chain, and the room auto-reverb below stands down. Every other map: unchanged.
+    {
+        cvar_t     *pDF  = cgi.Cvar_Get("coop_discFx", "-1", 0);
+        cvar_t     *pS   = cgi.Cvar_Get("s_hzmDiscFx", "0", 0);
+        const char *pMap = strrchr(cgs.mapname, '/');
+        int         iOn;
+
+        pMap = pMap ? pMap + 1 : cgs.mapname;
+        iOn  = pDF->integer > 0 || (pDF->integer < 0 && !Q_stricmpn(pMap, "coop_ea_", 8));
+        if (pS->integer != iOn) {
+            cgi.Cvar_Set("s_hzmDiscFx", iOn ? "1" : "0");
+        }
+        if (iOn) {
+            s_lastEnvPreset = -1;
+            return;
+        }
+    }
+
     if (!pAR || !pAR->integer || !cg.snap) {
         return;
     }
