@@ -5576,7 +5576,7 @@ void Sentient::CoopLimbDamage(
                                    || ((!inflictor || inflictor == world) && damage < 400.0f));
 
             if (!pW) {
-                pW  = gi.Cvar_Get("coop_limbWaist", "1", CVAR_ARCHIVE);
+                pW  = gi.Cvar_Get("coop_limbWaist", "0", CVAR_ARCHIVE); // OFF for v1.10.107 (user 2026-12-17): the cut ends fail QA; work parked on dismember-waist
                 pWT = gi.Cvar_Get("coop_limbWaistTest", "0", 0);
             }
             if (tier >= 2 && pW->integer && tS >= 0 && !(have & COOP_LIMB_WAISTBIT) && (heavyOrd || pWT->integer)) {
