@@ -200,6 +200,78 @@ qboolean RB_HZMDiscLinear(void)
 	return R_HZM_IsDiscMap();
 }
 
+// HZM fl-linear-eng [.107] the original's display gamma ramp (the Xbox D3D SetGammaRamp table, read from the disc game's
+// RAM: Frontline an S-curve, 32->16 64->46 128->126 192->201). Data-driven: gfx/hzm/disc_ramp_fl.txt / _ea.txt, 256
+// integers 0..255 (index = framebuffer byte, value = displayed byte). No file = that game has no ramp. The linear
+// branch of tonemap_hzm applies it before the display-gamma compensation. r_hzmDiscRamp 0 = off.
+qboolean RB_HZMDiscRampBind(void)
+{
+	static cvar_t *r_hzmDiscRamp = NULL;
+	int g;
+
+	if (!r_hzmDiscRamp) {
+		r_hzmDiscRamp = ri.Cvar_Get("r_hzmDiscRamp", "1", 0);
+	}
+	if (!r_hzmDiscRamp->integer || !tr.world) {
+		return qfalse;
+	}
+	if (Q_stricmpn(tr.world->name, "maps/coop_fl_", 13) == 0) {
+		g = 0;
+	} else if (Q_stricmpn(tr.world->name, "maps/coop_ea_", 13) == 0) {
+		g = 1;
+	} else {
+		return qfalse;
+	}
+	if (!tr.hzmDiscRampTried[g]) {
+		const char *path = g ? "gfx/hzm/disc_ramp_ea.txt" : "gfx/hzm/disc_ramp_fl.txt";
+		union { char *c; void *v; } buf;
+		int len, n = 0, v = 0, inNum = 0, i;
+		byte rgba[256 * 4];
+		int ramp[256];
+
+		tr.hzmDiscRampTried[g] = qtrue;
+		buf.v = NULL;
+		len = ri.FS_ReadFile(path, &buf.v);
+		if (len > 0 && buf.c) {
+			for (i = 0; i <= len && n < 256; i++) {
+				char ch = (i < len) ? buf.c[i] : ' ';
+				if (ch == '/' && i + 1 < len && buf.c[i + 1] == '/') {   // a // comment runs to the end of the line
+					while (i < len && buf.c[i] != '\n') i++;
+					ch = ' ';
+				}
+				if (ch >= '0' && ch <= '9') {
+					v = v * 10 + (ch - '0');
+					inNum = 1;
+				} else if (inNum) {
+					ramp[n++] = v > 255 ? 255 : v;
+					v = 0;
+					inNum = 0;
+				}
+			}
+		}
+		if (len >= 0 && buf.v) {
+			ri.FS_FreeFile(buf.v);
+		}
+		if (n == 256) {
+			for (i = 0; i < 256; i++) {
+				rgba[i * 4 + 0] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = (byte)ramp[i];
+				rgba[i * 4 + 3] = 255;
+			}
+			tr.hzmDiscRampImage[g] = R_CreateImage(g ? "*hzmDiscRampEa" : "*hzmDiscRampFl", rgba, 256, 1, IMGTYPE_COLORALPHA,
+				IMGFLAG_NO_COMPRESSION | IMGFLAG_NOLIGHTSCALE | IMGFLAG_CLAMPTOEDGE, GL_RGBA8);
+			ri.Printf(PRINT_ALL, "^~^~^ HZMDISCRAMP %s loaded: 32->%d 64->%d 128->%d 192->%d 255->%d\n", path, ramp[32], ramp[64],
+				ramp[128], ramp[192], ramp[255]);
+		} else {
+			ri.Printf(PRINT_ALL, "^~^~^ HZMDISCRAMP %s %s: no ramp\n", path, len > 0 ? "has not 256 values" : "absent");
+		}
+	}
+	if (!tr.hzmDiscRampImage[g]) {
+		return qfalse;
+	}
+	GL_BindToTMU(tr.hzmDiscRampImage[g], TB_SPECULARMAP);
+	return qtrue;
+}
+
 qboolean RB_HZMToneUsesGrade(void)
 {
 	static cvar_t *r_tonemapMode = NULL, *r_ppTonemap = NULL, *r_ppGrade = NULL;
@@ -383,6 +455,10 @@ void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, in
 				// .w > 0: the disc-map linear path, carrying the display gamma the hardware ramp will apply (fl-linear-eng)
 				VectorSet4(hp, R_HZM_Storm()->active ? 1.0f - R_HZM_Storm()->gain : 0.0f, RB_HZM_FireToneGain(), RB_HZM_FireToneLdr(),
 					RB_HZMDiscLinear() ? (glConfig.deviceSupportsGamma && r_gamma->value > 0.0f ? r_gamma->value : 1.0f) : 0.0f);
+				if (hp[3] > 0.0f) {
+					// HZM fl-linear-eng [.107] the linear branch reads u_Color.x only: 1 = the disc ramp is bound
+					VectorSet4(grade, RB_HZMDiscRampBind() ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+				}
 				FBO_SetHzmParams(hp);
 				FBO_Blit(hdrFbo, hdrBox, NULL, ldrFbo, ldrBox, &tr.tonemapHzmShader, grade, 0);
 				FBO_SetHzmParams(NULL);

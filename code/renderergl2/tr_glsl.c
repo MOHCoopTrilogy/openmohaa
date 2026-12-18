@@ -1866,6 +1866,7 @@ void GLSL_InitGPUShaders(void)
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_DELUXEMAP, TB_DELUXEMAP);   // HZM smoke&fire fire tone (u_HzmParams.y)
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_VCLCLOUD, TB_NORMALMAP);        // HZM volumetric clouds dither
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_SCREENDEPTHMAP, TB_SCREENDEPTH);
+	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_SPECULARMAP, TB_SPECULARMAP);   // HZM [.107] the disc display ramp
 	GLSL_FinishGPUShader(&tr.tonemapHzmShader);
 
 	numEtcShaders++;

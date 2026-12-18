@@ -26,6 +26,9 @@ uniform vec4      u_HzmParams;
 // lose their dark-red structure. Under the mask the colour is scaled by its OWN peak instead (ratio kept), the curve
 // runs on that peak, and the result keeps the flame hue: saturated orange-red with yellow cores, like the original.
 uniform sampler2D u_DeluxeMap;
+// HZM fl-linear-eng [.107] the disc's display gamma ramp, 256x1 (index = framebuffer byte); used when u_Color.x > 0.5
+// on the linear branch (which reads nothing else of u_Color)
+uniform sampler2D u_SpecularMap;
 
 // HZM gl2 volumetric clouds (tr_hzm_clouds.c RB_HZM_CloudsToneDither; plan 2.4 step 4): an ANIMATED cloud-masked
 // triangular dither right before the RGBA8 write. u_VclDither.x = amplitude / 255 (0 = off: this pass is then
@@ -76,7 +79,15 @@ void main()
 	// the scene value raised to the display gamma (u_HzmParams.w) so the hardware ramp gives back the value itself
 	if (u_HzmParams.w > 0.0)
 	{
-		vec3 lc = pow(clamp(hdr, 0.0, 1.0), vec3(u_HzmParams.w));
+		vec3 lv = clamp(hdr, 0.0, 1.0);
+		if (u_Color.x > 0.5)
+		{
+			// the original's ramp on the framebuffer byte, as its display hardware does
+			vec3 q = (floor(lv * 255.0 + 0.5) + 0.5) / 256.0;
+			lv = vec3(texture2D(u_SpecularMap, vec2(q.r, 0.5)).r, texture2D(u_SpecularMap, vec2(q.g, 0.5)).r,
+				texture2D(u_SpecularMap, vec2(q.b, 0.5)).r);
+		}
+		vec3 lc = pow(lv, vec3(u_HzmParams.w));
 		if (u_HzmParams.y > 0.0 && u_HzmParams.z > 0.0)
 		{
 			float lw = clamp(texture2D(u_DeluxeMap, var_TexCoords).r / max(min(hdr.r, 1.0), 0.02) * 1.25, 0.0, 1.0);

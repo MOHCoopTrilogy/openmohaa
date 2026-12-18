@@ -3035,6 +3035,11 @@ typedef struct {
     image_t        *hzmLtBoltImage;
 
     hzmClouds_t hzmClouds;				// HZM gl2 volumetric clouds (tr_hzm_clouds.c)
+
+    // HZM fl-linear-eng [.107] the disc's display gamma ramp per game ([0] coop_fl_, [1] coop_ea_): loaded once from
+    // gfx/hzm/disc_ramp_<fl|ea>.txt; Tried set even when the file is missing (= no ramp). Zeroed with tr = re-armed.
+    image_t        *hzmDiscRampImage[2];
+    qboolean        hzmDiscRampTried[2];
 } trGlobals_t;
 
 extern backEndState_t	backEnd;
