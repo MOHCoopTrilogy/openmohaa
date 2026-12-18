@@ -1913,6 +1913,31 @@ Event EV_Actor_SetFixedLeash2(
     "if non-zero, the leash will never auto-reset; if zero, the leash may auto-reset",
     EV_NORMAL
 );
+// HZM coop [eawire S53]: the decoded EA disc tactic takes cover only through its own choice of point
+Event EV_Actor_GetNoForcedCover(
+    "noforcedcover",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "1 if the engine never switches this actor's attack think to cover by itself",
+    EV_GETTER
+);
+Event EV_Actor_SetNoForcedCover(
+    "noforcedcover",
+    EV_DEFAULT,
+    "b",
+    "on",
+    "if non-zero, the engine never switches this actor's attack think to cover by itself (turret become-cover, suppression cover); default 0",
+    EV_SETTER
+);
+Event EV_Actor_SetNoForcedCover2(
+    "noforcedcover",
+    EV_DEFAULT,
+    "b",
+    "on",
+    "if non-zero, the engine never switches this actor's attack think to cover by itself (turret become-cover, suppression cover); default 0",
+    EV_NORMAL
+);
 Event EV_Actor_Holster
 (
     "holster",
@@ -3079,6 +3104,9 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_GetFixedLeash,                 &Actor::EventGetFixedLeash                },
     {&EV_Actor_SetFixedLeash,                 &Actor::EventSetFixedLeash                },
     {&EV_Actor_SetFixedLeash2,                &Actor::EventSetFixedLeash                },
+    {&EV_Actor_GetNoForcedCover,              &Actor::EventGetNoForcedCover             },
+    {&EV_Actor_SetNoForcedCover,              &Actor::EventSetNoForcedCover             },
+    {&EV_Actor_SetNoForcedCover2,             &Actor::EventSetNoForcedCover             },
     {&EV_Actor_Holster,                       &Actor::EventHolster                      },
     {&EV_Actor_Unholster,                     &Actor::EventUnholster                    },
     {&EV_SoundDone,                           &Actor::EventSoundDone                    },
@@ -3473,6 +3501,7 @@ Actor::Actor()
 
     m_vHome       = vec3_origin;
     m_bFixedLeash = false;
+    m_bHzmNoForcedCover = false;
     m_pTetherEnt  = NULL;
 
     m_pGrenade          = NULL;
@@ -12672,7 +12701,7 @@ Vector Actor::GunTarget(bool bNoCollision, const vec3_t position, const vec3_t f
             // think changes - IDLE/patrol is untouched, so he returns to normal once the enemy is gone.
             // Mounted MGs (can't move) and scripted special-attack types are left alone. coop_aiSuppressCover 0 = off.
             static cvar_t *pSupCover = gi.Cvar_Get("coop_aiSuppressCover", "1", CVAR_ARCHIVE);
-            if (pSupCover->integer) {
+            if (pSupCover->integer && !m_bHzmNoForcedCover) { // HZM [eawire S53] noforcedcover actors keep their think
                 eThinkNum cur = m_ThinkMap[THINKSTATE_ATTACK];
                 if (cur != THINK_COVER && cur != THINK_MACHINEGUNNER && cur != THINK_WEAPONLESS
                     && cur != THINK_DOG_ATTACK && cur != THINK_ALARM) {
@@ -13270,6 +13299,17 @@ Actor::EventGetFixedLeash
 void Actor::EventGetFixedLeash(Event *ev)
 {
     ev->AddInteger(m_bFixedLeash);
+}
+
+// HZM coop [eawire S53] noforcedcover
+void Actor::EventSetNoForcedCover(Event *ev)
+{
+    m_bHzmNoForcedCover = ev->GetBoolean(1);
+}
+
+void Actor::EventGetNoForcedCover(Event *ev)
+{
+    ev->AddInteger(m_bHzmNoForcedCover);
 }
 
 /*

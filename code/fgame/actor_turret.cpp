@@ -1012,6 +1012,10 @@ bool Actor::Turret_TryToBecomeCoverGuy(void)
 {
     PathNode *pOldCover = m_pCoverNode;
 
+    if (m_bHzmNoForcedCover) {
+        return false; // HZM coop [eawire S53]: his attack think is the script's (noforcedcover); stay a turret guy
+    }
+
     Cover_FindCover(true);
 
     if (m_pCoverNode) {

@@ -1070,6 +1070,9 @@ public:
     Vector m_vCoverHome;
     /* if true, leash will not change. */
     bool m_bFixedLeash;
+    // HZM coop [eawire S53]: the engine never switches this actor's attack think to cover on its own (the turret
+    // think's become-cover-guy and the coop_aiSuppressCover switch). Script-set only (noforcedcover); not archived.
+    bool m_bHzmNoForcedCover;
     /* 2.0: if true, enemy switch will be disabled. */
     bool m_bEnemySwitch;
     /* 2.30: the nationality index. */
@@ -1684,6 +1687,8 @@ public:
     void             EventGetMaxNoticeTimeScale(Event *ev);
     void             EventSetFixedLeash(Event *ev);
     void             EventGetFixedLeash(Event *ev);
+    void             EventSetNoForcedCover(Event *ev);
+    void             EventGetNoForcedCover(Event *ev);
     void             Holster(void);
     void             HolsterOffHand(void); // Added in 2.0
     void             Unholster(void);
