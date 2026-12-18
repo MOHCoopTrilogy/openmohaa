@@ -6268,26 +6268,29 @@ void Sentient::CoopGoreBloodBurst(int bits)
     }
     // [dismember C3, user 2026-12-18 "blood on nearby objects"] THE NEAR RING: the push cone above leaves a wall right
     // beside the blast clean whenever the push points elsewhere (g09w: the soldier backed against a rock face, nothing
-    // on it). 8 short traces all round him, a little downward, and a smaller spatter on any near-vertical face within
-    // ~80 u. Blasts only, at most COOP_RING_MAX marks, and they share G_CoopBloodMark's per-frame cap.
+    // on it). 8 short traces all round him from CHEST height (45 u - a blast throws blood out from the torso), each
+    // pitched between a little down and a little up, so the marks land ~20-70 u up a near-vertical face within ~80 u;
+    // 24-40 u marks with runs (14-24 u marks at 20-30 u did not read in g09w). Blasts only, at most COOP_RING_MAX
+    // marks, and they share G_CoopBloodMark's per-frame cap.
     if (blast) {
         const int   COOP_RING_MAX = 4;
         const float ringRange     = 80.0f;
         float       yaw0          = G_Random(45.0f);
         int         ring          = 0;
+        Vector      chest(origin[0], origin[1], origin[2] + 45.0f);
         for (k = 0; k < 8 && ring < COOP_RING_MAX; k++) {
             float yaw = DEG2RAD(yaw0 + 45.0f * k);
-            d         = Vector(cos(yaw), sin(yaw), -0.15f);
+            d         = Vector(cos(yaw), sin(yaw), -0.3f + 0.55f * G_Random());
             d.normalize();
-            tr = G_Trace(c, vec_zero, vec_zero, c + d * ringRange, this, CONTENTS_SOLID, qfalse, "CoopGoreBloodBurst_ring");
+            tr = G_Trace(chest, vec_zero, vec_zero, chest + d * ringRange, this, CONTENTS_SOLID, qfalse, "CoopGoreBloodBurst_ring");
             if (!CoopBloodTraceOk(tr) || fabs(tr.plane.normal[2]) >= 0.3f) {
                 continue; // nothing there, or floor / ceiling (the ground spray covers the floor)
             }
             {
                 float frac = tr.fraction;
                 int   type = G_Random() < 0.5f ? 2 : 1;
-                int   runs = G_Random() < 0.4f ? 1 : 0;
-                float rad  = (14.0f + 10.0f * (1.0f - frac)) * (0.85f + 0.3f * G_Random());
+                int   runs = 1 + (G_Random() < 0.5f ? 1 : 0);
+                float rad  = 24.0f + 12.0f * (1.0f - frac) + G_Random(4.0f);
                 if (G_CoopBloodMark(Vector(tr.endpos), Vector(tr.plane.normal), d, type, rad, runs)) {
                     laid++;
                     ring++;
