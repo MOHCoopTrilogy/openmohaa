@@ -6136,7 +6136,7 @@ void Sentient::CoopWaistSplit(Entity *attacker, int meansofdeath, qboolean corps
 // The blood of a cut or a blast (dismember C2): a CUT leaves a pool under the stump and a splash or two beside it, and a
 // few spatters on whatever stands within ~160 u the way the hit pushed him; a BLAST throws a wide spray on the ground
 // around him and 5-7 spatters, with runs, on the walls, props and vehicles within ~240 u in the blast direction.
-// coop_limbBlood 0 / com_blood 0 = off. Per event <= 11 marks, per frame <= 24 (G_CoopBloodMark).
+// coop_limbBlood 0 / com_blood 0 = off. Per event <= 15 marks (11 + the near ring's 4), per frame <= 24 (G_CoopBloodMark).
 void Sentient::CoopGoreBloodBurst(int bits)
 {
     static cvar_t *pOn = NULL, *pDbg = NULL;
@@ -6262,6 +6262,40 @@ void Sentient::CoopGoreBloodBurst(int bits)
                     gi.Printf("^~^~^ LIMBBLOOD wall ent=%d at (%.0f %.0f %.0f) n=(%.2f %.2f %.2f) dist=%.0f type=%d r=%.0f runs=%d hit=%d\n",
                               entnum, tr.endpos[0], tr.endpos[1], tr.endpos[2], tr.plane.normal[0], tr.plane.normal[1],
                               tr.plane.normal[2], tr.fraction * range, type, rad, runs, tr.ent ? tr.ent->s.number : -1);
+                }
+            }
+        }
+    }
+    // [dismember C3, user 2026-12-18 "blood on nearby objects"] THE NEAR RING: the push cone above leaves a wall right
+    // beside the blast clean whenever the push points elsewhere (g09w: the soldier backed against a rock face, nothing
+    // on it). 8 short traces all round him, a little downward, and a smaller spatter on any near-vertical face within
+    // ~80 u. Blasts only, at most COOP_RING_MAX marks, and they share G_CoopBloodMark's per-frame cap.
+    if (blast) {
+        const int   COOP_RING_MAX = 4;
+        const float ringRange     = 80.0f;
+        float       yaw0          = G_Random(45.0f);
+        int         ring          = 0;
+        for (k = 0; k < 8 && ring < COOP_RING_MAX; k++) {
+            float yaw = DEG2RAD(yaw0 + 45.0f * k);
+            d         = Vector(cos(yaw), sin(yaw), -0.15f);
+            d.normalize();
+            tr = G_Trace(c, vec_zero, vec_zero, c + d * ringRange, this, CONTENTS_SOLID, qfalse, "CoopGoreBloodBurst_ring");
+            if (!CoopBloodTraceOk(tr) || fabs(tr.plane.normal[2]) >= 0.3f) {
+                continue; // nothing there, or floor / ceiling (the ground spray covers the floor)
+            }
+            {
+                float frac = tr.fraction;
+                int   type = G_Random() < 0.5f ? 2 : 1;
+                int   runs = G_Random() < 0.4f ? 1 : 0;
+                float rad  = (14.0f + 10.0f * (1.0f - frac)) * (0.85f + 0.3f * G_Random());
+                if (G_CoopBloodMark(Vector(tr.endpos), Vector(tr.plane.normal), d, type, rad, runs)) {
+                    laid++;
+                    ring++;
+                    if (pDbg->integer) {
+                        gi.Printf("^~^~^ LIMBBLOOD ring ent=%d at (%.0f %.0f %.0f) n=(%.2f %.2f %.2f) dist=%.0f type=%d r=%.0f runs=%d\n",
+                                  entnum, tr.endpos[0], tr.endpos[1], tr.endpos[2], tr.plane.normal[0], tr.plane.normal[1],
+                                  tr.plane.normal[2], frac * ringRange, type, rad, runs);
+                    }
                 }
             }
         }
