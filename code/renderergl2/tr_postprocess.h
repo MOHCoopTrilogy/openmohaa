@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 void RB_ToneMap(FBO_t *hdrFbo, ivec4_t hdrBox, FBO_t *ldrFbo, ivec4_t ldrBox, int autoExposure, qboolean skipLevels);
 void RB_ToneMapMeasureLevels(FBO_t *hdrFbo, ivec4_t hdrBox);   // HZM: auto-exposure measure, split so mode-1 bloom can run it early
+qboolean RB_HZMDiscLinear(void);         // HZM fl-linear-eng: a converted disc map on the linear path (also gates the tone pass, .107)
 qboolean RB_HZMToneUsesGrade(void);      // HZM: is the ACES grade (tonemap_hzm) the active tone pass this frame?
 qboolean RB_HZMNightGradeActive(void);   // HZM: is the non-archived coop night grade layer non-identity?
 void RB_GlobalFog(FBO_t *srcFbo, ivec4_t srcBox, FBO_t *dstFbo, ivec4_t dstBox);

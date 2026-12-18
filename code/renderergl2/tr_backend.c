@@ -2650,7 +2650,9 @@ const void *RB_PostProcess(const void *data)
 
 		if (srcFbo)
 		{
-			if (r_hdr->integer && (r_toneMap->integer || r_forceToneMap->integer))
+			// HZM fl-linear-eng [.107]: a converted disc map takes its linear path whatever r_toneMap says (the path lives in
+			// the tone pass; r_toneMap 0 skipped it and the disc maps came out ~3x too bright). Other maps unchanged.
+			if (r_hdr->integer && (r_toneMap->integer || r_forceToneMap->integer || RB_HZMDiscLinear()))
 			{
 				autoExposure = r_autoExposure->integer || r_forceAutoExposure->integer;
 
