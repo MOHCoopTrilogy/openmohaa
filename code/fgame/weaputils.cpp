@@ -1991,7 +1991,10 @@ Projectile *ProjectileAttack(
         Q_strlwr(szBase);
 
         ScriptVariable *pSwap = level.Vars()->GetVariable(str("coop_proj_") + szBase);
-        if (pSwap && pSwap->GetType() == VARIABLE_STRING && pSwap->stringValue().length()) {
+        // [eawire 2026-12-17] a script string literal is a VARIABLE_CONSTSTRING: testing VARIABLE_STRING alone
+        // skipped every swap the map script set (the walks logged the stock steilhandgranate_ai.tik exploding)
+        if (pSwap && (pSwap->GetType() == VARIABLE_STRING || pSwap->GetType() == VARIABLE_CONSTSTRING)
+            && pSwap->stringValue().length()) {
             projectileModel = pSwap->stringValue();
         }
     }
