@@ -2469,10 +2469,18 @@ const void *RB_PostProcess(const void *data)
 				FBO_FastBlit(tr.sceneFbo, NULL, tr.msaaResolveFbo, NULL, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 				rsSrc = tr.msaaResolveFbo;
 			}
+			RB_HZMDiscLinearPass(rsSrc);   // HZM fl-linear-eng [.107] r_postProcess 0 on a disc map
 			if (tr.renderScaleActive)
 				RB_RenderScaleResample(rsSrc);
 			else
 				FBO_FastBlit(rsSrc, NULL, tr.renderFbo, NULL, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		}
+		else if (glRefConfig.framebufferObject && tr.renderFbo && !tr.msaaResolveFbo)
+		{
+			RB_HZMDiscLinearPass(tr.renderFbo);   // HZM fl-linear-eng [.107] r_postProcess 0, unscaled: the scene FBO itself
+		}
+		if (glRefConfig.framebufferObject && !tr.sceneFbo && !tr.renderFbo && !r_hdr->integer) {
+			RB_HZMDiscLinearPass(NULL);   // HZM fl-linear-eng [.107] r_hdr 0 + r_postProcess 0 on a disc map (8-bit)
 		}
 		if (glRefConfig.framebufferObject) {
 			RB_HzmPipComposite(tr.renderFbo, qfalse);   // HZM coop [demo-pip] no post chain: the corner view straight onto the display buffer
@@ -2496,6 +2504,8 @@ const void *RB_PostProcess(const void *data)
 	// the pipeline is byte-identical (no resample runs).
 	srcFbo = tr.sceneFbo ? tr.sceneFbo : tr.renderFbo;
 	dstFbo = tr.renderFbo;
+	if (!srcFbo && !r_hdr->integer)
+		RB_HZMDiscLinearPass(NULL);   // HZM fl-linear-eng [.107] r_hdr 0 on a disc map: no float buffer, the 8-bit fallback
 
 	backEnd.msaaLinearValid = qfalse;
 	msaaShaderResolved = qfalse;
@@ -2660,6 +2670,10 @@ const void *RB_PostProcess(const void *data)
 				// and can't read from an MSAA dstFbo later.
 				RB_ToneMap(srcFbo, srcBox, tr.screenScratchFbo, srcBox, autoExposure, bloomPreMeasured);
 				FBO_FastBlit(tr.screenScratchFbo, srcBox, srcFbo, srcBox, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+			}
+			else if (!r_hdr->integer && RB_HZMDiscLinear())
+			{
+				RB_HZMDiscLinearPass(srcFbo);   // HZM fl-linear-eng [.107] r_hdr 0 with a scene FBO (render scale / MSAA): 8-bit fallback
 			}
 			else if (r_cameraExposure->value != 0.0f)
 			{

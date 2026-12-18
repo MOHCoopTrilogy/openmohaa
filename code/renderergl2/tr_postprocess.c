@@ -272,6 +272,40 @@ qboolean RB_HZMDiscRampBind(void)
 	return qtrue;
 }
 
+// HZM fl-linear-eng [.107] the disc-map linear transform on its own, for the frames the tone pass never sees
+// (r_postProcess 0, r_hdr 0): the tone shader's linear branch only - pow(clamp(x), display gamma) so the hardware ramp
+// gives the scene value back - no exposure, grade, bloom, fire tone, storm or cloud dither. fbo NULL = the back buffer
+// (r_hdr 0: no scene FBO exists; 8-bit, through screenScratch). Converted disc maps only; elsewhere it returns at once.
+void RB_HZMDiscLinearPass(FBO_t *fbo)
+{
+	vec4_t hp, grade, zero;
+
+	if (!glRefConfig.framebufferObject || !tr.screenScratchFbo || !RB_HZMDiscLinear())
+		return;
+	if (fbo && (fbo->width != tr.screenScratchFbo->width || fbo->height != tr.screenScratchFbo->height))
+		return;   // a display-size target at a scaled scene: not this pass's case
+	if (!fbo)
+	{
+		FBO_FastBlit(NULL, NULL, tr.screenScratchFbo, NULL, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	}
+	VectorSet4(zero, 0.0f, 0.0f, 0.0f, 0.0f);
+	GLSL_SetUniformVec4(&tr.tonemapHzmShader, UNIFORM_VCLDITHER, zero);
+	VectorSet4(grade, RB_HZMDiscRampBind() ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);   // u_Color.x = the disc ramp (the LUT on every path)
+	VectorSet4(hp, 0.0f, 0.0f, 0.0f, glConfig.deviceSupportsGamma && r_gamma->value > 0.0f ? r_gamma->value : 1.0f);
+	FBO_SetHzmParams(hp);
+	if (fbo)
+	{
+		FBO_Blit(fbo, NULL, NULL, tr.screenScratchFbo, NULL, &tr.tonemapHzmShader, grade, 0);
+		FBO_SetHzmParams(NULL);
+		FBO_FastBlit(tr.screenScratchFbo, NULL, fbo, NULL, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	}
+	else
+	{
+		FBO_Blit(tr.screenScratchFbo, NULL, NULL, NULL, NULL, &tr.tonemapHzmShader, grade, 0);
+		FBO_SetHzmParams(NULL);
+	}
+}
+
 qboolean RB_HZMToneUsesGrade(void)
 {
 	static cvar_t *r_tonemapMode = NULL, *r_ppTonemap = NULL, *r_ppGrade = NULL;
