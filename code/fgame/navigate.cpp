@@ -43,6 +43,7 @@ cvar_t *ai_shownode;
 cvar_t *ai_showallnode;
 cvar_t *ai_showpath;
 cvar_t *ai_fallheight;
+cvar_t *ai_endNodeFallback;   // [HZM 108] NearestEndNode tries the 8 neighbouring cells (0 = stock, 2 = log each use)
 cvar_t *ai_debugpath;
 cvar_t *ai_pathchecktime;
 cvar_t *ai_pathcheckdist;
@@ -2119,18 +2120,17 @@ PathNode *PathSearch::NearestStartNode(const vec3_t pos, SimpleActor *ent)
     return ent->m_NearestNode;
 }
 
-PathNode *PathSearch::NearestEndNode(const vec3_t pos)
+// [HZM 108, pathing option A] one cell's NearestEndNode test (the stock body): the nearest node of the cell within
+// the 94u height window that a 30x30x62 box reaches from pos + 32
+PathNode *PathSearch::HZM_EndNodeInCell(const vec3_t pos, MapCell *cell)
 {
-    PathNode *node = NULL;
+    PathNode *node;
     int       i;
-    MapCell  *cell;
     int       nodes[128];
     vec3_t    deltas[128];
     vec3_t    start;
     vec3_t    end;
     int       node_count;
-
-    cell = GetNodesInCell(pos);
 
     if (!cell) {
         return NULL;
@@ -2160,6 +2160,58 @@ PathNode *PathSearch::NearestEndNode(const vec3_t pos)
                 qtrue,
                 "PathSearch::NearestEndNode"
             )) {
+            return node;
+        }
+    }
+
+    return NULL;
+}
+
+PathNode *PathSearch::NearestEndNode(const vec3_t pos)
+{
+    PathNode *node;
+    int       gx, gy, k, j, n;
+    int       cx[8], cy[8];
+    float     cd[8];
+
+    node = HZM_EndNodeInCell(pos, GetNodesInCell(pos));
+    if (node || !ai_endNodeFallback || !ai_endNodeFallback->integer) {
+        return node;
+    }
+
+    // [HZM 108, user pathing option A] the goal's own cell found no end node ("couldn't find end node": the order
+    // never ran): try the 8 neighbouring cells, nearest cell centre first, with the same height window and box trace
+    gx = GridCoordinate(pos[0]);
+    gy = GridCoordinate(pos[1]);
+    n  = 0;
+    for (k = 0; k < 9; k++) {
+        int   x = gx + (k % 3) - 1;
+        int   y = gy + (k / 3) - 1;
+        float dx, dy, d;
+
+        if (x == gx && y == gy) {
+            continue;
+        }
+        dx = (x * PATHMAP_CELLSIZE - MAX_MAP_BOUNDS + PATHMAP_CELLSIZE / 2) - pos[0];
+        dy = (y * PATHMAP_CELLSIZE - MAX_MAP_BOUNDS + PATHMAP_CELLSIZE / 2) - pos[1];
+        d  = dx * dx + dy * dy;
+        for (j = n; j > 0 && cd[j - 1] > d; j--) {
+            cx[j] = cx[j - 1];
+            cy[j] = cy[j - 1];
+            cd[j] = cd[j - 1];
+        }
+        cx[j] = x;
+        cy[j] = y;
+        cd[j] = d;
+        n++;
+    }
+
+    for (k = 0; k < n; k++) {
+        node = HZM_EndNodeInCell(pos, GetNodesInCell(cx[k], cy[k]));
+        if (node) {
+            if (ai_endNodeFallback->integer > 1) {
+                gi.DPrintf("^~^~^ ENDNODEFB (%.0f %.0f %.0f) cell %d %d -> node %d\n", pos[0], pos[1], pos[2], cx[k], cy[k], node->nodenum);
+            }
             return node;
         }
     }
@@ -2291,6 +2343,7 @@ void PathSearch::Init(void)
     ai_showallnode         = gi.Cvar_Get("ai_showallnode", "0", 0);
     ai_showpath            = gi.Cvar_Get("ai_showpath", "0", 0);
     ai_fallheight          = gi.Cvar_Get("ai_fallheight", "96", 0);
+    ai_endNodeFallback     = gi.Cvar_Get("ai_endNodeFallback", "1", 0);
     ai_debugpath           = gi.Cvar_Get("ai_debugpath", "0", 0);
     ai_pathchecktime       = gi.Cvar_Get("ai_pathchecktime", "1.5", CVAR_CHEAT);
     ai_pathcheckdist       = gi.Cvar_Get("ai_pathcheckdist", "4096", CVAR_CHEAT);

@@ -357,6 +357,7 @@ public:
 
 private:
     static int NearestNodeSetup(const vec3_t pos, MapCell *cell, int *nodes, vec3_t *deltas);
+    static PathNode *HZM_EndNodeInCell(const vec3_t pos, MapCell *cell);   // [HZM 108] NearestEndNode per cell
 };
 
 inline MapCell::~MapCell()
