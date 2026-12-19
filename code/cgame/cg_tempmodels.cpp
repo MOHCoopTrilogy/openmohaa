@@ -826,6 +826,7 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
             if (p->cgd.conv.ownerGoneAt) {
                 float of = 1.0f - (float)(cg.time - p->cgd.conv.ownerGoneAt) / (float)p->cgd.conv.ownerFadeMs;
                 if (of <= 0.0f) {
+                    p->ent.shaderRGBA[3] = 0;   // the caller ignores the return: invisible now, freed next frame (AddTempModels)
                     return false;
                 }
                 p->ent.shaderRGBA[3] = (int)(p->ent.shaderRGBA[3] * of);
@@ -1431,6 +1432,15 @@ void ClientGameCommandManager::AddTempModels(void)
         }
 
         if ((p->cgd.flags & T_DETAIL) && !cg_detail->integer) {
+            FreeTempModel(p);
+            continue;
+        }
+
+        // [eawire 108, bug: wx73] convfx ownerfade over: free the particle. TempModelRealtimeEffects' "return false" is
+        // ignored by its caller, so a faded particle came back at full alpha and lived out its life (WXCOUNT: 41 alive
+        // and "fading" for 7 s after a 1 s fade)
+        if (p->cgd.conv.on && p->cgd.conv.ownerFadeMs > 0 && p->cgd.conv.ownerGoneAt
+            && cg.time - p->cgd.conv.ownerGoneAt >= p->cgd.conv.ownerFadeMs) {
             FreeTempModel(p);
             continue;
         }
