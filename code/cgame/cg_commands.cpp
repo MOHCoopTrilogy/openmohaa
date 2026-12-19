@@ -2615,6 +2615,10 @@ void ClientGameCommandManager::SetConvFx(Event *ev)
         // light): each burst's size follows a smooth two-sine noise, phase per entity, 1 + depth * noise
         c->pulseHz    = v[0] < 0.0f ? 0.0f : v[0];
         c->pulseDepth = v[1] < 0.0f ? 0.0f : (v[1] > 1.0f ? 1.0f : v[1]);
+    } else if (what == "ownerfade" && n >= 1) {
+        // [eawire 108] EA's weather systems (WeatherExteriorTrigger: TransitionTime 1 s) fade out when switched off; the
+        // map script drops the player's copy, and without this the 13 s particles lived out (FIDELITY C53)
+        c->ownerFadeMs = v[0] < 1.0f ? 0 : (int)v[0];
     } else if (what == "cluster" && n >= 1) {
         // [smoke&fire round 36] a burst gathers into ONE flame body: its particles share a random centre in the emit
         // box and spread only <frac> of the box's extent around it (xemu's gable: fewer, solid flames, not strands)
