@@ -906,15 +906,29 @@ void CG_ImpactMark(
     }
 
     if (temporary) {
-        polyVert_t verts[8];
+        // [gore109 pools] a clipped fragment can have up to 64 points: it was cut to its first 8 (a temporary mark drew
+        // smaller and paler than the same mark laid for good - the spreading pool jumped when it was laid). A convex
+        // fan, sent in pieces of at most 8 points.
+        polyVert_t verts[64], piece[8];
 
         for (i = 0, mf = markFragments; i < numFragments; i++, mf++) {
-            if (mf->numPoints > 8) {
-                mf->numPoints = 8;
+            if (mf->numPoints > 64) {
+                mf->numPoints = 64;
             }
 
             if (CG_ImpactMark_PerPolyCallback(markPoints, mf, verts, (void *)&info)) {
-                CG_AddFragmentToScene(mf->iIndex, markShader, mf->numPoints, verts);
+                if (mf->numPoints <= 8) {
+                    CG_AddFragmentToScene(mf->iIndex, markShader, mf->numPoints, verts);
+                } else {
+                    int s, n;
+                    for (s = 1; s + 1 < mf->numPoints; s += 6) {
+                        n = mf->numPoints - s;
+                        n = n > 7 ? 7 : n;
+                        piece[0] = verts[0];
+                        memcpy(&piece[1], &verts[s], n * sizeof(polyVert_t));
+                        CG_AddFragmentToScene(mf->iIndex, markShader, n + 1, piece);
+                    }
+                }
             }
         }
     } else {
@@ -1613,6 +1627,177 @@ void CG_WallBloodRunsStart(
 }
 
 // every frame (CG_AddMarks): grow the runs, lay the ones that stopped
+
+// HZM coop [gore109 pools, user playtest 2026-12-19 "when blood spreads it kinda just pops instead of actually acting
+// like a liquid that spreads"] A pool used to be laid as ~10 server decals 0.5 s apart, each a bigger ring: every ring
+// was a visible step. game.dll now sends ONE pool decal (surfaces[3] = grow time in 0.1 s, [4] seed, [5] the downhill
+// direction byte, [6] the slope in 1/100 of n.z below 1) and the pool spreads here, every frame: a few lobes, each
+// starting a little later and growing fast-then-slow (it soaks out), so the edge creeps out unevenly; on a slope the
+// last lobe runs downhill as a tongue. Drawn as temporary marks while it grows, laid once as marks at full size.
+#define POOL_MAX   10
+#define POOL_LOBES 4
+typedef struct {
+    int       active, start, dur;
+    qhandle_t shader;
+    vec3_t    org, dir, down;
+    float     col[4];
+    float     off[POOL_LOBES][2]; // lobe centre at full size, in the floor plane (axes s1 / s2)
+    float     rad[POOL_LOBES], asp[POOL_LOBES], rot[POOL_LOBES], delay[POOL_LOBES];
+    vec3_t    s1, s2;
+    float     reach;
+} cgPool_t;
+static cgPool_t s_pools[POOL_MAX];
+
+static float CG_PoolRand(unsigned int *s)
+{
+    *s = *s * 1103515245u + 12345u;
+    return (float)((*s >> 8) & 0xffff) / 65535.0f;
+}
+
+// the decal roll that lines its t axis up with <want> on the floor (game.dll CoopDecalDegAlong, the same axes as
+// CG_ImpactMark builds)
+static float CG_PoolDegAlong(const vec3_t n, const vec3_t want0)
+{
+    vec3_t want, perp, rot, c;
+    float  deg;
+    VectorMA(want0, -DotProduct(want0, n), n, want);
+    if (VectorNormalize(want) < 0.2f) {
+        return 0.01f;
+    }
+    PerpendicularVector(perp, n);
+    CrossProduct(perp, want, c);
+    deg = RAD2DEG(atan2(DotProduct(c, n), DotProduct(perp, want)));
+    RotatePointAroundVector(rot, n, perp, deg);
+    if (DotProduct(rot, want) < 0.9f) {
+        deg = -deg;
+    }
+    if (deg < 0.0f) {
+        deg += 360.0f;
+    }
+    return deg < 0.01f ? 0.01f : deg;
+}
+
+static void CG_PoolDraw(cgPool_t *p, float u, qboolean temporary)
+{
+    int k;
+    for (k = 0; k < POOL_LOBES; k++) {
+        float  uk = (u - p->delay[k]) / (1.0f - p->delay[k]), e, r;
+        vec3_t c;
+        if (p->rad[k] <= 0.0f || uk <= 0.0f) {
+            continue;
+        }
+        uk = uk > 1.0f ? 1.0f : uk;
+        e  = 1.0f - (float)pow(1.0f - uk, 2.4f); // fast off the wound, slowing as it soaks out
+        r  = p->rad[k] * (0.12f + 0.88f * e);
+        VectorMA(p->org, p->off[k][0] * (0.25f + 0.75f * e), p->s1, c);
+        VectorMA(c, p->off[k][1] * (0.25f + 0.75f * e), p->s2, c);
+        CG_ImpactMark(p->shader, c, p->dir, p->rot[k], r, r * p->asp[k], p->col[0], p->col[1], p->col[2], p->col[3], qfalse,
+                      temporary, qtrue, qfalse, 0.5f, 0.5f);
+    }
+}
+
+void CG_PoolGrowStart(qhandle_t shader, const vec3_t origin, const vec3_t dir, float orientation, float radius, float aspect,
+                      const float *color, float alpha, int dur10, int seed, int downByte, int slope100)
+{
+    cgPool_t    *p = NULL;
+    unsigned int s = (unsigned int)seed * 2654435761u + 1u;
+    int          i, k, oldest = -1;
+    float        slope = slope100 / 100.0f, a;
+
+    for (i = 0; i < POOL_MAX; i++) {
+        if (!s_pools[i].active) {
+            p = &s_pools[i];
+            break;
+        }
+        if (oldest < 0 || s_pools[i].start < s_pools[oldest].start) {
+            oldest = i;
+        }
+    }
+    if (!p) {
+        p = &s_pools[oldest];
+        CG_PoolDraw(p, 1.0f, qfalse); // the budget: the oldest spreading pool is laid at full size now
+    }
+    memset(p, 0, sizeof(*p));
+    p->active = 1;
+    p->start  = cg.time;
+    p->dur    = dur10 * 100;
+    p->shader = shader;
+    VectorCopy(origin, p->org);
+    VectorNormalize2(dir, p->dir);
+    p->col[0] = color[0];
+    p->col[1] = color[1];
+    p->col[2] = color[2];
+    p->col[3] = alpha;
+    PerpendicularVector(p->s1, p->dir);
+    CrossProduct(p->dir, p->s1, p->s2);
+    ByteToDir(downByte, p->down);
+    VectorMA(p->down, -DotProduct(p->down, p->dir), p->dir, p->down);
+    if (VectorNormalize(p->down) < 0.1f) {
+        slope = 0.0f;
+    }
+    // lobe 0: the main pool, as the server would have laid it (its own roll and aspect)
+    p->rad[0]   = radius * 0.82f;
+    p->asp[0]   = aspect;
+    p->rot[0]   = orientation;
+    p->delay[0] = 0.0f;
+    // lobes 1-2: spill-overs to the sides, a little later
+    for (k = 1; k < 3; k++) {
+        a            = (float)(k * 2.4 + CG_PoolRand(&s) * 2.0f);
+        p->off[k][0] = (float)cos(a) * radius * (0.28f + 0.18f * CG_PoolRand(&s));
+        p->off[k][1] = (float)sin(a) * radius * (0.28f + 0.18f * CG_PoolRand(&s));
+        p->rad[k]    = radius * (0.42f + 0.14f * CG_PoolRand(&s));
+        p->asp[k]    = 0.7f + 0.6f * CG_PoolRand(&s);
+        p->rot[k]    = 1.0f + 358.0f * CG_PoolRand(&s);
+        p->delay[k]  = 0.08f + 0.22f * CG_PoolRand(&s);
+    }
+    // lobe 3: downhill on a slope (a tongue along the fall line, longer the steeper), else one more spill-over
+    if (slope > 0.015f) {
+        float run = radius * (0.35f + (slope > 0.3f ? 0.3f : slope) * 3.0f);
+        p->off[3][0] = DotProduct(p->down, p->s1) * run;
+        p->off[3][1] = DotProduct(p->down, p->s2) * run;
+        p->rad[3]    = radius * 0.5f;
+        p->asp[3]    = 1.3f + (slope > 0.3f ? 0.3f : slope) * 2.0f;
+        p->rot[3]    = CG_PoolDegAlong(p->dir, p->down);
+        p->delay[3]  = 0.15f;
+    } else {
+        a            = (float)(CG_PoolRand(&s) * 6.283f);
+        p->off[3][0] = (float)cos(a) * radius * 0.3f;
+        p->off[3][1] = (float)sin(a) * radius * 0.3f;
+        p->rad[3]    = radius * (0.38f + 0.12f * CG_PoolRand(&s));
+        p->asp[3]    = 0.75f + 0.5f * CG_PoolRand(&s);
+        p->rot[3]    = 1.0f + 358.0f * CG_PoolRand(&s);
+        p->delay[3]  = 0.25f + 0.2f * CG_PoolRand(&s);
+    }
+    p->reach = radius * 1.6f;
+}
+
+static void CG_PoolGrowUpdate(void)
+{
+    int i;
+    for (i = 0; i < POOL_MAX; i++) {
+        cgPool_t *p = &s_pools[i];
+        float     u;
+        if (!p->active) {
+            continue;
+        }
+        if (cg.time < p->start || cg.time - p->start > 120000) {
+            p->active = 0; // a new map (time went back)
+            continue;
+        }
+        u = (float)(cg.time - p->start) / (float)(p->dur > 0 ? p->dur : 1);
+        if (u >= 1.0f) {
+            CG_PoolDraw(p, 1.0f, qfalse); // full size: laid once, persistent like the old rings
+            CG_PoolDraw(p, 1.0f, qtrue);  // and drawn this frame too: the marks just laid show from the next one
+            p->active = 0;
+            continue;
+        }
+        if (CG_FrustumCullSphere(p->org, p->reach)) {
+            continue;
+        }
+        CG_PoolDraw(p, u, qtrue);
+    }
+}
+
 static void CG_WallBloodRunsUpdate(void)
 {
     cvar_t *pTri = NULL;
@@ -1946,6 +2131,7 @@ void CG_AddMarks(void)
     }
 
     CG_WallBloodRunsUpdate();
+    CG_PoolGrowUpdate(); // [gore109 pools]
     CG_AddTreadMarks();
 }
 

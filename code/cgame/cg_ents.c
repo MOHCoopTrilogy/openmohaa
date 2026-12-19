@@ -567,6 +567,22 @@ void CG_Decal(centity_t *cent)
                 wbCol[k] = wbCol[k] > 1.0f ? 1.0f : wbCol[k];
             }
         }
+        if (bPersist && s1->surfaces[3] > 0) {
+            // [gore109 pools] a spreading pool: once per decal (it is in 2-3 snapshots), grown in cg_marks.c
+            static vec3_t s_plOrg[MAX_GENTITIES];
+            static int    s_plTime[MAX_GENTITIES];
+            int           n = s1->number;
+            if (n >= 0 && n < MAX_GENTITIES) {
+                if (VectorCompare(s_plOrg[n], s1->origin) && cg.time >= s_plTime[n] && cg.time - s_plTime[n] < 1000) {
+                    return;
+                }
+                VectorCopy(s1->origin, s_plOrg[n]);
+                s_plTime[n] = cg.time;
+            }
+            CG_PoolGrowStart(shader, s1->origin, dir, s1->angles[2], fRadius, fAspect, wbCol, cent->color[3], s1->surfaces[3],
+                             s1->surfaces[4], s1->surfaces[5], s1->surfaces[6]);
+            return;
+        }
         CG_ImpactMark(
             shader,
             s1->origin,

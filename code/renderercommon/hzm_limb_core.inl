@@ -151,10 +151,16 @@ static const limbSkd_t *Limb_SkdFor(skelHeaderGame_t *skel)
     }
     Limb_SkdZones(e, names);
     e->jawBone = -1;
-    for (b = 0; b < e->numBones; b++) {
-        if (!Q_stricmpn(names[b], "JAW_open", 8)) {
-            e->jawBone = (short)b;
-            break;
+    // [gore109, run hd2: every mesh had jawBone -1] the face morphs are not bones: they are the skd's own morph-target
+    // list (skelHeaderGame_t pMorphTargets, packed NUL-terminated names), and a vertex morph's morphIndex indexes it
+    if (skel->pMorphTargets && skel->numMorphTargets > 0) {
+        const char *mt = skel->pMorphTargets;
+        for (b = 0; b < skel->numMorphTargets; b++) {
+            if (!Q_stricmpn(mt, "JAW_open", 8)) {
+                e->jawBone = (short)b;
+                break;
+            }
+            mt += strlen(mt) + 1;
         }
     }
     e->ok = qtrue;
@@ -500,6 +506,17 @@ static int Limb_SurfIndex(skelHeaderGame_t *skel, skelSurfaceGame_t *sf)
     return -1;
 }
 
+// [gore109] r_coopLimbDbg 1: head-damage trace (plan, jaw, mask), throttled
+static cvar_t *r_coopLimbDbg = NULL;
+static int     s_limbDbgT    = 0;
+static int Limb_Dbg(void)
+{
+    if (!r_coopLimbDbg) {
+        r_coopLimbDbg = ri.Cvar_Get("r_coopLimbDbg", "0", 0);
+    }
+    return r_coopLimbDbg->integer;
+}
+
 static const limbPlan_t *Limb_PlanFor(skelHeaderGame_t *skel, const limbSkd_t *sk)
 {
     limbPlan_t        *p;
@@ -583,6 +600,10 @@ static const limbPlan_t *Limb_PlanFor(skelHeaderGame_t *skel, const limbSkd_t *s
         }
         zi   = (zone - 1) / 4;
         side = (zone - 1) % 4;
+        if (Limb_Dbg()) {
+            ri.Printf(PRINT_ALL, "^~^~^ HDDBG plan skel=%p byte=%d zi=%d side=%d zb=%d ok=%d\n", (void *)skel, s_chunk[k], zi, side,
+                      sk->zb[zi < LIMB_NUM_ZB ? zi : 0], (sk->zb[zi] >= 0 && bones[sk->zb[zi]].ok) ? 1 : 0);
+        }
         size = (s_chunk[k] >> 6) & 3;
         if (size > 2) size = 2;
         if (sk->zb[zi] < 0 || !bones[sk->zb[zi]].ok) {
@@ -1546,6 +1567,9 @@ static const limbJaw_t *Limb_JawFor(skelHeaderGame_t *skel, skelSurfaceGame_t *s
     if (J->bone) ri.Free(J->bone);
     memset(J, 0, sizeof(*J));
     J->sf = sf;
+    if (Limb_Dbg()) {
+        ri.Printf(PRINT_ALL, "^~^~^ HDDBG jawfor sf=%p sk=%p jawBone=%d nv=%d\n", (void *)sf, (void *)sk, sk ? sk->jawBone : -9, nv);
+    }
     if (!sk || sk->jawBone < 0 || nv <= 0) {
         return J;
     }
@@ -1568,6 +1592,9 @@ static const limbJaw_t *Limb_JawFor(skelHeaderGame_t *skel, skelSurfaceGame_t *s
                 break;
             }
         }
+    }
+    if (Limb_Dbg()) {
+        ri.Printf(PRINT_ALL, "^~^~^ HDDBG jaw sf=%p nv=%d jawBone=%d cnt=%d mx=%.3f\n", (void *)sf, nv, sk->jawBone, cnt, mx);
     }
     if (cnt < 4 || mx <= 0.0f) {
         ri.Free(off);
@@ -1999,7 +2026,7 @@ int R_LimbMaskFor(const trRefEntity_t *ent)
             }
             if (any) {
                 static const dtiki_t *headTiki;
-                if (headTiki != ent->e.tiki || !s_chunkBody) {
+                if (1) { // every frame (a few meshes): a body drawn in between re-points s_chunkBody at its own mesh
                     int m;
                     headTiki    = ent->e.tiki;
                     s_chunkBody = NULL;
@@ -2013,6 +2040,18 @@ int R_LimbMaskFor(const trRefEntity_t *ent)
                     }
                 }
                 s_lastChunkTiki = NULL; // the body-mesh pick below must run again for the next body
+            }
+            if (Limb_Dbg() && (any || jaw) && ri.Milliseconds() - s_limbDbgT > 2000) {
+                int m;
+                s_limbDbgT = ri.Milliseconds();
+                ri.Printf(PRINT_ALL, "^~^~^ HDDBG mask ent=%d b=%d %d any=%d jaw=%d chunkBody=%p meshes=%d\n", ent->e.entityNumber,
+                          ent->e.surfaces[25], ent->e.surfaces[26], any, jaw, (void *)s_chunkBody, ent->e.tiki->numMeshes);
+                for (m = 0; m < ent->e.tiki->numMeshes; m++) {
+                    skelHeaderGame_t *sh = ri.TIKI_GetSkel(ent->e.tiki->mesh[m]);
+                    const limbSkd_t  *hs = sh ? Limb_SkdFor(sh) : NULL;
+                    ri.Printf(PRINT_ALL, "^~^~^ HDDBG  mesh %d skel=%p bones=%d jawBone=%d zbHead=%d\n", m, (void *)sh,
+                              sh ? sh->numBones : -1, hs ? hs->jawBone : -9, hs ? hs->zb[13] : -9);
+                }
             }
             return LIMB_KEEP | (k << 16) | minus | (any && s_chunkBody ? LIMB_CHUNK : 0) | (jaw ? LIMB_JAW : 0);
         }

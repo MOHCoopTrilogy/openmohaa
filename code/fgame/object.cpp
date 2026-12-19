@@ -977,6 +977,7 @@ CoopLimbGib::CoopLimbGib()
     m_iSmears = 0;
     m_fWaterZ = -99999.0f;
     m_iSlides = 0;
+    m_vBendM  = vec_zero;
 }
 
 CoopLimbGib::~CoopLimbGib()
@@ -1189,6 +1190,39 @@ void CoopLimbGib::Launch(
     m_fHalf = (nextM - m_vRootM).length() * 0.5f;
     m_fHalf = m_fHalf < 3.0f ? 3.0f : (m_fHalf > 14.0f ? 14.0f : m_fHalf);
     m_fRad  = cut == 12 ? 6.0f : (cut == 13 ? 4.5f : 3.5f); // [dismember C3] a chest is ~11 u deep: its spine rides ~6 u over the floor; a head ~9 u
+    m_vBendM = vec_zero;
+    if ((cut == 0 || cut == 2 || cut == 4 || cut == 6) && tN >= 0 && !(keepBits & 0x04)
+        && gi.Cvar_Get("coop_limbRestBend", "1", CVAR_ARCHIVE)->integer) { // 0 = the v1.10.107 rest (rollback)
+        // [gore109 rest, user playtest 2026-12-19 "arms and legs probably wouldnt stand up like that"] a whole arm / leg
+        // came off bent (a crouch, a kneel: knee or elbow at ~90 deg). Only the upper bone (thigh / upper arm) was laid
+        // level, and the roll that turned the hidden body's origin up stood the shin / forearm straight up on it - a leg
+        // upright with the boot sole to the sky. Lie it on the shoulder-hand / hip-foot line instead, and (Think) roll
+        // the bend flat, so hip, knee and foot all touch the floor.
+        static const char *const endName[8] = {"Bip01 R Hand", NULL, "Bip01 L Hand", NULL, "Bip01 R Foot", NULL,
+                                                "Bip01 L Foot", NULL};
+        int tE = gi.Tag_NumForName(edict->tiki, endName[cut]);
+        if (tE >= 0) {
+            orientation_t oe;
+            Vector        A, An, nr;
+            float         L;
+
+            GetTagPositionAndOrientation(tE, &oe);
+            A = Vector(oe.origin) - origin - m_vRootM;
+            L = A.length();
+            if (L > (nextM - m_vRootM).length() + 2.0f) {
+                An       = A * (1.0f / L);
+                nr       = nextM - m_vRootM;
+                m_vAxisM = An;
+                m_vBendM = nr - An * (nr * An);
+                if (m_vBendM.length() < 0.08f * L) {
+                    m_vBendM = vec_zero; // straight enough: the old roll
+                }
+                m_vJ    = m_vRootM + A * 0.5f;
+                m_fHalf = L * 0.5f;
+                m_fHalf = m_fHalf < 3.0f ? 3.0f : (m_fHalf > 20.0f ? 20.0f : m_fHalf);
+            }
+        }
+    }
 
     // the victim's joint, now: the piece starts exactly where it was, turned the way it was
     ((Animate *)victim)->GetTagPositionAndOrientation(tR, &ov);
@@ -1707,8 +1741,9 @@ void CoopLimbGib::Think(Event *ev)
         // then roll it about its own bone so the rest of the (hidden) body sits ABOVE it: the entity is lit from its
         // origin's light grid, and an origin under the floor lit the piece black
         {
-            Vector o, op, up(0, 0, 1);
-            float  rows2[3][3], th;
+            Vector   o, op, up(0, 0, 1);
+            float    rows2[3][3], th;
+            qboolean bendR = qfalse;
             vec3_t t;
 
             AnglesToAxis(m_vAng, ax);
@@ -1726,12 +1761,25 @@ void CoopLimbGib::Think(Event *ev)
                 }
                 op = op * 10.0f;
             }
+            if (((edict->s.surfaces[30] >> 4) & 0xf) != 12 && m_vBendM.length() > 0.5f) {
+                // [gore109 rest] a bent arm / leg: the knee / elbow goes out to the side, level with both ends
+                o     = CoopLimbGib_RowMul(m_vBendM, ax);
+                op    = o - d * (o * d);
+                bendR = qtrue;
+            }
             if (op.length() > 0.5f) {
                 Vector upp = up - d * (up * d), cr;
 
                 op.normalize();
                 if (upp.length() > 0.01f) {
                     upp.normalize();
+                    if (bendR) {
+                        upp.CrossProduct(d, up); // the level direction square to the long axis, the side the bend is on
+                        upp.normalize();
+                        if (upp * op < 0.0f) {
+                            upp = upp * -1.0f;
+                        }
+                    }
                     cr.CrossProduct(op, upp);
                     th = RAD2DEG(atan2(cr * d, op * upp));
                     RotatePointAroundVector(t, d, op, th);
@@ -1827,6 +1875,25 @@ void CoopLimbGib::Think(Event *ev)
                     gi.Printf("^~^~^ LIMBREST ent=%d tilt=%.0f axis=(%.2f %.2f %.2f) joint=(%.1f %.1f %.1f)\n", entnum,
                               RAD2DEG(asin(fabs(la[2]) > 1.0f ? 1.0f : fabs(la[2]))), la[0], la[1], la[2], oc.origin[0], oc.origin[1],
                               oc.origin[2]);
+                    {
+                        // [gore109 rest] how high the knee / elbow and the foot / hand ended over the pivot: a limb lying
+                        // flat has all of them within a few units; one standing up has the far end 15-30 u up
+                        static const char *const nm[8][2] = {{"Bip01 R Forearm", "Bip01 R Hand"}, {"Bip01 R Hand", NULL},
+                            {"Bip01 L Forearm", "Bip01 L Hand"}, {"Bip01 L Hand", NULL}, {"Bip01 R Calf", "Bip01 R Foot"},
+                            {"Bip01 R Foot", NULL}, {"Bip01 L Calf", "Bip01 L Foot"}, {"Bip01 L Foot", NULL}};
+                        int           ck = (edict->s.surfaces[30] >> 4) & 0xf, q;
+                        float         dz[2] = {-99.0f, -99.0f};
+                        orientation_t oq;
+                        for (q = 0; ck < 8 && q < 2; q++) {
+                            int tq = nm[ck][q] ? gi.Tag_NumForName(edict->tiki, nm[ck][q]) : -1;
+                            if (tq >= 0) {
+                                GetTagPositionAndOrientation(tq, &oq);
+                                dz[q] = oq.origin[2] - m_vPivot[2];
+                            }
+                        }
+                        gi.Printf("^~^~^ LIMBEND ent=%d cut=%d bend=%.1f mid_dz=%.1f end_dz=%.1f %s\n", entnum, ck, m_vBendM.length(),
+                                  dz[0], dz[1], (fabs(dz[0]) > 12.0f && dz[0] > -98.0f) || (fabs(dz[1]) > 12.0f && dz[1] > -98.0f) ? "UPRIGHT" : "flat");
+                    }
                     gi.Printf("^~^~^ LIMBPOSE ent=%d surf30=%x off=%.0f deg hover=%.1f water=%d %s\n", entnum, edict->s.surfaces[30], off, hov,
                               m_fWaterZ > -90000.0f ? 1 : 0,
                               (m_fWaterZ < -90000.0f && (off > 25.0f || off < 0.0f || hov > 4.0f + m_fRad)) ? "BAD" : "ok");
@@ -2020,6 +2087,9 @@ qboolean CoopLimbGib::Settle(void)
     return qfalse;
 }
 
+qboolean G_CoopPoolFlow(void);                                            // [gore109 pools] sentient.cpp
+void     G_CoopPoolFlowSet(Decal *d, const Vector& normal, float secs); // [gore109 pools] sentient.cpp
+
 void CoopLimbGib::Pool(Event *ev)
 {
     trace_t tr;
@@ -2039,6 +2109,15 @@ void CoopLimbGib::Pool(Event *ev)
     decal->setOrigin(Vector(tr.endpos) + Vector(tr.plane.normal) * 0.25f);
     decal->setDirection(tr.plane.normal);
     decal->setOrientation("random");
+    if (G_CoopPoolFlow()) {
+        // [gore109 pools] the piece's pool at its last ring's size, spread by the cgame over 6 s
+        if (tr.surfaceFlags & SURF_SNOW) {
+            decal->setColor(0.42f, 0.02f, 0.015f);
+        }
+        decal->setRadius(15.0f + G_Random(1.5f));
+        G_CoopPoolFlowSet(decal, Vector(tr.plane.normal), 6.0f);
+        return;
+    }
     decal->setRadius(5.0f + 2.5f * m_iPools + G_Random(1.5f));
     if (++m_iPools < 5) {
         PostEvent(EV_CoopLimbGib_Pool, 1.2f + 0.6f * m_iPools);
