@@ -144,6 +144,7 @@ cvar_t       *s_occlusionStrength;
 // parameters into the source at alSourcei time, so RE-ATTACHING is how a change is published -
 // which is why the occlusion code re-attaches every frame.
 static ALuint al_mfl_filter   = 0;
+static ALuint al_dfx_filter   = 0; // HZM coop [eawire 108] the disc's scripted-line bus send (30 of the speech chain's 40)
 static float  al_mfl_strength = 0.f;   // recomputed ONCE per Respatialize, not per channel
 static float  al_mfl_applied[MAX_SOUNDSYSTEM_POSITION_CHANNELS];  // 2D range: last pushed value
 static int    al_mfl_armed    = 0;     // marker edge state
@@ -508,6 +509,15 @@ static bool S_OPENAL_InitEFX()
                 } else {
                     al_mfl_filter = 0;   // no muffle on this device; occlusion is unaffected
                 }
+                qalGetError();
+                qalGenFilters(1, &al_dfx_filter);
+                if (qalGetError() == AL_NO_ERROR && al_dfx_filter) {
+                    qalFilteri(al_dfx_filter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+                    qalFilterf(al_dfx_filter, AL_LOWPASS_GAIN, 0.75f);
+                    qalFilterf(al_dfx_filter, AL_LOWPASS_GAINHF, 1.0f);
+                } else {
+                    al_dfx_filter = 0;   // every dialogue line sends at the slot's 40 %
+                }
                 for (j = 0; j < MAX_SOUNDSYSTEM_POSITION_CHANNELS; j++) {
                     al_mfl_applied[j] = 0.f;   // fresh sources carry no filter, so 0 is accurate
                 }
@@ -543,6 +553,10 @@ static void S_OPENAL_DestroyEFX()
         qalDeleteFilters(1, &al_mfl_filter);
     }
     al_mfl_filter = 0;
+    if (al_dfx_filter && qalDeleteFilters) {
+        qalDeleteFilters(1, &al_dfx_filter);
+    }
+    al_dfx_filter = 0;
     al_use_occlusion = false;
     if (al_efx_effect && qalDeleteEffects) {
         qalDeleteEffects(1, &al_efx_effect);
@@ -3614,12 +3628,14 @@ static int S_OPENAL_SpatializeStereoSound(const vec3_t listener_origin, const ve
 HZM coop [eawire D3, 2026-12-17] the European Assault disc's own effects routing
 ==============
 The disc mission's mixer (SOUND/AUDIO.BUS) sends to its DSP chains (SOUND/AUDIOFX0.FX) from the SPEECH buses only:
-Speech and ea4bbf8b 40 %, the PA loudspeaker bus 30 % (15 % in four snapshots); every other bus - gunfire,
+Speech and ea4bbf8b 40 %, the scripted-line bus fd0fb324 30 % (15 % in four snapshots); every other bus - gunfire,
 explosions, steps, vehicles, ambience, music - has a 0 send, indoors too. With s_hzmDiscFx on (cgame sets it on the
 converted disc maps, coop_discFx -1; its room auto-reverb is then off) only the dialogue channels reach the reverb
 slot and every other source is dry. The slot holds the speech chain mapped onto EAXREVERB: decay 5.0 s, 25 ms
 reflections / late delay (chain 2: delays 25 / 180 and 25 / 160, reverb 5000 x2), wet 0.40. [PROV] which chain each
-bus feeds is not decoded; the PA lines (same voice aliases, played from the speakers) share it at 40 %, not 30 %.
+bus feeds is not decoded. [108] Which BUS each event rides is decoded (AUDIO.UBR field c6d01e9f): the scripted lines
+(PA included) ride fd0fb324, send 30 -> al_dfx_filter 0.75 on the send; the barks ride Speech / ea4bbf8b, send 40.
+The snapshots' send changes (DialogDuck 15, Radio_Mix 0) are not modelled.
 */
 static bool S_HZM_DiscFxOn()
 {
@@ -3664,7 +3680,18 @@ static void S_OPENAL_reverb(int iChannel, int iReverbType, float fReverbLevel)
     if (S_HZM_DiscFxOn()) {
         // [eawire D3] the disc: speech to the slot, everything else dry (the 2D streams included: all dialogue is streamed)
         if (pChan->iEntChannel == CHAN_DIALOG || pChan->iEntChannel == CHAN_DIALOG_SECONDARY) {
-            hzm_alSource3i(source, AL_AUXILIARY_SEND_FILTER, (ALint)al_efx_slot, 0, AL_FILTER_NULL);
+            // [eawire 108, decoded SOUND/AUDIO.UBR field c6d01e9f = bus] the mission's scripted lines (62 of its 63 voice
+            // events; converted to sound/ea/<level>/vNNN.wav) ride bus fd0fb324, whose Default_Mix send is 30; the barks
+            // (bus Speech, bk_*.wav) and ea4bbf8b send 40 = the slot's gain. 30 / 40 = 0.75 on the send path only
+            ALuint filt = AL_FILTER_NULL;
+            if (al_dfx_filter && pChan->pSfx && pChan->pSfx != (sfx_t *)-16) {
+                const char *nm = pChan->pSfx->name;
+                const char *sl = strrchr(nm, '/');
+                if (!Q_stricmpn(nm, "sound/ea/", 9) && sl && (sl[1] == 'v' || sl[1] == 'V') && sl[2] >= '0' && sl[2] <= '9') {
+                    filt = al_dfx_filter;
+                }
+            }
+            hzm_alSource3i(source, AL_AUXILIARY_SEND_FILTER, (ALint)al_efx_slot, 0, (ALint)filt);
         } else {
             hzm_alSource3i(source, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
         }
