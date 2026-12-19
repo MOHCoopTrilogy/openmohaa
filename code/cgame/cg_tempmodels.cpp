@@ -1399,7 +1399,13 @@ void ClientGameCommandManager::AddTempModels(void)
     static cvar_t *hzmConvStat = NULL, *hzmConvCull = NULL;
     static int     hzmConvStatTime = 0;
     int            hzmAlive = 0, hzmConv = 0, hzmConvHidden = 0;
+    // [eawire 108 dev] cg_hzmWxCount 1: once a second, the live particles of convfx systems that carry `ownerfade` (on EA
+    // 1_11 only the cemetery weather) and how many of them are fading because their emitter is gone (^~^~^ WXCOUNT)
+    static cvar_t *hzmWxCount = NULL;
+    static int     hzmWxCountTime = 0;
+    int            hzmWxAlive = 0, hzmWxFading = 0;
     if (!hzmConvStat) {
+        hzmWxCount  = cgi.Cvar_Get("cg_hzmWxCount", "0", 0);
         hzmConvStat = cgi.Cvar_Get("cg_hzmConvFxStat", "0", 0);
         hzmConvCull = cgi.Cvar_Get("cg_hzmConvFxCull", "0", 0);
     }
@@ -1408,6 +1414,12 @@ void ClientGameCommandManager::AddTempModels(void)
     for (; p != &m_active_tempmodels; p = next) {
         // grab next now, so if the local entity is freed we still have it
         next = p->prev;
+        if (hzmWxCount->integer && p->cgd.conv.on && p->cgd.conv.ownerFadeMs > 0) {
+            hzmWxAlive++;
+            if (p->cgd.conv.ownerGoneAt) {
+                hzmWxFading++;
+            }
+        }
         if (hzmConvStat->integer) {
             hzmAlive++;
             if (p->cgd.conv.on) {
@@ -1615,6 +1627,11 @@ void ClientGameCommandManager::AddTempModels(void)
             cg_max_tempmodels->integer,
             cg_effectdetail->value
         );
+    }
+
+    if (hzmWxCount->integer && (cg.time - hzmWxCountTime >= 1000 || cg.time < hzmWxCountTime)) {
+        hzmWxCountTime = cg.time;
+        cgi.Printf("^~^~^ WXCOUNT t %d alive %d fading %d\n", cg.time, hzmWxAlive, hzmWxFading);
     }
 
     current_entity        = old_ent;
