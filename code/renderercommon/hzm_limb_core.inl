@@ -3,10 +3,11 @@
 
 static cvar_t *r_coopLimbTest = NULL;
 
-#define LIMB_NUM_CUTS 13 // 0-7 shoulder/elbow/hip/knee (s.surfaces[31]), 8-11 wrists/ankles (s.surfaces[30] bits 4-7),
-                         // 12 the waist (C3: s.surfaces[30] bit 2 on a body)
-#define LIMB_CUTBITS  0x1fff
+#define LIMB_NUM_CUTS 14 // 0-7 shoulder/elbow/hip/knee (s.surfaces[31]), 8-11 wrists/ankles (s.surfaces[30] bits 4-7),
+                         // 12 the waist (C3: s.surfaces[30] bit 2 on a body), 13 the neck (s.surfaces[30] bit 3 on a body)
+#define LIMB_CUTBITS  0x3fff
 #define LIMB_WAIST    12
+#define LIMB_NECK     13 // [C3 decap, user 2026-12-18 "heads look disfigured"] Bip01 Head and everything on it
 #define LIMB_KEEP     0x40000000 // mask flag: draw ONLY cut (mask >> 16) & 0xf minus the low bits (a flying piece)
 static const char *const s_cutRoots[LIMB_NUM_CUTS][2] = {
     {"Bip01 R UpperArm", "helper Relbow"},
@@ -22,6 +23,7 @@ static const char *const s_cutRoots[LIMB_NUM_CUTS][2] = {
     {"Bip01 R Foot", NULL},
     {"Bip01 L Foot", NULL},
     {"Bip01 Spine1", NULL}, // NOT Bip01 Spine: in these rigs the thighs hang off Bip01 Spine (wehrmacht_nohead.skd)
+    {"Bip01 Head", NULL},   // the neck: every head .skd carries Bip01 Neck + Bip01 Head, the cut runs where they meet
 };
 // [C3] a part skd (the head, hands) has its own bones only; its root's parent names where it hangs on the body. Over
 // the waist: any of these, or any arm / hand chain.
@@ -1466,6 +1468,7 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
     int                    *weld, *bKeys, *cKeys, *edgeA, *edgeB, *nextE;
     int                     numEdges = 0;
     byte                   *used;
+    int                     neckCut = 0, keepNeck = 0;
 
     c = &s_cuts[s_cutNext]; // ring eviction: a rebuild is deterministic and costs a few ms
     s_cutNext = (s_cutNext + 1) % LIMB_MAX_CUTS;
@@ -1498,6 +1501,33 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
         v = (const skeletorVertex_t *)((const byte *)v + sizeof(skeletorVertex_t)
                                        + sizeof(skeletorMorph_t) * v->numMorphs + sizeof(skelWeight_t) * v->numWeights);
     }
+    if (!nIn && (mask & LIMB_KEEP) && ((mask >> 16) & 0xf) == LIMB_NECK) {
+        // [C3 decap, QA gal31c] a head surface wholly on the severed head (the disc rigs' faces, a stock head's second
+        // shell) has no rim, so the soak never reached it and the face lay there clean. Draw it whole and put the head's
+        // blood blotches over it - the same rule as the cut surfaces below, keyed by position so seam twins match.
+        ri.Free(C);
+        c->cut     = qtrue;
+        c->numIdx  = nt * 3;
+        c->idx     = (int *)ri.Malloc(c->numIdx * sizeof(int));
+        c->bandA   = (float *)ri.Malloc(nv * sizeof(float));
+        c->bandIdx = (int *)ri.Malloc((c->numIdx + 1) * sizeof(int));
+        for (i = 0; i < c->numIdx; i++) {
+            c->idx[i] = sf->pTriangles[i];
+        }
+        for (i = 0; i < nv; i++) {
+            int key = (int)floorf(xyz[i * 4] * 2.0f) * 73 + (int)floorf(xyz[i * 4 + 1] * 2.0f) * 151 + (int)floorf(xyz[i * 4 + 2] * 2.0f) * 283;
+            // [user 2026-12-18 "Leave some face"] spatter, not a coat: the skin shows between the drops
+            c->bandA[i] = Limb_Hash(key, 13) > 0.8f ? 0.45f + 0.3f * Limb_Hash(key, 15) : 0.0f; // (a helmet gets spattered too)
+        }
+        for (i = 0; i + 2 < c->numIdx; i += 3) {
+            if (c->bandA[c->idx[i]] > 0.0f || c->bandA[c->idx[i + 1]] > 0.0f || c->bandA[c->idx[i + 2]] > 0.0f) {
+                c->bandIdx[c->numBand++] = c->idx[i];
+                c->bandIdx[c->numBand++] = c->idx[i + 1];
+                c->bandIdx[c->numBand++] = c->idx[i + 2];
+            }
+        }
+        return c;
+    }
     if (!nIn) {
         ri.Free(C);
         return c; // untouched by this cut
@@ -1507,6 +1537,9 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
         ri.Free(C);
         return c; // wholly on the limb (a glove/hand surface): numIdx 0, the surface stops drawing
     }
+    // [C3 decap] the neck cut soaks differently (Limb_Build's blood band below): on the body stump and on the head
+    keepNeck = (mask & LIMB_KEEP) && ((mask >> 16) & 0xf) == LIMB_NECK;
+    neckCut  = keepNeck || (!(mask & LIMB_KEEP) && (mask & (1 << LIMB_NECK)));
 
     weld = (int *)ri.Malloc(nv * sizeof(int));
     for (i = 0; i < nv; i++) { // n^2 weld, once per (surface, cut)
@@ -1623,10 +1656,47 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
     }
     c->bandA   = (float *)ri.Malloc(nv * sizeof(float));
     c->bandIdx = (int *)ri.Malloc((c->numIdx + 1) * sizeof(int));
+    // [user 2026-12-18 "Leave some face"] the severed head keeps its face: heavy at the neck and the jaw, heavier down
+    // one side, streaks up the cheek, and the eyes / nose / brow mostly skin with spatter. The wet side is one half of
+    // the head across the neck->crown axis (which half is fixed by the model, not the hit - it only has to be one side).
+    vec3_t hRc = {0, 0, 0}, hUp = {0, 0, 1}, hSide = {1, 0, 0};
+    if (keepNeck && c->numLoops) {
+        vec3_t hc = {0, 0, 0}, ref = {0, 0, 1};
+        int    nr = 0, nh = 0;
+        for (j = 0; j < c->numCapSplits; j++) {
+            const limbSplit_t *sp = &c->capSplits[j];
+            int                k;
+            if (!c->inLoop[j]) continue;
+            for (k = 0; k < 3; k++) hRc[k] += xyz[sp->a * 4 + k] + sp->t * (xyz[sp->b * 4 + k] - xyz[sp->a * 4 + k]);
+            nr++;
+        }
+        for (i = 0; i < nv; i++) {
+            if (C[i] > 0.5f) continue;
+            hc[0] += xyz[i * 4]; hc[1] += xyz[i * 4 + 1]; hc[2] += xyz[i * 4 + 2];
+            nh++;
+        }
+        if (nr && nh) {
+            VectorScale(hRc, 1.0f / nr, hRc);
+            VectorScale(hc, 1.0f / nh, hc);
+            VectorSubtract(hc, hRc, hUp);
+            if (VectorNormalize(hUp) < 0.01f) VectorSet(hUp, 0, 0, 1);
+            if (fabs(hUp[2]) > 0.9f) VectorSet(ref, 1, 0, 0);
+            CrossProduct(hUp, ref, hSide);
+            VectorNormalize(hSide);
+        }
+    }
     for (i = 0; i < nv; i++) {
         float d2 = 1e18f, R;
+        int   wet = 0;
         c->bandA[i] = 0.0f;
-        if (C[i] > 0.5f || !c->numLoops) {
+        if (C[i] > 0.5f) {
+            continue;
+        }
+        if (!c->numLoops) {
+            // [C3 decap, QA gal33c] a head surface with no closed rim (the disc faces): the head's blotches still land
+            if (keepNeck && Limb_Hash(weld[i], 13) > 0.8f) {
+                c->bandA[i] = 0.45f + 0.3f * Limb_Hash(weld[i], 15);
+            }
             continue;
         }
         for (j = 0; j < c->numCapSplits; j++) {
@@ -1639,9 +1709,33 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
             d2 = MIN(d2, dx * dx + dy * dy + dz * dz);
         }
         R = 3.0f + 4.0f * Limb_Hash(weld[i], 7); // soaked further down some folds than others
+        if (neckCut) {
+            // [C3 decap] the neck: blood runs a long way - up over the jaw and the face on the head, down the collar
+            // on the body - in streaks (vertex columns that run long) with dry gaps between them
+            float st = Limb_Hash(weld[i], 11);
+            R = st > 0.55f ? 9.0f + 9.0f * st : 4.0f + 4.0f * Limb_Hash(weld[i], 7);
+            if (keepNeck) {
+                // the head: a solid collar of blood over the jaw line, a few streaks up the face, the wet side further
+                vec3_t dv;
+                dv[0] = xyz[i * 4] - hRc[0]; dv[1] = xyz[i * 4 + 1] - hRc[1]; dv[2] = xyz[i * 4 + 2] - hRc[2];
+                wet = DotProduct(dv, hSide) > 0.0f;
+                R   = st > 0.75f ? 6.0f + 8.0f * st : 3.5f + 2.5f * Limb_Hash(weld[i], 7);
+                if (wet) {
+                    R *= 1.45f;
+                }
+            }
+        }
         if (d2 < R * R) {
             float a = 1.0f - sqrtf(d2) / R;
             c->bandA[i] = a * (0.45f + 0.55f * a) * (0.7f + 0.3f * Limb_Hash(weld[i], 9));
+            if (neckCut) {
+                c->bandA[i] = 0.35f + 0.65f * c->bandA[i]; // never a faint tint: wet red as far as it runs
+            }
+        }
+        if (neckCut && keepNeck && c->bandA[i] < 0.55f && Limb_Hash(weld[i], 13) > (wet ? 0.72f : 0.88f)) {
+            // [C3 decap] the severed head: spatter over the face, away from the neck too (the blast / the fall) -
+            // drops with skin between them, denser on the wet side
+            c->bandA[i] = 0.5f + 0.3f * Limb_Hash(weld[i], 15);
         }
     }
     for (i = 0; i + 2 < c->numIdx; i += 3) {
@@ -1723,6 +1817,7 @@ int R_LimbMaskFor(const trRefEntity_t *ent)
         return LIMB_KEEP | (k << 16) | minus;
     }
     mask = ent->e.surfaces[31] | (((ent->e.surfaces[30] >> 4) & 0xf) << 8) | ((ent->e.surfaces[30] & 0x04) ? (1 << LIMB_WAIST) : 0)
+         | ((ent->e.surfaces[30] & 0x08) ? (1 << LIMB_NECK) : 0)
          | (r_coopLimbTest->integer & LIMB_CUTBITS);
     mask &= LIMB_CUTBITS;
     {
@@ -1803,7 +1898,8 @@ qboolean R_LimbSurfaceHasCap(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
     c    = Limb_Find(sf, mask);
     Limb_SkdFor(skel); // front end: the .skd read happens here, never on the backend
     // not built yet: say yes so the first frame's cap pass builds it (an empty cap pass emits nothing)
-    return (qboolean)(!c || c->numLoops > 0 || c->numCEdges > 0);
+    // [C3 decap] or a soak with no rim (the severed head's blotches): the blood pass must still be queued
+    return (qboolean)(!c || c->numLoops > 0 || c->numCEdges > 0 || c->numBand > 0);
 }
 
 // This frame's rim: per closed loop, lerp the welded crossing edges at their (jittered) t, then roughen it - an

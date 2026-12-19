@@ -1129,7 +1129,7 @@ void CoopLimbGib::Launch(
                 // no second head) and the third skin bit (gloves, bug-2080)
                 edict->s.surfaces[i] = victim->edict->s.surfaces[j]
                                      & (MDL_SURFACE_SKINOFFSET_BIT0 | MDL_SURFACE_SKINOFFSET_BIT1
-                                        | (cut == 12 ? (MDL_SURFACE_NODRAW | MDL_SURFACE_SKINOFFSET_BIT2) : 0));
+                                        | (cut >= 12 ? (MDL_SURFACE_NODRAW | MDL_SURFACE_SKINOFFSET_BIT2) : 0));
                 break;
             }
         }
@@ -1157,7 +1157,7 @@ void CoopLimbGib::Launch(
     m_vJ    = m_vRootM + (nextM - m_vRootM) * 0.5f;
     m_fHalf = (nextM - m_vRootM).length() * 0.5f;
     m_fHalf = m_fHalf < 3.0f ? 3.0f : (m_fHalf > 14.0f ? 14.0f : m_fHalf);
-    m_fRad  = cut == 12 ? 6.0f : 3.5f; // [dismember C3] a chest is ~11 u deep: its spine rides ~6 u over the floor
+    m_fRad  = cut == 12 ? 6.0f : (cut == 13 ? 4.5f : 3.5f); // [dismember C3] a chest is ~11 u deep: its spine rides ~6 u over the floor; a head ~9 u
 
     // the victim's joint, now: the piece starts exactly where it was, turned the way it was
     ((Animate *)victim)->GetTagPositionAndOrientation(tR, &ov);

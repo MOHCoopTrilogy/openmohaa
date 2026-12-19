@@ -4278,6 +4278,9 @@ all AI stutter and stop shooting - and that was server-sim LOAD, not a bad hook:
     be guaranteed.
 =================
 */
+int CoopGoreTier(void);    // [C3 decap] defined with the limb cuts below
+#define COOP_LIMB_NECKBIT 0x2000 // [C3 decap] (the limb table below has the full layout)
+
 void Sentient::CoopGoreTryDecapitate(int meansofdeath, Entity *inflictor)
 {
     static cvar_t *pOn = NULL, *pChance = NULL, *pBudget = NULL, *pDbg = NULL;
@@ -4381,6 +4384,29 @@ void Sentient::CoopGoreTryDecapitate(int meansofdeath, Entity *inflictor)
                 gi.Printf("^~^~^ DECAPFORCE FAILED ent=%d - frame budget full at t=%.2f\n", entnum, level.time);
             }
             return;
+        }
+    }
+
+    {
+        // [C3 decap, user 2026-12-18 "the heads look clean"] Full gore: the head comes off as limb cut 13 - torn and
+        // bloody at both ends. Low / Off and coop_limbNeck 0 (the rollback) keep the head gib below exactly as it was.
+        static cvar_t *pNeck = NULL;
+        if (!pNeck) {
+            pNeck = gi.Cvar_Get("coop_limbNeck", "1", CVAR_ARCHIVE);
+        }
+        // the converted disc rigs (models/human/ea_* / fl_*) are skipped: their head meshes are open at the neck, so
+        // the cut left a see-through rim with no cap (QA gal34c) - they keep what they had (no decap)
+        if (pNeck->integer && CoopGoreTier() >= 2 && !(CoopLimbBits() & COOP_LIMB_NECKBIT)
+            && !strstr(model.c_str(), "/ea_") && !strstr(model.c_str(), "/fl_")) {
+            CoopNeckSplit(meansofdeath);
+            if (CoopLimbBits() & COOP_LIMB_NECKBIT) {
+                sBudgetCount++;
+                if (bForced) {
+                    gi.Printf("^~^~^ DECAPFORCE fired ent=%d mod=%d model=%s (neck cut)\n", entnum, meansofdeath, model.c_str());
+                }
+                return;
+            }
+            // no head tag on this rig: fall through to the head gib (the neck cut needs no "head" surface - disc rigs have none)
         }
     }
 
@@ -5185,11 +5211,18 @@ attached at the cut bone and aimed along it, on the script's clock (m_bCoopArter
 // Body bit: s.surfaces[30] bit 2 (0x04; on a body that bit is free - it means "next joint gone" only on a KEEP piece).
 #define COOP_LIMB_WAIST     12
 #define COOP_LIMB_WAISTBIT  0x1000
+// [C3 decap, user 2026-12-18 "make the heads look disfigured when they come off"] THE NECK is cut 13: Bip01 Head and
+// everything on it (helmet, cap, eyes), split where the neck's weights cross from Bip01 Neck to Bip01 Head. Like the
+// waist it is never rolled by the limb rules; CoopGoreTryDecapitate takes the head this way at Full gore.
+// Body bit: s.surfaces[30] bit 3 (0x08; free on a body - it means "hand / foot gone" only on a KEEP piece).
+#define COOP_LIMB_NECK      13
+// COOP_LIMB_NECKBIT 0x2000: defined above CoopGoreTryDecapitate, which comes first in this file
 #define COOP_LIMB_UPPERBITS (1 | 2 | 4 | 8 | 256 | 512) // the arms and hands: they go with the torso
-static const char *const s_coopLimbRoot[COOP_LIMB_CUTS + 1] = {
+static const char *const s_coopLimbRoot[COOP_LIMB_CUTS + 2] = {
     "Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 R Thigh", "Bip01 R Calf",
     "Bip01 L Thigh",    "Bip01 L Calf",    "Bip01 R Hand",     "Bip01 L Hand",    "Bip01 R Foot",  "Bip01 L Foot",
-    "Bip01 Spine1"}; // (not Bip01 Spine: the thighs hang off it in these rigs)
+    "Bip01 Spine1", // (not Bip01 Spine: the thighs hang off it in these rigs)
+    "Bip01 Head"};   // [C3 decap] the neck
 static const int s_coopLimbLoc[COOP_LIMB_CUTS] = {
     HITLOC_R_ARM_UPPER, HITLOC_R_ARM_LOWER, HITLOC_L_ARM_UPPER, HITLOC_L_ARM_LOWER, HITLOC_R_LEG_UPPER, HITLOC_R_LEG_LOWER,
     HITLOC_L_LEG_UPPER, HITLOC_L_LEG_LOWER, HITLOC_R_HAND,      HITLOC_L_HAND,      HITLOC_R_FOOT,      HITLOC_L_FOOT};
@@ -5197,7 +5230,7 @@ static const int s_coopLimbLoc[COOP_LIMB_CUTS] = {
 static const int s_coopLimbCovers[COOP_LIMB_CUTS] = {
     1 | 2 | 256, 2 | 256, 4 | 8 | 512, 8 | 512, 16 | 32 | 1024, 32 | 1024, 64 | 128 | 2048, 128 | 2048, 256, 512, 1024, 2048};
 // tag-name pieces riding each cut (weapon tags hang off the hand bones)
-static const char *const s_coopLimbTags[COOP_LIMB_CUTS + 1][8] = {
+static const char *const s_coopLimbTags[COOP_LIMB_CUTS + 2][8] = {
     {" r upperarm", " r forearm", " r hand", " r finger", "relbow", "rwrist", "weapon_right", NULL},
     {" r forearm", " r hand", " r finger", "rwrist", "weapon_right", NULL},
     {" l upperarm", " l forearm", " l hand", " l finger", "lelbow", "lwrist", "weapon_left", NULL},
@@ -5212,6 +5245,8 @@ static const char *const s_coopLimbTags[COOP_LIMB_CUTS + 1][8] = {
     {" l foot", " l toe", "lankle", NULL},
     // the waist: everything over the pelvis (the arm and hand cuts' tags are added by CoopLimbTagInCut)
     {" spine1", " spine2", " neck", " head", "clavicle", "helmet", "eyes", NULL},
+    // [C3 decap] the neck: the head and what rides it
+    {" head", "helmet", "eyes", NULL},
 };
 
 // The blast in progress (weaputils.cpp RadiusDamage / CoopShrapFragment set these around each victim's Damage(),
@@ -5262,7 +5297,7 @@ static qboolean CoopLimbTagInCut(const char *tagName, int bits)
     if (bits & COOP_LIMB_WAISTBIT) {
         bits |= COOP_LIMB_UPPERBITS;
     }
-    for (i = 0; i <= COOP_LIMB_CUTS; i++) {
+    for (i = 0; i <= COOP_LIMB_NECK; i++) {
         if (!(bits & (1 << i))) {
             continue;
         }
@@ -5279,7 +5314,8 @@ static cvar_t *g_coopLimbDbgPool = NULL;
 
 int Sentient::CoopLimbBits(void)
 {
-    return edict->s.surfaces[31] | (((edict->s.surfaces[30] >> 4) & 0xf) << 8) | ((edict->s.surfaces[30] & 0x04) ? COOP_LIMB_WAISTBIT : 0);
+    return edict->s.surfaces[31] | (((edict->s.surfaces[30] >> 4) & 0xf) << 8) | ((edict->s.surfaces[30] & 0x04) ? COOP_LIMB_WAISTBIT : 0)
+         | ((edict->s.surfaces[30] & 0x08) ? COOP_LIMB_NECKBIT : 0);
 }
 
 // [dismember C3] the gore setting: 0 Off, 1 Low (limbs come off only to blasts, and only from the dead or the dying
@@ -6005,7 +6041,7 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
         s_iFrame = level.framenum;
         s_iThis  = 0;
     }
-    if (s_iThis >= (cut == COOP_LIMB_WAIST ? 6 : 4) || (t = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[cut])) < 0) {
+    if (s_iThis >= (cut >= COOP_LIMB_WAIST ? 6 : 4) || (t = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[cut])) < 0) {
         return; // (the torso always gets through: it must never be left drawn nowhere)
     }
     s_iThis++;
@@ -6021,6 +6057,9 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
     }
     if (cut == COOP_LIMB_WAIST) {
         nextName = "Bip01 Neck";
+    }
+    if (cut == COOP_LIMB_NECK) {
+        nextName = NULL; // the head bone runs up its own +X: CoopLimbGib takes 7 u along it
     }
     GetTagPositionAndOrientation(t, &o);
     dir = Vector(o.origin) - m_vCoopLimbFrom;
@@ -6049,6 +6088,13 @@ void Sentient::CoopLimbThrow(int cut, int prev, qboolean corpse)
         vel = dir * (300.0f + 250.0f * sp) * (0.8f + G_Random(0.4f));
         vel[2] += 280.0f + 170.0f * sp + G_Random(80.0f);
         avel = Vector(G_CRandom(1.0f), G_CRandom(1.0f), G_CRandom(1.0f)) * (600.0f + G_Random(400.0f));
+    }
+    if (cut == COOP_LIMB_NECK && !m_bCoopLimbBlast) {
+        // [C3 decap, QA gal29c/nkR] knocked along the shot the head landed right back on the stump of a body falling the
+        // same way - it read as still attached. Off to one side and clear of him: 1.5-3 m, a low arc, rolling.
+        Vector side(-dir[1], dir[0], 0.0f);
+        vel = dir * (150.0f + 120.0f * sp) * (0.8f + G_Random(0.4f)) + side * ((G_Random() < 0.5f ? -1.0f : 1.0f) * (70.0f + G_Random(70.0f)));
+        vel[2] = 90.0f + G_Random(60.0f);
     }
     if (cut == COOP_LIMB_WAIST) {
         // half a man is ~40 kg: thrown lower and shorter than an arm, turning slowly end over end
@@ -6105,7 +6151,7 @@ void Sentient::CoopWaistSplit(Entity *attacker, int meansofdeath, qboolean corps
 {
     int prev = CoopLimbBits(), i;
 
-    if ((prev & COOP_LIMB_WAISTBIT) || gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[COOP_LIMB_WAIST]) < 0) {
+    if ((prev & (COOP_LIMB_WAISTBIT | COOP_LIMB_NECKBIT)) || gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[COOP_LIMB_WAIST]) < 0) {
         return;
     }
     edict->s.surfaces[30] |= 0x04;
@@ -6130,6 +6176,49 @@ void Sentient::CoopWaistSplit(Entity *attacker, int meansofdeath, qboolean corps
     if (g_coopLimbDbgPool && g_coopLimbDbgPool->integer) {
         gi.Printf("^~^~^ LIMBWAIST ent=%d prev=%d now=%d mod=%d corpse=%d attacker=%d t=%.2f\n", entnum, prev, CoopLimbBits(),
                   meansofdeath, corpse ? 1 : 0, attacker ? attacker->entnum : -1, level.time);
+    }
+}
+
+// [C3 decap, user 2026-12-18] THE NECK: the head (Bip01 Head and everything on it - a helmet or cap goes with it) flies
+// as a limb piece capped underneath (torn neck, bone stub, wet soak running up over the face); the body keeps a capped,
+// soaked neck stump with a drip and a pool. Dead only: called from CoopGoreTryDecapitate after its own gates (weapon,
+// chance, per-frame budget). The renderer draws both ends from the bone weights - no per-model art, no surface names.
+void Sentient::CoopNeckSplit(int meansofdeath)
+{
+    int prev = CoopLimbBits(), i;
+
+    if ((prev & (COOP_LIMB_NECKBIT | COOP_LIMB_WAISTBIT)) || gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[COOP_LIMB_NECK]) < 0) {
+        return;
+    }
+    // [C3 decap, QA gal33c] a registered helmet / cap pops FIRST, as its own HelmetObject: the head piece copies the
+    // surfaces already hidden. Popped later (the engine's head-hit pop runs after the kill) it left two - one on the
+    // flying head and one thrown off the body.
+    if (WearingHelmet()) {
+        ProcessEvent(EV_Sentient_PopHelmet);
+    }
+    edict->s.surfaces[30] |= 0x08;
+    CoopLimbCleanAttachments(COOP_LIMB_NECKBIT); // a wound prop or a HelmetObject riding the head tags
+    for (i = 0; i < 2; i++) {
+        if (m_pCoopLimbDrip[i]) {
+            const char *tn = gi.Tag_NameForNum(edict->tiki, m_pCoopLimbDrip[i]->edict->s.tag_num & TAG_MASK);
+            if (tn && CoopLimbTagInCut(tn, COOP_LIMB_NECKBIT)) {
+                m_pCoopLimbDrip[i]->PostEvent(EV_Remove, 0);
+                m_pCoopLimbDrip[i] = NULL;
+            }
+        }
+    }
+    CoopLimbThrow(COOP_LIMB_NECK, prev, qtrue);
+    CoopGoreBloodBurst(COOP_LIMB_NECKBIT);
+    CoopLimbAttachDrip(COOP_LIMB_NECK, qtrue);
+    m_bCoopHeadGore = qtrue; // the face logic must not re-skin a head that is gone
+    {
+        static cvar_t *pDbg = NULL;
+        if (!pDbg) {
+            pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
+        }
+        if (pDbg->integer) {
+            gi.Printf("^~^~^ LIMBNECK ent=%d mod=%d prev=%d t=%.2f\n", entnum, meansofdeath, prev, level.time);
+        }
     }
 }
 
@@ -6161,6 +6250,9 @@ void Sentient::CoopGoreBloodBurst(int bits)
     }
     if (bits & COOP_LIMB_WAISTBIT) {
         first = COOP_LIMB_WAIST; // the waist outranks any limb
+    }
+    if (bits & COOP_LIMB_NECKBIT) {
+        first = COOP_LIMB_NECK; // [C3 decap] the neck stump
     }
     c     = centroid;
     stump = c;
@@ -8699,7 +8791,7 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
     if (!pDbg) {
         pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
     }
-    if (step < 0 || step > 10 || cut < -1 || cut > COOP_LIMB_WAIST || !edict->tiki || (step == 0) != (cut == -1)) {
+    if (step < 0 || step > 10 || cut < -1 || cut > COOP_LIMB_NECK || !edict->tiki || (step == 0) != (cut == -1)) {
         return;
     }
     p = centroid;

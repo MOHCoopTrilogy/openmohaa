@@ -179,6 +179,7 @@ protected:
     void             CoopLimbCut(int bits, Entity *attacker, int meansofdeath, qboolean corpse); // HZM coop [dismember C1] apply a cut (s.surfaces[31])
     void             CoopLimbThrow(int cut, int prev, qboolean corpse); // HZM coop [dismember C2] the piece flies
     void             CoopWaistSplit(Entity *attacker, int meansofdeath, qboolean corpse); // HZM coop [dismember C3] torso off at the waist
+    void             CoopNeckSplit(int meansofdeath); // HZM coop [C3 decap] the head off as a limb cut (torn, bloody, both ends)
     void             CoopGoreBloodBurst(int bits); // HZM coop [dismember C2] ground splash + wall spatter of a cut / blast
     int              CoopLimbBits(void); // HZM coop [dismember C1] all 12 cut bits (s.surfaces[31] + [30] bits 4-7)
     int              CoopLimbIndexForPos(const Vector &pos); // HZM coop [dismember C1] a corpse hit -> the nearest limb segment
