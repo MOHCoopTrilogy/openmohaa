@@ -825,7 +825,29 @@ void CG_ImpactMark(
                 cgi.Cvar_Set("r_marksOnTriangleMeshes", "1");
             }
         }
-        numFragments = CG_GetMarkFragments(4, originalPoints, projection, markPoints, markFragments, fRadiusSquared);
+        if (CG_IsWallBloodShader(markShader) && pTriMarks) {
+            // [C3 wall blood, QA gal35d] the WALL first, without the triangle meshes: with them on, the bushes and rock
+            // models in front of a wall filled the fragment budget, every one of them failed the facing filter below,
+            // and the spatter was dropped whole (the "invisible on dark rock" marks - the runs, which never raised it,
+            // drew). Only a wall that yields nothing (a converted disc map's soup) takes the triangle-mesh pass.
+            int nRaw, nWall, nTri = -1;
+            cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
+            numFragments = CG_GetMarkFragments(4, originalPoints, projection, markPoints, markFragments, fRadiusSquared);
+            nRaw         = numFragments;
+            numFragments = CG_WallBloodFilterFragments(markPoints, markFragments, numFragments, info.axis[0]);
+            nWall        = numFragments;
+            if (!numFragments) {
+                cgi.Cvar_Set("r_marksOnTriangleMeshes", "1");
+                numFragments = CG_GetMarkFragments(4, originalPoints, projection, markPoints, markFragments, fRadiusSquared);
+                nTri         = numFragments;
+            }
+            if (cgi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+                cgi.Printf("^~^~^ WBFRAG at (%.0f %.0f %.0f) n=(%.2f %.2f %.2f) r=%.0f raw=%d wall=%d tri=%d\n", origin[0],
+                           origin[1], origin[2], dir[0], dir[1], dir[2], fSScale, nRaw, nWall, nTri);
+            }
+        } else {
+            numFragments = CG_GetMarkFragments(4, originalPoints, projection, markPoints, markFragments, fRadiusSquared);
+        }
         if (pTriMarks) {
             cgi.Cvar_Set("r_marksOnTriangleMeshes", "0");
         }
@@ -851,6 +873,18 @@ void CG_ImpactMark(
         info.colors[3] = (int)(alpha * 255.0);
     }
 
+    if (CG_IsWallBloodShader(markShader) && cgi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+        int q;
+        if (cgi.Cvar_Get("coop_wbWhite", "0", 0)->integer) { // DEBUG: the wall spatter drawn full white
+            info.colors[0] = info.colors[1] = info.colors[2] = info.colors[3] = 255;
+        }
+        cgi.Printf("^~^~^ WBFRAG col=(%d %d %d %d) shader=%d\n", info.colors[0], info.colors[1], info.colors[2], info.colors[3], markShader);
+        for (q = 0; q < numFragments; q++) {
+            vec3_t *pt = &markPoints[markFragments[q].firstPoint];
+            cgi.Printf("^~^~^ WBFRAG  frag %d idx=%d np=%d p0=(%.1f %.1f %.1f)\n", q, markFragments[q].iIndex,
+                       markFragments[q].numPoints, (*pt)[0], (*pt)[1], (*pt)[2]);
+        }
+    }
     info.fSCenter = fSCenter;
     info.fTCenter = fTCenter;
     VectorCopy(origin, info.origin);
@@ -863,6 +897,9 @@ void CG_ImpactMark(
     // the wall does not land on the floor below it: drop every world fragment whose face is more than ~45 degrees off.
     if (CG_IsWallBloodShader(markShader)) {
         numFragments = CG_WallBloodFilterFragments(markPoints, markFragments, numFragments, info.axis[0]);
+        if (cgi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+            cgi.Printf("^~^~^ WBFRAG kept=%d temporary=%d\n", numFragments, (int)temporary);
+        }
         if (!numFragments) {
             return;
         }
@@ -1197,6 +1234,7 @@ typedef struct {
     float  quadW;      // trail quad width; the trail itself is wb_runWidth of it
     float  stall;      // phase of the speed stutter
     int    var, bead;
+    byte   col[3];     // [C3] the floor blood's dark red, lit at the drop (the runs match the rest of the blood)
 } wbRun_t;
 
 static wbRun_t      s_wbRuns[WB_MAX_RUNS];
@@ -1342,7 +1380,10 @@ static void CG_WbQuad(
     info.fTCenter       = tBase;
     info.texCoordScaleS = 0.5f / hw;
     info.texCoordScaleT = tScale;
-    info.colors[0] = info.colors[1] = info.colors[2] = info.colors[3] = 255;
+    info.colors[0] = r->col[0];
+    info.colors[1] = r->col[1];
+    info.colors[2] = r->col[2];
+    info.colors[3] = 255;
     VectorAdd(org, r->n, v);
     info.leafnum = cgi.CM_PointLeafnum(v);
 
@@ -1540,6 +1581,23 @@ void CG_WallBloodRunsStart(
             r->len = target;
         }
         r->active     = 1;
+        {
+            vec3_t vL, vAir;
+            VectorMA(p, 24.0f, n, vAir); // in the open air in front of the wall (the grid inside the rock is black)
+            cgi.R_GetLightingForDecal(vL, n, vAir);
+            {
+                vec3_t vL2;
+                int    k2;
+                vAir[2] -= 40.0f; // no darker than the floor at the foot of the wall (as the spatter, cg_ents.c)
+                cgi.R_GetLightingForDecal(vL2, n, vAir);
+                for (k2 = 0; k2 < 3; k2++) {
+                    vL[k2] = vL2[k2] > vL[k2] ? vL2[k2] : vL[k2];
+                }
+            }
+            r->col[0] = (byte)Com_Clamp(0, 255, 0.21f * vL[0]);
+            r->col[1] = (byte)Com_Clamp(0, 255, 0.014f * vL[1]);
+            r->col[2] = (byte)Com_Clamp(0, 255, 0.009f * vL[2]);
+        }
         r->parentTime = cg.time;
         r->startTime  = cg.time + 150 + k * 250 + (int)(rd * 350.0f);
         r->dur        = (int)((1500.0f + r->len * 70.0f) * (0.8f + 0.4f * rs)); // QA r3: 900 + 45 L read as a flick
@@ -1710,6 +1768,18 @@ void CG_AddMarks(void)
         // grab next now, so if the local entity is freed we
         // still have it
         pNext = pMark->nextMark;
+        if (CG_IsWallBloodShader(pMark->markShader) && (cg.time / 1000) != ((cg.time - cg.frametime) / 1000)
+            && cgi.Cvar_Get("coop_wbWhite", "0", 0)->integer) {
+            cgi.Printf("^~^~^ WBMARK t=%d kill=%d pvs=%d cull=%d pos=(%.0f %.0f %.0f) r=%.0f polys=%d mod=(%d %d %d %d) idx=%d\n",
+                       pMark->time, pMark->killTime, (int)cgi.CM_LeafInPVS(viewleafnum, pMark->leafnum),
+                       (int)CG_FrustumCullSphere(pMark->pos, pMark->radius), pMark->pos[0], pMark->pos[1], pMark->pos[2],
+                       pMark->radius, pMark->markPolys ? pMark->markPolys->numVerts : -1,
+                       pMark->markPolys ? pMark->markPolys->verts[0].modulate[0] : -1,
+                       pMark->markPolys ? pMark->markPolys->verts[0].modulate[1] : -1,
+                       pMark->markPolys ? pMark->markPolys->verts[0].modulate[2] : -1,
+                       pMark->markPolys ? pMark->markPolys->verts[0].modulate[3] : -1,
+                       pMark->markPolys ? pMark->markPolys->iIndex : -99);
+        }
 
         // see if it is time to completely remove it
         {
@@ -1859,16 +1929,9 @@ void CG_AddMarks(void)
             }
         }
 
-        // wall blood is a multiply STAIN with a premultiplied texture (GL_DST_COLOR GL_ONE_MINUS_SRC_ALPHA): its fade must
-        // scale rgb with alpha, or a fading mark would brighten the wall instead of letting go of it
-        if (CG_IsWallBloodShader(pMark->markShader) || CG_IsWallBloodRunShader(pMark->markShader)) {
-            for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {
-                for (j = 0; j < pPoly->numVerts; j++) {
-                    pPoly->verts[j].modulate[0] = pPoly->verts[j].modulate[1] = pPoly->verts[j].modulate[2] =
-                        pPoly->verts[j].modulate[3];
-                }
-            }
-        }
+        // [C3, user 2026-12-18] wall blood is alpha-blended in the floor blood's colour now (scripts/coop_wallblood.shader):
+        // the fade is alpha alone. (The multiply stain it replaced copied alpha into rgb here every frame - under the new
+        // blend that drew the marks and runs WHITE: QA gal31w.)
 
         for (pPoly = pMark->markPolys; pPoly; pPoly = pPoly->nextPoly) {
             if (pPoly->iIndex < 0) {
