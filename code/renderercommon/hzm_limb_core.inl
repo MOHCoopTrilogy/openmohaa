@@ -9,6 +9,8 @@ static cvar_t *r_coopLimbTest = NULL;
 #define LIMB_WAIST    12
 #define LIMB_NECK     13 // [C3 decap, user 2026-12-18 "heads look disfigured"] Bip01 Head and everything on it
 #define LIMB_KEEP     0x40000000 // mask flag: draw ONLY cut (mask >> 16) & 0xf minus the low bits (a flying piece)
+#define LIMB_JAW      0x10000000 // [gore109 coop_headDamage] the severed head's jaw is smashed (crater byte zone 63)
+#define LIMB_JAW_ZONE 63
 static const char *const s_cutRoots[LIMB_NUM_CUTS][2] = {
     {"Bip01 R UpperArm", "helper Relbow"},
     {"Bip01 R Forearm", NULL},
@@ -39,7 +41,8 @@ typedef struct {
     skelHeaderGame_t *skel;
     int               numBones;
     unsigned short    chain[LIMB_MAX_BONES]; // cut bits whose chain contains this skd bone
-    short             zb[13], zc[13];        // C2 craters: the zone bones / their child joints (-1 = not in this skd)
+    short             zb[14], zc[14];        // C2 craters: the zone bones / their child joints (-1 = not in this skd)
+    short             jawBone;               // [gore109] the JAW_open morph target (a pseudo-bone of a head skd), -1 = none
     unsigned short    zmem[LIMB_MAX_BONES];  // C2 craters: zone bits whose limb this bone belongs to
     qboolean          ok;
 } limbSkd_t;
@@ -147,6 +150,13 @@ static const limbSkd_t *Limb_SkdFor(skelHeaderGame_t *skel)
         }
     }
     Limb_SkdZones(e, names);
+    e->jawBone = -1;
+    for (b = 0; b < e->numBones; b++) {
+        if (!Q_stricmpn(names[b], "JAW_open", 8)) {
+            e->jawBone = (short)b;
+            break;
+        }
+    }
     e->ok = qtrue;
     return e;
 }
@@ -298,7 +308,7 @@ static int Limb_SplitFor(limbSplit_t *list, int *keys, int *n, int key0, int key
 
 #define LIMB_CHUNK       0x20000000 // mask flag: the entity carries crater bytes (s_chunk)
 #define LIMB_NUM_CH      5
-#define LIMB_NUM_ZB      13
+#define LIMB_NUM_ZB      14 // [gore109] 13 = Bip01 Head (the severed head only: coop_headDamage)
 #define LIMB_MAX_DERIVED 2000
 #define LIMB_MAX_PLAN    32
 
@@ -307,6 +317,7 @@ static byte s_chunk[LIMB_NUM_CH]; // the current entity's crater bytes, set by R
 // pack .skd planned its own crater from its own ray (Heer mess kit: R 12.6 against the body's 10.9) and capped a red
 // bowl in the kit, standing out past the body. Gear meshes stay whole.
 static skelHeaderGame_t *s_chunkBody;
+static const dtiki_t    *s_lastChunkTiki; // the tiki s_chunkBody was picked for (a severed head picks its head .skd)
 
 static int Limb_ChunkMask(const skelHeaderGame_t *skel, int mask)
 {
@@ -315,10 +326,12 @@ static int Limb_ChunkMask(const skelHeaderGame_t *skel, int mask)
 
 static const char *const s_zbName[LIMB_NUM_ZB] = {
     "Bip01 Pelvis", "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 R UpperArm", "Bip01 R Forearm",
-    "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 R Thigh", "Bip01 R Calf", "Bip01 L Thigh", "Bip01 L Calf", "Bip01 Neck"};
+    "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 R Thigh", "Bip01 R Calf", "Bip01 L Thigh", "Bip01 L Calf", "Bip01 Neck",
+    "Bip01 Head"};
 static const char *const s_zbChild[LIMB_NUM_ZB] = {
     "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 Neck", "Bip01 R Forearm", "Bip01 R Hand",
-    "Bip01 L Forearm", "Bip01 L Hand", "Bip01 R Calf", "Bip01 R Foot", "Bip01 L Calf", "Bip01 L Foot", "Bip01 Head"};
+    "Bip01 L Forearm", "Bip01 L Hand", "Bip01 R Calf", "Bip01 R Foot", "Bip01 L Calf", "Bip01 L Foot", "Bip01 Head",
+    "-"}; // the head has no child joint: its crater height comes from the head's own vertices (Limb_PlanFor)
 // the bones whose vertices a crater on the zone bone may cut - a fixed table: the helper hierarchy is irregular
 // (helper Relbow hangs under helper Lshoulder02 under helper Rshoulder), and "shares vertices" pulled the spine into
 // the Frontline arm (offline v14). NULL row = the torso set.
@@ -335,7 +348,8 @@ static const char *const s_zbLimb[LIMB_NUM_ZB][5] = {
     {"Bip01 R Calf", "helper Rknee", "helper Rankle", NULL},
     {"Bip01 L Thigh", "helper Lknee", "helper Lhip", "helper Lhip01", NULL},
     {"Bip01 L Calf", "helper Lknee", "helper Lankle", NULL},
-    {NULL}};
+    {NULL},
+    {"Bip01 Head", NULL}};
 static const float s_chSize[3] = {7.0f, 10.0f, 14.0f}; // raw skeletor units
 static const float s_chFrac[3] = {0.5f, 0.65f, 0.8f};  // ... capped at this fraction of the limb's own radius
 
@@ -585,6 +599,24 @@ static const limbPlan_t *Limb_PlanFor(skelHeaderGame_t *skel, const limbSkd_t *s
             }
         }
         ac = 0.5f * Lb;
+        if (zi == 13) {
+            // [gore109 coop_headDamage] the head bone runs up from the neck joint and has no child: the crater sits at
+            // 55 % of the head's height (temple / eye level), measured on the skinned head itself
+            float mx = 0.0f;
+            for (i = 0, s = skel->pSurfaces; i < ns && s; i++, s = s->pNext) {
+                const skeletorVertex_t *hv = s->pVerts;
+                int                     j;
+                for (j = 0; j < s->numVerts; j++, hv = Limb_NextVert(hv)) {
+                    vec3_t lc;
+                    if (!Limb_VertMember(hv, sk, zi)) continue;
+                    Limb_ToLocal(B, &P[i][j * 3], lc);
+                    if (lc[0] > mx) mx = lc[0];
+                }
+            }
+            if (mx > 3.0f) {
+                ac = 0.55f * mx;
+            }
+        }
         VectorSet(u, 0.0f, side == 0 ? 1.0f : (side == 2 ? -1.0f : 0.0f), side == 1 ? 1.0f : (side == 3 ? -1.0f : 0.0f));
 
         // the limb's real cross-section centre at ac (the retail arm's bone runs along the sleeve's inner side: a ray
@@ -999,7 +1031,14 @@ static limbCut_t *Limb_BuildChunks(skelHeaderGame_t *skel, skelSurfaceGame_t *sf
     Cc = (float *)ri.Malloc(nv * sizeof(float));
     v  = sf->pVerts;
     for (i = 0; i < nv; i++, v = Limb_NextVert(v)) {
-        Cc[i] = Limb_VertChain(v, sk, mask & LIMB_CUTBITS);
+        if (mask & LIMB_KEEP) {
+            // [gore109] the severed head: removed = off the head chain (as Limb_Build's KEEP rule)
+            float ck = Limb_VertChain(v, sk, 1 << ((mask >> 16) & 0xf)), cm = Limb_VertChain(v, sk, mask & LIMB_CUTBITS);
+            Cc[i] = 1.0f - ck + cm;
+            Cc[i] = Cc[i] < 0.0f ? 0.0f : (Cc[i] > 1.0f ? 1.0f : Cc[i]);
+        } else {
+            Cc[i] = Limb_VertChain(v, sk, mask & LIMB_CUTBITS);
+        }
     }
     for (z = 0; z < nz; z++) {
         const limbCrater_t *Z = &pl->z[zs[z]];
@@ -1417,6 +1456,20 @@ static limbCut_t *Limb_BuildChunks(skelHeaderGame_t *skel, skelSurfaceGame_t *sf
                 else if (remap[i] >= 0) c->splitA[remap[i]] = a;
             }
             ri.Free(rim);
+            if (mask & LIMB_KEEP) {
+                // [gore109] the severed head: the neck's soak collar and the face spatter of Limb_Build, wider here -
+                // a head blown open is bloodier all over than a clean decap
+                for (i = 0; i < nv; i++) {
+                    if (C[i] > 0.5f) continue;
+                    if (Cc[i] > 0.02f) {
+                        float a2 = 0.35f + 1.2f * Cc[i];
+                        c->bandA[i] = MAX(c->bandA[i], a2 > 0.95f ? 0.95f : a2);
+                    }
+                    if (Limb_Hash(wid[i], 13) > 0.78f) {
+                        c->bandA[i] = MAX(c->bandA[i], 0.5f + 0.3f * Limb_Hash(wid[i], 15));
+                    }
+                }
+            }
         }
         c->bandIdx = (int *)ri.Malloc((c->numIdx + 1) * sizeof(int));
         for (i = 0; i + 2 < c->numIdx; i += 3) {
@@ -1457,6 +1510,109 @@ done:
 }
 
 // xyz: the surface's skinned positions (stride 4) - only used to weld seam duplicates, so any pose works
+// [gore109 coop_headDamage] THE SMASHED JAW. The face's own JAW_open morph says which vertices are the jaw and which
+// way it opens; the severed head's jaw is pushed far past it (the chin ~3 u down) and swung sideways about the skull,
+// more at the chin than at the cheek - a broken hinge, hanging wrong. Applied to this pass's skinned vertices in place,
+// every pass alike (body, cap, blood, shadow), so all of them agree. Per surface, built once.
+typedef struct {
+    skelSurfaceGame_t *sf;
+    int                n;       // jaw vertices
+    int               *vi;      // their indexes
+    float             *d;       // their displacement in the first weight's bone frame (raw skeletor units)
+    int               *bone;    // that bone
+} limbJaw_t;
+#define LIMB_MAX_JAW 16
+static limbJaw_t s_jaw[LIMB_MAX_JAW];
+static int       s_jawNext;
+
+static const limbJaw_t *Limb_JawFor(skelHeaderGame_t *skel, skelSurfaceGame_t *sf)
+{
+    const limbSkd_t        *sk = Limb_SkdFor(skel);
+    const skeletorVertex_t *v;
+    limbJaw_t              *J;
+    float                   mx = 0.0f, *off;
+    vec3_t                  mean = {0, 0, 0}, lat, xa = {1, 0, 0};
+    int                     i, k, nv = sf->numVerts, cnt = 0;
+
+    for (i = 0; i < LIMB_MAX_JAW; i++) {
+        if (s_jaw[i].sf == sf) {
+            return &s_jaw[i];
+        }
+    }
+    J = &s_jaw[s_jawNext];
+    s_jawNext = (s_jawNext + 1) % LIMB_MAX_JAW;
+    if (J->vi) ri.Free(J->vi);
+    if (J->d) ri.Free(J->d);
+    if (J->bone) ri.Free(J->bone);
+    memset(J, 0, sizeof(*J));
+    J->sf = sf;
+    if (!sk || sk->jawBone < 0 || nv <= 0) {
+        return J;
+    }
+    off = (float *)ri.Malloc((nv + 1) * 3 * sizeof(float));
+    J->vi   = (int *)ri.Malloc((nv + 1) * sizeof(int));
+    J->bone = (int *)ri.Malloc((nv + 1) * sizeof(int));
+    for (i = 0, v = sf->pVerts; i < nv; i++, v = Limb_NextVert(v)) {
+        const skeletorMorph_t *m = (const skeletorMorph_t *)((const byte *)v + sizeof(skeletorVertex_t));
+        for (k = 0; k < v->numMorphs; k++, m++) {
+            if (m->morphIndex == sk->jawBone) {
+                float l = VectorLength(m->offset);
+                if (l > 1e-5f) {
+                    VectorCopy(m->offset, &off[cnt * 3]);
+                    J->vi[cnt]   = i;
+                    J->bone[cnt] = v->numWeights > 0 ? Limb_Weights(v)->boneIndex : -1;
+                    VectorAdd(mean, m->offset, mean);
+                    if (l > mx) mx = l;
+                    cnt++;
+                }
+                break;
+            }
+        }
+    }
+    if (cnt < 4 || mx <= 0.0f) {
+        ri.Free(off);
+        J->n = 0;
+        return J;
+    }
+    VectorNormalize(mean);
+    CrossProduct(xa, mean, lat); // sideways: across the head bone's up axis and the way the jaw opens
+    if (VectorNormalize(lat) < 0.01f) {
+        VectorSet(lat, 0, 0, 1);
+    }
+    J->d = (float *)ri.Malloc(cnt * 3 * sizeof(float));
+    for (i = 0; i < cnt; i++) {
+        float j = VectorLength(&off[i * 3]) / mx; // 1 at the chin, falling off up the cheek
+        // down / open: the morph direction, scaled so the chin moves 3 u (whatever the morph's own scale)
+        VectorScale(&off[i * 3], 3.0f / mx, &J->d[i * 3]);
+        // sideways: the chin 1.8 u to one side, the cheek much less (j^2): the hinge broke on one side
+        VectorMA(&J->d[i * 3], 1.8f * j * j, lat, &J->d[i * 3]);
+    }
+    J->n = cnt;
+    ri.Free(off);
+    return J;
+}
+
+static void Limb_JawDisplace(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, unsigned int baseVertex)
+{
+    const limbJaw_t *J = Limb_JawFor(skel, sf);
+    limbBone_t       B;
+    int              i, lastBone = -2, a, ok = 0;
+    float            sc;
+    for (i = 0; J && i < J->n; i++) {
+        float *p;
+        if (J->bone[i] != lastBone) {
+            lastBone = J->bone[i];
+            ok       = lastBone >= 0 && Limb_Bone(skel, lastBone, &B);
+        }
+        if (!ok) continue;
+        sc = B.s;
+        p  = tess.xyz[baseVertex + J->vi[i]];
+        for (a = 0; a < 3; a++) {
+            p[a] += (J->d[i * 3] * B.M[0][a] + J->d[i * 3 + 1] * B.M[1][a] + J->d[i * 3 + 2] * B.M[2][a]) * sc;
+        }
+    }
+}
+
 static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, const float *xyz)
 {
     const limbSkd_t        *sk = Limb_SkdFor(skel);
@@ -1481,7 +1637,7 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
     if (!sk || nv <= 0 || nt <= 0 || nv > 65535) {
         return c;
     }
-    if ((mask & LIMB_CHUNK) && !(mask & LIMB_KEEP)) {
+    if ((mask & LIMB_CHUNK) && (!(mask & LIMB_KEEP) || ((mask >> 16) & 0xf) == LIMB_NECK)) {
         return Limb_BuildChunks(skel, sf, mask, xyz, sk, Limb_PlanFor(skel, sk), c);
     }
 
@@ -1732,6 +1888,20 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
                 c->bandA[i] = 0.35f + 0.65f * c->bandA[i]; // never a faint tint: wet red as far as it runs
             }
         }
+        if (keepNeck && (mask & LIMB_JAW) && c->bandA[i] < 0.8f) {
+            // [gore109] the smashed jaw: the mouth and chin soaked through, the cheek above in drops
+            const limbJaw_t *J = Limb_JawFor(skel, sf);
+            int              q;
+            for (q = 0; J && q < J->n; q++) {
+                if (J->vi[q] == i) {
+                    float dj = VectorLength(&J->d[q * 3]) / 3.0f;
+                    if (dj > 0.45f || Limb_Hash(weld[i], 17) > 0.55f) {
+                        c->bandA[i] = MAX(c->bandA[i], 0.55f + 0.4f * (dj > 1.0f ? 1.0f : dj));
+                    }
+                    break;
+                }
+            }
+        }
         if (neckCut && keepNeck && c->bandA[i] < 0.55f && Limb_Hash(weld[i], 13) > (wet ? 0.72f : 0.88f)) {
             // [C3 decap] the severed head: spatter over the face, away from the neck too (the blast / the fall) -
             // drops with skin between them, denser on the wet side
@@ -1814,6 +1984,38 @@ int R_LimbMaskFor(const trRefEntity_t *ent)
             minus = (ent->e.surfaces[31] & 0x0f) | (((ent->e.surfaces[31] >> 4) & 3) << 8);
         }
         memset(s_chunk, 0, LIMB_NUM_CH);
+        if (k == LIMB_NECK) {
+            // [gore109 coop_headDamage] the severed head's damage, set by game.dll CoopLimbGib: crater bytes on the head
+            // (zone 13) in s.surfaces[25..29], zone 63 = the smashed jaw. The craters go on the head .skd.
+            int j, any = 0, jaw = 0;
+            for (j = 0; j < LIMB_NUM_CH; j++) {
+                int b = ent->e.surfaces[25 + j];
+                if ((b & 63) == LIMB_JAW_ZONE) {
+                    jaw = 1;
+                } else if (b) {
+                    s_chunk[j] = (byte)b;
+                    any        = 1;
+                }
+            }
+            if (any) {
+                static const dtiki_t *headTiki;
+                if (headTiki != ent->e.tiki || !s_chunkBody) {
+                    int m;
+                    headTiki    = ent->e.tiki;
+                    s_chunkBody = NULL;
+                    for (m = 0; m < headTiki->numMeshes; m++) {
+                        skelHeaderGame_t *sh = ri.TIKI_GetSkel(headTiki->mesh[m]);
+                        const limbSkd_t  *hs = sh ? Limb_SkdFor(sh) : NULL;
+                        if (hs && hs->jawBone >= 0 && hs->zb[13] >= 0) {
+                            s_chunkBody = sh; // the head .skd: the one with the face morphs
+                            break;
+                        }
+                    }
+                }
+                s_lastChunkTiki = NULL; // the body-mesh pick below must run again for the next body
+            }
+            return LIMB_KEEP | (k << 16) | minus | (any && s_chunkBody ? LIMB_CHUNK : 0) | (jaw ? LIMB_JAW : 0);
+        }
         return LIMB_KEEP | (k << 16) | minus;
     }
     mask = ent->e.surfaces[31] | (((ent->e.surfaces[30] >> 4) & 0xf) << 8) | ((ent->e.surfaces[30] & 0x04) ? (1 << LIMB_WAIST) : 0)
@@ -1835,11 +2037,11 @@ int R_LimbMaskFor(const trRefEntity_t *ent)
             any |= s_chunk[k];
         }
         if (any) {
-            static const dtiki_t *bodyTiki;
             mask |= LIMB_CHUNK;
-            if (bodyTiki != ent->e.tiki) {
+            if (s_lastChunkTiki != ent->e.tiki) {
                 int m, best = -1;
-                bodyTiki    = ent->e.tiki;
+                const dtiki_t *bodyTiki = ent->e.tiki;
+                s_lastChunkTiki = ent->e.tiki;
                 s_chunkBody = NULL;
                 for (m = 0; m < bodyTiki->numMeshes; m++) {
                     skelHeaderGame_t  *sh = ri.TIKI_GetSkel(bodyTiki->mesh[m]);
@@ -2295,6 +2497,9 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass
     limbCut_t *c;
     int        i, n = 0, l, nv = sf->numVerts;
 
+    if (mask & LIMB_JAW) {
+        Limb_JawDisplace(skel, sf, baseVertex);
+    }
     mask = Limb_ChunkMask(skel, mask);
     c    = Limb_Find(sf, mask);
 

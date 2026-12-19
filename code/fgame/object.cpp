@@ -1136,6 +1136,37 @@ void CoopLimbGib::Launch(
     }
     edict->s.surfaces[31] = 0;
     edict->s.surfaces[30] = (byte)(0x01 | ((cut & 0xf) << 4) | keepBits); // bit 0 KEEP: 0x80 is a body's L-ankle cut (dismember-28)
+    if (cut == 13) {
+        // [gore109 coop_headDamage, user 2026-12-19 "the face itself deformed... think how rdr2 does it"] the severed head
+        // is destroyed, one of two ways, picked here and sent in the crater bytes s.surfaces[25..29] so every client
+        // draws the same head (renderer hzm_limb_core.inl):
+        //   A  one side of the skull blown open - a crater on the head bone (zone 1 + 13 * 4 + side, size in bits 6-7),
+        //      capped meat and bone, no see-through
+        //   B  the jaw smashed - zone 63: the jaw hangs down and to one side, soaked
+        // coop_headDamage 0 = the v1.10.107 head ("leave some face"). Dev: 2 = always A (coop_headDamageSide 0-3 /
+        // coop_headDamageSize 0-2 when set >= 0), 3 = always B.
+        static cvar_t *pHD = NULL, *pSide = NULL, *pSize = NULL;
+        int            v, side, size;
+
+        if (!pHD) {
+            pHD   = gi.Cvar_Get("coop_headDamage", "1", CVAR_ARCHIVE);
+            pSide = gi.Cvar_Get("coop_headDamageSide", "-1", 0);
+            pSize = gi.Cvar_Get("coop_headDamageSize", "-1", 0);
+        }
+        for (i = 25; i < 30; i++) {
+            edict->s.surfaces[i] = 0;
+        }
+        if (pHD->integer) {
+            v = pHD->integer == 2 ? 0 : (pHD->integer == 3 ? 1 : (G_Random() < 0.5f ? 0 : 1));
+            if (v == 0) {
+                side = pSide->integer >= 0 ? (pSide->integer & 3) : (int)G_Random(4.0f) & 3;
+                size = pSize->integer >= 0 ? (pSize->integer > 2 ? 2 : pSize->integer) : 1 + (G_Random() < 0.5f ? 1 : 0);
+                edict->s.surfaces[25] = (byte)((1 + 13 * 4 + side) | (size << 6));
+            } else {
+                edict->s.surfaces[25] = (byte)(63 | (2 << 6));
+            }
+        }
+    }
 
     // bind pose, measured at angles 0
     setAngles(vec_zero);

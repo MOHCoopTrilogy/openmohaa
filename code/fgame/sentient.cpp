@@ -6208,6 +6208,23 @@ void Sentient::CoopNeckSplit(int meansofdeath)
         }
     }
     CoopLimbThrow(COOP_LIMB_NECK, prev, qtrue);
+    {
+        // [gore109 coop_headDamage] skull and meat chips off the destroyed head (the head piece's damage: CoopLimbGib)
+        static cvar_t *pHD = NULL;
+        int            t   = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[COOP_LIMB_NECK]);
+
+        if (!pHD) {
+            pHD = gi.Cvar_Get("coop_headDamage", "1", CVAR_ARCHIVE);
+        }
+        if (pHD->integer && t >= 0) {
+            orientation_t o;
+            Vector        dir = Vector(G_CRandom(1.0f), G_CRandom(1.0f), 0.6f);
+            GetTagPositionAndOrientation(t, &o);
+            dir.normalize();
+            CoopGoreThrowChunks(Vector(o.origin) + Vector(o.axis[0]) * 5.0f, dir, 2 + (G_Random() < 0.5f ? 1 : 0),
+                                "models/fx/coop_gorechunk.tik", 0.55f);
+        }
+    }
     CoopGoreBloodBurst(COOP_LIMB_NECKBIT);
     CoopLimbAttachDrip(COOP_LIMB_NECK, qtrue);
     m_bCoopHeadGore = qtrue; // the face logic must not re-skin a head that is gone
