@@ -3696,8 +3696,9 @@ void R_CreateBuiltinImages( void ) {
 
 		tr.renderImage = R_CreateImage("_render", NULL, width, height, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, hdrFormat);
 
-		if (r_shadowBlur->integer || r_hdr->integer)
-			tr.screenScratchImage = R_CreateImage("screenScratch", NULL, width, height, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, rgbFormat);
+		// HZM coop [eawire 108, main 2026-12-19] always: at r_hdr 0 every scratch-gated pass returned early (the disc-linear
+		// fallback on converted maps; with MSAA the whole screen-effect chain). Effects still follow their own cvars
+		tr.screenScratchImage = R_CreateImage("screenScratch", NULL, width, height, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, rgbFormat);
 
 		// HZM gl2 (bug-1157): DoF samples a COPY of the scene depth, and this is that copy.
 		// Upstream only allocates it for shadow blur / SSAO, both of which ship OFF here, so the
