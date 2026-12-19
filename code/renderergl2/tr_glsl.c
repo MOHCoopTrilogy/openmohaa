@@ -557,13 +557,15 @@ static void GLSL_GetShaderHeader( GLenum shaderType, const GLchar *extra, char *
 						"#define TCGEN_ENVIRONMENT_MAPPED2 %i\n"
 						"#define TCGEN_FOG %i\n"
 						"#define TCGEN_VECTOR %i\n"
+						"#define TCGEN_HZM_VIEWDIR %i\n"
 						"#endif\n",
 						TCGEN_LIGHTMAP,
 						TCGEN_TEXTURE,
 						TCGEN_ENVIRONMENT_MAPPED,
 						TCGEN_ENVIRONMENT_MAPPED2,
 						TCGEN_FOG,
-						TCGEN_VECTOR));
+						TCGEN_VECTOR,
+						TCGEN_HZM_VIEWDIR));
 
 	// HZM gl2 [2026-09-25] Phase R2: CGEN_DOT / CGEN_ONE_MINUS_DOT for generic_vp CalcColor (rgbGen dot port)
 	Q_strcat(dest, size,
@@ -586,13 +588,17 @@ static void GLSL_GetShaderHeader( GLenum shaderType, const GLchar *extra, char *
 								"#define AGEN_TCOORD %i\n"
 								"#define AGEN_DOT %i\n"
 								"#define AGEN_ONE_MINUS_DOT %i\n"
+								"#define AGEN_HZM_DIST_FADE2 %i\n"
+								"#define AGEN_HZM_DOT_CUBE %i\n"
 								"#endif\n",
 								AGEN_LIGHTING_SPECULAR,
 								AGEN_PORTAL,
 								AGEN_SCOORD,
 								AGEN_TCOORD,
 								AGEN_DOT,
-								AGEN_ONE_MINUS_DOT));
+								AGEN_ONE_MINUS_DOT,
+								AGEN_HZM_DIST_FADE2,
+								AGEN_HZM_DOT_CUBE));
 
 	fbufWidthScale = 1.0f / ((float)glConfig.vidWidth);
 	fbufHeightScale = 1.0f / ((float)glConfig.vidHeight);
@@ -1860,6 +1866,7 @@ void GLSL_InitGPUShaders(void)
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_DELUXEMAP, TB_DELUXEMAP);   // HZM smoke&fire fire tone (u_HzmParams.y)
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_VCLCLOUD, TB_NORMALMAP);        // HZM volumetric clouds dither
 	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_SCREENDEPTHMAP, TB_SCREENDEPTH);
+	GLSL_SetUniformInt(&tr.tonemapHzmShader, UNIFORM_SPECULARMAP, TB_SPECULARMAP);   // HZM [.107] the disc display ramp
 	GLSL_FinishGPUShader(&tr.tonemapHzmShader);
 
 	numEtcShaders++;
@@ -2712,6 +2719,8 @@ shaderProgram_t *GLSL_GetGenericShaderProgram(int stage)
 	{
 		case AGEN_LIGHTING_SPECULAR:
 		case AGEN_PORTAL:
+		case AGEN_HZM_DIST_FADE2:	// HZM [eapass]
+		case AGEN_HZM_DOT_CUBE:
 			shaderAttribs |= GENERICDEF_USE_RGBAGEN;
 			break;
 

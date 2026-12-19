@@ -2189,6 +2189,52 @@ static void RB_HZM_FireDarkenStage( shaderCommands_t *input, shaderProgram_t *sp
 
 static qboolean hzmWaterMidDone;
 
+/*
+================
+R_HZM_DistFade2 - HZM [eapass 2026-12-14] alphaGen hzmDistFade2: the European Assault disc's level-cell fade.
+
+a = clamp((far^2 - d^2) / (far^2 - near^2)). A zoomed view moves both distances out by 2.5 far (1 - fov / unzoomed fov)
+(DEFAULT.XBE 0x135380 .. 0x1354ca, 0x71990). The view is Hor+, so the vertical fov against cg_fov's tells the zoom.
+================
+*/
+void R_HZM_DistFade2( const shaderStage_t *pStage, float *far2, float *invRange )
+{
+	static cvar_t *cg_fov = NULL;
+	float n = pStage->alphaMin, f = pStage->alphaMax, base, k;
+
+	if ( !cg_fov ) {
+		cg_fov = ri.Cvar_Get( "cg_fov", "80", 0 );
+	}
+	base = cg_fov->value;
+	if ( base >= 1.0f && base < 170.0f && backEnd.refdef.fov_y > 0.0f && !( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) ) {
+		base = RAD2DEG( atan( tan( DEG2RAD( base * 0.5f ) ) * 0.75 ) ) * 2.0;
+		k = backEnd.refdef.fov_y / base;
+		if ( k < 0.995f ) {
+			n += 2.5f * pStage->alphaMax * ( 1.0f - k );
+			f += 2.5f * pStage->alphaMax * ( 1.0f - k );
+		}
+	}
+	*far2 = f * f;
+	*invRange = ( f > n ) ? 1.0f / ( f * f - n * n ) : 1.0f;
+}
+
+/*
+================
+RB_HZM_ClampSubtract - HZM [eapass 2026-12-14] the original subtracts in a pixel shader that clamps at black; a float
+scene target keeps the negative remainder and would take it off the next stage. max(dest, 0) over the same triangles.
+================
+*/
+static void RB_HZM_ClampSubtract( shaderProgram_t *sp, const shaderCommands_t *input )
+{
+	static const vec4_t zero = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+	GLSL_SetUniformVec4( sp, UNIFORM_BASECOLOR, zero );
+	GLSL_SetUniformVec4( sp, UNIFORM_VERTCOLOR, zero );
+	qglBlendEquationSeparate( GL_MAX, GL_MAX );
+	R_DrawElements( input->numIndexes, input->firstIndex );
+	qglBlendEquationSeparate( GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD );	// what GL_State thinks is set
+}
+
 static void RB_IterateStagesGeneric( shaderCommands_t *input )
 {
 	int stage;
@@ -2686,6 +2732,9 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 			}
 
 			VectorSet4(agp, pStage->alphaMin, pStage->alphaMax, aLo, aHi);
+			if (pStage->alphaGen == AGEN_HZM_DIST_FADE2) {
+				R_HZM_DistFade2(pStage, &agp[0], &agp[1]);	// HZM [eapass]
+			}
 			GLSL_SetUniformVec4(sp, UNIFORM_ALPHAGENPARAMS, agp);
 		}
 
@@ -2993,7 +3042,11 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 		if (input->shader->hzmFireMask)
 			RB_HZM_FireDarkenStage(input, sp, pStage);   // HZM smoke&fire: day-map darkening under the flame (r_hzmFireDarken)
 		RB_HZM_FireMaskUniform(sp, input->shader->hzmFireMask);   // HZM smoke&fire: this stage's share of the fire mask (MRT)
+		if ((pStage->stateBits & GLS_HZM_REVSUB) && !qglBlendEquationSeparate)
+			continue;	// HZM [eapass]: no subtraction here; adding the smear instead would be wrong
 		R_DrawElements(input->numIndexes, input->firstIndex);
+		if ((pStage->stateBits & GLS_HZM_REVSUB) && r_hdr->integer && !backEnd.depthFill)
+			RB_HZM_ClampSubtract(sp, input);
 
 		// allow skipping out to show just lightmaps during development
 		if ( r_lightmap->integer && ( pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap ) )

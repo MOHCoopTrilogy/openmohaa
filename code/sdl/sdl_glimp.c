@@ -83,6 +83,7 @@ void (APIENTRYP qglMultiTexCoord2fARB) (GLenum target, GLfloat s, GLfloat t);
 
 void (APIENTRYP qglLockArraysEXT) (GLint first, GLsizei count);
 void (APIENTRYP qglUnlockArraysEXT) (void);
+void (APIENTRYP qglBlendEquationSeparate) (GLenum modeRGB, GLenum modeAlpha);
 
 #define GLE(ret, name, ...) name##proc * qgl##name = NULL;
 QGL_1_1_PROCS;
@@ -1238,6 +1239,9 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 			ri.Printf( PRINT_ALL, "...GL_EXT_compiled_vertex_array not found\n" );
 		}
 	}
+
+	// HZM [eapass 2026-12-14] blendFunc subtract (GL 2.0 / ES 2.0); NULL = the stage is skipped
+	qglBlendEquationSeparate = SDL_GL_GetProcAddress( "glBlendEquationSeparate" );
 
 	textureFilterAnisotropic = qfalse;
 	if ( SDL_GL_ExtensionSupported( "GL_EXT_texture_filter_anisotropic" ) )

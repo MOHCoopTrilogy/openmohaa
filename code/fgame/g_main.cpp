@@ -293,6 +293,7 @@ void G_InitGame(int levelTime, int randomSeed)
     gi.Cvar_Get("sv_hzmObjPos", "1", CVAR_ROM); // HZM coop [objpos]: Player coop_objpos / coop_objpos_clear exist (t1l1 leg bags)
     gi.Cvar_Get("sv_hzmSqGhost", "1", CVAR_ROM); // HZM coop [squadghost]: Actor coop_pathlen exists (the squad preview)
     gi.Cvar_Get("sv_hzmEaTactic", "2", CVAR_ROM); // HZM coop [eatactic]: 1 coop_fixedfire, 2 + coop_coverslide / coop_eaburst
+    gi.Cvar_Get("sv_hzmNoForcedCover", "1", CVAR_ROM); // HZM coop [eawire S53]: the actor command noforcedcover exists
     gi.Cvar_Get("sv_hzmDiscAnim", "1", CVAR_ROM); // HZM coop [anim-eng]: 1 coop_discgrenade (disc left-hand throw-back, straight kick)
     gi.Cvar_Get("sv_hzmFlNoDfw", "1", CVAR_ROM); // HZM coop [flgroups]: 1 coop_nofacewall (balcony man faces his target)
     gi.Cvar_Get("sv_hzmPathLeft", "1", CVAR_ROM); // HZM coop [ealoco-eng]: 1 pathdistleft / nextcorner / cornerafter / pathgoalstop

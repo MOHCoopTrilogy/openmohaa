@@ -151,6 +151,7 @@ cvar_t       *s_muffleHF;
 cvar_t       *s_muffleGain;
 cvar_t       *s_muffleCurve;
 cvar_t       *s_reverbGain; // HZM coop
+cvar_t       *s_hzmDiscFx;  // HZM coop [eawire D3] set by cgame on the converted disc maps (coop_discFx)
 
 // MSS reverb preset indices 0-25 mapped to EFX EAXREVERB parameters (from efx-presets.h)
 static const EFXEAXREVERBPROPERTIES al_reverb_presets[26] = {
@@ -223,6 +224,7 @@ static void S_OPENAL_Pitch();
 static int
 S_OPENAL_SpatializeStereoSound(const vec3_t listener_origin, const vec3_t listener_left, const vec3_t origin);
 static void   S_OPENAL_reverb(int iChannel, int iReverbType, float fReverbLevel);
+static bool   S_HZM_DiscFxOn(); // HZM coop [eawire D3]
 static float  S_HZM_LocalPanAmount(const openal_channel *pChannel);   // HZM coop - pannable local sound
 static int    S_HZM_CueTier(const char *name);      // HZM coop - defined below; needed by the muffle
 static bool   S_HZM_DuckExempt(const char *name);   // HZM coop - defined below; needed by the muffle
@@ -1209,6 +1211,7 @@ qboolean S_OPENAL_Init()
     s_muffleGain  = Cvar_Get("s_muffleGain",  "0.10", CVAR_ARCHIVE); // HZM coop - broadband loss at full muffle
     s_muffleCurve = Cvar_Get("s_muffleCurve", "2.0",  CVAR_ARCHIVE); // HZM coop - how the muffle tracks the duck
     s_reverbGain             = Cvar_Get("s_reverbGain", "3.0", CVAR_ARCHIVE);        // HZM coop - master wet-level boost (stock triple-multiply lands at -28dB)
+    s_hzmDiscFx              = Cvar_Get("s_hzmDiscFx", "0", 0);                      // HZM coop [eawire D3] cgame-driven, never archived
     s_show_cpu               = Cvar_Get("s_show_cpu", "0", 0);
     s_show_num_active_sounds = Cvar_Get("s_show_num_active_sounds", "0", 0);
     s_show_sounds            = Cvar_Get("s_show_sounds", "0", 0);
@@ -2108,6 +2111,9 @@ static void S_OPENAL_Start2DSound(
 
     pChannel->set_gain(fRealVolume);
     pChannel->play();
+    if (S_HZM_DiscFxOn()) {
+        S_OPENAL_reverb(iFreeChannel, s_iReverbType, s_fReverbLevel); // [eawire D3] sends are sticky per source
+    }
 
     // HZM coop [user 2026-09-04, bug-2449] ONE LINE PER DIALOGUE START, printing the number this
     // hunt lacked: which entity the channel actually BOUND to, versus the number the caller passed.
@@ -2348,6 +2354,9 @@ void S_OPENAL_StartSound(
         pChannel->fNewPitchMult = 0;
 
         pChannel->play();
+        if (S_HZM_DiscFxOn()) {
+            S_OPENAL_reverb(iChannel, s_iReverbType, s_fReverbLevel); // [eawire D3] sends are sticky per source
+        }
         pChannel->iEndTime   = cl.serverTime + (int)pChannel->pSfx->time_length + 250;
         pChannel->iStartTime = cl.serverTime;
     }
@@ -3602,6 +3611,35 @@ static int S_OPENAL_SpatializeStereoSound(const vec3_t listener_origin, const ve
 
 /*
 ==============
+HZM coop [eawire D3, 2026-12-17] the European Assault disc's own effects routing
+==============
+The disc mission's mixer (SOUND/AUDIO.BUS) sends to its DSP chains (SOUND/AUDIOFX0.FX) from the SPEECH buses only:
+Speech and ea4bbf8b 40 %, the PA loudspeaker bus 30 % (15 % in four snapshots); every other bus - gunfire,
+explosions, steps, vehicles, ambience, music - has a 0 send, indoors too. With s_hzmDiscFx on (cgame sets it on the
+converted disc maps, coop_discFx -1; its room auto-reverb is then off) only the dialogue channels reach the reverb
+slot and every other source is dry. The slot holds the speech chain mapped onto EAXREVERB: decay 5.0 s, 25 ms
+reflections / late delay (chain 2: delays 25 / 180 and 25 / 160, reverb 5000 x2), wet 0.40. [PROV] which chain each
+bus feeds is not decoded; the PA lines (same voice aliases, played from the speakers) share it at 40 %, not 30 %.
+*/
+static bool S_HZM_DiscFxOn()
+{
+    return s_hzmDiscFx && s_hzmDiscFx->integer && al_use_reverb && al_efx_slot && al_efx_effect;
+}
+
+static void S_HZM_DiscFxPreset()
+{
+    EFXEAXREVERBPROPERTIES p = al_reverb_presets[0];
+    float                  boost = (s_reverbGain && s_reverbGain->value > 0.f) ? s_reverbGain->value : 1.f;
+
+    p.flGain            = 0.40f / boost; // ApplyEFXPreset multiplies by s_reverbGain (and clamps at the EAXREVERB max)
+    p.flDecayTime       = 5.0f;
+    p.flReflectionsDelay = 0.025f;
+    p.flLateReverbDelay = 0.025f;
+    S_OPENAL_ApplyEFXPreset(&p, 1.0f);
+}
+
+/*
+==============
 S_OPENAL_reverb
 ==============
 */
@@ -3620,6 +3658,17 @@ static void S_OPENAL_reverb(int iChannel, int iReverbType, float fReverbLevel)
     }
     source = pChan->source;
     if (!source) {
+        return;
+    }
+
+    if (S_HZM_DiscFxOn()) {
+        // [eawire D3] the disc: speech to the slot, everything else dry (the 2D streams included: all dialogue is streamed)
+        if (pChan->iEntChannel == CHAN_DIALOG || pChan->iEntChannel == CHAN_DIALOG_SECONDARY) {
+            hzm_alSource3i(source, AL_AUXILIARY_SEND_FILTER, (ALint)al_efx_slot, 0, AL_FILTER_NULL);
+        } else {
+            hzm_alSource3i(source, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+        }
+        qalGetError();
         return;
     }
 
@@ -3650,6 +3699,9 @@ void S_OPENAL_SetReverb(int iType, float fLevel)
     if (!al_use_reverb || !al_efx_effect) {
         return;
     }
+    if (S_HZM_DiscFxOn()) {
+        return; // [eawire D3] the slot keeps the disc's speech chain; restored when s_hzmDiscFx goes off
+    }
     // HZM coop - EFX is always initialized now; s_reverb gates the audible effect
     if (s_reverb && !s_reverb->integer) {
         iType  = 0;
@@ -3671,6 +3723,18 @@ void S_OPENAL_Update()
 {
     int             i;
     openal_channel *pChannel;
+
+    if (s_hzmDiscFx && s_hzmDiscFx->modified) {
+        // [eawire D3] entering / leaving a disc map: swap the slot's effect and re-route every playing source
+        s_hzmDiscFx->modified = qfalse;
+        Com_Printf("^~^~^ DISCFX %s (speech-only send to the disc chain)\n", S_HZM_DiscFxOn() ? "on" : "off");
+        if (S_HZM_DiscFxOn()) {
+            S_HZM_DiscFxPreset();
+            s_bReverbChanged = true;
+        } else {
+            S_OPENAL_SetReverb(s_iReverbType, s_fReverbLevel);
+        }
+    }
 
     if (cl.snap.ps.stats[STAT_CINEMATIC]) {
         S_SetGlobalAmbientVolumeLevel(0.5f);

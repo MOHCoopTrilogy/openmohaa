@@ -1913,6 +1913,31 @@ Event EV_Actor_SetFixedLeash2(
     "if non-zero, the leash will never auto-reset; if zero, the leash may auto-reset",
     EV_NORMAL
 );
+// HZM coop [eawire S53]: the decoded EA disc tactic takes cover only through its own choice of point
+Event EV_Actor_GetNoForcedCover(
+    "noforcedcover",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "1 if the engine never switches this actor's attack think to cover by itself",
+    EV_GETTER
+);
+Event EV_Actor_SetNoForcedCover(
+    "noforcedcover",
+    EV_DEFAULT,
+    "b",
+    "on",
+    "if non-zero, the engine never switches this actor's attack think to cover by itself (turret become-cover, suppression cover); default 0",
+    EV_SETTER
+);
+Event EV_Actor_SetNoForcedCover2(
+    "noforcedcover",
+    EV_DEFAULT,
+    "b",
+    "on",
+    "if non-zero, the engine never switches this actor's attack think to cover by itself (turret become-cover, suppression cover); default 0",
+    EV_NORMAL
+);
 Event EV_Actor_Holster
 (
     "holster",
@@ -3079,6 +3104,9 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_GetFixedLeash,                 &Actor::EventGetFixedLeash                },
     {&EV_Actor_SetFixedLeash,                 &Actor::EventSetFixedLeash                },
     {&EV_Actor_SetFixedLeash2,                &Actor::EventSetFixedLeash                },
+    {&EV_Actor_GetNoForcedCover,              &Actor::EventGetNoForcedCover             },
+    {&EV_Actor_SetNoForcedCover,              &Actor::EventSetNoForcedCover             },
+    {&EV_Actor_SetNoForcedCover2,             &Actor::EventSetNoForcedCover             },
     {&EV_Actor_Holster,                       &Actor::EventHolster                      },
     {&EV_Actor_Unholster,                     &Actor::EventUnholster                    },
     {&EV_SoundDone,                           &Actor::EventSoundDone                    },
@@ -3473,6 +3501,7 @@ Actor::Actor()
 
     m_vHome       = vec3_origin;
     m_bFixedLeash = false;
+    m_bHzmNoForcedCover = false;
     m_pTetherEnt  = NULL;
 
     m_pGrenade          = NULL;
@@ -4059,6 +4088,48 @@ void Actor::GetMoveInfo(mmove_t *mm)
                         origin[2],
                         targetname.c_str()
                     );
+                }
+
+                // [HZM eawire 2026-12-17] the failsafe is a straight noclip move (Think_NoClip, no collision). It must
+                // never carry him to a point with NO FLOOR: Their Dying Breath, a German blocked against the south
+                // boundary clip was stepped through it toward a path point in the void beyond and fell out of the
+                // world (EAVOID 510 / 606 / 126). The first version refused any move a waist-high trace found a wall
+                // across; walk2 showed that strands men whose path legitimately slides round a crate (559 refusals for
+                // one man) - stock lets those through, so this only checks the destination: open, and a floor under it
+                // within 96u. coop_failsafeWallGuard: -1 (default) = the converted disc maps only (coop_ea_* /
+                // coop_fl_*), 1 = every map, 0 = stock. A global default waits for the stock-map comparison
+                {
+                    static cvar_t *coop_failsafeWallGuard = NULL;
+                    if (!coop_failsafeWallGuard) {
+                        coop_failsafeWallGuard = gi.Cvar_Get("coop_failsafeWallGuard", "-1", 0);
+                    }
+                    int guard = coop_failsafeWallGuard->integer;
+                    if (guard < 0) {
+                        const char *mn = level.mapname.c_str();
+                        guard = (!Q_stricmpn(mn, "coop_ea_", 8) || !Q_stricmpn(mn, "coop_fl_", 8)) ? 1 : 0;
+                    }
+                    if (guard > 0) {
+                        static const Vector fmins(-8, -8, 0);
+                        static const Vector fmaxs(8, 8, 8);
+                        Vector  vDest(node->point);
+                        trace_t tr = G_Trace(
+                            vDest + Vector(0, 0, 16), fmins, fmaxs, vDest - Vector(0, 0, 96), this,
+                            CONTENTS_SOLID | CONTENTS_MONSTERCLIP, qfalse, "Actor::GetMoveInfo failsafe floor"
+                        );
+                        if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f) {
+                            PathInfo *last = m_Path.LastNode();
+                            Com_Printf(
+                                "^~^~^ FAILSAFE NOFLOOR (entnum %d) at %.0f %.0f %.0f: next %.0f %.0f %.0f end %.0f %.0f "
+                                "%.0f has %s - no noclip\n",
+                                entnum, origin[0], origin[1], origin[2], vDest[0], vDest[1], vDest[2],
+                                last ? last->point[0] : 0.0f, last ? last->point[1] : 0.0f,
+                                last ? last->point[2] : 0.0f, tr.startsolid ? "no room" : "no floor"
+                            );
+                            m_Path.Clear();
+                            VectorClear(velocity);
+                            return;
+                        }
+                    }
                 }
 
                 DoFailSafeMove(node->point);
@@ -12641,7 +12712,7 @@ Vector Actor::GunTarget(bool bNoCollision, const vec3_t position, const vec3_t f
             // think changes - IDLE/patrol is untouched, so he returns to normal once the enemy is gone.
             // Mounted MGs (can't move) and scripted special-attack types are left alone. coop_aiSuppressCover 0 = off.
             static cvar_t *pSupCover = gi.Cvar_Get("coop_aiSuppressCover", "1", CVAR_ARCHIVE);
-            if (pSupCover->integer) {
+            if (pSupCover->integer && !m_bHzmNoForcedCover) { // HZM [eawire S53] noforcedcover actors keep their think
                 eThinkNum cur = m_ThinkMap[THINKSTATE_ATTACK];
                 if (cur != THINK_COVER && cur != THINK_MACHINEGUNNER && cur != THINK_WEAPONLESS
                     && cur != THINK_DOG_ATTACK && cur != THINK_ALARM) {
@@ -13239,6 +13310,17 @@ Actor::EventGetFixedLeash
 void Actor::EventGetFixedLeash(Event *ev)
 {
     ev->AddInteger(m_bFixedLeash);
+}
+
+// HZM coop [eawire S53] noforcedcover
+void Actor::EventSetNoForcedCover(Event *ev)
+{
+    m_bHzmNoForcedCover = ev->GetBoolean(1);
+}
+
+void Actor::EventGetNoForcedCover(Event *ev)
+{
+    ev->AddInteger(m_bHzmNoForcedCover);
 }
 
 /*

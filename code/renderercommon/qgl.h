@@ -38,6 +38,7 @@ extern void (APIENTRYP qglMultiTexCoord2fARB) (GLenum target, GLfloat s, GLfloat
 
 extern void (APIENTRYP qglLockArraysEXT) (GLint first, GLsizei count);
 extern void (APIENTRYP qglUnlockArraysEXT) (void);
+extern void (APIENTRYP qglBlendEquationSeparate) (GLenum modeRGB, GLenum modeAlpha);	// HZM blendFunc subtract; NULL = not there
 
 
 //===========================================================================

@@ -1181,6 +1181,12 @@ static void ComputeColors( shaderStage_t *pStage )
 			tess.svars.texcoords[0][0]
 		);
 		break;
+	case AGEN_HZM_DIST_FADE2:
+		RB_HZM_CalcAlphaDistFade2((unsigned char*)tess.svars.colors, pStage);
+		break;
+	case AGEN_HZM_DOT_CUBE:
+		RB_HZM_CalcAlphaDotCube((unsigned char*)tess.svars.colors);
+		break;
 	case AGEN_DIST_FADE:
 		if (backEnd.currentStaticModel)
 		{
@@ -1439,6 +1445,9 @@ static void ComputeTexCoords( shaderStage_t *pStage ) {
         case TCGEN_ENVIRONMENT_MAPPED2:
             RB_CalcEnvironmentTexCoords2((float*)tess.svars.texcoords[b]);
             break;
+		case TCGEN_HZM_VIEWDIR:
+			RB_HZM_CalcViewDirTexCoords((float*)tess.svars.texcoords[b]);
+			break;
 		case TCGEN_SUN_REFLECTION:
 			RB_CalcSunReflectionTexCoords(tess.svars.texcoords[b][0]);
 			break;
@@ -1549,6 +1558,10 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 
 		if ((pStage->alphaGen == AGEN_SKYALPHA || pStage->alphaGen == AGEN_ONE_MINUS_SKYALPHA) && RB_HZMSkyAlpha(pStage) < 0.01) {
 			continue;
+		}
+
+		if ((pStage->stateBits & GLS_HZM_REVSUB) && !qglBlendEquationSeparate) {
+			continue;	// HZM [eapass]: no subtraction here; adding the smear instead would be wrong
 		}
 
 		ComputeTexCoords(pStage);

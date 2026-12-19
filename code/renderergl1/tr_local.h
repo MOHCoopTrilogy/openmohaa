@@ -334,6 +334,8 @@ typedef enum {
 	AGEN_DOT_VIEW,
 	AGEN_ONE_MINUS_DOT_VIEW,
 	AGEN_HEIGHT_FADE,
+	AGEN_HZM_DIST_FADE2,	// HZM [eapass]
+	AGEN_HZM_DOT_CUBE,		// HZM [eapass]
 } alphaGen_t;
 
 typedef enum {
@@ -368,7 +370,8 @@ typedef enum {
 	TCGEN_VECTOR,			// S and T from world coordinates
 	TCGEN_ENVIRONMENT_MAPPED2,
 	TCGEN_SUN_REFLECTION,
-	TCGEN_FOG
+	TCGEN_FOG,
+	TCGEN_HZM_VIEWDIR		// HZM [eapass] (x, z) of the unit vector eye -> vertex
 } texCoordGen_t;
 
 typedef enum {
@@ -1874,6 +1877,8 @@ void	GL_Cull( int cullType );
 #define GLS_FOG_COLOR							(GLS_FOG_BLACK | GLS_FOG_WHITE)
 #define GLS_FOG_BITS							(GLS_FOG_WHITE|GLS_FOG_BLACK|GLS_FOG_ENABLED)
 #define GLS_COLOR_NOMASK						0x00100000
+// HZM [eapass] blendFunc subtract: dest - src (with the stage's blend factors)
+#define GLS_HZM_REVSUB							0x00200000
 
 #define GLS_ATEST_GT_0							0x10000000
 #define GLS_ATEST_LT_80							0x20000000
@@ -2469,6 +2474,9 @@ void	RB_CalcRGBFromOneMinusDot(unsigned char* colors, float alphaMin, float alph
 void	RB_CalcAlphaFromConstant(unsigned char* dstColors, int constantAlpha);
 void	RB_CalcAlphaFromDot(unsigned char* colors, float alphaMin, float alphaMax);
 void	RB_CalcAlphaFromHeightFade(unsigned char* colors, float alphaMin, float alphaMax);
+void	RB_HZM_CalcAlphaDistFade2(unsigned char* colors, const shaderStage_t *pStage);	// HZM [eapass]
+void	RB_HZM_CalcAlphaDotCube(unsigned char* colors);
+void	RB_HZM_CalcViewDirTexCoords(float* st);
 void	RB_CalcAlphaFromOneMinusDot(unsigned char* colors, float alphaMin, float alphaMax);
 void	RB_CalcAlphaFromTexCoords(unsigned char* colors, float alphaMin, float alphaMax, int alphaMinCap, int alphaCap, float sWeight, float tWeight, float* st);
 void	RB_CalcRGBFromTexCoords(unsigned char* colors, float alphaMin, float alphaMax, int alphaMinCap, int alphaCap, float sWeight, float tWeight, float* st);

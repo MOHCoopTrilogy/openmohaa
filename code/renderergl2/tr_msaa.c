@@ -747,7 +747,7 @@ void RB_MSAAResolveDepth(void)
 // 0 = plain box (no tone stage but a camera-exposure gain follows, which a clamp before it would distort)
 int R_MsaaToneResolveMode(void)
 {
-	if (r_hdr->integer && (r_toneMap->integer || r_forceToneMap->integer))
+	if (r_hdr->integer && (r_toneMap->integer || r_forceToneMap->integer || RB_HZMDiscLinear()))   // HZM [.107] disc linear
 	{
 		return RB_HZMToneUsesGrade() ? 1 : 2;
 	}

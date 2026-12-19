@@ -251,6 +251,12 @@ void GL_State( unsigned long stateBits )
 		}
 	}
 
+	// HZM [eapass 2026-12-14] blendFunc subtract: dest - src
+	if ( ( diff & GLS_HZM_REVSUB ) && qglBlendEquationSeparate )
+	{
+		qglBlendEquationSeparate( ( stateBits & GLS_HZM_REVSUB ) ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD, GL_FUNC_ADD );
+	}
+
 	//
 	// check depthmask
 	//
@@ -2463,10 +2469,18 @@ const void *RB_PostProcess(const void *data)
 				FBO_FastBlit(tr.sceneFbo, NULL, tr.msaaResolveFbo, NULL, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 				rsSrc = tr.msaaResolveFbo;
 			}
+			RB_HZMDiscLinearPass(rsSrc);   // HZM fl-linear-eng [.107] r_postProcess 0 on a disc map
 			if (tr.renderScaleActive)
 				RB_RenderScaleResample(rsSrc);
 			else
 				FBO_FastBlit(rsSrc, NULL, tr.renderFbo, NULL, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		}
+		else if (glRefConfig.framebufferObject && tr.renderFbo && !tr.msaaResolveFbo)
+		{
+			RB_HZMDiscLinearPass(tr.renderFbo);   // HZM fl-linear-eng [.107] r_postProcess 0, unscaled: the scene FBO itself
+		}
+		if (glRefConfig.framebufferObject && !tr.sceneFbo && !tr.renderFbo && !r_hdr->integer) {
+			RB_HZMDiscLinearPass(NULL);   // HZM fl-linear-eng [.107] r_hdr 0 + r_postProcess 0 on a disc map (8-bit)
 		}
 		if (glRefConfig.framebufferObject) {
 			RB_HzmPipComposite(tr.renderFbo, qfalse);   // HZM coop [demo-pip] no post chain: the corner view straight onto the display buffer
@@ -2490,6 +2504,8 @@ const void *RB_PostProcess(const void *data)
 	// the pipeline is byte-identical (no resample runs).
 	srcFbo = tr.sceneFbo ? tr.sceneFbo : tr.renderFbo;
 	dstFbo = tr.renderFbo;
+	if (!srcFbo && !r_hdr->integer)
+		RB_HZMDiscLinearPass(NULL);   // HZM fl-linear-eng [.107] r_hdr 0 on a disc map: no float buffer, the 8-bit fallback
 
 	backEnd.msaaLinearValid = qfalse;
 	msaaShaderResolved = qfalse;
@@ -2644,7 +2660,9 @@ const void *RB_PostProcess(const void *data)
 
 		if (srcFbo)
 		{
-			if (r_hdr->integer && (r_toneMap->integer || r_forceToneMap->integer))
+			// HZM fl-linear-eng [.107]: a converted disc map takes its linear path whatever r_toneMap says (the path lives in
+			// the tone pass; r_toneMap 0 skipped it and the disc maps came out ~3x too bright). Other maps unchanged.
+			if (r_hdr->integer && (r_toneMap->integer || r_forceToneMap->integer || RB_HZMDiscLinear()))
 			{
 				autoExposure = r_autoExposure->integer || r_forceAutoExposure->integer;
 
@@ -2652,6 +2670,10 @@ const void *RB_PostProcess(const void *data)
 				// and can't read from an MSAA dstFbo later.
 				RB_ToneMap(srcFbo, srcBox, tr.screenScratchFbo, srcBox, autoExposure, bloomPreMeasured);
 				FBO_FastBlit(tr.screenScratchFbo, srcBox, srcFbo, srcBox, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+			}
+			else if (!r_hdr->integer && RB_HZMDiscLinear())
+			{
+				RB_HZMDiscLinearPass(srcFbo);   // HZM fl-linear-eng [.107] r_hdr 0 with a scene FBO (render scale / MSAA): 8-bit fallback
 			}
 			else if (r_cameraExposure->value != 0.0f)
 			{

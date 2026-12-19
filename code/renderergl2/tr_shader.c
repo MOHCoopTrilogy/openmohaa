@@ -1110,6 +1110,11 @@ static qboolean ParseStage( shaderStage_t *stage, char **text )
 				blendSrcBits = GLS_SRCBLEND_SRC_ALPHA;
                 blendDstBits = GLS_DSTBLEND_ONE;
 			//=========================
+			} else if ( !Q_stricmp( token, "subtract" ) ) {
+				// HZM [eapass 2026-12-14] dest - src.rgb * src.a, clamped at black: the subtracting composite of the
+				// European Assault disc's wet smears (Moh4_Cpt_SubAlphaEnvMap). No stock shader uses the word.
+				blendSrcBits = GLS_SRCBLEND_SRC_ALPHA;
+				blendDstBits = GLS_DSTBLEND_ONE | GLS_HZM_REVSUB;
 			} else {
 				// complex double blends
 				blendSrcBits = NameToSrcBlendMode( token );
@@ -1731,6 +1736,29 @@ static qboolean ParseStage( shaderStage_t *stage, char **text )
 				}
 				stage->alphaMax = atof(token);
 			}
+			else if (!Q_stricmp(token, "hzmDistFade2"))
+			{
+				// HZM [eapass 2026-12-14] alphaGen hzmDistFade2 <near> <far>: 1 up to near, 0 from far on, linear in the SQUARE
+				// of the distance between, per vertex, both moved out by the zoom (R_HZM_DistFade2)
+				stage->alphaGen = AGEN_HZM_DIST_FADE2;
+				stage->alphaMin = 1560.0f;
+				stage->alphaMax = 2080.0f;
+				token = COM_ParseExt(text, qfalse);
+				if (token[0] == 0) {
+					continue;
+				}
+				stage->alphaMin = atof(token);
+				token = COM_ParseExt(text, qfalse);
+				if (token[0] == 0) {
+					continue;
+				}
+				stage->alphaMax = atof(token);
+			}
+			else if (!Q_stricmp(token, "hzmDotCube"))
+			{
+				// HZM [eapass 2026-12-14] max(0, N.V)^3 (Moh3_Cpt_Falloff_Texture1, the disc's light beams)
+				stage->alphaGen = AGEN_HZM_DOT_CUBE;
+			}
 			else if (!Q_stricmp(token, "heightFade"))
             {
                 stage->alphaMin = 256.0f;
@@ -1890,6 +1918,11 @@ static qboolean ParseStage( shaderStage_t *stage, char **text )
 				// HZM gl2 re-port: MOHAA model-space env map (scope lenses, glasses, facewrap,
 				// gloves, leather coats). Was falling to the unknown-parm warning = base texcoords.
 				stage->bundle[cntBundle].tcGen = TCGEN_ENVIRONMENT_MAPPED2;
+			}
+			else if ( !Q_stricmp( token, "hzmViewDir" ) )
+			{
+				// HZM [eapass 2026-12-14] (x, z) of the unit vector eye -> vertex: the disc's puddle reflection
+				stage->bundle[cntBundle].tcGen = TCGEN_HZM_VIEWDIR;
 			}
 			else if ( !Q_stricmp( token, "lightmap" ) )
 			{
@@ -3284,6 +3317,7 @@ static void ComputeVertexAttribs(void)
 
 		switch(pStage->alphaGen)
 		{
+			case AGEN_HZM_DOT_CUBE:	// HZM [eapass]
 			case AGEN_LIGHTING_SPECULAR:
 				shader.vertexAttribs |= ATTR_NORMAL;
 				break;
@@ -3528,6 +3562,8 @@ static int CollapseStagesToGLSL(void)
 			{
 				case AGEN_LIGHTING_SPECULAR:
 				case AGEN_PORTAL:
+				case AGEN_HZM_DIST_FADE2:	// HZM [eapass]: only generic_vp's CalcColor has them
+				case AGEN_HZM_DOT_CUBE:
 					skip = qtrue;
 					break;
 				default:
