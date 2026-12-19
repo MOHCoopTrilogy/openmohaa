@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "tr_local.h"
 #include "tiki.h"
+#include "../renderergl2/tr_hzm_limb.h" // HZM coop dismember C0
 #include <vector.h>
 
 #define LL(x) x = LittleLong(x)
@@ -948,6 +949,9 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
         //
         // draw all surfaces
         //
+        int       limbMask = R_LimbMaskFor(ent); // HZM coop dismember C0: 0 = nothing below changes
+        shader_t *limbCap  = limbMask ? R_LimbCapShader() : NULL;
+        shader_t *limbBlood = limbMask ? R_LimbBloodShader() : NULL;
         surface = skelmodel->pSurfaces;
         for (i = 0; i < skelmodel->numSurfaces; i++, dsurf++, bsurf++, surface = surface->pNext) {
             if (*bsurf & 4) {
@@ -978,6 +982,12 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
                 // Nothing is lost: zero TIKIs in AA/SH/BT ask for crossfade and no script sets it,
                 // so this branch has never executed in this game.
                 R_AddDrawSurf((surfaceType_t *)surface, shader, 0);
+                if (limbCap && R_LimbSurfaceHasCap(skelmodel, surface, limbMask)) {
+                    R_AddDrawSurf((surfaceType_t *)surface, limbCap, 0); // the stump caps (same surface)
+                    if (limbBlood) {
+                        R_AddDrawSurf((surfaceType_t *)surface, limbBlood, 0); // blood soaked into the cloth
+                    }
+                }
             }
 
             if ((ent->e.customShader) && (ent->e.renderfx & RF_CUSTOMSHADERPASS)) {
@@ -1133,7 +1143,8 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     //
     // Process LOD
     //
-    if (skelmodel->pLOD) {
+    int limbMask = R_LimbMaskFor(backEnd.currentEntity); // HZM coop dismember C0: cut bodies draw full LOD
+    if (skelmodel->pLOD && !limbMask) {
         float lod_val;
         int   renderfx;
 
@@ -1188,7 +1199,7 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     }
 
     indexes = sf->numTriangles * 3;
-    RB_CHECKOVERFLOW(render_count, indexes);
+    RB_CHECKOVERFLOW(render_count + (limbMask ? 2600 : 0), indexes + (limbMask ? 9000 : 0)); // C2: derived + cap room
 
     collapse_map = sf->pCollapse;
     triangles    = sf->pTriangles;
@@ -1200,7 +1211,9 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     outNormal = &tess.normal[baseVertex];
     newVerts  = sf->pVerts;
 
-    if (render_count == sf->numVerts) {
+    if (limbMask) {
+        // HZM coop dismember C0: the indexes are written after skinning (the cut is built from skinned positions)
+    } else if (render_count == sf->numVerts) {
         for (i = 0; i < indexes; i++) {
             tess.indexes[baseIndex + i] = baseVertex + triangles[i];
         }
@@ -1509,6 +1522,16 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     // Only bleedable humans: the TIKI ischaracter flag (same flag that gates
     // the server's location-damage trace) marks players + allied AND enemy
     // human AI, and excludes vehicles/turrets/props.
+    if (limbMask) {
+        int      capPass = R_LimbPassOf(tess.shader);
+        int      n       = R_LimbEmit(skelmodel, sf, limbMask, capPass, baseVertex, baseIndex);
+        entityNumIndexes[backEnd.currentEntity - backEnd.refdef.entities] += n;
+        tess.numIndexes += n;
+        if (capPass) {
+            return; // the cap's radial UVs are not body UVs: no gore ray test on it
+        }
+    }
+
     if (tiki && tiki->a && tiki->a->bIsCharacter) {
         R_GoreSkelSurfaceCheck((int)baseVertex, (int)baseIndex);
     }

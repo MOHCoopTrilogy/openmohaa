@@ -80,6 +80,10 @@ public:
     int    m_iCoopAnimSeqNext;
     int    m_iCoopAnimSeq[MAX_FRAMEINFOS];
     float  m_fCoopSlotYaw[MAX_FRAMEINFOS]; // his yaw when the slot's clip started (the disc's S.0x78)
+    /* [HZM coop dismember-33 2026-12-16] play speed of the non-sync slots (script "coop_animrate"; stock 1): a soldier
+       losing a leg must hit the ground in < 0.4 s, and no stock clip falls from standing that fast */
+    float  m_fCoopAnimRate;
+    void   EventCoopAnimRate(Event *ev);
     virtual bool CoopRootSlotOk(int slot) const { return true; }
 
 public:

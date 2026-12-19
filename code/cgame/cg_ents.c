@@ -295,6 +295,38 @@ void CG_General(centity_t *cent)
     ent.frameInfo[0]    = s1->frameInfo[0];
     ent.actionWeight    = 1.0;
 
+    // HZM coop [dismember-72] a severed limb piece (s.surfaces[30] bit 0 = KEEP) is ET_GENERAL - the game sets its
+    // model with gi.setmodel, which never promotes it to ET_MODELANIM - so it is drawn HERE, and the dismember-51
+    // lighting point and the dismember-66 drawn-terrain lift, written into CG_ModelAnim, never ran for it (probe
+    // cu65/cu66: no piece ever reached CG_ModelAnim). Apply both here.
+    if (s1->surfaces[30] & 0x01) {
+        static cvar_t *pDbg = NULL;
+        static int     s_seen[MAX_GENTITIES];
+        float          lift = 0;
+        qboolean       bLit = qfalse;
+
+        if (s1->origin2[0] != 0 || s1->origin2[1] != 0 || s1->origin2[2] != 0) {
+            VectorCopy(s1->origin2, ent.lightingOrigin);
+            ent.renderfx |= RF_LIGHTING_ORIGIN;
+            bLit = qtrue;
+        }
+        lift = CG_DrawnTerrainLift(s1, ent.origin);
+        if (lift > 0) {
+            ent.origin[2] += lift;
+            ent.oldorigin[2] += lift;
+            ent.lightingOrigin[2] += lift;
+        }
+        if (!pDbg) {
+            pDbg = cgi.Cvar_Get("cg_hzmPieceDbg", "0", 0);
+        }
+        if (pDbg->integer && s_seen[s1->number] != 1 + cg.time / 3000) {
+            s_seen[s1->number] = 1 + cg.time / 3000;
+            cgi.Printf("PIECEGEN ent=%d s30=%x lit=%d o2=(%.0f %.0f %.0f) lift=%.1f org=(%.0f %.0f %.0f)\n", s1->number,
+                       s1->surfaces[30], bLit, s1->origin2[0], s1->origin2[1], s1->origin2[2], lift, ent.origin[0],
+                       ent.origin[1], ent.origin[2]);
+        }
+    }
+
     // add to refresh list
     cgi.R_AddRefEntityToScene(&ent, ENTITYNUM_NONE);
 
@@ -496,13 +528,43 @@ void CG_Decal(centity_t *cent)
         // triangle-mesh marks at all.
         cvar_t *pTriMarks = NULL;
         // wall blood is stretched along its t axis (the bullet's line on the wall): surfaces[2] = aspect * 32
-        float fAspect = (bWallBlood && s1->surfaces[2] > 0) ? (float)s1->surfaces[2] / 32.0f : 1.0f;
-        if (bWallBlood) {
+        float fAspect = (s1->surfaces[2] > 0) /* [dismember-67] the pools and floor blood too */ ? (float)s1->surfaces[2] / 32.0f : 1.0f;
+        if (0) { // [C3 wall blood] CG_ImpactMark now tries the wall without triangle meshes first, then with them
             pTriMarks = cgi.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
             if (pTriMarks->integer) {
                 pTriMarks = NULL; // already on: nothing to raise or restore
             } else {
                 cgi.Cvar_Set("r_marksOnTriangleMeshes", "1");
+            }
+        }
+        // [C3, user 2026-12-18 "I want the blood to match all of the other blood we have made"] wall blood is the floor
+        // blood now: the same alpha-blended shapes in the same dark wet red, lit like the floor marks (scripts/
+        // coop_wallblood.shader). The multiply stain it was vanished on dark rock (g09w) and read browner than the pools.
+        // (QA rev 2's lit wall blood glowed on the disc maps: that was a bright red colour; 0.21 0.014 0.009 at full
+        // light is still a dark red.)
+        // The light is taken 24 u out in front of the wall: at the mark itself the grid blends in cells inside the rock,
+        // which are black, and the mark came out black on black (g09w). The floor marks sit in open air already.
+        float wbCol[3] = {cent->color[0], cent->color[1], cent->color[2]};
+        if (bWallBlood) {
+            vec3_t vAir, vL;
+            int    k;
+            VectorMA(s1->origin, 24.0f, dir, vAir);
+            cgi.R_GetLightingForDecal(vL, dir, vAir);
+            {
+                // and no darker than the floor at the foot of the wall: the pool beside it is lit there (QA gal39w)
+                vec3_t vFloor, vL2;
+                VectorCopy(vAir, vFloor);
+                vFloor[2] -= 40.0f;
+                cgi.R_GetLightingForDecal(vL2, dir, vFloor);
+                for (k = 0; k < 3; k++) {
+                    vL[k] = vL2[k] > vL[k] ? vL2[k] : vL[k];
+                }
+            }
+            wbCol[0] = 0.21f * vL[0] / 255.0f;
+            wbCol[1] = 0.014f * vL[1] / 255.0f;
+            wbCol[2] = 0.009f * vL[2] / 255.0f;
+            for (k = 0; k < 3; k++) {
+                wbCol[k] = wbCol[k] > 1.0f ? 1.0f : wbCol[k];
             }
         }
         CG_ImpactMark(
@@ -512,14 +574,13 @@ void CG_Decal(centity_t *cent)
             s1->angles[2],
             fRadius,
             fRadius * fAspect,
-            cent->color[0],
-            cent->color[1],
-            cent->color[2],
+            wbCol[0],
+            wbCol[1],
+            wbCol[2],
             cent->color[3],
             bPersist ? qfalse : qtrue,
             qfalse,
-            bWallBlood ? qfalse : qtrue, // wall blood is a multiply STAIN on the already-lit wall: no light term of its own
-            // (QA rev 2 lit it from the light grid instead - the disc maps have none, so it glowed full-bright red)
+            bWallBlood ? qfalse : qtrue, // wall blood: lit above, from the open air in front of the wall
             qfalse,
             0.5f,
             0.5f

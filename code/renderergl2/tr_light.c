@@ -1329,6 +1329,43 @@ void R_GetLightingForSmoke(vec3_t vLight, const vec3_t vOrigin)
     // consumer expects [0,1], so keep gl1's trailing /255 normalize.
     R_GetLightingGridValueSingle(tr.world, vOrigin, vLight);
 
+    // HZM coop [2026-12-15] coop_smokeFix (map-scoped; r_hzmSmokeDlCap 1 = everywhere): the dlights' share is summed
+    // apart and capped at 2 x the grid level + 40 (byte scale). A fire or a muzzle flash beside a night smoke screen
+    // lit every puff past 255 and the normalize below then drew them all one flat full-bright colour (the tan / yellow
+    // wall); a lit day map's grid is ~200, so there the cap is ~440 and changes nothing.
+    {
+        static cvar_t *s_capMap, *s_capAll;
+        vec3_t vDl;
+        float  g, m;
+        if (!s_capMap) {
+            s_capMap = ri.Cvar_Get("coop_smokeFix", "0", 0);
+            s_capAll = ri.Cvar_Get("r_hzmSmokeDlCap", "0", CVAR_ARCHIVE);
+        }
+        if (s_capMap->integer || s_capAll->integer) {
+            VectorClear(vDl);
+            for (i = 0; i < backEnd.refdef.num_dlights; i++) {
+                dl = &backEnd.refdef.dlights[i];
+                VectorSubtract(dl->origin, vOrigin, dir);
+                d     = VectorLengthSquared(dir);
+                power = dl->radius * dl->radius;
+                if (power >= d) {
+                    d = dl->radius * 7500.0 / ( d > 64.0f * 64.0f ? d : 64.0f * 64.0f );
+                    if (dl->hzmSpot == HZM_SPOT_READY) {
+                        d *= R_HZM_DlightFactorAt(dl, vOrigin, 0.0f);
+                    }
+                    VectorMA(vDl, d, dl->color, vDl);
+                }
+            }
+            g = Q_max(vLight[0], Q_max(vLight[1], vLight[2]));
+            m = Q_max(vDl[0], Q_max(vDl[1], vDl[2]));
+            if (m > 2.0f * g + 40.0f) {
+                VectorScale(vDl, ( 2.0f * g + 40.0f ) / m, vDl);
+            }
+            VectorAdd(vLight, vDl, vLight);
+            goto hzm_dl_done;
+        }
+    }
+
     for (i = 0; i < backEnd.refdef.num_dlights; i++) {
         dl = &backEnd.refdef.dlights[i];
         VectorSubtract(dl->origin, vOrigin, dir);
@@ -1345,6 +1382,7 @@ void R_GetLightingForSmoke(vec3_t vLight, const vec3_t vOrigin)
         }
     }
 
+hzm_dl_done:
     if (tr.overbrightShift) {
         vLight[0] = tr.overbrightMult * vLight[0];
         vLight[1] = tr.overbrightMult * vLight[1];

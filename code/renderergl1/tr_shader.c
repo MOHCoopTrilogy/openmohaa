@@ -2990,11 +2990,11 @@ static void FixRenderCommandList( int newShader ) {
 				// Rewritten to gl2's corrected form: touch ONLY the shader-index field and
 				// preserve every bit below it verbatim.
 				for( i = 0, drawSurf = ds_cmd->drawSurfs; i < ds_cmd->numDrawSurfs; i++, drawSurf++ ) {
-                    sortedIndex = (( drawSurf->sort >> QSORT_SHADERNUM_SHIFT ) & (MAX_SORTED_SHADERS-1));
+                    sortedIndex = (int)(( drawSurf->sort >> QSORT_SHADERNUM_SHIFT ) & (MAX_SORTED_SHADERS-1));
 					if( sortedIndex >= newShader ) {
 						sortedIndex++;
-						drawSurf->sort = ( drawSurf->sort & ( ( 1u << QSORT_SHADERNUM_SHIFT ) - 1 ) )
-							| ( (unsigned)sortedIndex << QSORT_SHADERNUM_SHIFT );
+						drawSurf->sort = ( drawSurf->sort & ( ( (drawSortKey_t)1 << QSORT_SHADERNUM_SHIFT ) - 1 ) )
+							| ( (drawSortKey_t)sortedIndex << QSORT_SHADERNUM_SHIFT );
 					}
 				}
 				curCmd = (const void *)(ds_cmd + 1);
@@ -3085,6 +3085,7 @@ static shader_t *GeneratePermanentShader( void ) {
 	// an unrelated shader. The shader is still created - refusing here would break maps that
 	// legitimately need this many - but the crossing must never again be invisible.
 	// "==" makes this fire exactly once, at the moment the ceiling is crossed.
+#if MAX_SORTED_SHADERS < MAX_SHADERS	// [bug-1192] unreachable since the 64-bit key: MAX_SORTED_SHADERS == MAX_SHADERS
 	if ( tr.numShaders == MAX_SORTED_SHADERS ) {
 		ri.Printf( PRINT_WARNING,
 			"^1WARNING: shader count has passed MAX_SORTED_SHADERS (%d).\n"
@@ -3093,6 +3094,7 @@ static shader_t *GeneratePermanentShader( void ) {
 			"shader (aliased onto sortedIndex %% %d). Repack the sort key or cut shader count.\n",
 			MAX_SORTED_SHADERS, QSORT_SHADERNUM_BITS, QSORT_SHADERNUM_SHIFT, MAX_SORTED_SHADERS );
 	}
+#endif
 
 	newShader = ri.Hunk_Alloc( sizeof( shader_t ), h_dontcare);
 	// [bug-2666] never build on a NULL allocation (vid_restart teardown); the copy below writes to NULL.

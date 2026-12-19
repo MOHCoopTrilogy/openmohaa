@@ -667,6 +667,27 @@ Event EV_Player_CoopLegsAnimStart
     "HZM coop emotes: jump the current legs animation to <fraction> (0..0.99) of its length.",
     EV_NORMAL
 );
+// HZM coop [objpos 2026-12-15] t1l1 "Find Your Leg Bag": every player's compass points at his own bag. The compass is the
+// three STAT_OBJECTIVE* stats, filled per player in UpdateStats from the one level location; this puts a player's own
+// location in front of it. Not archived (a multiplayer feature, set again by the script that needs it).
+Event EV_Player_CoopObjPos
+(
+    "coop_objpos",
+    EV_DEFAULT,
+    "v",
+    "location",
+    "HZM coop: this player's compass points at <location> instead of the level's objective location.",
+    EV_NORMAL
+);
+Event EV_Player_CoopObjPosClear
+(
+    "coop_objpos_clear",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: this player's compass follows the level's objective location again.",
+    EV_NORMAL
+);
 Event EV_Player_CoopLobbyUnpose
 (
     "coop_lobbyunpose",
@@ -2136,6 +2157,8 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Player_CoopLobbyPose,           &Player::CoopLobbyPose                },
     {&EV_Player_CoopLobbyUnpose,         &Player::CoopLobbyUnpose              },
     {&EV_Player_CoopLegsAnimStart,       &Player::CoopLegsAnimStart            },
+    {&EV_Player_CoopObjPos,              &Player::CoopObjPos                   },
+    {&EV_Player_CoopObjPosClear,         &Player::CoopObjPosClear              },
     {&EV_Player_CoopLobbyRepose,         &Player::CoopLobbyRepose              },
     {&EV_Player_CoopLobbyCycleAnim,      &Player::CoopLobbyCycleAnim           },
     {&EV_Player_CoopLimpTest,            &Player::EventCoopLimpTest            },
@@ -2591,6 +2614,8 @@ Player::Player()
     move_right_vel              = 0;
 
     m_iInfoClient       = -1;
+    m_vHzmObjPos        = vec_zero;
+    m_bHzmObjPos        = qfalse;
     m_iInfoClientHealth = 0;
     m_fInfoClientTime   = 0.0;
 
@@ -9942,6 +9967,10 @@ void Player::UpdateStats(void)
 
     client->ps.stats[STAT_COMPASSNORTH] = ANGLE2SHORT(world->m_fNorth);
 
+    if (m_bHzmObjPos) {
+        vObjectiveLocation = m_vHzmObjPos; // HZM coop [objpos]: this player's own target
+    }
+
     if (VectorCompare(vObjectiveLocation, vec_zero)) {
         client->ps.stats[STAT_OBJECTIVELEFT]   = 1730;
         client->ps.stats[STAT_OBJECTIVERIGHT]  = 1870;
@@ -10633,6 +10662,20 @@ void Player::CoopLobbyPose(Event *ev)
     SetPartAnim("coop_pose_g100", legs);
 
     flags |= FL_IMMOBILE;
+}
+
+void Player::CoopObjPos(Event *ev)
+{
+    m_vHzmObjPos = ev->GetVector(1);
+    m_bHzmObjPos = qtrue;
+    if (VectorCompare(m_vHzmObjPos, vec_zero)) {
+        m_vHzmObjPos[2] = 1.0f; // (0 0 0) reads as "no location" to the compass: one unit up is the same place
+    }
+}
+
+void Player::CoopObjPosClear(Event *ev)
+{
+    m_bHzmObjPos = qfalse;
 }
 
 void Player::CoopLegsAnimStart(Event *ev)

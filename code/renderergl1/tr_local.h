@@ -775,8 +775,13 @@ SURFACES
 ==============================================================================
 */
 
+// HZM [bug-1192, 2026-12-15] the sort key is 64 bits wide: the shader field (bits 21..34) can now
+// carry every one of MAX_SHADERS. For a sortedIndex below 2048 the key's numeric value is exactly
+// what the old 32-bit key was, so the draw ORDER is unchanged; only the index stops wrapping.
+typedef unsigned long long drawSortKey_t;
+
 typedef struct drawSurf_s {
-	unsigned			sort;			// bit combination for fast compares
+	drawSortKey_t		sort;			// bit combination for fast compares
 	surfaceType_t		*surface;		// any of surface*_t
 } drawSurf_t;
 
@@ -1254,7 +1259,21 @@ the bits are allocated as follows:
 // encodable. That is deliberately NOT done here: it changes gl1's sort ORDER (and gl1's sprite
 // key, which ORs a 0..2^28 distance under the same shift), and gl1 is the shipping renderer.
 // Treat it as its own reviewed change, not a side effect of this audit.
-#define	QSORT_SHADERNUM_BITS	(32 - QSORT_SHADERNUM_SHIFT)
+//
+// [bug-1192, 2026-12-15] DONE, without reordering anything: drawSurf_t::sort is now a 64-bit
+// drawSortKey_t and the shader field simply continues above bit 31 (bits 21..34). Every field
+// keeps its bit position, so for sortedIndex < 2048 the key is numerically identical to the old
+// 32-bit one and the radix sort orders exactly as before; the sprite key is still built as the
+// old 32-bit value (it is only an order, RB_RenderSpriteSurfList takes the shader from the
+// refSprite). The radix sort walks 5 bytes instead of 4. t1l1 (house crash + gliders) passes
+// 2048 shaders under gl1, which is what made this live.
+#define	QSORT_SHADERNUM_BITS	14
+#if (1 << QSORT_SHADERNUM_BITS) < MAX_SHADERS
+	#error "the 64-bit sort key's shader field must hold MAX_SHADERS"
+#endif
+#if QSORT_SHADERNUM_SHIFT + QSORT_SHADERNUM_BITS > 40
+	#error "R_RadixSort walks 5 key bytes: the shader field must end below bit 40"
+#endif
 #define	MAX_SORTED_SHADERS		(MAX_SHADERS < (1 << QSORT_SHADERNUM_BITS) ? MAX_SHADERS : (1 << QSORT_SHADERNUM_BITS))
 
 // The entity field was decoded with the bare literal 4095 in R_DecomposeSort. Name it, so the
@@ -1483,6 +1502,7 @@ extern cvar_t		*r_ppSSAORadius;		// HZM post-FX: SSAO radius
 extern cvar_t		*r_ppSSAOIntensity;		// HZM post-FX: SSAO intensity
 extern cvar_t		*r_ppSSAOBias;			// HZM post-FX: SSAO bias
 extern cvar_t		*r_ppSSAODepthAware;	// HZM post-FX: SSAO depth-aware (bilateral) blur
+extern cvar_t		*r_ppSSAOFalloff;	// HZM [dismember C3] steepness-weighted AO taps
 extern cvar_t		*r_ppDoF;			// HZM post-FX: depth-of-field on/off
 extern cvar_t		*r_ppDoFFocus;		// HZM post-FX: DoF focus distance (0 = auto)
 extern cvar_t		*r_ppDoFRange;		// HZM post-FX: DoF sharp-band falloff scale
@@ -1784,7 +1804,7 @@ void R_AddLightningBoltSurfaces( trRefEntity_t *e );
 
 void R_AddPolygonSurfaces( void );
 
-void R_DecomposeSort(unsigned int sort, int* entityNum, shader_t** shader, int* dlightMap, qboolean* bStaticModel);
+void R_DecomposeSort(drawSortKey_t sort, int* entityNum, shader_t** shader, int* dlightMap, qboolean* bStaticModel);
 
 void R_AddDrawSurf(surfaceType_t* surface, shader_t* shader, int dlightMap);
 
@@ -2380,6 +2400,7 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex); // RB_SkelMesh tail:
 image_t *R_GoreOverrideImage(image_t *image);               // R_BindAnimatedImage: swap in wound copy
 void R_GoreCommitPending(void);                             // RE_EndFrame: stamp + upload
 void R_GoreLevelReset(void);                                // RE_BeginRegistration
+void R_LimbShutdown(void);                                  // HZM coop dismember C0 (tr_hzm_limb.cpp)
 void R_GoreShutdown(void);                                  // RE_Shutdown (before R_DeleteTextures)
 
 extern int g_nStaticSurfaces;

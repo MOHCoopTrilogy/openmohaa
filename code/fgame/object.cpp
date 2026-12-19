@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "sentient.h"
 #include "misc.h"
 #include "explosion.h"
+#include "decals.h" // HZM coop [dismember C2] the landed limb's pool
 #include "gibs.h"
 #include "specialfx.h"
 #include "g_phys.h"
@@ -901,4 +902,1114 @@ void HelmetObject::HelmetTouch(Event *ev)
         }
     }
     CoopPropLandSound(this, "coop_helmland");
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// HZM coop [dismember C2] CoopLimbGib - a flying limb (see object.h)
+// ------------------------------------------------------------------------------------------------------------------
+Event EV_CoopLimbGib_Think
+(
+    "_coop_limbgib_think",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop - one physics step of a flying limb",
+    EV_NORMAL
+);
+Event EV_CoopLimbGib_Pool
+(
+    "_coop_limbgib_pool",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop - one ring of the small pool under a landed limb",
+    EV_NORMAL
+);
+
+Event EV_CoopLimbGib_Drop
+(
+    "coop_limbgib_drop",
+    EV_DEFAULT,
+    "v",
+    "spot",
+    "HZM coop dev [dismember-72] - drop this piece from <spot> and let it come to rest (a chosen ground for a test)",
+    EV_NORMAL
+);
+
+Event EV_CoopLimbGib_LiftScan
+(
+    "coop_limbgib_liftscan",
+    EV_DEFAULT,
+    "ffff",
+    "x0 y0 x1 y1",
+    "HZM coop dev [dismember-74] - list the spots where a piece would rest under the drawn terrain (a lift case)",
+    EV_NORMAL
+);
+
+void G_CoopTerLiftScan(Entity *ignore, float x0, float y0, float x1, float y1);
+
+CLASS_DECLARATION(Entity, CoopLimbGib, "coop_limbgib") {
+    {&EV_CoopLimbGib_LiftScan, &CoopLimbGib::LiftScan},
+    {&EV_CoopLimbGib_Drop,  &CoopLimbGib::Drop },
+    {&EV_CoopLimbGib_Think, &CoopLimbGib::Think},
+    {&EV_CoopLimbGib_Pool,  &CoopLimbGib::Pool },
+    {NULL,                  NULL               }
+};
+
+#define COOP_LIMBGIB_RING 24
+static SafePtr<Entity> s_coopLimbGibs[COOP_LIMBGIB_RING];
+static int             s_coopLimbGibNext = 0;
+
+CoopLimbGib::CoopLimbGib()
+{
+    if (LoadingSavegame) {
+        return;
+    }
+    setSolidType(SOLID_NOT);
+    setMoveType(MOVETYPE_NONE); // Think() moves it
+    m_iSteps  = 0;
+    m_iPools  = 0;
+    m_bLanded = qfalse;
+    m_fHalf   = 6.0f;
+    m_fRad    = 3.5f;
+    m_iRest   = 0;
+    m_iStuck  = 0;
+    m_iSmears = 0;
+    m_fWaterZ = -99999.0f;
+    m_iSlides = 0;
+}
+
+CoopLimbGib::~CoopLimbGib()
+{
+    if (m_pDrip) {
+        m_pDrip->PostEvent(EV_Remove, 0);
+    }
+}
+
+static void CoopLimbGib_Register(Entity *gib)
+{
+    static cvar_t *pMax = NULL;
+    int            cap, i, live = 0;
+
+    if (!pMax) {
+        pMax = gi.Cvar_Get("coop_limbGibMax", "24", CVAR_ARCHIVE);
+    }
+    cap = pMax->integer < 1 ? 1 : (pMax->integer > COOP_LIMBGIB_RING ? COOP_LIMBGIB_RING : pMax->integer);
+    for (i = 0; i < COOP_LIMBGIB_RING; i++) {
+        if (s_coopLimbGibs[i]) {
+            live++;
+        }
+    }
+    if (live >= cap) { // retire the oldest: the piece just thrown is the one the player is watching
+        for (i = 0; i < COOP_LIMBGIB_RING; i++) {
+            int idx = (s_coopLimbGibNext + i) % COOP_LIMBGIB_RING;
+            if (s_coopLimbGibs[idx]) {
+                Event *fade = new Event(EV_Fade);
+                fade->AddFloat(1.0f);
+                s_coopLimbGibs[idx]->PostEvent(fade, 0.0f);
+                s_coopLimbGibs[idx] = NULL;
+                break;
+            }
+        }
+    }
+    s_coopLimbGibs[s_coopLimbGibNext] = gib;
+    s_coopLimbGibNext                 = (s_coopLimbGibNext + 1) % COOP_LIMBGIB_RING;
+}
+
+static Vector CoopLimbGib_RowMul(const Vector& m, const float ax[3][3])
+{
+    return Vector(ax[0]) * m[0] + Vector(ax[1]) * m[1] + Vector(ax[2]) * m[2];
+}
+
+void CoopLimbGib::Place(void)
+{
+    float ax[3][3];
+
+    // [dismember-63] the piece is the WHOLE body model posed to show one limb: its blob shadow was a body-sized black
+    // disc under every landed piece (cu44-cu49 top-down stills read as a black hole with a shard in it)
+    edict->s.renderfx &= ~RF_SHADOW;
+    {
+        // [dismember-71] a piece that comes to rest inside a detail/solid volume (m5l1a rubble banks: the drawn bank
+        // sits over a solid brush, the piece rests on the terrain collision below its top) links its box only into
+        // solid leaves: no cluster in any PVS, and the server never sent it - the tank-shell pieces were invisible
+        // while their pools showed (cu62/cu63; pointcontents at pivot+16 = SOLID). Pieces are capped (coop_limbGibMax)
+        // and static once landed, so send them to every client: delta-compressed they cost next to nothing.
+        static cvar_t *pBc = NULL;
+        if (!pBc) {
+            pBc = gi.Cvar_Get("coop_limbGibBroadcast", "1", 0);
+        }
+        if (pBc->integer) {
+            edict->r.svFlags |= SVF_BROADCAST;
+        }
+    }
+
+    AnglesToAxis(m_vAng, ax);
+    {
+        // link it by a box that holds the PIECE, not only the (hidden) body's origin: a SOLID_NOT entity is sent to the
+        // clusters its absbox touches, and an origin left in a wall or under the floor dropped the piece from every
+        // snapshot - it "fell through the map" (dismember-34)
+        Vector rel = CoopLimbGib_RowMul(m_vJ, ax), mn, mx;
+        for (int i = 0; i < 3; i++) {
+            mn[i] = (rel[i] < 0.0f ? rel[i] : 0.0f) - 24.0f;
+            mx[i] = (rel[i] > 0.0f ? rel[i] : 0.0f) + 24.0f;
+        }
+        setSize(mn, mx);
+    }
+    setOrigin(m_vPivot - CoopLimbGib_RowMul(m_vJ, ax));
+    setAngles(m_vAng);
+    {
+        // [dismember-51] light it where the piece IS: the origin is the hidden body's root (in rubble / under the
+        // floor) and the piece drew pure black. cgame reads origin2 as the lighting point of a KEEP piece. Raised a
+        // little off the pivot and pulled back out of any solid it touches.
+        Vector  lp = m_vPivot + Vector(0, 0, 10);
+        trace_t lt = G_Trace(m_vPivot + Vector(0, 0, 1), vec_zero, vec_zero, lp, this, MASK_SOLID, qfalse, "CoopLimbGib::Light");
+        lp         = Vector(lt.endpos) - Vector(0, 0, lt.fraction < 1.0f ? 1.0f : 0.0f);
+        lp.copyTo(edict->s.origin2);
+    }
+    if (m_bLanded) {
+        Vars()->SetVariable("pivot", m_vPivot); // dev hooks: where the piece itself lies (the origin is not on it)
+    }
+}
+
+// victim: the body it came off (same model); rootName / nextName: the cut joint and the next joint down the limb
+// (NULL for a hand / foot: the pivot is then a little past the wrist / ankle)
+void CoopLimbGib::Launch(
+    Entity *victim, const str& modelName, int cut, int keepBits, const char *rootName, const char *nextName, const Vector& vel,
+    const Vector& avel, qboolean bleeds
+)
+{
+    static cvar_t *pDrip = NULL;
+    orientation_t  ob, ov, on;
+    int            tR, tN, i, j, k, ns, nv;
+    float          E[3][3];
+    Vector         nextM, J;
+
+    if (!pDrip) {
+        pDrip = gi.Cvar_Get("coop_limbDripTime", "30", CVAR_ARCHIVE);
+    }
+    model                                  = modelName;
+    level.skel_index[edict->s.number]      = -1;
+    gi.setmodel(edict, model.c_str()); // gi.setmodel directly: Entity::setModel would prefix "models/" (decap notes)
+    // [dismember-72] ...which leaves the entity ET_GENERAL, and cgame draws ET_GENERAL with CG_General: frameInfo[0]
+    // alone (not the victim's blended pose the server's tag maths use, so the drawn limb was not where the server
+    // rested it), no lighting point, no drawn-terrain lift. Entity::setModel / attach promote skeletal models to
+    // ET_MODELANIM; do the same, so the piece takes CG_ModelAnim like any posed body.
+    edict->s.eType = ET_MODELANIM;
+    setScale(victim->edict->s.scale);
+    // FROZEN in the victim's pose at the cut. Not the bind pose (the head gib's trick): a skd bind pose is every bone
+    // at identity rotation, fine for a one-bone head but a crushed ribbon for a multi-bone arm (measured 2026-12-16).
+    // An Entity never advances s.frameInfo, so the copied times hold and client and server keep this pose.
+    for (i = 0; i < MAX_FRAMEINFOS; i++) {
+        edict->s.frameInfo[i] = victim->edict->s.frameInfo[i];
+    }
+    edict->s.actionWeight = victim->edict->s.actionWeight;
+    // no bone controllers (head / torso aim): the client applies them to the spine and everything under it, the
+    // server tag maths need not - one disagreement there and the piece lands where the server does not think it is
+    for (i = 0; i < NUM_BONE_CONTROLLERS; i++) {
+        edict->s.bone_tag[i] = -1;
+        VectorClear(edict->s.bone_angles[i]);
+        edict->s.bone_quat[i][0] = edict->s.bone_quat[i][1] = edict->s.bone_quat[i][2] = 0.0f;
+        edict->s.bone_quat[i][3] = 1.0f;
+    }
+    if (!edict->tiki || (tR = gi.Tag_NumForName(edict->tiki, rootName)) < 0) {
+        PostEvent(EV_Remove, 0);
+        return;
+    }
+    // the victim's skin tier (soaked / tier-2 gore skins) on the piece, matched by surface name
+    ns = gi.TIKI_NumSurfaces(edict->tiki);
+    nv = gi.TIKI_NumSurfaces(victim->edict->tiki);
+    ns = ns > 30 ? 30 : ns;
+    nv = nv > 30 ? 30 : nv;
+    for (i = 0; i < ns; i++) {
+        const char *sn = gi.Surface_NumToName(edict->tiki, i);
+        for (j = 0; sn && j < nv; j++) {
+            const char *vn = gi.Surface_NumToName(victim->edict->tiki, j);
+            if (vn && !Q_stricmp(sn, vn)) {
+                // [dismember C3] the torso also keeps what was hidden on the body (a blast decap ran first on a corpse:
+                // no second head) and the third skin bit (gloves, bug-2080)
+                edict->s.surfaces[i] = victim->edict->s.surfaces[j]
+                                     & (MDL_SURFACE_SKINOFFSET_BIT0 | MDL_SURFACE_SKINOFFSET_BIT1
+                                        | (cut >= 12 ? (MDL_SURFACE_NODRAW | MDL_SURFACE_SKINOFFSET_BIT2) : 0));
+                break;
+            }
+        }
+    }
+    edict->s.surfaces[31] = 0;
+    edict->s.surfaces[30] = (byte)(0x01 | ((cut & 0xf) << 4) | keepBits); // bit 0 KEEP: 0x80 is a body's L-ankle cut (dismember-28)
+
+    // bind pose, measured at angles 0
+    setAngles(vec_zero);
+    setOrigin(victim->origin);
+    GetTagPositionAndOrientation(tR, &ob);
+    m_vRootM = Vector(ob.origin) - origin;
+    tN       = nextName ? gi.Tag_NumForName(edict->tiki, nextName) : -1;
+    if (tN >= 0) {
+        GetTagPositionAndOrientation(tN, &on);
+        nextM = Vector(on.origin) - origin;
+    } else {
+        nextM = m_vRootM + Vector(ob.axis[0]) * 7.0f; // a hand / foot: its bone runs along its own +X
+    }
+    m_vAxisM = nextM - m_vRootM;
+    if (m_vAxisM.length() < 0.01f) {
+        m_vAxisM = Vector(ob.axis[0]);
+    }
+    m_vAxisM.normalize();
+    m_vJ    = m_vRootM + (nextM - m_vRootM) * 0.5f;
+    m_fHalf = (nextM - m_vRootM).length() * 0.5f;
+    m_fHalf = m_fHalf < 3.0f ? 3.0f : (m_fHalf > 14.0f ? 14.0f : m_fHalf);
+    m_fRad  = cut == 12 ? 6.0f : (cut == 13 ? 4.5f : 3.5f); // [dismember C3] a chest is ~11 u deep: its spine rides ~6 u over the floor; a head ~9 u
+
+    // the victim's joint, now: the piece starts exactly where it was, turned the way it was
+    ((Animate *)victim)->GetTagPositionAndOrientation(tR, &ov);
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            E[i][j] = 0.0f;
+            for (k = 0; k < 3; k++) {
+                E[i][j] += ob.axis[k][i] * ov.axis[k][j]; // Mb^T * Mv (rows = forward / left / up)
+            }
+        }
+    }
+    MatrixToEulerAngles(E, m_vAng);
+    J        = m_vJ - m_vRootM;
+    m_vPivot = Vector(ov.origin) + CoopLimbGib_RowMul(J, E);
+    m_vVel   = vel;
+    m_vAvel  = avel;
+    {
+        // spawn safety: the joint can sit inside a wall the body leant on - start from the body's centre line instead
+        trace_t st = G_Trace(victim->centroid, Vector(-7, -7, -3), Vector(7, 7, 3), m_vPivot, victim,
+                             MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP), qfalse, "CoopLimbGib::Spawn");
+        if (st.startsolid || st.allsolid) {
+            m_vPivot = victim->centroid;
+        } else if (st.fraction < 1.0f) {
+            m_vPivot = Vector(st.endpos);
+        }
+    }
+    m_vGood  = m_vPivot;
+    m_fSpawnZ = m_vPivot[2];
+    m_vSpawn  = victim->centroid;
+    m_bVisGround = qfalse;
+    // a human tiki's init can make the entity solid: a piece is never solid (each piece's box now holds the whole
+    // piece, so a solid sibling would put every trace of the others in startsolid)
+    setSolidType(SOLID_NOT);
+    edict->r.contents = 0;
+    Place();
+    m_iRootTag = tR;
+    {
+        static cvar_t *pDbg = NULL;
+        orientation_t  oc;
+
+        if (!pDbg) {
+            pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
+        }
+        if (pDbg->integer) {
+            GetTagPositionAndOrientation(tR, &oc);
+            gi.Printf(
+                "^~^~^ LIMBGIB launch ent=%d cut=%d victim_joint=(%.1f %.1f %.1f) gib_joint=(%.1f %.1f %.1f) pivot=(%.1f %.1f %.1f) "
+                "rootM=(%.1f %.1f %.1f) ang=(%.0f %.0f %.0f)\n",
+                entnum, cut, ov.origin[0], ov.origin[1], ov.origin[2], oc.origin[0], oc.origin[1], oc.origin[2],
+                m_vPivot[0], m_vPivot[1], m_vPivot[2], m_vRootM[0], m_vRootM[1], m_vRootM[2], m_vAng[0], m_vAng[1], m_vAng[2]
+            );
+        }
+    }
+
+    if (bleeds && pDrip->value > 0.0f) {
+        Animate *drip = new Animate;
+
+        drip->setModel("models/fx/coop_blooddrip.tik");
+        drip->setSolidType(SOLID_NOT);
+        if (drip->attach(entnum, tR, qfalse, Vector(1.0f, 0, 0))) {
+            drip->PostEvent(EV_Remove, pDrip->value);
+            m_pDrip = drip;
+        } else {
+            delete drip;
+        }
+    }
+    Vars()->SetVariable("pivot", m_vPivot);
+    Vars()->SetVariable("cut", cut); // dev hooks: which cut this piece is (12 = the torso, dismember.scr "viewcut")
+    SetTargetName("coop_limbgib"); // $coop_limbgib: the dev hooks look at the pieces (dismember.scr "viewgib")
+    CoopLimbGib_Register(this);
+    PostEvent(EV_CoopLimbGib_Think, level.frametime);
+}
+
+// in solid the way the piece's own motion trace sees it (pointcontents also reads entity contents: the corpse's own
+// body around the pivot read as solid on every step - dismember-35)
+static bool CoopLimbGib_InSolid(Entity *self, const Vector& p)
+{
+    trace_t tr = G_Trace(p, vec_zero, vec_zero, p, self, MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP),
+                         qfalse, "CoopLimbGib::InSolid");
+    return tr.startsolid || tr.allsolid;
+}
+
+float G_CoopDrawnHeight(float x, float y);
+
+// [dismember-76] REST ON THE DRAWN GROUND. The lie-down (Settle) traces collision only. On m5l1a's rubble banks the
+// terrain squares have no collision (cm_terrain eMode 0, dismember-66): the pivot lay on real collision while the
+// forearm and hand ran on under the drawn rubble (cu81: only the stump end showed). Walk the kept chain's joints (and
+// the half-way points, and a hand / foot tip), and where one lies under the drawn terrain with no collision at that
+// height and no drawn solid face there (the cu78 sidewalk: heightmap over an undrawn square), raise it: the pivot by
+// a lift, the rest by a tilt about the pivot. Up to 3 passes, the tilt capped at 50 deg, a lift at 32 u.
+void CoopLimbGib::DrawnRest(void)
+{
+    static const char *const s_arm[3] = {"UpperArm", "Forearm", "Hand"};
+    static const char *const s_leg[4] = {"Thigh", "Calf", "Foot", "Toe0"};
+    int   fm = (MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP)) | CONTENTS_PLAYERCLIP | CONTENTS_MONSTERCLIP;
+    int   cut = (edict->s.surfaces[30] >> 4) & 0xf, side, arm, first, last, pass, i, k, n;
+    float lifted = 0, tilted = 0;
+    char  name[64];
+
+    if (cut >= 12 || !edict->tiki) {
+        return;
+    }
+    side  = cut < 8 ? cut / 2 : cut - 8;
+    arm   = side < 2;
+    first = cut < 8 ? (cut & 1) : 2;
+    last  = arm ? 2 : 3;
+    if ((edict->s.surfaces[30] & 0x04) && cut < 8 && !(cut & 1)) {
+        last = first + 1; // its next joint already went: the chain ends there
+    }
+    if ((edict->s.surfaces[30] & 0x08) && cut < 8) {
+        last = 2; // the hand / foot already went: the chain ends at the wrist / ankle
+    }
+    for (pass = 0; pass < 3; pass++) {
+        Vector pts[12];
+        float  need[12], bestAng = 0, pivNeed = 0;
+        int    np = 0, bi = -1;
+        Vector prev;
+        qboolean havePrev = qfalse;
+
+        for (k = first; k <= last && np < 10; k++) {
+            orientation_t o;
+            int           t;
+            Q_strncpyz(name, va("Bip01 %c %s", (side == 0 || side == 2) ? 'R' : 'L', arm ? s_arm[k] : s_leg[k]), sizeof(name));
+            t = gi.Tag_NumForName(edict->tiki, name);
+            if (t < 0) {
+                continue;
+            }
+            GetTagPositionAndOrientation(t, &o);
+            if (havePrev) {
+                pts[np++] = (prev + Vector(o.origin)) * 0.5f;
+            }
+            pts[np++] = Vector(o.origin);
+            if (k == last && arm && k == 2 && np >= 2 && np < 12) {
+                pts[np] = pts[np - 1] + (pts[np - 1] - pts[np - 2 >= 0 ? np - 2 : 0]) * 0.6f; // the fingers past the wrist
+                np++;
+            }
+            prev     = Vector(o.origin);
+            havePrev = qtrue;
+        }
+        pts[np++] = m_vPivot - Vector(0, 0, 1.0f); // the bone's middle (the pivot rides 3.5 over its floor)
+        for (i = 0; i < np; i++) {
+            float   h = G_CoopDrawnHeight(pts[i][0], pts[i][1]), nd, top;
+            trace_t c, v;
+            need[i] = 0;
+            if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer > 2) {
+                gi.Printf("^~^~^ LIMBDRS0 ent=%d pass=%d s=%d/%d p=(%.1f %.1f %.1f) drawn=%.1f\n", entnum, pass, i, np, pts[i][0], pts[i][1],
+                          pts[i][2], h);
+            }
+            // the joints past the bone's two ends (forearm, hand, foot) were never traced by the lie-down: a joint
+            // under a REAL floor (collision above it) goes up to that floor; under the DRAWN terrain where the
+            // collision is missing (eMode 0 squares), up to the drawn surface - unless a drawn solid face is the floor
+            // there (the cu78 sidewalk under an undrawn heightmap square). Joint centre 2.5 u over (the limb is ~4 u).
+            top = h < -90000.0f ? pts[i][2] + 24.0f : (h + 4.0f > pts[i][2] + 24.0f ? h + 4.0f : pts[i][2] + 24.0f);
+            c = G_Trace(Vector(pts[i][0], pts[i][1], top), vec_zero, vec_zero, Vector(pts[i][0], pts[i][1], pts[i][2] - 8), this, fm,
+                        qfalse, "CoopLimbGib::DrawnRestC");
+            if (c.startsolid) {
+                continue;
+            }
+            if (c.fraction < 1.0f && c.endpos[2] + 2.5f - pts[i][2] > 0.5f && c.endpos[2] - pts[i][2] < 12.0f && c.plane.normal[2] > 0.5f) {
+                nd = c.endpos[2] + 2.5f - pts[i][2]; // inside a real floor
+            } else if (h > -90000.0f) {
+                nd = h + 2.5f - pts[i][2];
+                if (nd <= 0.5f || (c.fraction < 1.0f && c.endpos[2] >= h - 3.0f)) {
+                    continue; // over the drawn surface, or real collision at the drawn height
+                }
+                v = G_Trace(Vector(pts[i][0], pts[i][1], h + 4), vec_zero, vec_zero, Vector(pts[i][0], pts[i][1], pts[i][2] - 8),
+                            this, CONTENTS_SOLID, qfalse, "CoopLimbGib::DrawnRestV");
+                if (v.fraction < 1.0f && !v.startsolid && !(v.surfaceFlags & SURF_NODRAW)) {
+                    continue; // a drawn solid floor under it (the heightmap lies over an undrawn square there)
+                }
+            } else {
+                continue;
+            }
+            if (nd > 32.0f) {
+                continue; // a cellar / tunnel: not this floor
+            }
+            need[i] = nd;
+            if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer > 1) {
+                gi.Printf("^~^~^ LIMBDRS ent=%d pass=%d s=%d p=(%.1f %.1f %.1f) drawn=%.1f floor=%.1f need=%.1f\n", entnum, pass, i,
+                          pts[i][0], pts[i][1], pts[i][2], h, c.fraction < 1.0f ? c.endpos[2] : -99999.0f, nd);
+            }
+        }
+        pivNeed = need[np - 1];
+        if (pivNeed > 0.5f) {
+            m_vPivot[2] += pivNeed;
+            lifted += pivNeed;
+            Place();
+            continue; // re-sample from the raised pivot
+        }
+        for (i = 0; i < np - 1; i++) {
+            Vector d = pts[i] - m_vPivot;
+            float  len = d.length(), a;
+            if (need[i] <= 0.5f || len < 4.0f) {
+                continue;
+            }
+            a = RAD2DEG(atan2(d[2] + need[i], sqrt(d[0] * d[0] + d[1] * d[1]))) - RAD2DEG(atan2(d[2], sqrt(d[0] * d[0] + d[1] * d[1])));
+            if (a > bestAng) {
+                bestAng = a;
+                bi      = i;
+            }
+        }
+        if (bi < 0 || tilted >= 50.0f) {
+            break;
+        }
+        if (tilted + bestAng > 50.0f) {
+            bestAng = 50.0f - tilted;
+        }
+        {
+            Vector cur = pts[bi] - m_vPivot, want, r;
+            float  ax[3][3], rows[3][3], deg = bestAng;
+            vec3_t t;
+            float  hl = sqrt(cur[0] * cur[0] + cur[1] * cur[1]);
+
+            want = cur;
+            want[2] = (float)(hl * tan(atan2(cur[2], hl) + DEG2RAD(bestAng)));
+            cur.normalize();
+            want.normalize();
+            r.CrossProduct(cur, want);
+            if (r.length() < 0.001f) {
+                break;
+            }
+            r.normalize();
+            RotatePointAroundVector(t, r, cur, deg);
+            if (Vector(t) * want < 0.99f) {
+                deg = -deg;
+            }
+            AnglesToAxis(m_vAng, ax);
+            for (n = 0; n < 3; n++) {
+                RotatePointAroundVector(rows[n], r, ax[n], deg);
+            }
+            MatrixToEulerAngles(rows, m_vAng);
+            tilted += bestAng;
+            Place();
+        }
+        {
+            // the other end must not go under its floor: raise the whole piece by what it sank (at most 8 u)
+            float sink = 0;
+            havePrev = qfalse;
+            for (k = first; k <= last; k++) {
+                orientation_t o;
+                int           t;
+                Q_strncpyz(name, va("Bip01 %c %s", (side == 0 || side == 2) ? 'R' : 'L', arm ? s_arm[k] : s_leg[k]), sizeof(name));
+                t = gi.Tag_NumForName(edict->tiki, name);
+                if (t < 0) {
+                    continue;
+                }
+                GetTagPositionAndOrientation(t, &o);
+                trace_t f = G_Trace(Vector(o.origin) + Vector(0, 0, 24), vec_zero, vec_zero, Vector(o.origin) - Vector(0, 0, 4), this, fm,
+                                    qfalse, "CoopLimbGib::DrawnRestF");
+                if (f.fraction < 1.0f && !f.startsolid && f.endpos[2] + 1.5f - o.origin[2] > sink) {
+                    sink = f.endpos[2] + 1.5f - o.origin[2];
+                }
+            }
+            if (sink > 0.5f) {
+                if (sink > 8.0f) {
+                    sink = 8.0f;
+                }
+                m_vPivot[2] += sink;
+                lifted += sink;
+                Place();
+            }
+        }
+    }
+    if ((lifted > 0 || tilted > 0) && gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+        gi.Printf("^~^~^ LIMBDRAWN ent=%d lift=%.1f tilt=%.1f pivot=(%.1f %.1f %.1f)\n", entnum, lifted, tilted, m_vPivot[0], m_vPivot[1],
+                  m_vPivot[2]);
+    }
+}
+
+void CoopLimbGib::LiftScan(Event *ev)
+{
+    G_CoopTerLiftScan(this, ev->GetFloat(1), ev->GetFloat(2), ev->GetFloat(3), ev->GetFloat(4));
+}
+
+void CoopLimbGib::Drop(Event *ev)
+{
+    Vector v = ev->GetVector(1);
+
+    CancelEventsOfType(EV_CoopLimbGib_Think);
+    m_vPivot     = v;
+    m_vGood      = v;
+    m_vSpawn     = v;
+    m_fSpawnZ    = v[2];
+    m_vVel       = Vector(0, 0, -40);
+    m_vAvel      = vec_zero;
+    m_bLanded    = qfalse;
+    m_bVisGround = qfalse;
+    m_iSteps     = 0;
+    edict->s.surfaces[30] &= ~0x02;
+    Place();
+    PostEvent(EV_CoopLimbGib_Think, level.frametime);
+}
+
+void CoopLimbGib::Think(Event *ev)
+{
+    float   dt = level.frametime, ax[3][3];
+    Vector  np;
+    trace_t tr;
+    int     mask = MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP);
+
+    qboolean water;
+
+    if (m_bLanded) {
+        return;
+    }
+    // [dismember-48] ROOT CAUSE of the m5l1a "through the terrain" pieces: the creek. Its water brush is a thin
+    // layer at the surface with an undrawn bed 70 u below; pointcontents only saw water INSIDE that layer, so a
+    // piece fell through it to the nodraw hull and the camera there saw the water from underneath. Now the surface
+    // is found where it goes in (a water-only trace of the move) and it floats at that height.
+    if (m_fWaterZ < -90000.0f) {
+        Vector  np0 = m_vPivot + m_vVel * dt + Vector(0, 0, -800.0f * dt * dt);
+        trace_t wt  = G_Trace(m_vPivot, vec_zero, vec_zero, np0, this, MASK_WATER, qfalse, "CoopLimbGib::Water");
+        // a TERRAIN patch answers every trace mask (CM_TraceThroughLeaf tests terrain without a contents check), so a
+        // water-only trace "hit water" at every terrain bounce: only real water contents count
+        if (wt.fraction < 1.0f && !wt.startsolid && wt.plane.normal[2] > 0.7f && (wt.contents & MASK_WATER)) {
+            m_fWaterZ = wt.endpos[2];
+        } else if (gi.pointcontents(m_vPivot, 0) & MASK_WATER) {
+            trace_t ws = G_Trace(m_vPivot + Vector(0, 0, 64), vec_zero, vec_zero, m_vPivot, this, MASK_WATER, qfalse,
+                                 "CoopLimbGib::WaterTop");
+            m_fWaterZ = ws.startsolid ? m_vPivot[2] : ws.endpos[2];
+        }
+        if (m_fWaterZ > -90000.0f && gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+            gi.Printf("^~^~^ LIMBGIB water ent=%d surface z=%.1f at step %d\n", entnum, m_fWaterZ, m_iSteps);
+        }
+    }
+    water = (m_fWaterZ > -90000.0f && m_vPivot[2] < m_fWaterZ + 4.0f
+             && (Vector(m_vPivot[0], m_vPivot[1], 0) - Vector(m_vGood[0], m_vGood[1], 0)).length() < 400.0f)
+              ? qtrue
+              : qfalse;
+    if (water && !(gi.pointcontents(Vector(m_vPivot[0], m_vPivot[1], m_fWaterZ - 2.0f), 0) & MASK_WATER)) {
+        water      = qfalse; // drifted out of the creek onto the bank
+        m_fWaterZ  = -99999.0f;
+    }
+    if (water) {
+        qboolean under = m_vPivot[2] < m_fWaterZ - 1.0f ? qtrue : qfalse;
+        m_vVel[2] += (under ? 420.0f : -200.0f) * dt;
+        m_vVel *= 0.8f;
+        m_vAvel *= 0.85f;
+        if (m_vVel.length() < 12.0f && ++m_iRest >= 20) {
+            m_bLanded = qtrue; // bobbing at the surface: done
+        }
+    } else {
+        m_vVel[2] -= 800.0f * dt;
+    }
+    np = m_vPivot + m_vVel * dt;
+    // [dismember-44] 14 u wide (was 6): a 6 u box slipped into the crack between a terrain edge and a wall foot and
+    // fell to the hidden hull floor 120 u down (m5l1a gate wall); HeadGibObject's proven box is 12 u
+    tr = G_Trace(m_vPivot, Vector(-7, -7, -3), Vector(7, 7, 3), np, this, mask, qfalse, "CoopLimbGib::Think");
+    {
+        // [dismember-47] ROOT CAUSE (m5l1a, measured cu21/cu25 with per-step traces): past a terrain patch's edge the
+        // ground everyone walks on is a nodraw PLAYERCLIP|MONSTERCLIP slab laid just over terrain that is drawn but has
+        // no collision; under both is only the caulk hull 100 u down. The piece mask (MASK_SOLID: no clip contents,
+        // on purpose - bug-4211 helmets parked in mid-air on clip brushes) went straight through the slab. Not the step
+        // (8 u a step, box traces clean), not a start in solid (ss=0 all the way). So a clip slab IS a floor when
+        // falling through it would leave the world: what lies under it is the nodraw / sky hull, or nothing.
+        trace_t cl = G_Trace(m_vPivot, Vector(-7, -7, -3), Vector(7, 7, 3), np, this, CONTENTS_PLAYERCLIP | CONTENTS_MONSTERCLIP,
+                             qfalse, "CoopLimbGib::Clip");
+        if (!cl.startsolid && !cl.allsolid && cl.fraction < tr.fraction && cl.plane.normal[2] > 0.7f) {
+            trace_t un = G_Trace(Vector(cl.endpos) - Vector(0, 0, 4), vec_zero, vec_zero, Vector(cl.endpos) - Vector(0, 0, 256),
+                                 this, mask, qfalse, "CoopLimbGib::ClipUnder");
+            if (!un.startsolid
+                && (un.fraction >= 1.0f || ((un.surfaceFlags & (SURF_NODRAW | SURF_SKY)) && un.endpos[2] < cl.endpos[2] - 48.0f))) {
+                if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+                    gi.Printf("^~^~^ LIMBGIB clipfloor ent=%d at (%.0f %.0f %.1f) under=%.1f fl=%x\n", entnum, cl.endpos[0],
+                              cl.endpos[1], cl.endpos[2], un.endpos[2], un.surfaceFlags);
+                }
+                cl.surfaceFlags &= ~(SURF_NODRAW | SURF_SKY); // counts as visible ground for the off-map catch
+                tr = cl;
+            }
+        }
+    }
+    if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer >= 2) {
+        trace_t up = G_Trace(m_vPivot, vec_zero, vec_zero, m_vPivot + Vector(0, 0, 400), this, mask, qfalse, "CoopLimbGib::DbgUp");
+        trace_t dn = G_Trace(m_vPivot, vec_zero, vec_zero, m_vPivot - Vector(0, 0, 400), this, mask, qfalse, "CoopLimbGib::DbgDn");
+        gi.Printf("^~^~^ LIMBSTEP ent=%d s=%d p=(%.1f %.1f %.1f) v=(%.0f %.0f %.0f) box frac=%.3f ss=%d n=(%.2f %.2f %.2f) fl=%x "
+                  "ct=%x ent=%d | up %.3f nz=%.2f fl=%x ss=%d | dn z=%.1f nz=%.2f fl=%x ss=%d\n",
+                  entnum, m_iSteps, m_vPivot[0], m_vPivot[1], m_vPivot[2], m_vVel[0], m_vVel[1], m_vVel[2], tr.fraction,
+                  tr.startsolid, tr.plane.normal[0], tr.plane.normal[1], tr.plane.normal[2], tr.surfaceFlags, tr.contents,
+                  tr.ent ? tr.ent->s.number : -1, up.fraction, up.plane.normal[2], up.surfaceFlags, up.startsolid,
+                  dn.endpos[2], dn.plane.normal[2], dn.surfaceFlags, dn.startsolid);
+        {
+            int     all = MASK_ALL & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP | CONTENTS_TRIGGER);
+            trace_t da  = G_Trace(m_vPivot + Vector(0, 0, 200), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 400), this, all, qfalse,
+                                  "CoopLimbGib::DbgAll");
+            trace_t dc = G_Trace(m_vPivot, vec_zero, vec_zero, m_vPivot - Vector(0, 0, 400), this,
+                                 CONTENTS_PLAYERCLIP | CONTENTS_MONSTERCLIP, qfalse, "CoopLimbGib::DbgClip");
+            gi.Printf("^~^~^ LIMBSTEPALL ent=%d s=%d from+200 down: z=%.1f ct=%x fl=%x nz=%.2f ss=%d ent=%d pc=%x | clipdn z=%.1f ss=%d ct=%x\n",
+                      entnum, m_iSteps, da.endpos[2], da.contents, da.surfaceFlags, da.plane.normal[2], da.startsolid,
+                      da.ent ? da.ent->s.number : -1, gi.pointcontents(m_vPivot, 0), dc.endpos[2], dc.startsolid, dc.contents);
+        }
+    }
+    if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+        // [dismember-47] where does it cross the ground? The floor under the pivot BEFORE the move, then where the
+        // move ends: an end below that floor (same spot) is a crossing - print what the move trace said
+        trace_t g0 = G_Trace(m_vPivot, vec_zero, vec_zero, m_vPivot - Vector(0, 0, 256), this, mask, qfalse, "CoopLimbGib::Dbg0");
+        Vector  e  = tr.startsolid ? m_vPivot : Vector(tr.endpos);
+        if (!g0.startsolid && g0.fraction < 1.0f && e[2] < g0.endpos[2] - 2.0f
+            && (Vector(e[0], e[1], 0) - Vector(m_vPivot[0], m_vPivot[1], 0)).length() < 24.0f) {
+            trace_t pt = G_Trace(m_vPivot, vec_zero, vec_zero, np, this, mask, qfalse, "CoopLimbGib::Dbg1");
+            gi.Printf("^~^~^ LIMBCROSS ent=%d step=%d from=(%.1f %.1f %.1f) to=(%.1f %.1f %.1f) floor=%.1f n=%.2f flags=%x "
+                      "box: frac=%.3f ss=%d as=%d end=%.1f | point: frac=%.3f ss=%d end=%.1f | vel=%.0f\n",
+                      entnum, m_iSteps, m_vPivot[0], m_vPivot[1], m_vPivot[2], np[0], np[1], np[2], g0.endpos[2],
+                      g0.plane.normal[2], g0.surfaceFlags, tr.fraction, tr.startsolid, tr.allsolid, tr.endpos[2],
+                      pt.fraction, pt.startsolid, pt.endpos[2], m_vVel.length());
+        }
+    }
+    m_vAng += m_vAvel * dt;
+    if (tr.startsolid || tr.allsolid) {
+        if (m_iStuck == 0 && gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+            gi.Printf("^~^~^ LIMBGIB stuck ent=%d step=%d in ent %d contents=%x\n", entnum, m_iSteps,
+                      tr.ent ? tr.ent->s.number : -1, tr.contents);
+        }
+        // inside something (a door swung through it, a mover): back to the last good spot, falling from there
+        m_vPivot = m_vGood + Vector(0, 0, 2.0f * (m_iStuck + 1));
+        m_vVel   = Vector(0, 0, 0);
+        if (++m_iStuck > 4) {
+            m_vPivot  = m_vGood;
+            m_bLanded = qtrue;
+        }
+    } else if (tr.fraction < 1.0f) {
+        Vector n(tr.plane.normal), vt;
+        float  vn = m_vVel * n;
+
+        m_vPivot = Vector(tr.endpos) + n * 0.1f;
+        vt       = m_vVel - n * vn;
+        if (-vn > 110.0f && m_iSmears < 3 && m_pDrip) {
+            // it hits wet: a smear along the way it was going
+            if (G_CoopBloodMark(Vector(tr.endpos), n, vt.length() > 1.0f ? vt : m_vVel, -vn > 260.0f ? 1 : 2,
+                                7.0f + 0.02f * -vn, 0)) {
+                m_iSmears++;
+            }
+        }
+        if (n[2] > 0.7f && !(tr.surfaceFlags & (SURF_NODRAW | SURF_SKY))) {
+            m_vVisGround = m_vPivot;
+            m_bVisGround = qtrue;
+        }
+        if (n[2] > 0.7f) {
+            // ground: a soft bounce, friction on the slide, and the spin turns into a roll
+            m_vVel = vt * 0.72f - n * (vn * 0.28f);
+            m_vAvel *= 0.55f;
+            m_vAvel[0] *= 0.6f;
+            m_vAvel[2] *= 0.6f;
+            // at rest only on ground it would not slide down (~30 deg); on a steeper slope gravity keeps it going
+            // [dismember-57] meat has friction: slow on any walkable slope (n.z > 0.7) it stops. Rest needed > 0.86, so
+            // a piece crept 1.8 u a step down a 42 deg terrain bank for 200 steps and slid in under a weaponclip lid
+            // into the hidden hull (cu33)
+            if (-vn < 90.0f && vt.length() < 60.0f) {
+                m_vVel = n * (-vn * 0.1f > 0.0f ? -vn * 0.1f : 0.0f);
+            }
+            if (-vn < 90.0f && vt.length() < 60.0f) {
+                if (++m_iRest >= 2) {
+                    m_bLanded = qtrue;
+                }
+            } else {
+                m_iRest = 0;
+            }
+        } else {
+            m_vVel = vt * 0.8f - n * (vn * 0.45f); // a wall: off it, losing most of the push
+            m_vAvel *= 0.7f;
+        }
+    } else {
+        m_vPivot = np;
+        if (!water) {
+            m_iRest = 0;
+        }
+    }
+    {
+        // [dismember-43] the last good spot is a CHAIN: only a spot reached from the previous good one by a clean box
+        // trace. A point test alone accepted a spot just under a terrain surface (a point below terrain is not
+        // "solid"), the stuck reset went there, and the piece fell through to the caulk floor 120 u below.
+        trace_t ct = G_Trace(m_vGood, Vector(-7, -7, -3), Vector(7, 7, 3), m_vPivot, this, mask, qfalse,
+                             "CoopLimbGib::Chain");
+        if (!ct.startsolid && !ct.allsolid && (ct.fraction >= 1.0f || (Vector(ct.endpos) - m_vPivot).length() < 0.5f)
+            && !CoopLimbGib_InSolid(this, m_vPivot)) {
+            m_vGood = m_vPivot;
+        }
+    }
+    if (m_vPivot[2] < m_fSpawnZ - 4096.0f || fabs(m_vPivot[0]) > 16000.0f || fabs(m_vPivot[1]) > 16000.0f
+        || fabs(m_vPivot[2]) > 16000.0f) {
+        gi.Printf("^~^~^ LIMBGIB out-of-world ent=%d pivot=(%.0f %.0f %.0f)\n", entnum, m_vPivot[0], m_vPivot[1], m_vPivot[2]);
+        PostEvent(EV_Remove, 0); // out of the world: gone, never a piece hanging in the void
+        return;
+    }
+    if (++m_iSteps > 400) {
+        m_bLanded = qtrue; // ~20 s of tumbling: rest where it is (the land pass below puts it on the floor)
+    }
+    if (m_bLanded && gi.Cvar_Get("coop_limbGibTest", "0", 0)->integer >= 2) {
+        Place(); // dev: no lie-down, the piece keeps the pose it came off in
+        return;
+    }
+    if (m_bLanded) {
+        // lie it down: turn the bone level so neither end sinks into the floor or sticks up in the air
+        Vector d, r;
+        float  rows[3][3];
+
+        AnglesToAxis(m_vAng, ax);
+        d = CoopLimbGib_RowMul(m_vAxisM, ax);
+        r = Vector(d[1], -d[0], 0.0f); // d x up
+        if (r.length() <= 0.01f) {
+            r = Vector(1, 0, 0); // it came down end-on: any level axis tips it over
+        }
+        if (fabs(d[2]) > 0.03f) {
+            float deg = RAD2DEG(asin(fabs(d[2]) > 1.0f ? 1.0f : fabs(d[2])));
+            vec3_t dd;
+
+            r.normalize();
+            RotatePointAroundVector(dd, r, d, deg);
+            if (fabs(dd[2]) > fabs(d[2])) {
+                deg = -deg;
+            }
+            for (int i = 0; i < 3; i++) {
+                RotatePointAroundVector(rows[i], r, ax[i], deg);
+            }
+            MatrixToEulerAngles(rows, m_vAng);
+        }
+        // then roll it about its own bone so the rest of the (hidden) body sits ABOVE it: the entity is lit from its
+        // origin's light grid, and an origin under the floor lit the piece black
+        {
+            Vector o, op, up(0, 0, 1);
+            float  rows2[3][3], th;
+            vec3_t t;
+
+            AnglesToAxis(m_vAng, ax);
+            d = CoopLimbGib_RowMul(m_vAxisM, ax);
+            d.normalize();
+            o  = Vector(0, 0, 0) - CoopLimbGib_RowMul(m_vJ, ax);
+            op = o - d * (o * d);
+            if (((edict->s.surfaces[30] >> 4) & 0xf) == 12) {
+                // [dismember C3] the torso lies on its back or its front (whichever it is nearer), never on its side
+                // with an arm under it: its chest (the model's +X, square to the spine) turned straight up or down
+                o  = CoopLimbGib_RowMul(Vector(1, 0, 0), ax);
+                op = o - d * (o * d);
+                if (op * up < 0.0f) {
+                    op = op * -1.0f;
+                }
+                op = op * 10.0f;
+            }
+            if (op.length() > 0.5f) {
+                Vector upp = up - d * (up * d), cr;
+
+                op.normalize();
+                if (upp.length() > 0.01f) {
+                    upp.normalize();
+                    cr.CrossProduct(op, upp);
+                    th = RAD2DEG(atan2(cr * d, op * upp));
+                    RotatePointAroundVector(t, d, op, th);
+                    if (Vector(t) * upp < 0.99f) {
+                        th = -th;
+                    }
+                    for (int i = 0; i < 3; i++) {
+                        RotatePointAroundVector(rows2[i], d, ax[i], th);
+                    }
+                    MatrixToEulerAngles(rows2, m_vAng);
+                }
+            }
+        }
+        m_vVel = m_vAvel = vec_zero;
+        if (Settle()) {
+            // pushed off a ledge: keep simulating
+            m_bLanded = qfalse;
+            m_iRest   = 0;
+            m_iStuck  = 0;
+            if (m_iSteps > 360) {
+                m_iSteps = 360;
+            }
+            Place();
+            PostEvent(EV_CoopLimbGib_Think, dt);
+            return;
+        }
+        Place();
+        DrawnRest(); // [dismember-76]
+        {
+            static cvar_t *pDbg = NULL;
+            orientation_t  oc;
+
+            if (!pDbg) {
+                pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
+            }
+            Vars()->SetVariable("pivot", m_vPivot); // [dismember-72] the dev hooks' rest point, also after a re-drop
+            {
+                // [dismember-74] s.surfaces[30] bit 1 (the DYING cue on a body; unused on a piece) = it rests on a NODRAW
+                // floor (m5l1a's clip slab under skipped terrain squares), so the cgame may lift it to the drawn terrain.
+                // On a visible floor it must not: cu78 lifted a forearm 8 u off a concrete slab that the terrain
+                // heightmap lay over but did not draw over.
+                int     fm = (MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP)) | CONTENTS_PLAYERCLIP
+                       | CONTENTS_MONSTERCLIP;
+                trace_t fl = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 48), this, fm, qfalse,
+                                     "CoopLimbGib::FloorKind"); // 48: DrawnRest may have lifted it 30 u off the slab (dismember-77)
+                trace_t vis = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 48), this,
+                                      CONTENTS_SOLID, qfalse, "CoopLimbGib::FloorVis");
+                // a drawn solid face at the same height (a sidewalk brush under a coincident clip face, cu78) is a floor
+                // the player sees: no lift
+                qboolean bVis = vis.fraction < 1.0f && !vis.startsolid && !(vis.surfaceFlags & SURF_NODRAW)
+                             && fabs(vis.endpos[2] - fl.endpos[2]) < 4.0f;
+                if (fl.fraction < 1.0f && !fl.startsolid && (fl.surfaceFlags & SURF_NODRAW) && !bVis) {
+                    edict->s.surfaces[30] |= 0x02;
+                } else {
+                    edict->s.surfaces[30] &= ~0x02;
+                }
+            }
+            if (pDbg->integer) {
+                GetTagPositionAndOrientation(m_iRootTag, &oc);
+                gi.Printf("^~^~^ LIMBGIB land ent=%d pivot=(%.1f %.1f %.1f) joint=(%.1f %.1f %.1f) origin=(%.1f %.1f %.1f) "
+                          "steps=%d stuck=%d smears=%d solid=%d\n",
+                          entnum, m_vPivot[0], m_vPivot[1], m_vPivot[2], oc.origin[0], oc.origin[1], oc.origin[2],
+                          origin[0], origin[1], origin[2], m_iSteps, m_iStuck, m_iSmears, (int)edict->solid);
+                gi.Printf("^~^~^ LIMBGIB link ent=%d abs=(%.0f %.0f %.0f)-(%.0f %.0f %.0f) cont_pivot+16=%x cont_origin=%x svf=%x\n",
+                          entnum, absmin[0], absmin[1], absmin[2], absmax[0], absmax[1], absmax[2],
+                          gi.pointcontents(m_vPivot + Vector(0, 0, 16), 0), gi.pointcontents(origin, 0), edict->r.svFlags);
+                {
+                    // [dismember-54] the rest pose against the ground: the long axis must lie along the surface (never
+                    // up on the cut end / a boot tip) and the piece must touch it (no hover). Flag > 25 deg or > 4 u.
+                    float   axr[3][3], off, hov;
+                    Vector  la;
+                    int     m = (MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP)) | CONTENTS_PLAYERCLIP
+                          | CONTENTS_MONSTERCLIP; // the clip slab it may rest on (dismember-47)
+                    trace_t g  = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 48), this, m,
+                                         qfalse, "CoopLimbGib::PoseCheck");
+                    AnglesToAxis(m_vAng, axr);
+                    la = CoopLimbGib_RowMul(m_vAxisM, axr);
+                    la.normalize();
+                    off = g.fraction < 1.0f ? RAD2DEG(asin(fabs(la * Vector(g.plane.normal)) > 1.0f ? 1.0f
+                                                                                                   : fabs(la * Vector(g.plane.normal))))
+                                            : -1.0f;
+                    hov = g.fraction < 1.0f ? m_vPivot[2] - g.endpos[2] : 99.0f;
+                    // [dismember-77] a piece lifted to the DRAWN surface (s30 bit1: it rests over a nodraw floor) is measured
+                    // against what the player sees, not the hidden collision under it (river hole: false "BAD hover 25.1")
+                    if (edict->s.surfaces[30] & 0x02) {
+                        float hd = G_CoopDrawnHeight(m_vPivot[0], m_vPivot[1]);
+                        if (hd > -90000.0f && (g.fraction >= 1.0f || hd > g.endpos[2])) {
+                            hov = m_vPivot[2] - hd;
+                        }
+                    }
+                    // [dismember-74] REST pose for the drawn-vs-rest comparison (cgame PIECEPOSE): tilt of the long axis from
+                    // the horizontal, the axis itself, and the cut joint where the server's tag maths put it
+                    gi.Printf("^~^~^ LIMBREST ent=%d tilt=%.0f axis=(%.2f %.2f %.2f) joint=(%.1f %.1f %.1f)\n", entnum,
+                              RAD2DEG(asin(fabs(la[2]) > 1.0f ? 1.0f : fabs(la[2]))), la[0], la[1], la[2], oc.origin[0], oc.origin[1],
+                              oc.origin[2]);
+                    gi.Printf("^~^~^ LIMBPOSE ent=%d surf30=%x off=%.0f deg hover=%.1f water=%d %s\n", entnum, edict->s.surfaces[30], off, hov,
+                              m_fWaterZ > -90000.0f ? 1 : 0,
+                              (m_fWaterZ < -90000.0f && (off > 25.0f || off < 0.0f || hov > 4.0f + m_fRad)) ? "BAD" : "ok");
+                }
+            }
+        }
+        if (m_pDrip) {
+            PostEvent(EV_CoopLimbGib_Pool, 0.2f);
+        }
+        return;
+    }
+    Place();
+    PostEvent(EV_CoopLimbGib_Think, dt);
+}
+
+// [dismember-34] rest ON the surface: both ends of the bone traced to the floor, the bone tilted to match (a slope, a
+// step), the pivot a half-thickness above. No floor within reach (a ledge edge, the water surface) keeps it where it is;
+// a pivot that is somehow in solid goes back to the last good spot.
+qboolean CoopLimbGib::Settle(void)
+{
+    int     mask = MASK_SOLID & ~(CONTENTS_BODY | CONTENTS_BBOX | CONTENTS_NOBOTCLIP);
+    float   ax[3][3], h[2];
+    Vector  d, e[2];
+    trace_t tr;
+    int     i, got = 0;
+
+    if (m_fWaterZ > -90000.0f && fabs(m_vPivot[2] - m_fWaterZ) < 8.0f) {
+        return qfalse; // floating on the creek: no floor under it to settle on
+    }
+    if (CoopLimbGib_InSolid(this, m_vPivot)) {
+        if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+            gi.Printf("^~^~^ LIMBGIB settle-in-solid ent=%d back to (%.0f %.0f %.0f)\n", entnum, m_vGood[0], m_vGood[1], m_vGood[2]);
+        }
+        m_vPivot = m_vGood;
+    }
+    // [dismember-43] under the floor: an upward-facing surface just above it that also hides it from where it came
+    // off means it went THROUGH the ground (terrain), not under a bridge. Back to the chain's last good spot, and if
+    // that is under too, onto that surface.
+    for (i = 0; i < 2; i++) {
+        trace_t up = G_Trace(m_vPivot + Vector(0, 0, 160), vec_zero, vec_zero, m_vPivot + Vector(0, 0, 1), this, mask,
+                             qfalse, "CoopLimbGib::Floor");
+        if (up.startsolid || up.allsolid || up.fraction >= 1.0f || up.plane.normal[2] < 0.7f
+            || up.endpos[2] - m_vPivot[2] < 12.0f) {
+            break; // open sky above (or a ceiling / solid block: not a floor it fell through)
+        }
+        trace_t see = G_Trace(m_vSpawn, vec_zero, vec_zero, m_vPivot + Vector(0, 0, 2), this, mask, qfalse,
+                              "CoopLimbGib::FloorSee");
+        if (see.fraction >= 1.0f && !see.startsolid) {
+            break; // in sight of where it came off: under a bridge / overhang for real
+        }
+        if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+            gi.Printf("^~^~^ LIMBGIB under-floor ent=%d pivot=(%.0f %.0f %.0f) floor=%.0f pass=%d\n", entnum, m_vPivot[0],
+                      m_vPivot[1], m_vPivot[2], up.endpos[2], i);
+        }
+        if (i == 0 && (m_vGood - m_vPivot).length() > 1.0f) {
+            m_vPivot = m_vGood;
+            continue;
+        }
+        m_vPivot = Vector(up.endpos) + Vector(0, 0, m_fRad);
+        break;
+    }
+    {
+        // [dismember-44] off the map: resting on a nodraw / sky floor is resting on the hidden hull under the terrain
+        // (a gap at a wall foot let it roll under; the camera there sees the void colour). Back to the last visible
+        // ground it touched, or under the body it came off.
+        trace_t fl = G_Trace(m_vPivot + Vector(0, 0, 1), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 64), this, mask,
+                             qfalse, "CoopLimbGib::FloorKind");
+        trace_t sg = G_Trace(m_vSpawn, vec_zero, vec_zero, m_vSpawn - Vector(0, 0, 256), this, mask, qfalse,
+                             "CoopLimbGib::SpawnGround");
+        // [dismember-58] only a nodraw floor well BELOW the ground he stood on is the hidden hull: m2l1's snow ground
+        // is itself a nodraw brush (0x40000a0 = snow|nodraw|nomarks, the drawn snow is a separate surface), and every
+        // piece of a grenade there was "caught" and piled under the body (cu41)
+        if (!fl.startsolid && fl.fraction < 1.0f && (fl.surfaceFlags & (SURF_NODRAW | SURF_SKY))
+            && (sg.fraction >= 1.0f || fl.endpos[2] < sg.endpos[2] - 48.0f)) {
+            Vector to;
+            if (m_bVisGround) {
+                to = m_vVisGround;
+            } else {
+                trace_t sp = G_Trace(m_vSpawn, vec_zero, vec_zero, m_vSpawn - Vector(0, 0, 256), this, mask, qfalse,
+                                     "CoopLimbGib::FloorSpawn");
+                to = Vector(sp.endpos) + Vector(0, 0, m_fRad);
+            }
+            if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+                gi.Printf("^~^~^ LIMBGIB off-map ent=%d pivot=(%.0f %.0f %.0f) flags=%x back to (%.0f %.0f %.0f) vis=%d\n",
+                          entnum, m_vPivot[0], m_vPivot[1], m_vPivot[2], fl.surfaceFlags, to[0], to[1], to[2],
+                          m_bVisGround);
+            }
+            m_vPivot = to;
+        }
+    }
+    if (gi.pointcontents(m_vPivot, 0) & MASK_WATER) {
+        return qfalse; // floating
+    }
+    AnglesToAxis(m_vAng, ax);
+    d    = CoopLimbGib_RowMul(m_vAxisM, ax);
+    d[2] = 0.0f;
+    if (d.length() < 0.01f) {
+        d = Vector(1, 0, 0);
+    }
+    d.normalize();
+    {
+        // [dismember-47] resting on an accepted clip slab (nothing but the hull under it): settle on the slab too
+        trace_t m0 = G_Trace(m_vPivot + Vector(0, 0, 12), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 40), this, mask, qfalse,
+                             "CoopLimbGib::SettleReal");
+        if (m0.fraction >= 1.0f) {
+            mask |= CONTENTS_PLAYERCLIP | CONTENTS_MONSTERCLIP;
+        }
+    }
+    for (i = 0; i < 2; i++) {
+        e[i] = m_vPivot + d * (i ? m_fHalf : -m_fHalf);
+        tr   = G_Trace(e[i] + Vector(0, 0, 12), vec_zero, vec_zero, e[i] - Vector(0, 0, 40), this, mask, qfalse,
+                     "CoopLimbGib::Settle");
+        if (tr.fraction < 1.0f && !tr.startsolid && !tr.allsolid) {
+            h[i] = tr.endpos[2];
+            got |= 1 << i;
+        }
+    }
+    tr = G_Trace(m_vPivot + Vector(0, 0, 12), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 40), this, mask, qfalse,
+                 "CoopLimbGib::SettleMid");
+    if (tr.fraction >= 1.0f || tr.startsolid) {
+        return qfalse; // nothing under the middle: leave it as it lies
+    }
+    if ((got == 0 || tr.plane.normal[2] < 0.7f) && m_iSlides < 3) {
+        // [dismember-49] balanced on a thin ledge (a wall top: both ends over a drop) or on a near-vertical face:
+        // nothing holds it there. Push it off toward the lower side and let it fall on (a forearm "hung" on the gate
+        // wall's coping in cu13/cu15).
+        Vector side(-d[1], d[0], 0), push;
+        trace_t a = G_Trace(m_vPivot + side * 16.0f, vec_zero, vec_zero, m_vPivot + side * 16.0f - Vector(0, 0, 200), this,
+                            mask, qfalse, "CoopLimbGib::LedgeA");
+        trace_t b = G_Trace(m_vPivot - side * 16.0f, vec_zero, vec_zero, m_vPivot - side * 16.0f - Vector(0, 0, 200), this,
+                            mask, qfalse, "CoopLimbGib::LedgeB");
+        push = (a.endpos[2] <= b.endpos[2]) ? side : side * -1.0f;
+        if (tr.plane.normal[2] < 0.7f) {
+            push = Vector(tr.plane.normal[0], tr.plane.normal[1], 0);
+            push.normalize();
+        }
+        m_vVel = push * 90.0f + Vector(0, 0, 40);
+        m_iSlides++;
+        if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+            gi.Printf("^~^~^ LIMBGIB ledge ent=%d pivot=(%.0f %.0f %.0f) got=%d nz=%.2f slide %d\n", entnum, m_vPivot[0],
+                      m_vPivot[1], m_vPivot[2], got, tr.plane.normal[2], m_iSlides);
+        }
+        return qtrue;
+    }
+    if (got != 3) {
+        h[0] = h[1] = tr.endpos[2]; // one end over an edge: lie level on the middle
+    }
+    {
+        float mid = tr.endpos[2], top = h[0] > h[1] ? h[0] : h[1];
+        float dz  = h[1] - h[0];
+        // the pivot rides the higher of the middle and the ends' average: the bone never sinks into a step or a rise
+        float z = (h[0] + h[1]) * 0.5f;
+        if (mid > z) {
+            z = mid;
+        }
+        if (top - z > 6.0f) {
+            // [dismember-46] a step under one end (a wall foot, a ledge): lie level on the MIDDLE's floor. Riding the
+            // higher end lifted a forearm onto a ledge it was not over and it hung in the air by the gate wall (cu13).
+            dz = 0.0f;
+            z  = mid;
+        }
+        if (dz > 1.2f * m_fHalf) {
+            dz = 1.2f * m_fHalf; // at most ~31 deg: a lower leg stood upright against the wall foot (cu13)
+        } else if (dz < -1.2f * m_fHalf) {
+            dz = -1.2f * m_fHalf;
+        }
+        m_vPivot[2] = z + m_fRad;
+        if (fabs(dz) > 0.5f) {
+            // tilt the bone to the slope: rotate every axis about (d x up) so the far end goes up/down by dz
+            Vector want = d * (2.0f * m_fHalf) + Vector(0, 0, dz), r;
+            float  rows[3][3], deg;
+            vec3_t t;
+            Vector cur = CoopLimbGib_RowMul(m_vAxisM, ax);
+
+            want.normalize();
+            r.CrossProduct(cur, want);
+            if (r.length() > 0.001f) {
+                r.normalize();
+                deg = RAD2DEG(acos(cur * want > 1.0f ? 1.0f : (cur * want < -1.0f ? -1.0f : cur * want)));
+                RotatePointAroundVector(t, r, cur, deg);
+                if (Vector(t) * want < 0.99f) {
+                    deg = -deg;
+                }
+                for (i = 0; i < 3; i++) {
+                    RotatePointAroundVector(rows[i], r, ax[i], deg);
+                }
+                MatrixToEulerAngles(rows, m_vAng);
+            }
+        }
+    }
+    return qfalse;
+}
+
+void CoopLimbGib::Pool(Event *ev)
+{
+    trace_t tr;
+    Decal  *decal;
+
+    tr = G_Trace(m_vPivot + Vector(0, 0, 4), vec_zero, vec_zero, m_vPivot - Vector(0, 0, 40), this, MASK_SOLID | CONTENTS_PLAYERCLIP, qfalse,
+                 "CoopLimbGib::Pool");
+    G_CoopDrawnFloor(tr); // [dismember-66]
+    if (tr.fraction >= 1.0f || tr.startsolid) {
+        return;
+    }
+    decal = new Decal;
+    // [dismember-65] the piece's own little pool: on coop_bloodpool (rgbGen identity, baked near-black) it was the
+    // black blot under every landed piece (cu44-cu53); the dismember pool shader takes the decal's dark red
+    decal->setShader("coop_limbbloodpool");
+    decal->setColor(0.19f, 0.012f, 0.008f);
+    decal->setOrigin(Vector(tr.endpos) + Vector(tr.plane.normal) * 0.25f);
+    decal->setDirection(tr.plane.normal);
+    decal->setOrientation("random");
+    decal->setRadius(5.0f + 2.5f * m_iPools + G_Random(1.5f));
+    if (++m_iPools < 5) {
+        PostEvent(EV_CoopLimbGib_Pool, 1.2f + 0.6f * m_iPools);
+    }
 }

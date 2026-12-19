@@ -559,6 +559,7 @@ typedef struct {
 	float			scale;
 	float			alpha;
 	vec3_t			rgb;
+	float			inEye;		// HZM coop [2026-12-15] 0..1: the eye inside this cloud (coop_smokeFix)
 	float			prio;
 	float			born;		// oldest merged marker's creation time (refSprite_t.shaderTime, s): the build-up clock
 	float			roof;		// cgame site (axis[0], tag 77): distance to the first roof above (0 = open sky)
@@ -879,6 +880,29 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		if ( indoor ) {
 			wx = wy = 0.0f;
 		}
+		// HZM coop [2026-12-15] coop_smokeFix (map-scoped): the eye INSIDE this cloud (within its radius, below its top):
+		// it thins to 30 % and its light drops to 55 %, so standing in it reads dark, layered and see-through (t1l1 barn
+		// nebel: one flat green sheet over the whole lens). From outside it stays a solid screen.
+		{
+			static cvar_t *s_inFix;
+			float ex, ey, ez;
+			if ( !s_inFix ) {
+				s_inFix = ri.Cvar_Get( "coop_smokeFix", "0", 0 );
+			}
+			ex = backEnd.viewParms.or.origin[0] - src[i].origin[0];
+			ey = backEnd.viewParms.or.origin[1] - src[i].origin[1];
+			ez = backEnd.viewParms.or.origin[2] - src[i].origin[2];
+			src[i].inEye = 0.0f;
+			if ( s_inFix->integer && ez > -64.0f && ez < H + 64.0f ) {
+				float dh = (float)sqrt( ex * ex + ey * ey ), k;
+				k = 1.0f - ( dh - R ) / 160.0f;	// 1 inside R, 0 at R + 160 (no pop at the edge)
+				if ( k > 1.0f ) k = 1.0f;
+				if ( k > 0.0f ) {
+					dens *= 1.0f - 0.7f * k;
+					src[i].inEye = k;
+				}
+			}
+		}
 		VectorSet4( S + 4, H, dens, (float)sh->hzmVolSmokeKind, seed );
 		VectorSet4( S + 8, wx, wy, rise, 1.0f );
 		VectorSet4( S + 12, src[i].rgb[0] * tune.alb, src[i].rgb[1] * tune.alb, src[i].rgb[2] * tune.alb, 0.0f );
@@ -889,6 +913,9 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		VectorSet( mid, src[i].origin[0], src[i].origin[1], src[i].origin[2] + MIN( H * 0.25f, 250.0f ) );
 		R_GetLightingGridValueSingle( tr.world, mid, G );
 		VectorScale( G, 1.0f / 255.0f, G );
+		if ( src[i].inEye > 0.0f ) {
+			VectorScale( G, 1.0f - 0.45f * src[i].inEye, G );	// see the coop_smokeFix note above
+		}
 		lum = MAX( RB_HZM_VsLuma( G ), 0.02f );
 		if ( hasSun ) {
 			VectorScale( sunChroma, lum * 2.4f * tune.sun, sunCol );

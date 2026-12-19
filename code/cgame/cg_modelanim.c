@@ -25,7 +25,64 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "cg_local.h"
 #include "tiki.h"
-#include "../renderercommon/hzm_storm.h" // HZM coop [2026-09-28] storm darkness: the contact decal under cloud
+#include "../qcommon/hzm_terheight.h" // [dismember-66] drawn terrain height (corpses / pieces on clip slabs)
+#include "../renderercommon/hzm_storm.h"
+
+// [dismember-66] the drawn terrain of the current map (loaded once per map)
+static hzmTerHeight_t s_cgTer;
+
+static float CG_DrawnTerrainHeight(float x, float y)
+{
+    if (Q_stricmp(s_cgTer.map, cgs.mapname)) {
+        void *buf = NULL;
+        long  len = cgi.FS_ReadFile(cgs.mapname, &buf, qtrue);
+        Q_strncpyz(s_cgTer.map, cgs.mapname, sizeof(s_cgTer.map));
+        HZM_TerHeight_Parse(&s_cgTer, (const unsigned char *)buf, buf ? len : 0);
+        if (buf) {
+            cgi.FS_FreeFile(buf);
+        }
+    }
+    return HZM_TerHeight_At(&s_cgTer, x, y);
+}
+
+// how far to lift an entity resting under the drawn terrain: a piece samples at its limb (origin2 = pivot + 10),
+// a corpse at its origin; 0 when it is on or above the surface, or more than 32 u under it (a cellar, a tunnel)
+float CG_DrawnTerrainLift(const entityState_t *s1, const vec3_t origin)
+{
+    float x = origin[0], y = origin[1], z = origin[2], h;
+
+    if (s1->surfaces[30] & 0x01) {
+        if (!s1->origin2[0] && !s1->origin2[1] && !s1->origin2[2]) {
+            return 0;
+        }
+        if (!(s1->surfaces[30] & 0x02)) {
+            return 0; // [dismember-74] the game saw a visible floor under it (bit 1 = rests on a nodraw slab)
+        }
+        x = s1->origin2[0];
+        y = s1->origin2[1];
+        z = s1->origin2[2] - 10.0f;
+    }
+    h = CG_DrawnTerrainHeight(x, y);
+    if (h != HZM_TER_NONE && (s1->eFlags & EF_DEAD) && !(s1->surfaces[30] & 0x01)) {
+        // a corpse is ~70 u long: on a bank the uphill half stayed inside the ground (cu58). Take the mean of the
+        // centre and four points 14 u out, weighted to the centre, so the body sits ON the slope, not hung over it
+        static const float o[4][2] = {{14, 0}, {-14, 0}, {0, 14}, {0, -14}};
+        float              sum = 2.0f * h, w = 2.0f, hh;
+        int                k;
+        for (k = 0; k < 4; k++) {
+            hh = CG_DrawnTerrainHeight(x + o[k][0], y + o[k][1]);
+            if (hh != HZM_TER_NONE) {
+                sum += hh > h ? hh : h; // never pulled below the centre
+                w += 1.0f;
+            }
+        }
+        h = sum / w;
+    }
+    if (h == HZM_TER_NONE || h - z <= 0.5f || h - z > 32.0f) {
+        return 0;
+    }
+    return h - z;
+} // HZM coop [2026-09-28] storm darkness: the contact decal under cloud
 
 // HZM coop [revolver chambers 2026-10-12] how many coop_round<N> surfaces the held gun draws this frame (-1 = untouched)
 static int s_coopRoundShow = -1, s_coopRoundEnt = -1;
@@ -3737,6 +3794,52 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     // calculate the light origin
     VectorAdd(vMins, vMaxs, vTmp);
     VectorMA(model.origin, 0.5, vTmp, model.lightingOrigin);
+    // HZM coop [dismember-51] a severed limb piece is the whole body model posed so only the limb shows; its origin
+    // is the hidden body's root (often under the floor or in rubble), and it is SOLID_NOT so s.solid gives no box:
+    // the light grid was sampled there and the piece drew pure black. The game sends the piece's own lighting point
+    // in origin2 (s.surfaces[30] bit 0 = KEEP piece).
+    if ((s1->surfaces[30] & 0x01) && (s1->origin2[0] != 0 || s1->origin2[1] != 0 || s1->origin2[2] != 0)) {
+        VectorCopy(s1->origin2, model.lightingOrigin);
+        model.renderfx |= RF_LIGHTING_ORIGIN;
+    }
+    // HZM coop [dismember-66, user rule "realistic, never through the map"] a corpse or a severed piece resting on a
+    // nodraw clip slab that lies UNDER the drawn terrain (m5l1a rubble banks: the collision skips those terrain squares
+    // and the slab is ~20 u lower) drew sunk into the ground: the corpse a black smudge, the piece gone. Draw it on the
+    // drawn surface instead: lift by up to 32 u to the terrain height at its rest point. The server rest point is kept.
+    {
+        static cvar_t *pDbg0 = NULL;
+        static int     s_seen0[MAX_GENTITIES];
+        if (!pDbg0) {
+            pDbg0 = cgi.Cvar_Get("cg_hzmPieceDbg", "0", 0);
+        }
+        if (pDbg0->integer && s1->number >= MAX_CLIENTS && s_seen0[s1->number] != 1 + cg.time / 3000
+            && (s1->surfaces[30] || s1->origin2[0] != 0)) {
+            s_seen0[s1->number] = 1 + cg.time / 3000;
+            cgi.Printf("PIECEDBG0 ent=%d et=%d s30=%x o2=(%.0f %.0f %.0f) fx=%x\n", s1->number, s1->eType, s1->surfaces[30],
+                       s1->origin2[0], s1->origin2[1], s1->origin2[2], s1->eFlags);
+        }
+    }
+    if ((s1->eFlags & EF_DEAD) || (s1->surfaces[30] & 0x01)) {
+        float lift = CG_DrawnTerrainLift(s1, model.origin);
+        {
+            static cvar_t *pDbg = NULL;
+            if (!pDbg) {
+                pDbg = cgi.Cvar_Get("cg_hzmPieceDbg", "0", 0);
+            }
+            static int s_seen[MAX_GENTITIES];
+            if (pDbg->integer && s_seen[s1->number] != 1 + cg.time / 3000) {
+                s_seen[s1->number] = 1 + cg.time / 3000;
+                cgi.Printf("PIECEDBG s30=%x ent=%d org=(%.0f %.0f %.0f) o2=(%.0f %.0f %.0f) lift=%.1f fx=%x rfx=%x hide=%d\n", s1->surfaces[30], s1->number,
+                           model.origin[0], model.origin[1], model.origin[2], s1->origin2[0], s1->origin2[1], s1->origin2[2],
+                           lift, s1->eFlags, model.renderfx, model.hModel == 0);
+            }
+        }
+        if (lift > 0) {
+            model.origin[2] += lift;
+            model.oldorigin[2] += lift;
+            model.lightingOrigin[2] += lift;
+        }
+    }
     // calculate the radius
     VectorSubtract(vMins, vMaxs, vTmp);
     model.radius = VectorLength(vTmp) * 0.5;
@@ -5608,6 +5711,56 @@ coopOthersDone:;
             g_dfLastRef[0] = model;
         } else if (s1->number == g_dfWatch[1]) {
             g_dfLastRef[1] = model;
+        }
+        if (s1->surfaces[30] & 0x01) {
+            // [dismember-74] the DRAWN pose of a limb piece, for the drawn-vs-rest check against the server's LIMBREST:
+            // the cut joint and the next joint down the limb as the renderer will place them (same table as the game's
+            // s_coopLimbRoot / nextName). Logged once per 3 s per piece under cg_hzmPieceDbg.
+            static cvar_t     *pPose = NULL;
+            static int         s_poseSeen[MAX_GENTITIES];
+            static const char *const s_root[12] = {"Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 L UpperArm", "Bip01 L Forearm",
+                                                   "Bip01 R Thigh",    "Bip01 R Calf",    "Bip01 L Thigh",    "Bip01 L Calf",
+                                                   "Bip01 R Hand",     "Bip01 L Hand",    "Bip01 R Foot",     "Bip01 L Foot"};
+            if (!pPose) {
+                pPose = cgi.Cvar_Get("cg_hzmPieceDbg", "0", 0);
+            }
+            if (pPose->integer && model.tiki && s_poseSeen[s1->number] != 1 + cg.time / 3000) {
+                int         cut = (s1->surfaces[30] >> 4) & 0xf, side = cut < 8 ? cut / 2 : cut - 8, tR, tN = -1, k;
+                const char *nn  = NULL;
+                vec3_t      pr, pn, ax;
+
+                s_poseSeen[s1->number] = 1 + cg.time / 3000;
+                if (cut < 12) {
+                    nn = cut < 8 ? ((cut & 1) ? s_root[8 + side] : s_root[cut + 1]) : NULL;
+                    if (cut >= 10) {
+                        nn = side == 2 ? "Bip01 R Toe0" : "Bip01 L Toe0";
+                    }
+                    tR = cgi.Tag_NumForName(model.tiki, s_root[cut]);
+                    if (nn) {
+                        tN = cgi.Tag_NumForName(model.tiki, nn);
+                    }
+                    if (tR >= 0) {
+                        orientation_t oR = cgi.TIKI_Orientation(&model, tR), oN;
+                        VectorCopy(model.origin, pr);
+                        for (k = 0; k < 3; k++) {
+                            VectorMA(pr, oR.origin[k] * model.scale, model.axis[k], pr);
+                        }
+                        VectorClear(ax);
+                        if (tN >= 0) {
+                            oN = cgi.TIKI_Orientation(&model, tN);
+                            VectorCopy(model.origin, pn);
+                            for (k = 0; k < 3; k++) {
+                                VectorMA(pn, oN.origin[k] * model.scale, model.axis[k], pn);
+                            }
+                            VectorSubtract(pn, pr, ax);
+                            VectorNormalize(ax);
+                        }
+                        cgi.Printf("PIECEPOSE ent=%d cut=%d tilt=%.0f axis=(%.2f %.2f %.2f) joint=(%.1f %.1f %.1f) org=(%.1f %.1f %.1f)\n",
+                                   s1->number, cut, RAD2DEG(asin(fabs(ax[2]) > 1.0f ? 1.0f : fabs(ax[2]))), ax[0], ax[1], ax[2],
+                                   pr[0], pr[1], pr[2], model.origin[0], model.origin[1], model.origin[2]);
+                    }
+                }
+            }
         }
         cgi.R_AddRefEntityToScene(&model, s1->parent);
         if (bCoopHandGun && cg.snap && s1->parent == cg.snap->ps.clientNum && (model.renderfx & RF_FIRST_PERSON)) {

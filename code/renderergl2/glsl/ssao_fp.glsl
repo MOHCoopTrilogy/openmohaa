@@ -10,7 +10,9 @@ uniform vec4   u_ViewInfo; // zfar / znear, zfar, 1/width, 1/height
 // *2.0 scalings), so a default install looks exactly as it did before this change.
 // NOTE: no double quotes anywhere in this file - the stringify build step emits it as a C string
 // literal without escaping, so a quote even inside a comment breaks the build.
-uniform vec4   u_HzmParams; // (radius, intensity, bias, unused)
+uniform vec4   u_HzmParams; // (radius, intensity, bias, falloff: 0 = off, else the AO target's width in pixels)
+// HZM gl2 [dismember C3] r_ppSSAOFalloff: (tan(fovX/2), tan(fovY/2), ramp start, ramp end) - the shared sky-fog uniform
+uniform vec4   u_HzmSkyTan;
 
 // HZM gl2 [2026-09-27] r_hzmFogAO (bug-3084; docs/proposals/fog_lod_pop_2026-09-27 plan piece A). The AO buffer is
 // multiplied onto the frame AFTER the forward global fog, so a surface at 100% fog kept its occlusion and that
@@ -87,6 +89,14 @@ float ambientOcclusion(sampler2D depthMap, const vec2 tex, const float zFarDivZN
 
 	vec2 slope = vec2(dFdx(sampleZ), dFdy(sampleZ)) / vec2(dFdx(tex.x), dFdy(tex.y));
 
+	// HZM gl2 [dismember C3] r_ppSSAOFalloff: this pixel in view space (camera at 0, +z into the screen) and its normal from the
+	// screen derivatives, turned to face the camera - the steepness test below needs both
+	vec2 hzmK = 2.0 * u_HzmSkyTan.xy;
+	vec3 hzmP = vec3((tex - 0.5) * hzmK, 1.0) * (sampleZ * zFar);
+	vec3 hzmN = normalize(cross(dFdx(hzmP), dFdy(hzmP)));
+	if (dot(hzmN, hzmP) > 0.0)
+		hzmN = -hzmN;
+
 	if (length(slope) * zFar > 5000.0)
 		return 1.0;
 
@@ -104,8 +114,24 @@ float ambientOcclusion(sampler2D depthMap, const vec2 tex, const float zFarDivZN
 
 		bool s1 = abs(sampleDiff) > zLimit;
 		// bias: default 0.5 * 2.0 = 1.0, so this reduces to the old (sampleDiff + invZFar). Menu 0.1..4 -> 0.2..8.
-		bool s2 = sampleDiff + (u_HzmParams.z * 2.0) * invZFar > dot(slope, offset);
-		result += float(s1 || s2);
+		float planeGap = sampleDiff + (u_HzmParams.z * 2.0) * invZFar - dot(slope, offset);
+		bool s2 = planeGap > 0.0;
+		float lit = float(s1 || s2);
+		// HZM gl2 [dismember C3, the grey halo] r_ppSSAOFalloff: weight an occluder by how STEEPLY it rises over this pixel,
+		// measured in 3D: the tap point rebuilt in view space, its height along the pixel normal over its distance along
+		// the surface. Every tap that touched a body lying on the ground counted as a full occluder, so a corpse on snow sat
+		// in a flat grey ring one AO radius wide; a low occluder (a body) now fades out, a steep one (the other face of a
+		// crease or a corner, ~ perpendicular) keeps its occlusion. (Run 1 measured the height along the VIEW axis instead:
+		// on a wall seen face-on the floor below scored low and the creases lost their AO - user QA 2026-12-17.)
+		if (u_HzmParams.w > 0.0 && !(s1 || s2))
+		{
+			vec3 hzmQ = vec3((tex + offset - 0.5) * hzmK, 1.0) * ((sampleZ + sampleDiff) * zFar);
+			vec3 hzmD = hzmQ - hzmP;
+			float hzmH = dot(hzmD, hzmN);
+			float hzmL = length(hzmD - hzmN * hzmH);
+			lit = 1.0 - smoothstep(u_HzmSkyTan.z, u_HzmSkyTan.w, hzmH / max(hzmL, 0.5));
+		}
+		result += lit;
 	}
 
 	result *= 1.0 / float(NUM_SAMPLES);

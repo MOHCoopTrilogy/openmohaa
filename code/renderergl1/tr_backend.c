@@ -706,7 +706,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	qboolean		bStaticModel, oldbStaticModel;
 	int				i;
 	drawSurf_t		*drawSurf;
-	int				oldSort;
+	drawSortKey_t	oldSort;
 	float			originalTime;
 
 	// save original time for entity shader offsets
@@ -721,7 +721,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	oldShader = NULL;
 	oldDepthRange = qfalse;
 	oldDlightMap = 0;
-	oldSort = -1;
+	oldSort = ~(drawSortKey_t)0;
 	oldbStaticModel = -1;
 	depthRange = qfalse;
 

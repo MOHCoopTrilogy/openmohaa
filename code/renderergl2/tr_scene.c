@@ -21,6 +21,17 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "tr_local.h"
+#ifdef USE_INTERNAL_SDL_HEADERS
+#	include "SDL.h"
+#else
+#	include <SDL.h>
+#endif
+
+double r_hzmTerProfUs[3];
+double R_HzmTerUs(void)
+{
+    return (double)SDL_GetPerformanceCounter() * 1000000.0 / (double)SDL_GetPerformanceFrequency();
+}
 #include "../renderercommon/hzm_storm.h" // HZM coop [2026-09-28] storm darkness
 
 int			r_firstSceneDrawSurf;
@@ -1148,14 +1159,30 @@ void R_AddTerrainMarkSurfaces(void) {
     srfMarkFragment_t* terMark;
     int j;
     shader_t* shader;
+    static int s_prof;
 
+    double t0 = r_hzmTerMarkProf->integer >= 3 ? R_HzmTerUs() : 0;
+
+    if (r_hzmTerMarkProf->integer >= 3 && !(++s_prof % 120)) {
+        int k, v = 0;
+        for (k = 0; k < tr.refdef.numTerMarks; k++) v += tr.refdef.terMarks[k].numVerts;
+        ri.Printf(PRINT_ALL, "TERMARKS %d polys %d verts | per frame usec: scene %.1f draw %.1f gen %.1f\n",
+                  tr.refdef.numTerMarks, v, r_hzmTerProfUs[0] / 120, r_hzmTerProfUs[1] / 120, r_hzmTerProfUs[2] / 120);
+        r_hzmTerProfUs[0] = r_hzmTerProfUs[1] = r_hzmTerProfUs[2] = 0;
+    }
+    if (r_hzmTerMarkProf->integer == 2) {
+        return;
+    }
     for (j = 0; j < tr.refdef.numTerMarks; j++)
     {
         terMark = &tr.refdef.terMarks[j];
 
-        shader = R_GetShaderByHandle(terMark->surfaceType);
+        shader = R_GetShaderByHandle(terMark->hShader); // a second view this frame read SF_MARK_FRAG as the shader
         terMark->surfaceType = SF_MARK_FRAG;
         R_AddDrawSurf(&terMark->surfaceType, shader, 0, 0, 0, 0);
+    }
+    if (t0) {
+        r_hzmTerProfUs[0] += R_HzmTerUs() - t0;
     }
 }
 
@@ -1176,8 +1203,11 @@ void RE_AddTerrainMarkToScene(int iTerrainIndex, qhandle_t hShader, int numVerts
         return;
     }
 
+    double t0 = r_hzmTerMarkProf->integer >= 3 ? R_HzmTerUs() : 0;
+
     terMark = &backEndData->terMarks[r_numtermarks];
-    terMark->surfaceType = hShader;
+    terMark->surfaceType = SF_MARK_FRAG;
+    terMark->hShader = hShader;
     terMark->iIndex = iTerrainIndex;
     terMark->numVerts = numVerts;
     terMark->verts = &backEndData->polyVerts[r_numpolyverts];
@@ -1185,6 +1215,9 @@ void RE_AddTerrainMarkToScene(int iTerrainIndex, qhandle_t hShader, int numVerts
 
     r_numtermarks++;
     r_numpolyverts += numVerts;
+    if (t0) {
+        r_hzmTerProfUs[0] += R_HzmTerUs() - t0;
+    }
 }
 
 //=================================================================================

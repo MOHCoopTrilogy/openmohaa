@@ -1927,6 +1927,7 @@ typedef struct srfMarkFragment_s {
 	int iIndex;
 	int numVerts;
 	polyVert_t* verts;
+	qhandle_t hShader; // HZM [dismember-59] terrain marks: the shader kept apart (surfaceType becomes SF_MARK_FRAG)
 } srfMarkFragment_t;
 
 typedef struct cStaticModelUnpacked_s {
@@ -3509,6 +3510,10 @@ extern	cvar_t	*r_debugSort;
 extern	cvar_t	*r_printShaders;
 
 extern cvar_t	*r_marksOnTriangleMeshes;
+extern cvar_t	*r_hzmTerrainMarks;
+extern cvar_t	*r_hzmTerMarkProf;
+extern double r_hzmTerProfUs[3]; // [dismember-69] usec: scene add, back-end draw, fragment generation
+double R_HzmTerUs(void);
 
 //
 // OPENMOHAA-specific stuff
@@ -3600,6 +3605,9 @@ extern cvar_t  *r_ppSSAORadius;
 extern cvar_t  *r_ppSSAOIntensity;
 extern cvar_t  *r_ppSSAOBias;
 extern cvar_t  *r_ppSSAODepthAware;
+extern cvar_t  *r_ppSSAOFalloff;
+extern cvar_t  *r_ppSSAOFalloffLo;
+extern cvar_t  *r_ppSSAOFalloffHi;
 
 // HZM render-scale supersampling + AMD FSR 1 (r_renderScale)
 extern cvar_t  *r_renderScale;      // CVAR_ARCHIVE|CVAR_LATCH, 0.5-2.0, default 1.0 (launch-only, bug-1181)
@@ -3994,6 +4002,7 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex); // RB_SkelMesh tail:
 image_t *R_GoreOverrideImage(image_t *image);               // R_BindAnimatedImageToTMU: swap in wound copy
 void R_GoreCommitPending(void);                             // RE_EndFrame: stamp + upload
 void R_GoreLevelReset(void);                                // RE_BeginRegistration
+void R_LimbShutdown(void);                                  // HZM coop dismember C0 (tr_hzm_limb.cpp)
 void R_GoreShutdown(void);                                  // RE_Shutdown (before R_DeleteTextures)
 
 //

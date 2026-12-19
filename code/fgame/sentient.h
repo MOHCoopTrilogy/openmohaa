@@ -92,6 +92,10 @@ public:
     void Archive(Archiver& arc);
 };
 
+// HZM coop [dismember C2] one wall-blood spatter mark at a trace end (the CoopWallBloodFx layout: spread type 0 mist,
+// 1 streak, 2 splash, 3 drip; laid along dir projected on the surface; runs = cgame runs down a wall). False = budget.
+bool G_CoopBloodMark(const Vector& end, const Vector& normal, const Vector& dir, int type, float radius, int runs);
+
 class Sentient : public Animate
 {
 protected:
@@ -154,7 +158,8 @@ protected:
     void             CoopAuditHeldWeapon(void); // HZM coop - bug-2546: an active weapon must be in a hand
     void             DropBloodPool(void);     // HZM coop - persistent blood pool under a killed sentient
     void             CoopGoreTryDripAttach(qboolean corpse); // HZM coop - gore tier 2: attach looping drip FX
-    void             EventCoopGorePoolGrow(Event *ev);       // HZM coop - gore tier 2: growing corpse pool step
+    void             EventCoopGorePoolGrow(Event *ev);
+    void             EventCoopLimbPoolGrow(Event *ev);       // [dismember-60] the pool spreading under a fresh stump       // HZM coop - gore tier 2: growing corpse pool step
     void             CoopGoreUpdateSkinTier(void);           // HZM coop - gore tier 1: flip blood-skin bits
     void             EventCoopGoreReset(Event *ev);          // HZM coop - gore tier 1: script heal hook
     void             CoopGoreTryGibSkins(int meansofdeath, Entity *inflictor); // HZM coop - gore tier 1e: extreme explosion-death skins (index 3)
@@ -170,6 +175,18 @@ protected:
     void             CoopGoreTryWoundProp(int location, int meansofdeath, const Vector &position); // HZM coop - gore tier 3: wound prop at the hit point (bug-735: entry-point attach)
     void             CoopHeadshotKillFx(const Vector &pos, const Vector &dir); // HZM coop - guaranteed burst+wall-splat on a confirmed headshot kill
     void             CoopWallBloodFx(Entity *attacker, int location, int meansofdeath, const Vector &pos, const Vector &dir, float damage); // HZM coop [user 2026-11-29] wall spatter behind a bullet body hit
+    void             CoopLimbDamage(Entity *attacker, Entity *inflictor, float damage, const Vector &position, int meansofdeath, int location, qboolean corpse); // HZM coop [dismember C1] the weapon rule table
+    void             CoopLimbCut(int bits, Entity *attacker, int meansofdeath, qboolean corpse); // HZM coop [dismember C1] apply a cut (s.surfaces[31])
+    void             CoopLimbThrow(int cut, int prev, qboolean corpse); // HZM coop [dismember C2] the piece flies
+    void             CoopWaistSplit(Entity *attacker, int meansofdeath, qboolean corpse); // HZM coop [dismember C3] torso off at the waist
+    void             CoopNeckSplit(int meansofdeath); // HZM coop [C3 decap] the head off as a limb cut (torn, bloody, both ends)
+    void             CoopGoreBloodBurst(int bits); // HZM coop [dismember C2] ground splash + wall spatter of a cut / blast
+    int              CoopLimbBits(void); // HZM coop [dismember C1] all 12 cut bits (s.surfaces[31] + [30] bits 4-7)
+    int              CoopLimbIndexForPos(const Vector &pos); // HZM coop [dismember C1] a corpse hit -> the nearest limb segment
+    void             CoopChunkAdd(const Vector &from, const Vector &near, int size, int nth); // HZM coop [dismember C2] a crater byte (s.surfaces[25..29])
+    void             CoopLimbAttachDrip(int cut, qboolean corpse); // HZM coop [dismember C1] the stump ooze
+    void             CoopLimbCleanAttachments(int bits);       // HZM coop [dismember C1] drop the gun / hide props riding the lost limb
+    void             CoopLimbOpenStump(int cut, Entity *attacker, int meansofdeath); // HZM coop [dismember C1] the artery jet on the stump
     void             CoopGoreDisfigureHead(void);             // HZM coop [user 2026-08-17] - headshot kill: force the HEAD surface to the gib-tier face
     void             CoopGoreThrowChunks(const Vector &pos, const Vector &dir, int n, const char *pszTik, float fScale); // HZM coop [user 2026-08-19] budgeted meat-chunk spray
     void             CoopGoreHeadshotExtras(const Vector &pos, const Vector &dir); // HZM coop [user 2026-08-19] brain chunks + dangling eyeball
@@ -316,6 +333,19 @@ public:
     int               m_iCoopArteryNext;       // HZM coop [gore phase A] stage entered when this one ends
     int               m_iCoopArteryFlip;       // HZM coop [gore phase A] a/b anim toggle - one flip per heartbeat
     float             m_fCoopArteryStageEnd;   // HZM coop [gore phase A] level.time the current stage ends
+    float             m_fCoopLimbPool[12];      // HZM coop [dismember C1] per-joint damage pool (decays; a cut at coop_limbPool)
+    float             m_fCoopLimbPoolTime[12];  // HZM coop [dismember C1] level.time the pool was last touched
+    qboolean          m_bCoopLimbDying;        // HZM coop [dismember C1] the DYING state runs (coop_mod/dismember.scr::dying)
+    qboolean          m_bCoopArteryScripted;   // HZM coop [dismember C1] a stump jet: its clock is the dying script's, it never kills
+    int               m_iCoopLimbClass;        // [dismember-52] 0 bullet / shotgun, 1 grenade, 2 shell / rocket / artillery: launch scale
+    int               m_iCoopShotFrame;        // [dismember-53] the frame of the last shotgun cut, and the limbs (bit per chain) it took
+    int               m_iCoopShotChains;
+    qboolean          m_bCoopLimbBlast;        // HZM coop [dismember C2] this cut came from a blast (pieces fly from m_vCoopLimbFrom)
+    float             m_fCoopLimbPush;         // HZM coop [dismember C2] 0..1 how hard the pieces are thrown
+    Vector            m_vCoopLimbFrom;         // HZM coop [dismember C2] blast centre or shooter: the pieces fly away from it
+    qboolean          m_bCoopLimbFatal;        // HZM coop [dismember C1] this cut kills on the spot (direct hit / two limbs)
+    SafePtr<Entity>   m_pCoopLimbDrip[2];      // HZM coop [dismember C1] stump drip emitters (budgeted)
+    float             m_fCoopLimbBleedT;       // HZM coop [dismember C1] seconds this stump bleeds (artery T and the script's clock)
     bool              m_bForceDropHealth;
     bool              m_bForceDropWeapon;
     bool m_bCoopSidearmSwap;   // HZM coop - already swapped to a sidearm once (hand shot)
@@ -480,3 +510,6 @@ public:
 typedef SafePtr<Sentient> SentientPtr;
 
 extern Container<Sentient *> SentientList;
+
+// [dismember-66] a blood trace that landed on a nodraw clip slab under the DRAWN terrain is moved up onto it
+void G_CoopDrawnFloor(trace_t& tr);

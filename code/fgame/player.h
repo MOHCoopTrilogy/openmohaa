@@ -317,6 +317,9 @@ private:
 
     int         m_iInfoClient;
     int         m_iInfoClientHealth;
+    // HZM coop [objpos 2026-12-15] a compass target of this player's own (coop_objpos), over the level's objective location
+    Vector      m_vHzmObjPos;
+    qboolean    m_bHzmObjPos;
     float       m_fInfoClientTime;
     bool        m_bDeathSpectator;
     jailstate_t m_jailstate;
@@ -1121,6 +1124,8 @@ public:
     qboolean CondCoopReloadVar(Conditional& condition); // HZM coop [stress reload] COOP_RELOAD_VAR <0|1|2>
     void CoopLobbyUnpose(Event *ev); // HZM coop lobby: release the mannequin freeze
     void CoopLegsAnimStart(Event *ev); // HZM coop emotes: start the legs clip part-way (coop_legsanimstart)
+    void CoopObjPos(Event *ev);        // HZM coop [objpos]: this player's own compass target
+    void CoopObjPosClear(Event *ev);   // HZM coop [objpos]: back to the level's objective location
     void CoopLobbyRepose(Event *ev); // HZM coop lobby: atomically swap the frozen idle pose
     void CoopLobbyCycleAnim(Event *ev); // HZM coop lobby DEV: cycle candidate idle poses to ID one
     void CoopLobbyHoldPose(Event *ev);  // HZM coop lobby: per-frame re-assert of the hands-on-hips pose

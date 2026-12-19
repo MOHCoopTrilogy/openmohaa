@@ -374,6 +374,7 @@ static int	sky_texorder[6] = {0,2,1,3,4,5};
 static vec3_t	s_skyPoints[SKY_SUBDIVISIONS+1][SKY_SUBDIVISIONS+1];
 static float	s_skyTexCoords[SKY_SUBDIVISIONS+1][SKY_SUBDIVISIONS+1][2];
 
+void RB_SetSoftParticleUniforms( shaderProgram_t *sp, int stateBits );	// tr_shade.c
 static void DrawSkySide( struct image_s *image, const int mins[2], const int maxs[2] )
 {
 	int s, t;
@@ -495,6 +496,10 @@ static void DrawSkySide( struct image_s *image, const int mins[2], const int max
 		// it, because here the fog reads the shell being rasterised, not the depth buffer.
 		RB_SetGlobalFogUniforms( sp, 0, qtrue );
 		RB_HzmLt_SetUniforms( sp, 0, qtrue );   // HZM coop [2026-09-27] lightning: the sky shell never takes the haze term
+		// HZM coop [t1l1 black sky 2026-12-15] the hand-bound lightall program keeps the LAST draw's soft-particle
+		// uniform: after an additive beam (mode 2 = rgb *= depth fade) the sky at depth 1.0 faded to exactly 0, so the
+		// portal sky went black on any frame whose previous lightall draw was a soft beam. stateBits 0 = opaque = off.
+		RB_SetSoftParticleUniforms( sp, 0 );
 	}
 
 	R_DrawElements(tess.numIndexes - tess.firstIndex, tess.firstIndex);

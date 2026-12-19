@@ -508,6 +508,14 @@ void ClientGameCommandManager::InitializeTempModelCvars(void)
     // HZM coop [perf1 A1] see CG_HzmTempModelInView. Tuning switches, not archived.
     cg_hzmTempLeaf     = cgi.Cvar_Get("cg_hzmTempLeaf", "1", 0);
     cg_hzmSmokeGridLight = cgi.Cvar_Get("cg_hzmSmokeGridLight", "0", 0);
+    // HZM coop [2026-12-15] coop_smokeFix (renderer gl2 smoke lighting + VSS / volumetric eye fade) is map-scoped:
+    // a map's script stuffs "set coop_smokeFix 1" after spawn (SEC2 admits coop_*), every level load clears it here.
+    cgi.Cvar_Get("coop_smokeFix", "0", 0);
+    cgi.Cvar_Set("coop_smokeFix", "0");
+    // HZM coop [2026-12-15] coop_fireLightDist (HZM firelight cull range, cg_commands.cpp) is map-scoped too: t1l1 stuffs
+    // 4500 for the burning house; every level load puts the default back (a mission can end by disconnect or map change).
+    cgi.Cvar_Get("coop_fireLightDist", "1500", 0);
+    cgi.Cvar_Set("coop_fireLightDist", "1500");
     cg_hzmTempLeafMs   = cgi.Cvar_Get("cg_hzmTempLeafMs", "100", 0);
     cg_hzmTempLeafDist = cgi.Cvar_Get("cg_hzmTempLeafDist", "24", 0);
 
@@ -852,6 +860,39 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
             f = 1;
         }
         p->ent.shaderRGBA[3] = (int)(p->ent.shaderRGBA[3] * f * f * (3 - 2 * f));
+    }
+
+    // HZM coop [2026-12-15] coop_smokeFix (map-scoped; cg_hzmTempNearFade 1 = everywhere): smoke puffs (vsssource.spr,
+    // or any grid-lit sprite) fade with the view's distance to each - none inside 0.3 x the puff's radius, full beyond
+    // 1.2 x. Standing in a screen of them drew the nearest across the whole lens as a flat bright wall (smk8).
+    {
+        static cvar_t   *s_fixMap, *s_fixAll;
+        static qhandle_t s_vssSpr = -1;
+        if (!s_fixMap) {
+            s_fixMap = cgi.Cvar_Get("coop_smokeFix", "0", 0);
+            s_fixAll = cgi.Cvar_Get("cg_hzmTempNearFade", "0", CVAR_ARCHIVE);
+        }
+        if ((s_fixMap->integer || s_fixAll->integer) && p->ent.reType == RT_SPRITE) {
+            if (s_vssSpr == -1) {
+                s_vssSpr = cgi.R_RegisterModel("vsssource.spr");
+            }
+            if (p->ent.hModel == s_vssSpr || (p->cgd.flags2 & T2_SPRITEGRIDLIGHTING)) {
+                float r = p->ent.scale * 64.0f;
+                if (r > 24.0f) {
+                    vec3_t d;
+                    float  dist, f;
+                    VectorSubtract(p->ent.origin, cg.refdef.vieworg, d);
+                    dist = VectorLength(d);
+                    f    = (dist - 0.3f * r) / (0.9f * r);
+                    if (f < 1.0f) {
+                        if (f < 0.0f) {
+                            f = 0.0f;
+                        }
+                        p->ent.shaderRGBA[3] = (int)(p->ent.shaderRGBA[3] * f * f * (3.0f - 2.0f * f));
+                    }
+                }
+            }
+        }
     }
 
     // Check for completely faded out model

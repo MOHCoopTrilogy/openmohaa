@@ -182,6 +182,7 @@ static const char *SSAO_FS =
 	"uniform float u_radius;\n"
 	"uniform float u_bias;\n"
 	"uniform float u_intensity;\n"
+	"uniform vec2 u_uvWorld;\n"                               // HZM [dismember C3] r_ppSSAOFalloff: 2tan(fov/2) per axis, 0 = off
 	"varying vec2 v_uv;\n"
 	"float lin(vec2 uv){ float d = texture2D(u_depth, uv).r; return (u_zNear*u_zFar)/(u_zFar - d*(u_zFar-u_zNear)); }\n"
 	// HZM coop - AO camera-motion fix. Root cause of the "glitchy shadows swim when I move the camera":
@@ -191,7 +192,8 @@ static const char *SSAO_FS =
 	// "swim on motion". Fix: use smoothstep for BOTH the onset and the far-occluder fade, over a band that
 	// scales with depth, so a pixel crossing the threshold ramps gracefully (no pop) and the AO edges stay
 	// stable frame-to-frame. Same uniforms / 8 taps / intensity math - only the per-tap response softened.
-	"float occl(float c, vec2 uv){\n"
+	"float occl(float c, vec2 o){\n"
+	"  vec2 uv = v_uv + o;\n"
 	"  float s = lin(uv);\n"
 	"  float diff = c - s;\n"                                  // >0 => neighbour is closer (an occluder in front)
 	"  float scale = 1.0 + c * 0.02;\n"                        // depth-proportional band (wider/steadier at range)
@@ -199,20 +201,24 @@ static const char *SSAO_FS =
 	"  float range = (u_radius + 1.0) * scale;\n"
 	"  float occ   = smoothstep(bias, bias + range * 0.5, diff);\n"      // soft onset (was a hard step -> pop/crawl)
 	"  float fade  = 1.0 - smoothstep(range, range * 2.0, diff);\n"      // soft rejection of far occluders/silhouettes
-	"  return occ * fade;\n"
+	// HZM coop [dismember C3, the grey halo] r_ppSSAOFalloff: weight by the occluder's STEEPNESS over this pixel, its
+	// depth lead over the tap's lateral world distance - a body lying on the ground (low) fades, a wall in a corner keeps it
+	"  float steep = 1.0;\n"
+	"  if (u_uvWorld.x > 0.0) { float L = length(o * u_uvWorld) * c; steep = smoothstep(0.25, 1.0, diff / max(L, 0.5)); }\n"
+	"  return occ * fade * steep;\n"
 	"}\n"
 	"void main(){\n"
 	"  float c = lin(v_uv);\n"
 	"  float r = clamp(u_radius / max(c, 1.0), 0.0, 0.06);\n"
 	"  float o = 0.0;\n"
-	"  o += occl(c, v_uv + vec2( r,      0.0   ));\n"
-	"  o += occl(c, v_uv + vec2(-r,      0.0   ));\n"
-	"  o += occl(c, v_uv + vec2( 0.0,    r     ));\n"
-	"  o += occl(c, v_uv + vec2( 0.0,   -r     ));\n"
-	"  o += occl(c, v_uv + vec2( r*0.7,  r*0.7 ));\n"
-	"  o += occl(c, v_uv + vec2(-r*0.7,  r*0.7 ));\n"
-	"  o += occl(c, v_uv + vec2( r*0.7, -r*0.7 ));\n"
-	"  o += occl(c, v_uv + vec2(-r*0.7, -r*0.7 ));\n"
+	"  o += occl(c, vec2( r,      0.0   ));\n"
+	"  o += occl(c, vec2(-r,      0.0   ));\n"
+	"  o += occl(c, vec2( 0.0,    r     ));\n"
+	"  o += occl(c, vec2( 0.0,   -r     ));\n"
+	"  o += occl(c, vec2( r*0.7,  r*0.7 ));\n"
+	"  o += occl(c, vec2(-r*0.7,  r*0.7 ));\n"
+	"  o += occl(c, vec2( r*0.7, -r*0.7 ));\n"
+	"  o += occl(c, vec2(-r*0.7, -r*0.7 ));\n"
 	"  float ao = clamp(1.0 - (o / 8.0) * u_intensity, 0.0, 1.0);\n"
 	// HZM coop - AO camera-motion fix (part 2): pack the bilateral-blur depth normalized by a FIXED
 	// reference, NOT the per-frame u_zFar. tr.viewParms.zFar is recomputed every frame from the visible
@@ -1102,6 +1108,14 @@ void RB_PostFxApply( void ) {
 		loc = qglGetUniformLocation( s.ssaoProgram, "u_radius" );    if ( loc >= 0 ) qglUniform1f( loc, rad );
 		loc = qglGetUniformLocation( s.ssaoProgram, "u_bias" );      if ( loc >= 0 ) qglUniform1f( loc, bias );
 		loc = qglGetUniformLocation( s.ssaoProgram, "u_intensity" ); if ( loc >= 0 ) qglUniform1f( loc, si );
+		// HZM [dismember C3] r_ppSSAOFalloff: the steepness weighting (0 = the old taps)
+		loc = qglGetUniformLocation( s.ssaoProgram, "u_uvWorld" );
+		if ( loc >= 0 ) {
+			if ( r_ppSSAOFalloff && r_ppSSAOFalloff->integer )
+				qglUniform2f( loc, 2.0f * tan( backEnd.viewParms.fovX * M_PI / 360.0f ), 2.0f * tan( backEnd.viewParms.fovY * M_PI / 360.0f ) );
+			else
+				qglUniform2f( loc, 0.0f, 0.0f );
+		}
 		qglBindTexture( GL_TEXTURE_2D, s.sceneDepth );
 		R_PostFx_FSQuad();
 

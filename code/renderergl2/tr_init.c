@@ -115,6 +115,9 @@ cvar_t  *r_ppSSAORadius;      // world-scaled sample radius
 cvar_t  *r_ppSSAOIntensity;   // darkening strength
 cvar_t  *r_ppSSAOBias;        // depth bias (reduces self-occlusion)
 cvar_t  *r_ppSSAODepthAware;  // edge-preserving (bilateral) AO blur
+cvar_t  *r_ppSSAOFalloff;     // HZM [dismember C3] steepness-weighted taps: no grey ring round a body on the ground
+cvar_t  *r_ppSSAOFalloffLo;   // HZM [dismember C3] the steepness ramp (height / run) where a tap starts to count
+cvar_t  *r_ppSSAOFalloffHi;   // ... and where it counts fully (user 2026-12-17: the gentle ramp 0.15-0.6)
 cvar_t  *r_arb_seamless_cube_map;
 cvar_t  *r_arb_vertex_array_object;
 cvar_t  *r_ext_direct_state_access;
@@ -313,6 +316,8 @@ cvar_t	*r_printShaders;
 cvar_t	*r_saveFontData;
 
 cvar_t	*r_marksOnTriangleMeshes;
+cvar_t	*r_hzmTerMarkProf; // [dismember-69] profiling: 1 no re-height, 2 not drawn, 3 count print
+cvar_t	*r_hzmTerrainMarks; // [dismember-59] 0 = no decals on terrain (the pre-port gl2 behaviour)
 
 cvar_t	*r_vaoCache;
 
@@ -1621,6 +1626,9 @@ void R_Register( void )
 	r_ppSSAOIntensity  = ri.Cvar_Get( "r_ppSSAOIntensity",  "1.0", CVAR_ARCHIVE );
 	r_ppSSAOBias       = ri.Cvar_Get( "r_ppSSAOBias",       "0.5", CVAR_ARCHIVE );
 	r_ppSSAODepthAware = ri.Cvar_Get( "r_ppSSAODepthAware", "1",   CVAR_ARCHIVE );
+	r_ppSSAOFalloff    = ri.Cvar_Get( "r_ppSSAOFalloff",    "1",   CVAR_ARCHIVE );
+	r_ppSSAOFalloffLo  = ri.Cvar_Get( "r_ppSSAOFalloffLo",  "0.15", CVAR_ARCHIVE );
+	r_ppSSAOFalloffHi  = ri.Cvar_Get( "r_ppSSAOFalloffHi",  "0.6",   CVAR_ARCHIVE );
 
 	r_deluxeMapping = ri.Cvar_Get( "r_deluxeMapping", "1", CVAR_ARCHIVE | CVAR_LATCH );
 	r_parallaxMapping = ri.Cvar_Get( "r_parallaxMapping", "0", CVAR_ARCHIVE | CVAR_LATCH );
@@ -2154,6 +2162,8 @@ void R_Register( void )
 	r_shadows = ri.Cvar_Get( "cg_shadows", "1", 0 );
 
 	r_marksOnTriangleMeshes = ri.Cvar_Get("r_marksOnTriangleMeshes", "0", CVAR_ARCHIVE);
+	r_hzmTerrainMarks = ri.Cvar_Get("r_hzmTerrainMarks", "1", CVAR_ARCHIVE);
+	r_hzmTerMarkProf = ri.Cvar_Get("r_hzmTerMarkProf", "0", CVAR_TEMP);
 
 	r_vaoCache = ri.Cvar_Get("r_vaoCache", "0", CVAR_ARCHIVE);
 
@@ -2593,6 +2603,7 @@ void RE_Shutdown( qboolean destroyWindow ) {
 		R_ShutDownQueries();
 		if (glRefConfig.framebufferObject)
 			FBO_Shutdown();
+		R_LimbShutdown();		// HZM coop dismember C0: forget cached cuts (surface pointers die with the skels)
 		R_GoreShutdown();		// HZM coop - gore tier 4 (UV wounds): forget instance images before deletion
 		R_HZM_Clouds_Shutdown();	// HZM volumetric clouds: its raw GL textures + programs (targets go with the lists)
 		R_HZM_VolSmoke_Shutdown();	// HZM volumetric smoke: the same contract
@@ -2697,6 +2708,7 @@ void RE_BeginRegistration(glconfig_t* glconfigOut) {
         if ( glRefConfig.framebufferObject ) {
             FBO_Shutdown();
         }
+        R_LimbShutdown();
         R_GoreShutdown();
         {
             // HZM [menuload 2026-11-10] the menu's textures stay (tr_image.c R_HZM_DeleteTexturesKeepMenu)

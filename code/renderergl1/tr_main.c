@@ -1240,17 +1240,22 @@ Radix sort with 4 byte size buckets
 static void R_RadixSort( drawSurf_t *source, int size )
 {
   static drawSurf_t scratch[ MAX_DRAWSURFS ];
+  // HZM [bug-1192]: the key is 64 bits but only its low 5 bytes are ever set (shader field ends at
+  // bit 34): sort those, least significant first, then bring the result back into source
 #ifdef Q3_LITTLE_ENDIAN
   R_Radix( 0, size, source, scratch );
   R_Radix( 1, size, scratch, source );
   R_Radix( 2, size, source, scratch );
   R_Radix( 3, size, scratch, source );
+  R_Radix( 4, size, source, scratch );
 #else
+  R_Radix( 7, size, source, scratch );
+  R_Radix( 6, size, scratch, source );
+  R_Radix( 5, size, source, scratch );
+  R_Radix( 4, size, scratch, source );
   R_Radix( 3, size, source, scratch );
-  R_Radix( 2, size, scratch, source );
-  R_Radix( 1, size, source, scratch );
-  R_Radix( 0, size, scratch, source );
 #endif //Q3_LITTLE_ENDIAN
+  Com_Memcpy( source, scratch, size * sizeof( drawSurf_t ) );
 }
 
 //==========================================================================================
@@ -1268,7 +1273,7 @@ void R_AddDrawSurf(surfaceType_t* surface, shader_t* shader, int dlightMap) {
 	index = tr.refdef.numDrawSurfs & DRAWSURF_MASK;
 	// the sort data is packed into a single 32 bit value so it can be
 	// compared quickly during the qsorting process
-	tr.refdef.drawSurfs[index].sort = (shader->sortedIndex << QSORT_SHADERNUM_SHIFT) 
+	tr.refdef.drawSurfs[index].sort = ((drawSortKey_t)shader->sortedIndex << QSORT_SHADERNUM_SHIFT)
 		| tr.shiftedEntityNum | tr.shiftedIsStatic | (dlightMap & ((1 << QSORT_DLIGHTMAP_BITS) - 1));
 	tr.refdef.drawSurfs[index].surface = surface;
 	tr.refdef.numDrawSurfs++;
@@ -1315,7 +1320,10 @@ void R_AddSpriteSurf(surfaceType_t* surface, shader_t* shader, float zDistance)
 	}
 
 	index = tr.refdef.numSpriteSurfs;
-    tr.refdef.spriteSurfs[index].sort = (int)(MAX_SPRITE_DIST_SQUARED - zDistance) | (shader->sortedIndex << QSORT_SHADERNUM_SHIFT);
+    // HZM [bug-1192]: still the old 32-bit value (an order only - the backend takes the sprite's
+    // shader from refSprite_t::shaderNum), built unsigned so an index past 2047 is defined
+    tr.refdef.spriteSurfs[index].sort = (drawSortKey_t)( (unsigned)(int)(MAX_SPRITE_DIST_SQUARED - zDistance)
+        | ((unsigned)shader->sortedIndex << QSORT_SHADERNUM_SHIFT) );
     tr.refdef.spriteSurfs[index].surface = surface;
     tr.refdef.numSpriteSurfs++;
 }
@@ -1325,15 +1333,15 @@ void R_AddSpriteSurf(surfaceType_t* surface, shader_t* shader, float zDistance)
 R_DecomposeSort
 =================
 */
-void R_DecomposeSort(unsigned int sort, int* entityNum, shader_t** shader, int* dlightMap, qboolean* bStaticModel) {
+void R_DecomposeSort(drawSortKey_t sort, int* entityNum, shader_t** shader, int* dlightMap, qboolean* bStaticModel) {
 	// HZM (engine-limits audit): masked with MAX_SHADERS-1 (16383), which claims 14 bits from a
 	// field that is only QSORT_SHADERNUM_BITS (11) wide. Numerically identical today - the shift
 	// already discards everything above bit 31 - but it advertised a capacity the key does not
 	// have. Mask with the real encodable ceiling so this stays correct if the layout is repacked.
-	*shader = tr.sortedShaders[ ( sort >> QSORT_SHADERNUM_SHIFT ) & (MAX_SORTED_SHADERS-1) ];
-	*entityNum = ( sort >> QSORT_ENTITYNUM_SHIFT ) & QSORT_ENTITYNUM_MASK;
-	*dlightMap = sort & ((1 << QSORT_DLIGHTMAP_BITS) - 1);
-	*bStaticModel = sort & (1 << QSORT_STATICMODEL_SHIFT);
+	*shader = tr.sortedShaders[ (int)( ( sort >> QSORT_SHADERNUM_SHIFT ) & (MAX_SORTED_SHADERS-1) ) ];
+	*entityNum = (int)( ( sort >> QSORT_ENTITYNUM_SHIFT ) & QSORT_ENTITYNUM_MASK );
+	*dlightMap = (int)( sort & ((1 << QSORT_DLIGHTMAP_BITS) - 1) );
+	*bStaticModel = ( sort & (1 << QSORT_STATICMODEL_SHIFT) ) ? qtrue : qfalse;
 }
 
 /*

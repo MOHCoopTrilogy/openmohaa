@@ -110,6 +110,61 @@ public:
     void   CoopHeadSettle(Event *ev);
 };
 
+// HZM coop [dismember C2] A FLYING LIMB. The victim's own model frozen in his pose at the cut, drawn through the renderer's
+// KEEP mask (s.surfaces[30] = 0x01 | cut << 4 | 0x04 next joint gone | 0x08 hand/foot gone): only the severed chain, capped.
+// Physics is its own and simple, on the limb's PIVOT (mid-bone), not on the origin: the bind-pose limb hangs far from
+// the model origin, so the origin is re-derived every think from the pivot and the spin - origin = pivot - J * axis.
+// SOLID_NOT (nothing walks into it, nothing shoots it); it traces its own pivot with the world-only mask. It leaks: a
+// drip emitter rides the root (the trail), and a small pool grows where it lands. A global ring (coop_limbGibMax)
+// fades the oldest.
+class CoopLimbGib : public Entity
+{
+public:
+    CLASS_PROTOTYPE(CoopLimbGib);
+
+    CoopLimbGib();
+    ~CoopLimbGib();
+    void Launch(
+        Entity *victim, const str& modelName, int cut, int keepBits, const char *rootName, const char *nextName, const Vector& vel,
+        const Vector& avel, qboolean bleeds
+    );
+    void Think(Event *ev);
+    void Pool(Event *ev);
+    void Drop(Event *ev);
+    void LiftScan(Event *ev);
+    void DrawnRest(void); // [dismember-72] dev: drop from a chosen spot
+
+    Vector          m_vPivot;    // world pivot
+    Vector          m_vVel;
+    Vector          m_vAng;      // entity angles
+    Vector          m_vAvel;
+    Vector          m_vJ;        // model-space pivot (scaled)
+    Vector          m_vAxisM;    // model-space bone direction (root -> next joint), unit
+    Vector          m_vRootM;    // model-space root joint (scaled)
+    int             m_iSteps;
+    int             m_iRootTag;
+    int             m_iPools;
+    qboolean        m_bLanded;
+    SafePtr<Entity> m_pDrip;
+    void            Place(void);
+    // [dismember-34, user 2026-12-16] "never fall off the map": a real bounce / roll / slide on its pivot, a last good
+    // position it snaps back to whenever it ends up in solid, smears where it hits, floats in water
+    Vector          m_vGood;
+    float           m_fHalf;   // half the bone length (rest: both ends traced to the floor)
+    float           m_fRad;    // [dismember C3] how far the pivot rides over its floor (a limb 3.5, the torso more)
+    int             m_iRest;
+    int             m_iStuck;
+    int             m_iSmears;
+    float           m_fSpawnZ;
+    Vector          m_vSpawn;  // [dismember-43] where it came off (open air): the rest spot must be in sight of it or
+                               // above any floor between them
+    Vector          m_vVisGround; // [dismember-44] the last spot it touched VISIBLE ground (not nodraw / sky)
+    qboolean        m_bVisGround;
+    float           m_fWaterZ;  // [dismember-48] the water surface it went in at (-99999 = never): floats THERE
+    int             m_iSlides;  // [dismember-49] times it was pushed off a ledge it could not rest on
+    qboolean        Settle(void); // qtrue = it cannot rest here (thin ledge / steep): slide on
+};
+
 // HZM coop [user 2026-09-04] MAGAZINE EJECT. "on reload, magazines drop to the floor and bounce
 // realistically ... enemies and allies do it too ... lets make sure people dont be getting stuck on
 // them." Same family as HelmetObject / HeadGibObject above, with three deliberate differences:

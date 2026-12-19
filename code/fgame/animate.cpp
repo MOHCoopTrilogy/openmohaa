@@ -116,6 +116,15 @@ Event EV_Animate_Client_Sound
     NULL,
     EV_NORMAL
 );
+Event EV_Animate_CoopAnimRate
+(
+    "coop_animrate",
+    EV_DEFAULT,
+    "f",
+    "rate",
+    "HZM coop: play speed of the non-sync anim slots (1 = stock; clamped 0.1..5). Frame commands follow it.",
+    EV_NORMAL
+);
 Event EV_Animate_StopAnimating
 (
     "stopanimating",
@@ -137,6 +146,7 @@ CLASS_DECLARATION(Entity, Animate, "animate") {
     {&EV_Animate_PauseAnim,           &Animate::EventPauseAnim         },
     {&EV_Animate_Client_Sound,        &Animate::ClientSound            },
     {&EV_Animate_StopAnimating,       &Animate::EventStopAnimating     },
+    {&EV_Animate_CoopAnimRate,        &Animate::EventCoopAnimRate      },
     {NULL,                            NULL                             }
 };
 
@@ -189,6 +199,7 @@ Animate::Animate()
     angular_delta = 0;
     m_bCoopNoEndedWeight = false; // HZM coop [animgaps-8]
     m_bCoopDiscRoot      = false; // HZM coop [fl-root-eng]
+    m_fCoopAnimRate      = 1.0f;  // HZM coop [dismember-33]
     m_iCoopAnimSeqNext   = 0;
     for (int k = 0; k < MAX_FRAMEINFOS; k++) {
         m_iCoopAnimSeq[k] = 0;
@@ -368,7 +379,7 @@ void Animate::NewAnim(int animnum, int slot, float weight)
     time      = 0.0f;
     numframes = gi.Anim_NumFrames(edict->tiki, animnum);
 
-    for (i = 0; i < numframes; i++, time += frametimes[slot]) {
+    for (i = 0; i < numframes; i++, time += frametimes[slot] / m_fCoopAnimRate) {
         // we want normal frame commands to occur right on the frame
         if (gi.Frame_Commands(edict->tiki, animnum, i, &cmds)) {
             int ii, j;
@@ -396,7 +407,7 @@ void Animate::NewAnim(int animnum, int slot, float weight)
     if (longestAllFrames) {
         char *cmdName = (char *)alloca(longestAllFrames + 8 + 1);
 
-        for (i = 0; i < numframes; i++, time += frametimes[slot]) {
+        for (i = 0; i < numframes; i++, time += frametimes[slot] / m_fCoopAnimRate) {
             // we want normal frame commands to occur right on the frame
             if (gi.Frame_Commands_Client(edict->tiki, animnum, i, &cmds)) {
                 int ii, j;
@@ -697,7 +708,7 @@ void Animate::PostAnimate(void)
             edict->s.frameInfo[i].time = animtimes[i] * syncTime;
         } else {
             startTime = edict->s.frameInfo[i].time;
-            edict->s.frameInfo[i].time += level.frametime;
+            edict->s.frameInfo[i].time += level.frametime * m_fCoopAnimRate; // HZM [dismember-33]
         }
 
         if (animtimes[i] == 0.0f) {
@@ -901,6 +912,12 @@ void Animate::UseSyncTime(int slot, int sync)
             SlotChanged(slot);
         }
     }
+}
+
+void Animate::EventCoopAnimRate(Event *ev)
+{
+    float r = ev->GetFloat(1);
+    m_fCoopAnimRate = r < 0.1f ? 0.1f : (r > 5.0f ? 5.0f : r);
 }
 
 void Animate::SetSyncRate(float rate)
