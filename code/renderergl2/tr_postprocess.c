@@ -2022,7 +2022,9 @@ void RB_HZMScreenFx(FBO_t *srcFbo, ivec4_t srcBox)
 		}
 	}
 
-	if (r_ppRainDrops->integer)
+	// HZM eawire-108 [main 2026-12-19] no lens drops on the converted EA disc maps (maps/coop_ea_*): the disc draws none, and
+	// under the 1_11 snow they read as soft discs in the sky (blob68 bisect). Stock snow maps and Frontline keep them.
+	if (r_ppRainDrops->integer && !(tr.world && Q_stricmpn(tr.world->name, "maps/coop_ea_", 13) == 0))
 	{
 		float wet = r_ppRainWet->value * r_ppRainAmount->value;
 
