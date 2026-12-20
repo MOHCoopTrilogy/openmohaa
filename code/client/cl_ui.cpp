@@ -7766,6 +7766,30 @@ void UI_LoadCine_DrawWidget(void)
     }
 }
 
+// HZM coop [lobbyload]: a lobby / briefing load takes the art rule of the mission it leads to, and every load of one mission start
+// (mission, lobby, briefing, mission) keeps the SAME picture. A mission without pool art leaves the lobby its own rule.
+static void UI_LoadArt_BeginFor(const char *mapname, const char *upcoming)
+{
+    static char     lastKey[MAX_QPATH];
+    static qboolean lastTransit;
+    const qboolean  transit = upcoming[0] ? qtrue : qfalse;
+    const char     *key     = transit ? upcoming : mapname;
+
+    if ((transit || lastTransit) && ui_loadArt && ui_loadArt->integer && s_loadArt.last[0] && !Q_stricmp(key, lastKey)) {
+        Cvar_Set("ui_loadArtShader", s_loadArt.last);
+        Cvar_Set("ui_loadArtOn", "1");
+        Com_DPrintf("^~^~^ LOADART map=%s keep=%s for=%s\n", mapname, s_loadArt.last, key);
+    } else {
+        UI_LoadArt_Begin(key);
+        if (transit && !Cvar_VariableIntegerValue("ui_loadArtOn")) {
+            UI_LoadArt_Begin(mapname);
+            key = mapname;
+        }
+        Q_strncpyz(lastKey, Cvar_VariableIntegerValue("ui_loadArtOn") ? key : "", sizeof(lastKey));
+    }
+    lastTransit = transit;
+}
+
 /*
 ====================
 UI_BeginLoad
@@ -7773,7 +7797,8 @@ UI_BeginLoad
 */
 void UI_BeginLoad(const char *pszMapName)
 {
-    str mapfile;
+    str         mapfile;
+    const char *upcoming = CL_LoadCine_UpcomingMap(pszMapName); // HZM coop [lobbyload]: "" unless this is a lobby / briefing load
 
     if (cls.loading) {
         if (cls.loading == SS_GAME) {
@@ -7790,10 +7815,12 @@ void UI_BeginLoad(const char *pszMapName)
 
     UI_LoadProbe_Begin(pszMapName); // HZM loading-screen probe
     UI_LoadHints_Begin(pszMapName); // HZM loading-screen hints (before the first frame below)
-    UI_LoadArt_Begin(pszMapName);   // HZM loading-screen art pool (ui/loadart.txt), also before the first frame
+    UI_LoadArt_BeginFor(pszMapName, upcoming); // HZM loading-screen art pool (ui/loadart.txt), also before the first frame
 
-    if (str::icmp(ui_sCurrentLoadingMenu, server_mapname)) {
-        ui_sCurrentLoadingMenu = server_mapname;
+    // HZM coop [lobbyload]: the lobby / briefing load uses the upcoming mission's own loading menu
+    const char *loadingMenu = upcoming[0] ? upcoming : server_mapname;
+    if (str::icmp(ui_sCurrentLoadingMenu, loadingMenu)) {
+        ui_sCurrentLoadingMenu = loadingMenu;
         ui_pLoadingMenu        = menuManager.FindMenu(ui_sCurrentLoadingMenu);
     }
 
@@ -7807,7 +7834,7 @@ void UI_BeginLoad(const char *pszMapName)
     CL_LoadCine_End("begin");
     CL_LoadMusic_End(qtrue);
     CL_LoadMusic_Begin(pszMapName); // HZM coop: Frontline music for the load (cl_loadMusic)
-    if (ui_pLoadingMenu && ui_pLoadingMenu->GetNamedWidget("hzm_loadcine") && CL_LoadCine_Begin(pszMapName)) {
+    if (ui_pLoadingMenu && ui_pLoadingMenu->GetNamedWidget("hzm_loadcine") && CL_LoadCine_Begin(pszMapName, upcoming)) {
         Cvar_Set("ui_loadArtOn", "0"); // the clip replaces the pool art
     }
 

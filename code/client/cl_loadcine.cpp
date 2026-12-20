@@ -491,7 +491,8 @@ void CL_LoadCine_End(const char *how)
             s_lc.lagDraws
         );
     }
-    if (s_lc.active && strcmp(how, "end")) {
+    if (s_lc.active && strcmp(how, "end") && !((s_lc.flags & LC_FLAG_ONCE) && s_lc.cur >= (int)s_lc.frames - 1)) {
+        // HZM coop [lobbyload]: a clip that had already reached its last frame counts as seen, so the lobby holds that picture (no replay)
         s_lcKeep.weak[0] = 0; // cut short (a redirect: the picked mission was replaced by the lobby after a few seconds): not seen
     }
     if (s_lc.active && (s_lc.flags & LC_FLAG_ONCE)) {
@@ -585,7 +586,8 @@ bad:
 
 // Reads ui/loadclips.txt for `mapname`: the clips of its first matching rule (return = count), -1 no rule, -2 an explicit "-".
 // Also collects the `transit` clip list (the fallback picture of a lobby / briefing load that knows nothing else).
-static int LC_RuleClips(const char *buf, long len, const char *mapname, char clips[][LC_TOKLEN], char transit[][LC_TOKLEN], int *nTransit)
+// skipAny: the catch-all `map *` is not a rule for this map (a lobby / briefing load: it would hide the upcoming mission's clip).
+static int LC_RuleClips(const char *buf, long len, const char *mapname, char clips[][LC_TOKLEN], char transit[][LC_TOKLEN], int *nTransit, qboolean skipAny)
 {
     const char *p = buf, *end = buf + len;
     char        tok[LC_TOKS][LC_TOKLEN];
@@ -607,7 +609,8 @@ static int LC_RuleClips(const char *buf, long len, const char *mapname, char cli
             for (i = 1; i < n; i++) {
                 Q_strncpyz(transit[(*nTransit)++], tok[i], LC_TOKLEN);
             }
-        } else if (nClips == -1 && mapname && n >= 3 && !Q_stricmp(tok[0], "map") && LC_MapMatches(tok[1], mapname)) {
+        } else if (nClips == -1 && mapname && n >= 3 && !Q_stricmp(tok[0], "map") && !(skipAny && !strcmp(tok[1], "*"))
+                   && LC_MapMatches(tok[1], mapname)) {
             nClips = 0;
             for (i = 2; i < n; i++) {
                 if (!strcmp(tok[i], "-")) {
@@ -681,6 +684,35 @@ static void LC_InfoValue(const char *info, const char *key, char *out, int size)
     }
 }
 
+// HZM coop [lobbyload, user 2026-12-20 "each mission should use its own loading screen even when loading into the lobby"]
+// The mission a lobby / briefing load leads to, "" when unknown or when `mapname` is itself a mission. Called once per load by UI_BeginLoad.
+// lobbyLaunch clears coop_campaignNext before the briefing map, so a briefing keeps the target of the lobby load just before it.
+const char *CL_LoadCine_UpcomingMap(const char *mapname)
+{
+    static char target[MAX_QPATH];
+    char        prev[MAX_QPATH];
+
+    Q_strncpyz(prev, target, sizeof(prev));
+    target[0] = 0;
+    if (!LC_IsTransitMap(mapname)) {
+        return target;
+    }
+    if (com_sv_running && com_sv_running->integer) {
+        Q_strncpyz(target, Cvar_VariableString("coop_campaignNext"), sizeof(target)); // listen host: the server's own cvar
+    } else {
+        // remote client: the game publishes it as a CVAR_SERVERINFO key; the gamestate that starts this load carries it
+        // (CL_ParseGamestate calls UI_BeginLoad after the configstrings are in). Old servers have no such key = unknown.
+        LC_InfoValue(cl.gameState.stringData + cl.gameState.stringOffsets[CS_SERVERINFO], "coop_campaignNext", target, sizeof(target));
+    }
+    if (LC_IsTransitMap(target)) {
+        target[0] = 0;
+    }
+    if (!target[0] && !Q_stricmpn(mapname, "briefing", 8)) {
+        Q_strncpyz(target, prev, sizeof(target));
+    }
+    return target;
+}
+
 // Called by UI_BeginLoad. Returns qtrue when a clip will play (ui_loadCineOn 1).
 //
 // HZM coop [loadhold-fix]: a coop session start is THREE loads (the picked mission, the lobby co_lobby1, the mission again) and a level change
@@ -689,8 +721,8 @@ static void LC_InfoValue(const char *info, const char *key, char *out, int size)
 //   mission load  : plays the clip (weak = it), unless a lobby already showed it (strong): then it holds the last frame
 //   lobby/briefing: the UPCOMING mission is the server cvar coop_campaignNext (readable on a listen host); its clip plays unless this
 //                   session's mission load just played it (weak) or a lobby showed it (strong): then the last frame holds
-//   target unknown (a remote client has no such cvar): the last frame of the clip shown last, else of the first `transit` clip
-qboolean CL_LoadCine_Begin(const char *mapname)
+//   target unknown: the mission clip a lobby showed last (strong), else the first `transit` clip, else the clip shown last
+qboolean CL_LoadCine_Begin(const char *mapname, const char *upcoming)
 {
     char       *buf = NULL;
     long        len;
@@ -715,22 +747,12 @@ qboolean CL_LoadCine_Begin(const char *mapname)
         Com_Printf("^~^~^ LOADCINE skip map=%s why=no ui/loadclips.txt\n", mapname);
         return qfalse;
     }
-    nClips    = LC_RuleClips(buf, len, mapname, clips, transit, &nTransit);
     isTransit = LC_IsTransitMap(mapname);
+    nClips    = LC_RuleClips(buf, len, mapname, clips, transit, &nTransit, isTransit);
     target[0] = 0;
-    if (isTransit && nClips == -1) {
-        if (com_sv_running && com_sv_running->integer) {
-            Q_strncpyz(target, Cvar_VariableString("coop_campaignNext"), sizeof(target)); // listen host: the server's own cvar
-        } else {
-            // remote client: the game publishes it as a CVAR_SERVERINFO key; the gamestate that starts this load carries it
-            // (CL_ParseGamestate calls UI_BeginLoad after the configstrings are in). Old servers have no such key = unknown.
-            LC_InfoValue(cl.gameState.stringData + cl.gameState.stringOffsets[CS_SERVERINFO], "coop_campaignNext", target, sizeof(target));
-        }
-        if (target[0] && !LC_IsTransitMap(target)) {
-            nT = LC_RuleClips(buf, len, target, tclips, NULL, NULL);
-        } else {
-            target[0] = 0;
-        }
+    if (isTransit && nClips == -1 && upcoming && upcoming[0]) {
+        Q_strncpyz(target, upcoming, sizeof(target));
+        nT = LC_RuleClips(buf, len, target, tclips, NULL, NULL, qfalse);
     }
     FS_FreeFile(buf);
 
@@ -766,11 +788,12 @@ qboolean CL_LoadCine_Begin(const char *mapname)
     } else if (s_lcKeep.strong[0]) {
         chosen = s_lcKeep.strong;
         held   = qtrue;
+    } else if (nTransit > 0) {
+        // unknown mission: the neutral theatre map, never the picture of the mission played before
+        chosen = transit[0];
+        held   = !Q_stricmp(s_lcKeep.played, transit[0]) ? qtrue : qfalse;
     } else if (s_lcKeep.played[0]) {
         chosen = s_lcKeep.played;
-        held   = qtrue;
-    } else if (nTransit > 0) {
-        chosen = transit[0];
         held   = qtrue;
     } else {
         Com_Printf("^~^~^ LOADCINE skip map=%s why=no rule (nClips=%d)\n", mapname, nClips);
