@@ -17320,6 +17320,20 @@ void Player::CoopLootForceSearch(Event *ev)
     }
 }
 
+// HZM coop [prone bipod 2026-12-20] a carried gun with a bipod (or the .30 cal's mount) that can stand on the ground in front of
+// a prone man: every gun of the overheat table (bg_misc.cpp) plus the BAR and the FG42, finishes included.
+static bool CoopProneBipodGun(Player *p)
+{
+    Weapon *w = p->GetActiveWeapon(WEAPON_MAIN);
+
+    if (!w) {
+        return false;
+    }
+    const str   sName = w->getName();
+    const char *n     = sName.c_str();
+    return BG_CoopHandHeatPerRound(n) > 0.0f || !Q_stricmpn(n, "BAR", 3) || !Q_stricmpn(n, "FG42", 4) || !Q_stricmpn(n, "FG 42", 5);
+}
+
 void Player::TickCoopBrace()
 {
     // [vet] elapsed time, for the same reason as the stress envelope above.
@@ -17411,6 +17425,64 @@ void Player::TickCoopBrace()
                 }
             }
 
+            // P - PRONE (user 2026-12-20: "when i prone with portable 30 cal or mg42 i should be able to use the brace
+            // function"). The bands below start 30 u up, over a prone man's head (his eye is at 16 u), so nothing he can lie
+            // behind was ever found, and the ground itself never counted. (1) low cover in front, for every gun; (2) a gun with
+            // a bipod stands on the ground ahead of him. Both publish a top, so the bipod foot rests on it. coop_braceProne 0 = off
+            if (!bGeom && m_bCoopProne) {
+                static cvar_t     *pProne    = NULL;
+                static const float kProne[3] = {14.0f, 10.0f, 6.0f};
+                int                k;
+
+                if (!pProne) {
+                    pProne = gi.Cvar_Get("coop_braceProne", "1", 0);
+                }
+                for (k = 0; k < 3 && !bGeom && pProne->integer; k++) {
+                    vStart = origin + Vector(0.0f, 0.0f, kProne[k]);
+                    tr     = G_Trace(vStart, vec_zero, vec_zero, vStart + vFwd * fDist, this, (MASK_SOLID | CONTENTS_BBOX), false,
+                                     "Player::TickCoopBrace prone support");
+                    if (tr.startsolid || tr.fraction >= 1.0f || tr.plane.normal[2] >= 0.7f || tr.plane.normal[2] <= -0.7f
+                        || DotProduct(tr.plane.normal, vFwd) >= -0.5f
+                        || (tr.ent && tr.ent->entity && tr.ent->entity->IsSubclassOfSentient())) {
+                        continue;
+                    }
+                    fSup   = fDist * tr.fraction;
+                    vStart = origin + Vector(0.0f, 0.0f, 18.0f);
+                    tr     = G_Trace(vStart, vec_zero, vec_zero, vStart + vFwd * (fDist + 8.0f), this, (MASK_SOLID | CONTENTS_BBOX),
+                                     false, "Player::TickCoopBrace prone eye-clear");
+                    if (tr.fraction < 1.0f) {
+                        continue;
+                    }
+                    vStart = origin + vFwd * (fSup + 4.0f) + Vector(0.0f, 0.0f, 18.0f);
+                    tr     = G_Trace(vStart, vec_zero, vec_zero, vStart - Vector(0.0f, 0.0f, 18.0f), this,
+                                     (MASK_SOLID | CONTENTS_BBOX), false, "Player::TickCoopBrace prone top");
+                    bGeom            = qtrue;
+                    m_fCoopBraceRest = fSup;
+                    m_fCoopBraceTop  = 0.0f;
+                    if (!tr.startsolid && tr.fraction < 1.0f && tr.plane.normal[2] > 0.7f) {
+                        m_fCoopBraceTop = tr.endpos[2] - origin[2];
+                    }
+                }
+                if (!bGeom && pProne->integer && CoopProneBipodGun(this)) {
+                    // the bipod's spot: 30 u ahead, at most 12 u above or 10 u below his own ground, and nothing in front of the gun
+                    vStart = origin + Vector(0.0f, 0.0f, 16.0f);
+                    tr     = G_Trace(vStart, vec_zero, vec_zero, vStart + vFwd * 44.0f, this, (MASK_SOLID | CONTENTS_BBOX), false,
+                                     "Player::TickCoopBrace prone muzzle");
+                    if (!tr.startsolid && tr.fraction >= 1.0f) {
+                        vStart = origin + vFwd * 30.0f + Vector(0.0f, 0.0f, 14.0f);
+                        tr     = G_Trace(vStart, vec_zero, vec_zero, vStart - Vector(0.0f, 0.0f, 24.0f), this,
+                                         (MASK_SOLID | CONTENTS_BBOX), false, "Player::TickCoopBrace prone ground");
+                        if (!tr.startsolid && tr.fraction < 1.0f && tr.plane.normal[2] > 0.7f
+                            && !(tr.ent && tr.ent->entity && tr.ent->entity->IsSubclassOfSentient())) {
+                            bGeom            = qtrue;
+                            m_fCoopBraceRest = 26.0f;
+                            // 0 means "no top" on the client, so ground level is published as 1 u
+                            m_fCoopBraceTop = Q_max(tr.endpos[2] - origin[2], 1.0f);
+                        }
+                    }
+                }
+            }
+
             // A - support under the gun line, sightline clear above it.
             //
             // [user 2026-08-27] brace v2 - SCAN A BAND OF HEIGHTS, not one. The first cut probed a
@@ -17419,7 +17491,7 @@ void Player::TickCoopBrace()
             // entirely - "I couldnt get it to work in a doorway or using q and e on a wall". The
             // band runs from just under the gun line down to waist height, which is exactly the
             // range a soldier can actually rest a weapon on.
-            if (!bGeom) {
+            if (!bGeom && !m_bCoopProne) {
                 static const float kStand[3] = {70.0f, 60.0f, 50.0f};
                 static const float kCrouch[3] = {46.0f, 38.0f, 30.0f};
                 const float *pBand = (m_iMovePosFlags & MPF_POSITION_CROUCHING) ? kCrouch : kStand;

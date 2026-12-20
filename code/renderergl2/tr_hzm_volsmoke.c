@@ -852,7 +852,12 @@ void RB_HZM_VolSmoke( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		if ( bank && !indoor && src[i].drop > 16.0f ) {
 			// the base extends DOWN into the hollow, the top stays where it was (sinking the whole bank buried it
 			// under a creek bank: the Nebel vanished, bug-11612)
-			float sink = MIN( src[i].drop, H * 0.6f ) * 0.7f;
+			// [2026-12-20, user: "starts by smoking downwards and then turns upwards"] a canister's smoke goes UP first: the
+			// settling starts once the cloud has built up (bu) and takes twice as long again, eased
+			float set = bu > 0.0f ? ( age - bu ) / ( 2.0f * bu ) : 1.0f;
+			float sink;
+			set = set < 0.0f ? 0.0f : ( set > 1.0f ? 1.0f : set );
+			sink = MIN( src[i].drop, H * 0.6f ) * 0.7f * set * set * ( 3.0f - 2.0f * set );
 			src[i].origin[2] -= sink;
 			H += sink;
 		}

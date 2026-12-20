@@ -10022,6 +10022,10 @@ static float CG_CoopBipodEyeDrop(void)
         s_fDrop += (fErr - s_fDrop) * (1.0f - (float)exp(-pRate->value * fDt)); // the probe measures before this frame's drop: fErr IS the whole drop
         if (s_fDrop >  pMax->value) { s_fDrop =  pMax->value; }
         if (s_fDrop < -pMax->value) { s_fDrop = -pMax->value; }
+        // [prone bipod 2026-12-20] prone (eye 16 u up): the eye never goes closer than 10 u to his own ground
+        if (cg.predicted_player_state.viewheight <= 20 && s_fDrop > cg.predicted_player_state.viewheight - 10.0f) {
+            s_fDrop = cg.predicted_player_state.viewheight - 10.0f;
+        }
     } else {
         s_fDrop *= (float)exp(-pRate->value * fDt);
         if (s_fDrop < 0.01f && s_fDrop > -0.01f) { s_fDrop = 0.0f; }
