@@ -141,6 +141,8 @@ public:
     Vector          m_vJ;        // model-space pivot (scaled)
     Vector          m_vAxisM;    // model-space bone direction (root -> next joint), unit
     Vector          m_vRootM;    // model-space root joint (scaled)
+    Vector          m_vBendM;    // [gore109 rest] model-space bend of a whole arm / leg (elbow / knee off the
+                                 // shoulder-hand / hip-foot line), zero = straight: it lies with the bend flat
     int             m_iSteps;
     int             m_iRootTag;
     int             m_iPools;

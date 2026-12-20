@@ -942,6 +942,7 @@ Sentient::Sentient()
     m_iCoopArteryDir        = 0;
     m_iCoopArteryMod        = MOD_BULLET;
     m_iCoopArteryLoc        = HITLOC_NECK;
+    m_iCoopArteryTeam       = TEAM_GERMAN;
     m_iCoopArteryGen        = 0;
     m_bCoopArteryDying      = qfalse;
     m_iCoopArteryNext       = 0;
@@ -2169,6 +2170,17 @@ void Sentient::ArmorDamage(Event *ev)
     // Headshot KILL "clink": a COOP AI-enemy headshot kill OR an MP PvP headshot kill (CoopMpPlayerHit,
     // coop-safe). The client plays coop_headshot off the coop_hsCue counter (cg_view.c) - coop-agnostic, so
     // MP gets the cue for free. [user 2026-09-21]
+    // [gore109 ally parity] the headshot GORE goes with any shooter: an ally is killed by German AI, never by a player, so
+    // gating the whole block on a player attacker left every allied headshot with a clean face. The cue stays the
+    // player shooter's.
+    if (fCoopPrevHealth > 0 && health <= 0 && attacker && !attacker->IsSubclassOfPlayer() && attacker->IsSubclassOfSentient()
+        && !IsSubclassOfPlayer()
+        && (meansofdeath == MOD_BULLET || meansofdeath == MOD_FAST_BULLET || meansofdeath == MOD_SHOTGUN)
+        && (location == HITLOC_HEAD || location == HITLOC_HELMET || location == HITLOC_NECK)) {
+        CoopHeadshotKillFx(position, direction);
+        CoopGoreDisfigureHead();
+        CoopGoreHeadshotExtras(position, direction);
+    }
     if (fCoopPrevHealth > 0 && health <= 0 && attacker && attacker->IsSubclassOfPlayer()
         && (meansofdeath == MOD_BULLET || meansofdeath == MOD_FAST_BULLET || meansofdeath == MOD_SHOTGUN)
         && (location == HITLOC_HEAD || location == HITLOC_HELMET || location == HITLOC_NECK)
@@ -2251,7 +2263,7 @@ void Sentient::ArmorDamage(Event *ev)
 
         // HZM coop [user 2026-08-17] - and it may take the head clean off (chance-gated,
         // per-frame budgeted). Runs AFTER the gib skins so the severed head inherits them.
-        CoopGoreTryDecapitate(meansofdeath, inflictor);
+        CoopGoreTryDecapitate(meansofdeath, inflictor, location);
 
         DropBloodPool(); // HZM coop - leave a persistent blood pool under the body where it dies
 
@@ -2878,9 +2890,68 @@ static bool CoopBloodTraceOk(const trace_t& tr)
 // (decal-budget cap; the rings already placed persist regardless as world marks).
 #define COOP_GORE_MAX_POOLS  6
 #define COOP_GORE_POOL_STEPS 7   // bug-828: 9 -> 7 (smaller pool, fewer decals; brightness fixed by tint)
+
+// [gore109 pools, user playtest 2026-12-19 "when blood spreads it kinda just pops"] one pool decal that the cgame
+// spreads every frame (cg_marks.c CG_PoolGrowStart) instead of a ring decal every 0.5 s: surfaces[3] the spread time in
+// 0.1 s, [4] a seed, [5] the downhill direction byte, [6] the slope (1 - n.z, in 1/100). coop_poolFlow 0 = the rings.
+// [gore109 pools, QA gal42u] snow under a pool: SURF_SNOW, or a snow shader the map compiled without it (m2l1's ground is
+// norsnow_lite256ns in several instances, only some flagged) - the pool came out the dirt colour on snow
+bool G_CoopSnowTrace(const trace_t& tr)
+{
+    if (tr.surfaceFlags & SURF_SNOW) {
+        return true;
+    }
+    if (tr.shaderNum >= 0 && gi.GetShader) {
+        baseshader_t *sh = gi.GetShader(tr.shaderNum);
+        if (sh && (strstr(sh->shader, "snow") || strstr(sh->shader, "Snow"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+qboolean G_CoopPoolFlow(void)
+{
+    static cvar_t *p = NULL;
+    if (!p) {
+        p = gi.Cvar_Get("coop_poolFlow", "1", CVAR_ARCHIVE);
+    }
+    return p->integer ? qtrue : qfalse;
+}
+
+void G_CoopPoolFlowSet(Decal *d, const Vector& normal, float secs)
+{
+    Vector dn(normal[0], normal[1], 0.0f);
+    float  sl = 1.0f - normal[2];
+
+    d->edict->s.surfaces[3] = (int)(secs * 10.0f + 0.5f) > 255 ? 255 : (int)(secs * 10.0f + 0.5f);
+    d->edict->s.surfaces[4] = 1 + (int)G_Random(254.0f);
+    if (dn.length() > 0.01f) {
+        dn.normalize();
+        d->edict->s.surfaces[5] = DirToByte(dn);
+    } else {
+        d->edict->s.surfaces[5] = 0;
+    }
+    sl = sl < 0.0f ? 0.0f : (sl > 1.0f ? 1.0f : sl);
+    d->edict->s.surfaces[6] = (int)(sl * 100.0f + 0.5f);
+}
 static int s_coopPoolGen = 0;
 
 void Sentient::DropBloodPool(void)
+{
+    // [gore109 pools, coordinator QA gal42x "a separate blob beyond his boots, clean snow under his torso"] the killing blow
+    // lands while he still stands: the pool was anchored under where he stood and he fell away from it. The spreading
+    // pool waits for the body to come down and starts under his torso (EventCoopGorePoolGrow step -1)
+    if (G_CoopPoolFlow()) {
+        Event *ev = new Event(EV_Sentient_CoopGorePoolGrow);
+        ev->AddInteger(-1);
+        PostEvent(ev, 1.4f);
+        return;
+    }
+    DropBloodPoolNow(false);
+}
+
+void Sentient::DropBloodPoolNow(bool settled)
 {
     static cvar_t *pBP = NULL, *pDbg = NULL;
     float          rad;
@@ -2920,8 +2991,18 @@ void Sentient::DropBloodPool(void)
         return; // this thing doesn't bleed
     }
 
-    end = centroid - Vector(0, 0, 256);
-    trace = G_Trace(centroid, vec_zero, vec_zero, end, this, MASK_DEADSOLID, false, "DropBloodPool");
+    Vector from = centroid;
+    if (settled) {
+        // the lying torso: the spine tag (centroid is origin + a fixed offset - where he stood, not where he lies)
+        int tS = gi.Tag_NumForName(edict->tiki, "Bip01 Spine1");
+        if (tS >= 0) {
+            orientation_t os;
+            GetTagPositionAndOrientation(tS, &os);
+            from = Vector(os.origin) + Vector(0, 0, 16);
+        }
+    }
+    end = from - Vector(0, 0, 256);
+    trace = G_Trace(from, vec_zero, vec_zero, end, this, MASK_DEADSOLID, false, "DropBloodPool");
     if (trace.fraction >= 1.0f) {
         if (pDbg->integer) { gi.Printf("^~^~^ GOREPOOL ent=%d BLOCKED no floor under (%.0f %.0f %.0f)\n", entnum, centroid[0], centroid[1], centroid[2]); }
         return; // no floor under the body
@@ -2935,7 +3016,9 @@ void Sentient::DropBloodPool(void)
     {
         static cvar_t *pGrow = NULL;
         if (!pGrow) { pGrow = gi.Cvar_Get("coop_gorePool", "1", CVAR_ARCHIVE); }
-        if (pGrow->integer) {
+        if (pGrow->integer && G_CoopPoolFlow()) {
+            rad *= 0.72f; // the old last ring's size (POOL_END), reached by the cgame spread
+        } else if (pGrow->integer) {
             m_vCoopPoolPos    = Vector(trace.endpos) + (Vector(trace.plane.normal) * 0.25f);
             m_vCoopPoolNormal = trace.plane.normal;
             // bug-817 (user "grows more seamlessly"): the base layer starts SMALL and the grow chain
@@ -2966,14 +3049,31 @@ void Sentient::DropBloodPool(void)
         // #150200 authority (21,2,0 -> 0.082,0.008): the solid pool now renders near-black maroon like
         // the original bloodsplat, and any N overlapping rings converge to #150200 (no bright centre).
         decal->setColor(0.082f, 0.008f, 0.0f);
+        if (G_CoopPoolFlow()) {
+            // [gore109 dismember-132] coop_bloodpool is rgbGen identity on a texture with the dark red BAKED in: no colour
+            // set here ever reached the screen (snow 0.42 and 0.72 both rendered red 33, gal42x/gal43a). The spreading pool
+            // takes the limb pool's shader - a grey shape with rgbGen vertex - so the colour below is the colour you see,
+            // and it is the same blood as the limb pools by construction
+            decal->setShader("coop_limbbloodpool");
+            // [gore109 pools, coordinator QA "match our other blood: deep red"] the flow pool is the limb pool's and the wall
+            // blood's red; the stacked layers make it solid, so it does not go back to the bright crimson of bug-828
+            decal->setColor(0.19f, 0.012f, 0.008f);
+        }
+        if (G_CoopSnowTrace(trace)) {
+            decal->setColor(0.72f, 0.03f, 0.02f); // [gore109] bright red on snow: the near-black read as mud; the colour is scaled by
+            // the decal's light (overcast snow maps light it at ~half), so 0.34 still came out a dark maroon (QA gal42x: red 33)
+        }
     }
     decal->setOrigin(Vector(trace.endpos) + (Vector(trace.plane.normal) * 0.25f));
     decal->setDirection(trace.plane.normal);
     decal->setOrientation("random");
     decal->setRadius(rad + G_Random(rad * 0.3f));
+    if (G_CoopPoolFlow()) {
+        G_CoopPoolFlowSet(decal, Vector(trace.plane.normal), 7.0f);
+    }
 
     if (pDbg->integer) {
-        gi.Printf("^~^~^ GOREPOOL ent=%d base r=%.0f at (%.0f %.0f %.0f)\n",
+        gi.Printf("^~^~^ GOREPOOL snow=%d sf=%x ent=%d base r=%.0f at (%.0f %.0f %.0f)\n", G_CoopSnowTrace(trace) ? 1 : 0, trace.surfaceFlags,
                   entnum, rad, trace.endpos[0], trace.endpos[1], trace.endpos[2]);
     }
 }
@@ -3002,6 +3102,10 @@ void Sentient::EventCoopGorePoolGrow(Event *ev)
     if (!pBP) { pBP = gi.Cvar_Get("coop_bloodPool", "32", CVAR_ARCHIVE); }
     if (!pDbg) { pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0); }
     rad = pBP->value;
+    if (step == -1) { // [gore109 pools] the body is down: the spreading pool, under his torso
+        DropBloodPoolNow(true);
+        return;
+    }
     if (rad <= 1.0f || step < 1 || step > COOP_GORE_POOL_STEPS) {
         return;
     }
@@ -4154,7 +4258,7 @@ void Sentient::CoopGoreCorpseDamage(Event *ev)
     // A headshot ruins the face on a body exactly as it does on the killing blow (bug-1874) - but
     // WITHOUT CoopHeadshotKillFx and without the coop_headshot cue, both of which confirm a KILL
     // that has already happened.
-    if (attacker && attacker->IsSubclassOfPlayer()
+    if (attacker && attacker->IsSubclassOfSentient() // [gore109 ally parity] was: a player shooter only
         && (meansofdeath == MOD_BULLET || meansofdeath == MOD_FAST_BULLET || meansofdeath == MOD_SHOTGUN)
         && (location == HITLOC_HEAD || location == HITLOC_HELMET || location == HITLOC_NECK)) {
         CoopGoreDisfigureHead();
@@ -4174,7 +4278,7 @@ void Sentient::CoopGoreCorpseDamage(Event *ev)
     // hit: it is dead-gated by construction (its own "if (health > 0) return;"), chance-gated,
     // budgeted at coop_decapBudget per server frame, and it refuses a corpse whose head surfaces are
     // already NODRAW - so it fires at most once per body however long you keep shooting it.
-    CoopGoreTryDecapitate(meansofdeath, inflictor);
+    CoopGoreTryDecapitate(meansofdeath, inflictor, location);
 
     CoopLimbDamage(attacker, inflictor, damage, position, meansofdeath, location, qtrue); // HZM coop [dismember C1]
 
@@ -4281,7 +4385,7 @@ all AI stutter and stop shooting - and that was server-sim LOAD, not a bad hook:
 int CoopGoreTier(void);    // [C3 decap] defined with the limb cuts below
 #define COOP_LIMB_NECKBIT 0x2000 // [C3 decap] (the limb table below has the full layout)
 
-void Sentient::CoopGoreTryDecapitate(int meansofdeath, Entity *inflictor)
+void Sentient::CoopGoreTryDecapitate(int meansofdeath, Entity *inflictor, int location)
 {
     static cvar_t *pOn = NULL, *pChance = NULL, *pBudget = NULL, *pDbg = NULL;
     static float   sBudgetTime  = -1.0f;
@@ -4352,7 +4456,13 @@ void Sentient::CoopGoreTryDecapitate(int meansofdeath, Entity *inflictor)
     // the chance roll below, because a set piece that lands 30% of the time is not a set piece.
     allowed = bForced || CoopGoreModIsExplosive(meansofdeath, inflictor);
     if (!allowed && meansofdeath == MOD_SHOTGUN) {
-        allowed = qtrue;
+        // [gore109, user playtest 2026-12-19 "when i shotgun people in the legs it still takes off their head"] every
+        // pellet is its own hit, and the decap took ANY shotgun kill (a 30 % roll, wherever the pellet landed). Only a
+        // pellet in the head or neck can take the head now; leg pellets take legs (CoopLimbDamage).
+        allowed = (location == HITLOC_HEAD || location == HITLOC_HELMET || location == HITLOC_NECK) ? qtrue : qfalse;
+        if (pDbg->integer) {
+            gi.Printf("^~^~^ DECAPGATE ent=%d shotgun pellet loc=%d -> %s\n", entnum, location, allowed ? "head roll" : "no");
+        }
     }
     if (!allowed) {
         return;
@@ -4831,6 +4941,56 @@ enum {
     COOP_ART_END
 };
 
+// [gore109 ally parity, user 2026-12-19 "allies should have the same gibbing potential and gore potential"] the ONLY bodies
+// the living gore (living limb cuts, the artery and its bleed-out) passes over: a mission NPC that must not die
+// (nodamage, god mode, the bug-1586 blastshield opt-in) and a German RF_COOP_BOSS (an officer wave's boss or a prisoner -
+// allied paratroopers carry the flag too, for their star icon, and get everything). Team is not a reason. Dead, every
+// one of them takes the corpse gore like anyone.
+bool Sentient::CoopGoreKeepsAlive(void)
+{
+    const char *why = CoopGoreKeepsAliveWhy();
+    if (why) {
+        static int   s_lastEnt = -1;
+        static float s_lastT   = -1;
+        cvar_t      *pDbg      = gi.Cvar_Get("coop_goreDebug", "0", 0);
+        if (pDbg->integer && (s_lastEnt != entnum || level.time - s_lastT > 2.0f)) {
+            s_lastEnt = entnum;
+            s_lastT   = level.time;
+            gi.Printf("^~^~^ GOREPROTECT keep ent=%d team=%d tn=%s why=%s hp=%.0f\n", entnum, m_Team, TargetName().c_str(), why,
+                      health);
+        }
+        return true;
+    }
+    return false;
+}
+
+const char *Sentient::CoopGoreKeepsAliveWhy(void)
+{
+    if (takedamage == DAMAGE_NO) {
+        return "nodamage";
+    }
+    if (flags & FL_GODMODE) {
+        return "god";
+    }
+    if (m_bCoopBlastShield) {
+        return "blastshield";
+    }
+    // [user 2026-12-19 "protect allies that can't die already"] a health loop holding him up (m1l1's killable: 30000 when
+    // under 5000; allysquad's convention: over 100000 = intentionally invulnerable). The German 5000 sponge stays under it.
+    if (health > 100000.0f || (m_Team == TEAM_AMERICAN && health >= 20000.0f)) {
+        return "healthloop";
+    }
+    {
+        // coop_mod/goreprotect.scr marks the rest (the managed squad, killable 0, scene actors, the allies whose death
+        // fails the mission, a map's own mark)
+        ScriptVariable *pv = Vars()->GetVariable("coop_goreprotect");
+        if (pv && pv->GetType() != VARIABLE_NONE && pv->intValue() == 1) {
+            return "scriptmark";
+        }
+    }
+    return ((edict->s.renderfx & RF_COOP_BOSS) && m_Team == TEAM_GERMAN) ? "germanboss" : NULL;
+}
+
 void Sentient::CoopGoreTryArtery(int location, int meansofdeath, const Vector &position, Entity *attacker)
 {
     static cvar_t *pOn = NULL, *pChance = NULL, *pMax = NULL, *pDbg = NULL;
@@ -4855,11 +5015,8 @@ void Sentient::CoopGoreTryArtery(int location, int meansofdeath, const Vector &p
     if (m_pCoopArtery || m_iCoopArteryStage != COOP_ART_NONE) {
         return; // one open artery per body
     }
-    if (IsSubclassOfPlayer() || !IsSubclassOfActor() || m_Team != TEAM_GERMAN) {
-        return; // enemies only - see the header
-    }
-    if (edict->s.renderfx & RF_COOP_BOSS) {
-        return;
+    if (IsSubclassOfPlayer() || !IsSubclassOfActor() || CoopGoreKeepsAlive()) {
+        return; // AI of either side; not a mission NPC or a German boss (was: Germans only, never any RF_COOP_BOSS)
     }
     if (meansofdeath != MOD_BULLET && meansofdeath != MOD_FAST_BULLET && meansofdeath != MOD_SHOTGUN) {
         return;
@@ -4969,6 +5126,7 @@ void Sentient::CoopGoreTryArtery(int location, int meansofdeath, const Vector &p
     m_pCoopArteryAttacker   = attacker;
     m_iCoopArteryMod        = meansofdeath;
     m_iCoopArteryLoc        = location;
+    m_iCoopArteryTeam       = m_Team;
     m_iCoopArteryDir        = dir;
     m_bCoopArteryDying      = (health <= 0) ? qtrue : qfalse; // the opening hit was also the killing blow
 
@@ -5053,7 +5211,7 @@ void Sentient::CoopArteryEnterStage(int stage)
         return;
 
     case COOP_ART_BLEEDOUT:
-        if (!IsDead() && health > 0 && ((edict->s.renderfx & RF_COOP_BOSS) || m_Team != TEAM_GERMAN)) {
+        if (!IsDead() && health > 0 && (CoopGoreKeepsAlive() || m_Team != m_iCoopArteryTeam)) {
             CoopArteryStop(); // surrendered / recruited between the last beat and now (see CoopArteryPulse)
             return;
         }
@@ -5137,11 +5295,11 @@ void Sentient::CoopArteryPulse(void)
     // and he does not bleed out. Without this the 150000 bleed-out hit killed a prisoner - or an ally, a recruited
     // man is on the allied team - and credited the kill to the player. Surrender sets +coopboss on him (officer.scr,
     // the overhead star) and it stays through conversion (surrender.scr), which then also changes his team.
-    if (!IsDead() && health > 0 && ((edict->s.renderfx & RF_COOP_BOSS) || m_Team != TEAM_GERMAN)) {
+    if (!IsDead() && health > 0 && (CoopGoreKeepsAlive() || m_Team != m_iCoopArteryTeam)) {
         cvar_t *pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
         if (pDbg->integer) {
             gi.Printf("^~^~^ ARTERY closed ent=%d reason=%s t=%.2f\n", entnum,
-                      (m_Team != TEAM_GERMAN) ? "recruited" : "surrendered", level.time);
+                      (m_Team != m_iCoopArteryTeam) ? "recruited" : "protected", level.time);
         }
         CoopArteryStop();
         return;
@@ -5530,8 +5688,8 @@ void Sentient::CoopLimbDamage(
     }
     if (!corpse && (IsDead() || health <= 0)) {
         corpse = qtrue; // this hit killed him: roll it as the body he now is (no DYING state)
-    } else if (!corpse && ((edict->s.renderfx & RF_COOP_BOSS) || m_Team != TEAM_GERMAN)) {
-        return; // living cuts: enemies only, never a boss
+    } else if (!corpse && CoopGoreKeepsAlive()) {
+        return; // living cuts: AI of either side, never a mission NPC or a German boss [gore109 ally parity]
     }
     if (gi.TIKI_NumSurfaces(edict->tiki) > 30 || !GetBloodSplatName().length()) {
         return;
@@ -5951,6 +6109,7 @@ void Sentient::CoopLimbOpenStump(int cut, Entity *attacker, int meansofdeath)
     m_pCoopArteryAttacker   = attacker;
     m_iCoopArteryMod        = meansofdeath;
     m_iCoopArteryLoc        = s_coopLimbLoc[cut];
+    m_iCoopArteryTeam       = m_Team; // [gore109 ally parity] the stump's artery too (gal43c: an ally's closed as 'recruited')
     m_iCoopArteryDir        = 0;
     m_bCoopArteryDying      = (IsDead() || health <= 0) ? qtrue : qfalse;
     m_bCoopArteryScripted   = m_bCoopArteryDying ? qfalse : qtrue;
@@ -6208,6 +6367,23 @@ void Sentient::CoopNeckSplit(int meansofdeath)
         }
     }
     CoopLimbThrow(COOP_LIMB_NECK, prev, qtrue);
+    {
+        // [gore109 coop_headDamage] skull and meat chips off the destroyed head (the head piece's damage: CoopLimbGib)
+        static cvar_t *pHD = NULL;
+        int            t   = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[COOP_LIMB_NECK]);
+
+        if (!pHD) {
+            pHD = gi.Cvar_Get("coop_headDamage", "1", CVAR_ARCHIVE);
+        }
+        if (pHD->integer && t >= 0) {
+            orientation_t o;
+            Vector        dir = Vector(G_CRandom(1.0f), G_CRandom(1.0f), 0.6f);
+            GetTagPositionAndOrientation(t, &o);
+            dir.normalize();
+            CoopGoreThrowChunks(Vector(o.origin) + Vector(o.axis[0]) * 5.0f, dir, 2 + (G_Random() < 0.5f ? 1 : 0),
+                                "models/fx/coop_gorechunk.tik", 0.55f);
+        }
+    }
     CoopGoreBloodBurst(COOP_LIMB_NECKBIT);
     CoopLimbAttachDrip(COOP_LIMB_NECK, qtrue);
     m_bCoopHeadGore = qtrue; // the face logic must not re-skin a head that is gone
@@ -8807,6 +8983,10 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
         int   n   = step ? 1 : 3;
         bool  steep = tr.plane.normal[2] < 0.9f;
         float rad = step ? 10.0f + 26.0f * (float)(step - 1) / 9.0f : 0.0f;
+        bool  flow = G_CoopPoolFlow();
+        if (flow && step) {
+            rad = 36.0f; // [gore109] the last ring's size at once: the cgame spreads it
+        }
         rad *= (cut == COOP_LIMB_WAIST) ? 1.5f : 1.0f; // [dismember C3] the waist bleeds a lake
 
         downhill = Vector(tr.plane.normal[0], tr.plane.normal[1], 0);
@@ -8822,6 +9002,9 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
 
             d->setShader("coop_limbbloodpool");
             d->setColor(0.19f, 0.012f, 0.008f);
+            if (G_CoopSnowTrace(tr)) {
+                d->setColor(0.72f, 0.03f, 0.02f); // [gore109] bright red on snow (QA gal42x: 0.42 lit dark)
+            }
             d->setOrigin(Vector(tr.endpos) + off + Vector(tr.plane.normal) * 0.25f);
             d->setDirection(tr.plane.normal);
             if (steep && downhill.length() > 0.5f) {
@@ -8834,6 +9017,9 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
                 d->setRadius(r);
                 d->edict->s.surfaces[2] = (int)((0.65f + G_Random(0.75f)) * 32.0f + 0.5f); // aspect: a lobe, not a disc
             }
+            if (flow) {
+                G_CoopPoolFlowSet(d, Vector(tr.plane.normal), step ? 5.0f : 3.0f);
+            }
         }
         if (pDbg->integer) {
             gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d r=%.0f at (%.0f %.0f %.0f) surf=%x nz=%.2f%s\n", entnum, step,
@@ -8844,7 +9030,7 @@ void Sentient::EventCoopLimbPoolGrow(Event *ev)
         gi.Printf("^~^~^ LIMBPOOL ent=%d ring %d NO FLOOR under (%.0f %.0f %.0f) frac=%.2f ss=%d\n", entnum, step, p[0], p[1],
                   p[2], tr.fraction, tr.startsolid);
     }
-    if (step >= 1 && step < 10) {
+    if (step >= 1 && step < 10 && !G_CoopPoolFlow()) {
         Event *e = new Event(EV_Sentient_CoopLimbPoolGrow);
         e->AddInteger(step + 1);
         e->AddInteger(cut);
