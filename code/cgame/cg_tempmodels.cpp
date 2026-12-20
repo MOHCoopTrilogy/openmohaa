@@ -825,6 +825,21 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
     // HZM coop [convfx] the converted-map life curves replace the stock colour and alpha
     if (p->cgd.conv.on) {
         CG_HzmConvFxShade(p);
+
+        // [eawire 108] convfx ownerfade: the emitting entity is gone (removed / out of the snapshot) -> fade over ms, then die
+        if (p->cgd.conv.ownerFadeMs > 0 && p->cgd.conv.owner >= 0 && p->cgd.conv.owner < MAX_GENTITIES) {
+            if (!cg_entities[p->cgd.conv.owner].currentValid && !p->cgd.conv.ownerGoneAt) {
+                p->cgd.conv.ownerGoneAt = cg.time ? cg.time : 1;
+            }
+            if (p->cgd.conv.ownerGoneAt) {
+                float of = 1.0f - (float)(cg.time - p->cgd.conv.ownerGoneAt) / (float)p->cgd.conv.ownerFadeMs;
+                if (of <= 0.0f) {
+                    p->ent.shaderRGBA[3] = 0;   // the caller ignores the return: invisible now, freed next frame (AddTempModels)
+                    return false;
+                }
+                p->ent.shaderRGBA[3] = (int)(p->ent.shaderRGBA[3] * of);
+            }
+        }
     }
 
     // HZM coop [sh_drop r19] near fade: an emitter given a MIN spawnrange stops spawning inside it (stock) AND its live
@@ -1426,7 +1441,13 @@ void ClientGameCommandManager::AddTempModels(void)
     static cvar_t *hzmConvStat = NULL, *hzmConvCull = NULL;
     static int     hzmConvStatTime = 0;
     int            hzmAlive = 0, hzmConv = 0, hzmConvHidden = 0;
+    // [eawire 108 dev] cg_hzmWxCount 1: once a second, the live particles of convfx systems that carry `ownerfade` (on EA
+    // 1_11 only the cemetery weather) and how many of them are fading because their emitter is gone (^~^~^ WXCOUNT)
+    static cvar_t *hzmWxCount = NULL;
+    static int     hzmWxCountTime = 0;
+    int            hzmWxAlive = 0, hzmWxFading = 0;
     if (!hzmConvStat) {
+        hzmWxCount  = cgi.Cvar_Get("cg_hzmWxCount", "0", 0);
         hzmConvStat = cgi.Cvar_Get("cg_hzmConvFxStat", "0", 0);
         hzmConvCull = cgi.Cvar_Get("cg_hzmConvFxCull", "0", 0);
     }
@@ -1435,6 +1456,12 @@ void ClientGameCommandManager::AddTempModels(void)
     for (; p != &m_active_tempmodels; p = next) {
         // grab next now, so if the local entity is freed we still have it
         next = p->prev;
+        if (hzmWxCount->integer && p->cgd.conv.on && p->cgd.conv.ownerFadeMs > 0) {
+            hzmWxAlive++;
+            if (p->cgd.conv.ownerGoneAt) {
+                hzmWxFading++;
+            }
+        }
         if (hzmConvStat->integer) {
             hzmAlive++;
             if (p->cgd.conv.on) {
@@ -1446,6 +1473,15 @@ void ClientGameCommandManager::AddTempModels(void)
         }
 
         if ((p->cgd.flags & T_DETAIL) && !cg_detail->integer) {
+            FreeTempModel(p);
+            continue;
+        }
+
+        // [eawire 108, bug: wx73] convfx ownerfade over: free the particle. TempModelRealtimeEffects' "return false" is
+        // ignored by its caller, so a faded particle came back at full alpha and lived out its life (WXCOUNT: 41 alive
+        // and "fading" for 7 s after a 1 s fade)
+        if (p->cgd.conv.on && p->cgd.conv.ownerFadeMs > 0 && p->cgd.conv.ownerGoneAt
+            && cg.time - p->cgd.conv.ownerGoneAt >= p->cgd.conv.ownerFadeMs) {
             FreeTempModel(p);
             continue;
         }
@@ -1642,6 +1678,11 @@ void ClientGameCommandManager::AddTempModels(void)
             cg_max_tempmodels->integer,
             cg_effectdetail->value
         );
+    }
+
+    if (hzmWxCount->integer && (cg.time - hzmWxCountTime >= 1000 || cg.time < hzmWxCountTime)) {
+        hzmWxCountTime = cg.time;
+        cgi.Printf("^~^~^ WXCOUNT t %d alive %d fading %d\n", cg.time, hzmWxAlive, hzmWxFading);
     }
 
     current_entity        = old_ent;
@@ -2216,6 +2257,8 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
             }
             c->pa0   = c->a0 + (c->a1 - c->a0) * random();
             c->baseZ = m_spawnthing->cgd.origin[2];
+            c->owner       = (c->ownerFadeMs > 0) ? current_entity_number : -1;   // [eawire 108] convfx ownerfade
+            c->ownerGoneAt = 0;
             if (m_spawnthing->cgd.flags & (T_HARDLINK | T_PARENTLINK)) {
                 c->on &= ~16;
             }

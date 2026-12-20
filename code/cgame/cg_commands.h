@@ -149,6 +149,9 @@ typedef struct hzmConvFx_s {
     int   entaxis;     // [smoke&fire] "convfx entityaxis": the emit box (offsetalongaxis) follows the ENTITY's angles
     float pulseHz, pulseDepth; // [smoke&fire] "convfx pulse <hz> <depth>": burst size breathes slowly (fire flicker)
     float cluster;     // [smoke&fire] "convfx cluster <frac>": one burst's particles share a centre in the emit box (0 = off)
+    int   ownerFadeMs; // [eawire 108] "convfx ownerfade <ms>": once the emitting entity is gone, its particles fade out over ms
+    int   owner;       // per particle: the emitting entity (-1 none)
+    int   ownerGoneAt; // per particle: cg.time the owner was first seen gone (0 = present)
 } hzmConvFx_t;
 
 class cg_common_data : public Class
