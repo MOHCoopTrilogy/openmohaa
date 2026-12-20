@@ -600,6 +600,12 @@ static const limbPlan_t *Limb_PlanFor(skelHeaderGame_t *skel, const limbSkd_t *s
         }
         zi   = (zone - 1) / 4;
         side = (zone - 1) % 4;
+        if (zi == 13 && side == 2) {
+            // [gore109 dismember-134] the head's side 2 runs out through the crown, where the rim pulls into tall
+            // stretched shards at any crater size (QA gal43b at 0.85-1.05 R, gal43g at the plain limb size): a head
+            // crater there opens the side of the skull instead
+            side = 1;
+        }
         if (Limb_Dbg()) {
             ri.Printf(PRINT_ALL, "^~^~^ HDDBG plan skel=%p byte=%d zi=%d side=%d zb=%d ok=%d\n", (void *)skel, s_chunk[k], zi, side,
                       sk->zb[zi < LIMB_NUM_ZB ? zi : 0], (sk->zb[zi] >= 0 && bones[sk->zb[zi]].ok) ? 1 : 0);
@@ -780,6 +786,14 @@ static const limbPlan_t *Limb_PlanFor(skelHeaderGame_t *skel, const limbSkd_t *s
         if (best > s_chFrac[size] * Rm) best = s_chFrac[size] * Rm;
         if (best < 3.4f) best = 3.4f;
         if (best > s_chSize[size]) best = s_chSize[size];
+        if (zi == 13) {
+            // [gore109 coop_headDamage QA hd3] variant A read as a small dent on the crown: a head is only ~4.5 u in radius,
+            // so the limb fraction capped it at ~3.6 u. A blown-open side takes most of that side of the skull
+            // (QA gal42y: 1.2-1.4 R and a 5 u floor drove the back of the head (side 2) into tall stretched shards)
+            best = (0.85f + 0.1f * size) * Rm;
+            if (best < 3.4f) best = 3.4f;
+            if (best > s_chSize[size]) best = s_chSize[size];
+        }
         Z->r  = best;
         Z->ra = 1.3f * best;
         VectorMA(Z->o0, R, u, Z->c);

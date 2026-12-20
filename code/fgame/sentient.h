@@ -157,6 +157,9 @@ protected:
     void             TryDropBloodTrail(void); // HZM coop - wounded+moving AI drip ground blood splats
     void             CoopAuditHeldWeapon(void); // HZM coop - bug-2546: an active weapon must be in a hand
     void             DropBloodPool(void);     // HZM coop - persistent blood pool under a killed sentient
+    const char      *CoopGoreKeepsAliveWhy(void);
+    bool             CoopGoreKeepsAlive(void); // [gore109 ally parity] a mission NPC that must not die / a German boss
+    void             DropBloodPoolNow(bool settled); // [gore109 pools] the pool itself (settled = from the lying torso)
     void             CoopGoreTryDripAttach(qboolean corpse); // HZM coop - gore tier 2: attach looping drip FX
     void             EventCoopGorePoolGrow(Event *ev);
     void             EventCoopLimbPoolGrow(Event *ev);       // [dismember-60] the pool spreading under a fresh stump       // HZM coop - gore tier 2: growing corpse pool step
@@ -327,6 +330,7 @@ public:
     int               m_iCoopArteryStage;      // HZM coop [gore phase A] 0 none, 1 strong, 2 mid, 3 weak, 4 bleed-out
     int               m_iCoopArteryDir;        // HZM coop [gore phase A] jet side: 0..3 = bone-local +Y/-Y/+Z/-Z
     int               m_iCoopArteryMod;        // HZM coop [gore phase A] means of death of the opening hit
+    int               m_iCoopArteryTeam;       // [gore109 ally parity] his team when the artery opened (a recruit changes it)
     int               m_iCoopArteryLoc;        // HZM coop [gore phase A] hit location of the opening hit (the bleed-out dies of it)
     int               m_iCoopArteryGen;       // HZM coop [gore phase A] beat generation - stale queued beats are ignored
     qboolean          m_bCoopArteryDying;      // HZM coop [gore phase A] victim is dead: weak beats, then stop

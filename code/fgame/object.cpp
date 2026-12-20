@@ -1191,15 +1191,17 @@ void CoopLimbGib::Launch(
     m_fHalf = m_fHalf < 3.0f ? 3.0f : (m_fHalf > 14.0f ? 14.0f : m_fHalf);
     m_fRad  = cut == 12 ? 6.0f : (cut == 13 ? 4.5f : 3.5f); // [dismember C3] a chest is ~11 u deep: its spine rides ~6 u over the floor; a head ~9 u
     m_vBendM = vec_zero;
-    if ((cut == 0 || cut == 2 || cut == 4 || cut == 6) && tN >= 0 && !(keepBits & 0x04)
+    if (cut >= 0 && cut < 8 && tN >= 0 && !(keepBits & ((cut & 1) ? 0x08 : 0x04))
         && gi.Cvar_Get("coop_limbRestBend", "1", CVAR_ARCHIVE)->integer) { // 0 = the v1.10.107 rest (rollback)
         // [gore109 rest, user playtest 2026-12-19 "arms and legs probably wouldnt stand up like that"] a whole arm / leg
         // came off bent (a crouch, a kneel: knee or elbow at ~90 deg). Only the upper bone (thigh / upper arm) was laid
         // level, and the roll that turned the hidden body's origin up stood the shin / forearm straight up on it - a leg
         // upright with the boot sole to the sky. Lie it on the shoulder-hand / hip-foot line instead, and (Think) roll
         // the bend flat, so hip, knee and foot all touch the floor.
-        static const char *const endName[8] = {"Bip01 R Hand", NULL, "Bip01 L Hand", NULL, "Bip01 R Foot", NULL,
-                                                "Bip01 L Foot", NULL};
+        // [gore109 rest, coordinator: "the two standing forearms show hands up"] a forearm / shin with its hand / foot on
+        // (cuts 1/3/5/7): the same lie on the elbow-fingers / knee-toes line, so a bent wrist or ankle rolls flat too
+        static const char *const endName[8] = {"Bip01 R Hand",    "Bip01 R Finger1", "Bip01 L Hand", "Bip01 L Finger1",
+                                                "Bip01 R Foot",    "Bip01 R Toe0",    "Bip01 L Foot", "Bip01 L Toe0"};
         int tE = gi.Tag_NumForName(edict->tiki, endName[cut]);
         if (tE >= 0) {
             orientation_t oe;
@@ -1878,9 +1880,9 @@ void CoopLimbGib::Think(Event *ev)
                     {
                         // [gore109 rest] how high the knee / elbow and the foot / hand ended over the pivot: a limb lying
                         // flat has all of them within a few units; one standing up has the far end 15-30 u up
-                        static const char *const nm[8][2] = {{"Bip01 R Forearm", "Bip01 R Hand"}, {"Bip01 R Hand", NULL},
-                            {"Bip01 L Forearm", "Bip01 L Hand"}, {"Bip01 L Hand", NULL}, {"Bip01 R Calf", "Bip01 R Foot"},
-                            {"Bip01 R Foot", NULL}, {"Bip01 L Calf", "Bip01 L Foot"}, {"Bip01 L Foot", NULL}};
+                        static const char *const nm[8][2] = {{"Bip01 R Forearm", "Bip01 R Hand"}, {"Bip01 R Hand", "Bip01 R Finger1"},
+                            {"Bip01 L Forearm", "Bip01 L Hand"}, {"Bip01 L Hand", "Bip01 L Finger1"}, {"Bip01 R Calf", "Bip01 R Foot"},
+                            {"Bip01 R Foot", "Bip01 R Toe0"}, {"Bip01 L Calf", "Bip01 L Foot"}, {"Bip01 L Foot", "Bip01 L Toe0"}};
                         int           ck = (edict->s.surfaces[30] >> 4) & 0xf, q;
                         float         dz[2] = {-99.0f, -99.0f};
                         orientation_t oq;
@@ -2088,6 +2090,7 @@ qboolean CoopLimbGib::Settle(void)
 }
 
 qboolean G_CoopPoolFlow(void);                                            // [gore109 pools] sentient.cpp
+bool     G_CoopSnowTrace(const trace_t& tr);                                // [gore109 pools] sentient.cpp
 void     G_CoopPoolFlowSet(Decal *d, const Vector& normal, float secs); // [gore109 pools] sentient.cpp
 
 void CoopLimbGib::Pool(Event *ev)
@@ -2111,8 +2114,8 @@ void CoopLimbGib::Pool(Event *ev)
     decal->setOrientation("random");
     if (G_CoopPoolFlow()) {
         // [gore109 pools] the piece's pool at its last ring's size, spread by the cgame over 6 s
-        if (tr.surfaceFlags & SURF_SNOW) {
-            decal->setColor(0.42f, 0.02f, 0.015f);
+        if (G_CoopSnowTrace(tr)) {
+            decal->setColor(0.72f, 0.03f, 0.02f); // [gore109] bright red on snow (QA gal42x)
         }
         decal->setRadius(15.0f + G_Random(1.5f));
         G_CoopPoolFlowSet(decal, Vector(tr.plane.normal), 6.0f);

@@ -662,6 +662,20 @@ Event EV_SetSize
 // players collide. MASK_MONSTERSOLID, MASK_SHOT and MASK_PROJECTILE all OMIT it, so AI walk
 // through, bullets pass through, and thrown grenades pass through - exactly the requested spec.
 // The caller is expected to have already set a bounding box with setsize.
+// HZM coop [gore109 Omaha, user 2026-12-19 "placed allies on Omaha have missing limbs"] the set-dressing limb mask: writes
+// the same bytes Sentient::CoopLimbCut does (s.surfaces[31] = cuts 0-7, s.surfaces[30] bits 4-7 = cuts 8-11) on ANY
+// character-model entity - a held-pose actor or a skeletal script_model - and nothing else: no pieces, no drips, no bleed
+// clock, no AI state. The renderer draws the cut and its stump cap from the mask alone. 0 clears it.
+Event EV_Entity_CoopLimbMask
+(
+    "coop_limbmask",
+    EV_DEFAULT,
+    "i",
+    "bits",
+    "HZM coop: set-dressing limb cut mask (bits 0-7 limbs, 8-11 hands/feet). Renderer only.",
+    EV_NORMAL
+);
+
 Event EV_Entity_CoopPlayerClip
 (
     "coop_playerclip",
@@ -1588,6 +1602,7 @@ CLASS_DECLARATION(SimpleEntity, Entity, NULL) {
     {&EV_StopSound,                    &Entity::StopSound                },
     {&EV_SetSize,                      &Entity::SetSize                  },
     {&EV_Entity_CoopPlayerClip,        &Entity::CoopPlayerClip           },
+    {&EV_Entity_CoopLimbMask,          &Entity::CoopLimbMask             },
     {&EV_SetMins,                      &Entity::SetMins                  },
     {&EV_SetMaxs,                      &Entity::SetMaxs                  },
     {&EV_GetMins,                      &Entity::GetMins                  },
@@ -3510,6 +3525,14 @@ void Entity::LightStyle(Event *ev)
 
     style = ev->GetInteger(1);
     G_SetConstantLight(&edict->s.constantLight, NULL, NULL, NULL, NULL, &style);
+}
+
+void Entity::CoopLimbMask(Event *ev)
+{
+    int bits = ev->GetInteger(1);
+
+    edict->s.surfaces[31] = (byte)(bits & 0xff);
+    edict->s.surfaces[30] = (byte)((edict->s.surfaces[30] & 0x0f) | (((bits >> 8) & 0xf) << 4));
 }
 
 // HZM coop [user 2026-08-04] bug-1378 - see EV_Entity_CoopPlayerClip above.

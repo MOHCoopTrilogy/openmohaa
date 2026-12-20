@@ -618,6 +618,7 @@ passed to the renderer.
 */
 
 static int CG_IsWallBloodShader(int shader); // HZM coop wall blood (defined with CG_AddMarks)
+static int s_poolDbg; // [gore109 pools] the handover frame: log the laid vs the drawn pool's fragments
 static int CG_IsWallBloodRunShader(int shader); // HZM coop running wall blood (defined with CG_AddMarks)
 
 // HZM coop wall blood (QA 2026-11-29, bug-11753): keep only the fragments of a wall-blood mark that lie on the wall - drop
@@ -853,6 +854,16 @@ void CG_ImpactMark(
         }
     }
     CG_HzmByoMarkLog(hStockMark, markShader, numFragments, origin); // [fidsmall, bug-11905] cg_hzmByoFx 3
+    if (s_poolDbg) {
+        int q, pts = 0, mx = 0, ter = 0;
+        for (q = 0; q < numFragments; q++) {
+            pts += markFragments[q].numPoints;
+            mx = markFragments[q].numPoints > mx ? markFragments[q].numPoints : mx;
+            ter += markFragments[q].iIndex > 0;
+        }
+        cgi.Printf("^~^~^ POOLMARK tmp=%d r=%.1f a=%d frags=%d ter=%d pts=%d max=%d free=%d\n", (int)temporary, fSScale,
+                   (int)(alpha * 255.0f), numFragments, ter, pts, mx, cg_iNumFreeMarkObjs);
+    }
 
     if (dolighting) {
         vec3_t vLight;
@@ -968,6 +979,7 @@ void CG_AssembleFinalMarks(
     int             numFragsForMark;
     int             i;
     markFragment_t *mf;
+    const qboolean  bFan = CG_IsModBloodShader(markShader) ? qtrue : qfalse;
 
     iFirstNewGroup = 0;
     do {
@@ -977,10 +989,17 @@ void CG_AssembleFinalMarks(
         numFragsForMark = 0;
 
         for (; i < numFragments; i++, mf++) {
+            // [gore109 pools] a mod blood mark keeps a clipped fragment of more than 8 points whole, as a fan of
+            // pieces (CG_AssembleFinalPiece): cut to its first 8 the laid pool lost a slice and changed tone at the
+            // handover from the spreading draw (gal42o pool_corpse_1_1, area -11% in one frame)
+            int nPolys = 1;
+            if (bFan && mf->numPoints > 8) {
+                nPolys = (mf->numPoints - 2 + 5) / 6;
+            }
             if (iGroup < 0 && mf->iIndex == iGroup) {
-                numFragsForMark++;
+                numFragsForMark += nPolys;
             } else if (iGroup >= 0 && mf->iIndex >= 0) {
-                numFragsForMark++;
+                numFragsForMark += nPolys;
             }
         }
 
@@ -1030,6 +1049,23 @@ void CG_AssembleFinalMarks(
             } else if (iGroup >= 0 && mf->iIndex < 0) {
                 if (!iFirstNewGroup) {
                     iFirstNewGroup = i;
+                }
+            } else if (bFan && mf->numPoints > 8) {
+                polyVert_t fan[64];
+                int        s, n;
+                if (mf->numPoints > 64) {
+                    mf->numPoints = 64;
+                }
+                if (PerPolyCallback(markPoints, mf, fan, pCustom)) {
+                    for (s = 1; s + 1 < mf->numPoints && pPoly; s += 6) {
+                        n = mf->numPoints - s;
+                        n = n > 7 ? 7 : n;
+                        pPoly->verts[0] = fan[0];
+                        memcpy(&pPoly->verts[1], &fan[s], n * sizeof(polyVert_t));
+                        pPoly->numVerts = n + 1;
+                        pPoly->iIndex   = mf->iIndex;
+                        pPoly           = pPoly->nextPoly;
+                    }
                 }
             } else {
                 if (mf->numPoints > 8) {
@@ -1679,9 +1715,15 @@ static float CG_PoolDegAlong(const vec3_t n, const vec3_t want0)
 
 static void CG_PoolDraw(cgPool_t *p, float u, qboolean temporary)
 {
-    int k;
-    for (k = 0; k < POOL_LOBES; k++) {
-        float  uk = (u - p->delay[k]) / (1.0f - p->delay[k]), e, r;
+    int kk, k;
+    // [gore109 pools] the drawn pool goes in the order the laid one renders: CG_AllocMark links each new mark at the head
+    // of the active list, so the laid layers draw newest first. The blend is not order-free (the pool texture's own
+    // tone shows on the top layer): drawn forward, the spreading pool read darker and ringed, then turned to the laid
+    // pool's solid red in one frame at the handover (gal42s poolb_1_0, red area +26%)
+    for (kk = 0; kk < POOL_LOBES; kk++) {
+        float  uk, e, r;
+        k  = temporary ? POOL_LOBES - 1 - kk : kk;
+        uk = (u - p->delay[k]) / (1.0f - p->delay[k]);
         vec3_t c;
         if (p->rad[k] <= 0.0f || uk <= 0.0f) {
             continue;
@@ -1691,8 +1733,18 @@ static void CG_PoolDraw(cgPool_t *p, float u, qboolean temporary)
         r  = p->rad[k] * (0.12f + 0.88f * e);
         VectorMA(p->org, p->off[k][0] * (0.25f + 0.75f * e), p->s1, c);
         VectorMA(c, p->off[k][1] * (0.25f + 0.75f * e), p->s2, c);
-        CG_ImpactMark(p->shader, c, p->dir, p->rot[k], r, r * p->asp[k], p->col[0], p->col[1], p->col[2], p->col[3], qfalse,
-                      temporary, qtrue, qfalse, 0.5f, 0.5f);
+        {
+            // [gore109 pools, coordinator QA pba_sheet] stacked: the old pool was 8 overlapping rings, so its blob alpha
+            // added up to a solid deep red; one layer a lobe read thin, brown and mottled over the ground. The main lobe
+            // is 3 layers, the spills 2, each inner one smaller: a solid wet centre, a soft edge (9 marks, the old 8).
+            static const float layer[3] = {1.0f, 0.80f, 0.58f};
+            int                nl = k == 0 ? 3 : 2, qq, q;
+            for (qq = 0; qq < nl; qq++) {
+                q = temporary ? nl - 1 - qq : qq;
+                CG_ImpactMark(p->shader, c, p->dir, p->rot[k] + 47.0f * q, r * layer[q], r * layer[q] * p->asp[k], p->col[0],
+                              p->col[1], p->col[2], p->col[3], qfalse, temporary, qtrue, qfalse, 0.5f, 0.5f);
+            }
+        }
     }
 }
 
@@ -1743,8 +1795,8 @@ void CG_PoolGrowStart(qhandle_t shader, const vec3_t origin, const vec3_t dir, f
     // lobes 1-2: spill-overs to the sides, a little later
     for (k = 1; k < 3; k++) {
         a            = (float)(k * 2.4 + CG_PoolRand(&s) * 2.0f);
-        p->off[k][0] = (float)cos(a) * radius * (0.28f + 0.18f * CG_PoolRand(&s));
-        p->off[k][1] = (float)sin(a) * radius * (0.28f + 0.18f * CG_PoolRand(&s));
+        p->off[k][0] = (float)cos(a) * radius * (0.40f + 0.18f * CG_PoolRand(&s)); // [QA pba] out from under the body
+        p->off[k][1] = (float)sin(a) * radius * (0.40f + 0.18f * CG_PoolRand(&s)); // [QA pba] out from under the body
         p->rad[k]    = radius * (0.42f + 0.14f * CG_PoolRand(&s));
         p->asp[k]    = 0.7f + 0.6f * CG_PoolRand(&s);
         p->rot[k]    = 1.0f + 358.0f * CG_PoolRand(&s);
@@ -1786,8 +1838,10 @@ static void CG_PoolGrowUpdate(void)
         }
         u = (float)(cg.time - p->start) / (float)(p->dur > 0 ? p->dur : 1);
         if (u >= 1.0f) {
+            s_poolDbg = cgi.Cvar_Get("coop_goreDebug", "0", 0)->integer ? 1 : 0;
             CG_PoolDraw(p, 1.0f, qfalse); // full size: laid once, persistent like the old rings
             CG_PoolDraw(p, 1.0f, qtrue);  // and drawn this frame too: the marks just laid show from the next one
+            s_poolDbg = 0;
             p->active = 0;
             continue;
         }
