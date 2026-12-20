@@ -95,7 +95,7 @@ static struct {
     int   card, cardT, cardOut;
     int   skipArmed, skipHeld;
     int   promoted;
-    int   cardHold, chalHold; // ms a card / a finished challenge page holds (shortened when there is a lot to show)
+    int   cardHold, chalHold; // ms a card holds / ms per second of DB_ChalHold for a finished challenge page (shortened when there is a lot to show)
 } db;
 
 static cvar_t       *s_dbDebug;
@@ -398,6 +398,14 @@ static qboolean DB_NextSegment(void)
     return qtrue;
 }
 
+// [bug-13529, user 2026-12-20 "challenges don't stay up long enough"] a finished page of n challenges stays up long enough
+// to be READ: each line is a name and what it took. 2 s + 1.5 s a line (one 3.5 s, six 11 s), was 2.2 s for any number.
+// debrief2.scr::db2_send counts the same time for the server's hold
+static float DB_ChalHold(int n)
+{
+    return 2.0f + 1.5f * (float)(n > DB_CHAL_PAGE ? DB_CHAL_PAGE : n);
+}
+
 static void DB_Start(void)
 {
     int i;
@@ -413,19 +421,24 @@ static void DB_Start(void)
     db.skipArmed  = 0;
     db.promoted   = 0;
     {
-        // the server holds the map at most 40 s (xp.scr::xp_summary): when the whole sequence would run longer, the
+        // the server holds the map at most 50 s (xp.scr::xp_summary): when the whole sequence would run longer, the
         // card and challenge-page holds shrink (to no less than half) so the finished sheet is still seen before the load
         int   ups    = db.rank1 - db.rank0, pages = (db.nChal + 5) / 6, cards = db.nCards + (db.more > 0 ? 1 : 0);
         float fixed  = 0.65f + (ups == 0 ? 2.5f : (ups == 1 ? 4.5f : 6.5f)) + db.nTally * 0.3f + 1.0f + db.nChal * 0.35f
                     + pages * 0.75f + cards * 0.75f + 3.0f;
-        float budget = 31.0f - fixed; // the next map's intermission screen came up ~36 s in (measured), so finish by ~31 s
-        float want   = pages * 2.2f + cards * 2.3f;
-        float k      = (want > 0.0f && budget < want) ? budget / want : 1.0f;
+        float budget = 41.0f - fixed; // at a 40 s hold the next map's intermission screen came up ~36 s in (measured): finish ~9 s early
+        float want   = cards * 2.3f;
+        float k;
+
+        for (i = 0; i < pages; i++) {
+            want += DB_ChalHold(db.nChal - i * DB_CHAL_PAGE);
+        }
+        k = (want > 0.0f && budget < want) ? budget / want : 1.0f;
         if (k < 0.5f) {
             k = 0.5f;
         }
         db.cardHold = (int)(2300 * k);
-        db.chalHold = (int)(2200 * k);
+        db.chalHold = (int)(1000 * k);
     }
     for (i = 0; i < db.nCards; i++) {
         dbCard_t *c = &db.cards[i];
@@ -582,7 +595,7 @@ static void DB_Tick(void)
         }
         break;
     case DB_CHAL: {
-        // the CHALLENGES COMPLETED sheet: one line typed in every 0.35 s, a page of six holds 2.2 s once complete, a
+        // the CHALLENGES COMPLETED sheet: one line typed in every 0.35 s, a complete page holds DB_ChalHold, a
         // second page slides in for lines 7-12. Skip: an unfinished page completes at once, a complete page leaves.
         int first = db.chalPage * DB_CHAL_PAGE, onPage = db.nChal - first, ct = cg.time - db.chalT;
         if (onPage > DB_CHAL_PAGE) {
@@ -601,7 +614,7 @@ static void DB_Tick(void)
             db.chalShown++;
             DB_TypeKey();
         }
-        if (!db.chalOut && db.chalShown >= onPage && ct >= 420 + onPage * 350 + db.chalHold) {
+        if (!db.chalOut && db.chalShown >= onPage && ct >= 420 + onPage * 350 + (int)(db.chalHold * DB_ChalHold(onPage))) {
             db.chalOut = cg.time;
         }
         if (db.chalOut && cg.time - db.chalOut >= 320) {
