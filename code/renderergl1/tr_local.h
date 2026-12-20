@@ -2626,7 +2626,9 @@ typedef enum {
 // floor clamp in R_Init, so raising them here covers every map globally.
 #define	MAX_POLYS		32768
 #define	MAX_POLYVERTS	131072
-#define	MAX_TERMARKS	1024
+// HZM coop [user 2026-12-20]: 1024 overflowed in a t1l1 firefight (128 live ground decals split over the terrain LOD
+// triangles), dropping decals and printing a warning per fragment (5400 a second). Default + floor of r_maxtermarks.
+#define	MAX_TERMARKS	8192
 
 // all of the information needed by the back end must be
 // contained in a backEndData_t.  This entire structure is

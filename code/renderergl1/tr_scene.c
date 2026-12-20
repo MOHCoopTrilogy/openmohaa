@@ -121,6 +121,28 @@ void R_AddPolygonSurfaces( void ) {
 
 /*
 =====================
+R_HzmSceneLimitWarning
+
+HZM coop: one line a second with the number dropped, not one per dropped surface: thousands of printed (and, with logfile 2,
+flushed) lines a second cost far more than the missing decals.
+=====================
+*/
+static void R_HzmSceneLimitWarning(const char *what) {
+    static int lastPrint = -1000;
+    static int dropped;
+    int        now = ri.Milliseconds();
+
+    dropped++;
+    if (now - lastPrint < 1000 && now >= lastPrint) {
+        return;
+    }
+    ri.Printf(PRINT_WARNING, "%s (%d dropped)\n", what, dropped);
+    lastPrint = now;
+    dropped   = 0;
+}
+
+/*
+=====================
 RE_AddPolyToScene
 
 =====================
@@ -133,7 +155,7 @@ qboolean RE_AddPolyToScene(qhandle_t hShader, int numVerts, const polyVert_t* ve
 	}
 
 	if (numVerts + r_numpolyverts > max_polyverts || r_numpolys >= max_polys) {
-		ri.Printf(PRINT_WARNING, "Exceeded MAX POLYS\n");
+		R_HzmSceneLimitWarning("Exceeded MAX POLYS");
 		return qfalse;
 	}
 
@@ -184,7 +206,7 @@ void RE_AddTerrainMarkToScene(int iTerrainIndex, qhandle_t hShader, int numVerts
     }
 
     if (numVerts + r_numpolyverts > max_polyverts || r_numtermarks >= max_termarks) {
-        ri.Printf(PRINT_WARNING, "Exceeded MAX TERRAIN MARKS\n");
+        R_HzmSceneLimitWarning("Exceeded MAX TERRAIN MARKS");
         return;
     }
 

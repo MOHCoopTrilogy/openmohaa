@@ -4826,7 +4826,9 @@ typedef enum {
 // GORE_MAX_INSTANCES/PENDING bounded) and submit ZERO scene polys, so they are unaffected.
 #define	MAX_POLYS		131072
 #define	MAX_POLYVERTS	524288
-#define	MAX_TERMARKS	1024
+// HZM coop [user 2026-12-20]: 1024 overflowed in a t1l1 firefight (128 live ground decals split over the terrain LOD
+// triangles), dropping decals and printing a warning per fragment (5400 a second). Default + floor of r_maxtermarks.
+#define	MAX_TERMARKS	8192
 
 // all of the information needed by the back end must be
 // contained in a backEndData_t
