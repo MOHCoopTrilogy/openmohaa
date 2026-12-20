@@ -2407,6 +2407,7 @@ extern "C" void CG_DrawLobbyKeys(void);            // HZM coop [user 2026-10-21]
 extern "C" float CG_CoopJoinCardCover(void); // HZM coop [jcinstant 2026-11-22] 0..1, how much of the screen the card covers
 extern "C" void CG_DrawCoopJoinCard(void);         // HZM coop [joincard 2026-11-08] join card (cg_coopjoincard.c)
 extern "C" void CG_DrawCoopDebrief(void);          // HZM coop [user 2026-11-03] end-of-mission debrief (cg_coopdebrief.c)
+extern "C" void CG_DrawCoopObjPanel(void);         // HZM coop [objpanel v1.10.110] the O-key objectives panel (cg_coopobjpanel.c)
 extern "C" void CG_DrawCoopAct(void);              // HZM coop [user 2026-10-18] icon action prompts (cg_coopfeed.c)
 
 static void CG_DrawStaminaArc(void)
@@ -3209,6 +3210,7 @@ static cvar_t *s_cbSession = NULL; // coop_isCoopSession      set by coop script
 static cvar_t *s_cbMpSession = NULL; // the MP compass-session flag, set by MP script, flags 0
 static cvar_t *s_cbExe     = NULL; // coop_compassBarExe      CVAR_ROM "1" from an exe that honours the band
 static cvar_t *s_cbProbe   = NULL; // coop_compassProbe       dev probe, flags 0
+static cvar_t *s_cbMarks   = NULL; // coop_objMarks           [bug-13541] extra objective points "x:y:z,..." / "-", set by coop script, flags 0
 
 enum { CB_DIAMOND, CB_CHEVRON, CB_CHEVRON_HOLLOW, CB_CARET_LEFT, CB_CARET_RIGHT };
 
@@ -3274,6 +3276,7 @@ static void CG_CompassBarCvars(void)
     // HZM-MP-END(mp_compass_reg)
     s_cbExe     = cgi.Cvar_Get("coop_compassBarExe", "", 0); // an old exe never registers it: "" reads 0
     s_cbProbe   = cgi.Cvar_Get("coop_compassProbe", "0", 0);
+    s_cbMarks   = cgi.Cvar_Get("coop_objMarks", "-", 0); // [bug-13541] eager (bug-2318 first-frame trap)
     cgi.Cvar_Get("coop_emoteU", "", 0); // [emotes] the Tab wheel's padlocks (coop_mod/emotes.scr) - eager, flags 0, never archived
 }
 
@@ -3285,6 +3288,7 @@ static void CG_CompassBarReset(void)
     cgi.Cvar_Set("coop_mpCompass", "0"); // clean slate each map; re-set on MP spawn
     // HZM-MP-END(mp_compass_reset)
     cgi.Cvar_Set("coop_compassBarLive", "0");
+    cgi.Cvar_Set("coop_objMarks", "-"); // [bug-13541] a map that publishes none never shows the last map's points
     cgi.Cvar_Set("coop_emoteU", ""); // [emotes] a new server re-publishes its own; until then only the free emote shows unlocked
 }
 
@@ -3860,6 +3864,223 @@ static void CG_CompassBarSquad(const cbGeo_t *g, float camYaw, float markerA)
     }
 }
 
+/*
+HZM coop [bug-13541, user 2026-12-20] OBJECTIVE MARKS: "the anvil supply trucks are confusing, mark all of them on the
+compass". The diamond shows ONE point, the engine's current objective. A mission with several live targets at once
+publishes each one in coop_objMarks (coop_mod/objmarks.scr): "x:y:z,x:y:z" (ints, up to 8), "-" = none, the coop_sqStars
+wire. Each is a smaller diamond in the objective's own family (orange, not the current gold; squad stars and teammate
+chevrons are other shapes), edge-pinned as a caret like the diamond, metres on the nearest one only. Re-parsed only when
+the cvar changes. Hidden with the objective (coop_compassBarObj 0). Reset to "-" with the session flag every map.
+*/
+#define CB_MARKS_MAX 8
+static vec3_t s_cbMarkPos[CB_MARKS_MAX];
+static int    s_cbMarkN   = 0;
+static int    s_cbMarkMod = -1;
+
+static int CG_CompassBarMarksParse(void)
+{
+    const char *s;
+    int         n = 0;
+
+    CG_CompassBarCvars();
+    if (s_cbMarks->modificationCount == s_cbMarkMod) {
+        return s_cbMarkN;
+    }
+    s_cbMarkMod = s_cbMarks->modificationCount;
+    s           = s_cbMarks->string;
+    while (*s && n < CB_MARKS_MAX) {
+        float x, y, z;
+        if (sscanf(s, "%f:%f:%f", &x, &y, &z) != 3) {
+            break;
+        }
+        VectorSet(s_cbMarkPos[n], x, y, z);
+        n++;
+        s = strchr(s, ',');
+        if (!s) {
+            break;
+        }
+        s++;
+    }
+    s_cbMarkN = n;
+    return n;
+}
+
+// [bug-13541] for the objectives panel: how many marks are live, and the nearest one's distance in map units
+extern "C" int CG_CoopObjMarksNearest(float *outUnits)
+{
+    int   i, n;
+    float best = -1.0f;
+
+    if (!cg.snap) {
+        return 0;
+    }
+    n = CG_CompassBarMarksParse();
+    for (i = 0; i < n; i++) {
+        vec3_t d;
+        float  l;
+        VectorSubtract(s_cbMarkPos[i], cg.snap->ps.origin, d);
+        l = VectorLength(d);
+        if (best < 0.0f || l < best) {
+            best = l;
+        }
+    }
+    *outUnits = best;
+    return n;
+}
+
+static void CG_CompassBarMarks(
+    const cbGeo_t *g, qhandle_t hWhite, float camYaw, float markerA, qboolean objOn, float objL, float objR, float gap
+)
+{
+    static const vec3_t cMark = {1.00f, 0.58f, 0.20f};
+    const float        *me;
+    vec4_t              col;
+    char                txt[32];
+    int                 i, n, size, nearest = -1;
+    float               nearD = 0.0f, nearX = 0.0f;
+
+    if (!s_cbObj->integer || markerA <= 0.02f || !cg.snap) {
+        return;
+    }
+    n = CG_CompassBarMarksParse();
+    if (!n) {
+        return;
+    }
+    size = (int)CB_Round((float)g->objPx * 0.75f);
+    if (size < 3) {
+        return;
+    }
+    me = cg.snap->ps.origin;
+    for (i = 0; i < n; i++) {
+        vec3_t   d;
+        float    yaw, dx, x, a, len;
+        qboolean clamped = qfalse;
+        int      shape;
+
+        VectorSubtract(s_cbMarkPos[i], me, d);
+        if (CB_Abs(d[0]) < 1.0f && CB_Abs(d[1]) < 1.0f) {
+            continue; // standing on it: no bearing
+        }
+        yaw = (float)(atan2(d[1], d[0]) * (180.0 / M_PI));
+        dx  = -AngleSubtract(yaw, camYaw) * g->ppd;
+        if (CB_Abs(dx) > g->clampPx) {
+            clamped = qtrue;
+            dx      = (dx < 0.0f) ? -g->clampPx : g->clampPx;
+        }
+        x     = g->cx + dx;
+        a     = markerA * (clamped ? 0.7f : 0.95f);
+        shape = clamped ? ((x < g->cx) ? CB_CARET_LEFT : CB_CARET_RIGHT) : CB_DIAMOND;
+        col[0] = col[1] = col[2] = 0.0f;
+        col[3]                   = a * 0.85f;
+        cgi.R_SetColor(col);
+        CG_CompassBarShape(hWhite, g, shape, x, g->band - 1.0f, size, 1.0f);
+        VectorCopy(cMark, col);
+        col[3] = a;
+        cgi.R_SetColor(col);
+        CG_CompassBarShape(hWhite, g, shape, x, g->band - 1.0f, size, 0.0f);
+
+        len = VectorLength(d);
+        if (nearest < 0 || len < nearD) {
+            nearest = i;
+            nearD   = len;
+            nearX   = x;
+        }
+    }
+    if (nearest < 0) {
+        return;
+    }
+    // metres beside the nearest one: right of it, else left, never over the current objective's marker or text
+    CG_CompassBarDistanceText(txt, sizeof(txt), nearD, qtrue);
+    {
+        float tw    = CG_CompassBarTextWidth(cgs.media.hudDrawFont, txt, g->smallPx);
+        float half  = (float)size * 0.5f;
+        float x0    = nearX + half + gap;
+        int   align = -1;
+
+        if (x0 + tw > g->cx + g->half || (objOn && x0 < objR + 3.0f && x0 + tw > objL - 3.0f)) {
+            x0    = nearX - half - gap - tw;
+            align = 1;
+            if (x0 < g->cx - g->half || (objOn && x0 < objR + 3.0f && x0 + tw > objL - 3.0f)) {
+                return;
+            }
+        }
+        VectorCopy(cMark, col);
+        col[3] = markerA * 0.95f;
+        CG_CompassBarText(
+            cgs.media.hudDrawFont, txt, (align < 0) ? x0 : x0 + tw, g->band - 1.0f - (float)size * 0.5f, g->smallPx,
+            align, col
+        );
+    }
+}
+
+// HZM coop [objpanel v1.10.110] the current objective for the objectives panel (cg_coopobjpanel.c): the same inputs as
+// the bar's diamond. 0 = no location, 1 = located (*outUnits, *outExact, *outOctant = 0 N, 1 NE ... 7 NW, compass
+// bearing: STAT_COMPASSNORTH - world yaw, as the bar's heading), 2 = "here" (inside the stat's near clamp).
+extern "C" int CG_CoopObjBearing(float *outUnits, int *outExact, int *outOctant)
+{
+    float    objYaw, north, bearing, dist, locDist = 0.0f, locDyaw = 0.0f;
+    qboolean here, exact;
+
+    if (!cg.snap || !CG_CompassBarObjectiveYaw(&objYaw)) {
+        return 0;
+    }
+    north      = AngleNormalize360((float)cg.snap->ps.stats[STAT_COMPASSNORTH] * (360.0f / 65536.0f));
+    bearing    = AngleNormalize360(north - objYaw);
+    *outOctant = ((int)((bearing + 22.5f) / 45.0f)) & 7;
+    dist       = CG_CompassBarDecodeDistance(&here);
+    exact      = CG_CompassBarLocDistance(objYaw, &locDist, &locDyaw);
+    if (exact) {
+        dist = locDist;
+    } else if (here) {
+        return 2;
+    }
+    *outUnits = dist;
+    *outExact = exact ? 1 : 0;
+    return 1;
+}
+
+// the bar's own metres text ("142 m" exact, "~140 m" from the stat)
+extern "C" void CG_CoopObjDistText(char *buf, int size, float units, int exact)
+{
+    CG_CompassBarDistanceText(buf, size, units, exact ? qtrue : qfalse);
+}
+
+extern "C" int CG_CoopDebriefActive(void); // cg_coopdebrief.c
+
+// HZM coop [objpanel v1.10.110] may the objectives panel draw this frame? The bar's per-frame gates (cinematic hold,
+// lobby / intermission / spectating, letterbox, dead, scoped) plus the full-screen coop layers it must never sit on:
+// the scoreboard, the join card and the debrief. The coop-session and open tests are the panel's own.
+extern "C" int CG_CoopObjPanelGate(void)
+{
+    const playerState_t *ps;
+    int                  pmf;
+
+    if (CG_CoopCineHudActive() || CG_DemoCamActive()) {
+        return 0;
+    }
+    if (!cg.snap || !cg_hud->integer || cg.showScores) {
+        return 0;
+    }
+    ps  = &cg.snap->ps;
+    pmf = ps->pm_flags;
+    if (pmf & (PMF_NO_HUD | PMF_INTERMISSION | PMF_SPECTATING)) {
+        return 0;
+    }
+    if (ps->stats[STAT_LETTERBOX] > 0) {
+        return 0;
+    }
+    if (!(ps->stats[STAT_HEALTH] > 0 || (pmf & PMF_TURRET))) {
+        return 0;
+    }
+    if (ps->stats[STAT_INZOOM] > 0 && ps->stats[STAT_INZOOM] <= 30 && !(pmf & PMF_TURRET)) {
+        return 0;
+    }
+    if (CG_CoopJoinCardCover() > 0.001f || CG_CoopDebriefActive()) {
+        return 0;
+    }
+    return 1;
+}
+
 static void CG_DrawCompassBar(void)
 {
     static qhandle_t         hWhite     = 0;
@@ -4120,6 +4341,7 @@ static void CG_DrawCompassBar(void)
     }
 
     CG_CompassBarSquad(&g, camYaw, markerA); // HZM coop [squad commands 2026-11-15]
+    CG_CompassBarMarks(&g, hWhite, camYaw, markerA, objOn, objL, objR, gap); // HZM coop [bug-13541] every live target
 
     // the current objective is drawn over every teammate
     if (objOn) {
@@ -4722,6 +4944,7 @@ void CG_Draw2D(void)
     CG_DrawMGHeat();
     CG_DrawStaminaArc();
     CG_DrawCoopFeed(CG_CoopCineHudActive()); // HZM coop [user 2026-10-05] event feed, bottom-left above health
+    CG_DrawCoopObjPanel(); // HZM coop [objpanel v1.10.110] objectives panel: over the feed, under the join card and the debrief
     CG_DrawCoopJoinCard(); // HZM coop [joincard 2026-11-08] free-roam spectator: black screen + title card over the HUD
     CG_DrawCoopDebrief(); // HZM coop [user 2026-11-03] end-of-mission debrief: over every HUD layer (it darkens the screen itself)
     CG_DrawMagazines();
