@@ -283,9 +283,39 @@ void main()
 	float e   = sk;
 
 	// horizontal, from above only: sloped or vertical 'water' faces and cull-none undersides get nothing
-	if (((u_HzmFx0.z > 0.5) ? var_NormalUp : var_NormalZ) < 0.7 || u_ViewOrigin.z < P.z)     // [omahawater] the reworked Omaha sea: by direction (its mesh's normals are short)
+	bool hzmUnder = u_ViewOrigin.z < P.z;
+	if (((u_HzmFx0.z > 0.5) ? var_NormalUp : var_NormalZ) < 0.7 || (hzmUnder && !(u_HzmFx2.x > 0.5 && u_HzmFx1.y > 0.5 && u_HzmFar0.x < 0.5)))     // [omahawater] the reworked Omaha sea: by direction (its mesh's normals are short)
 	{
 		discard;
+	}
+	if (hzmUnder)
+	{
+		// [omahawater, phase 3] THE SURFACE FROM BELOW (the beach, r_hzmWaterBelow). Looking up through water there is a
+		// bright window overhead (Snell's: within ~48 degrees of straight up the world above shows, bent by the waves) and
+		// beyond that angle the surface is a mirror of the water under it: dark, the swell and the chop moving across it.
+		// So what stands above the water is NOT seen through the sheet at a shallow angle - the painted sheet showed it,
+		// as pale shapes brighter than anything under water.
+		vec2  rn   = s1.xy * 0.55 + s2.xy * 0.40 + 0.7 * (texture2D(u_HzmFloeMap, HzmSm(P.xy / 310.0 + vec2(0.004, 0.021) * t)).rg - vec2(0.5));
+		float cu   = clamp(-E.z + dot(rn, E.xy) * 0.35, 0.0, 1.0);     // how steeply up the eye looks, tilted by the waves
+		float win  = smoothstep(0.62, 0.72, cu);
+		vec3  murk = u_HzmCold1.rgb * vec3(0.40, 0.60, 0.50);
+		float sw6  = sin(6.2831853 * (t / 6.25 - P.y / 440.0));
+		vec3  mir  = murk * (0.80 + 0.60 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.10 * sw6);
+		vec3  sky  = mix(u_HzmWetSkyH.rgb, u_HzmWetSkyZ.rgb, 0.6);
+		vec3  thr  = sky;
+		if (u_HzmCont2.w > 0.5)
+		{
+			thr = texture2D(u_HzmSceneColor, clamp(gl_FragCoord.xy * u_HzmCont3.zw + rn * 0.035, vec2(0.002), vec2(0.998))).rgb;
+		}
+		vec3  ucol = mix(mir, thr * vec3(0.74, 0.93, 0.85), win) + sky * 0.10 * smoothstep(0.54, 0.64, cu) * (1.0 - win);     // a pale rim at the window's edge
+		if (u_HzmFx2.w > 0.0)
+		{
+			float ub = HzmBlood(u_HzmBlood0, P.xy) + HzmBlood(u_HzmBlood1, P.xy) + HzmBlood(u_HzmBlood2, P.xy)
+			         + HzmBlood(u_HzmBlood3, P.xy) + HzmBlood(u_HzmBlood4, P.xy) + HzmBlood(u_HzmBlood5, P.xy);
+			ucol = mix(ucol, vec3(0.150, 0.012, 0.010) * (0.6 + 0.8 * win), min(ub * 0.9 * u_HzmFx2.w, 0.85));     // a cloud of blood overhead
+		}
+		gl_FragColor = vec4(ucol, 1.0) * u_HzmWater.x;
+		return;
 	}
 	// FAR WATER PLANE (tr_hzm_water.c RB_HZMWaterFar): a sheet at the waterline out to the far plane, so a sea or river
 	// does not stop where its brush stops. Inside the map it is drawn only where the mask says the sea reaches: open
@@ -598,7 +628,7 @@ void main()
 					swCov *= endK;
 				}
 				surfN = vec2(0.0, (w1.y + w2.y + w3.y) * 0.9 * aaS * smoothstep(0.06, 0.40, E.z) * swThin * (1.0 - smoothstep(2100.0, 2700.0, sd)));
-				surfF = max(core * (0.72 + 0.28 * smoothstep(0.30, 0.60, nW)), trail * max(smoothstep(0.45, 1.0, 1.0 - abs(nW - 0.5) * 7.0), 0.7 * smoothstep(0.55, 0.95, nW))) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
+				surfF = max(core * (0.72 + 0.28 * smoothstep(0.30, 0.60, nW)), trail * mix(max(smoothstep(0.45, 1.0, 1.0 - abs(nW - 0.5) * 7.0), 0.7 * smoothstep(0.55, 0.95, nW)), 1.0, 0.85 * smoothstep(0.40, 0.78, trail))) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
 				surfF = max(surfF, swFoam) * mix(1.0, 0.36, smoothstep(350.0, 2400.0, dist));     // far off the foam patches average out: no solid white band
 				// foam is bubbles, not cloud: a fine cell pattern eats it from its thin parts inward (near the eye only: far off it is one white)
 				float fdK = 1.0 - smoothstep(500.0, 1100.0, dist);
@@ -751,7 +781,7 @@ void main()
 			reflc = mix(reflc, texture2D(u_HzmPlanarMap, clamp(puv, vec2(0.002), vec2(0.998))).rgb, u_HzmCold2.w * onPlane);
 		}
 
-		if (beach && u_HzmFx1.x > 0.5 && u_HzmFx0.x > 2.5 && u_HzmCont2.w > 0.5 && dist < 2600.0 && Fc > 0.07)     // looking down into the water there is no mirror to pay for
+		if (beach && u_HzmFx1.x > 0.5 && u_HzmFx0.x > 2.5 && u_HzmCont2.w > 0.5 && dist < 900.0 && Fc > 0.07)     // looking down into the water there is no mirror to pay for
 		{
 			// [omahawater, phase 3] REFLECTIONS on the beach, from the scene snapshot the see-through shallows already
 			// take: the craft, the obstacles and the men in the water, mirrored where the mirrored ray finds them on
@@ -759,7 +789,7 @@ void main()
 			// scene render. Smoke and spray are drawn after the water and cannot be mirrored this way.
 			vec3  Rr  = normalize(vec3(Rc.xy * 0.75 + reflect(-E, vec3(0.0, 0.0, 1.0)).xy * 0.25, max(Rc.z, 0.07)));
 			float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-			float stp = 12.0 + 0.045 * dist;
+			float stp = 10.0 + 0.030 * dist;
 			float sr  = stp * (0.35 + jit);
 			for (int k = 0; k < 8; k++)
 			{
@@ -774,7 +804,9 @@ void main()
 				float dnq = u_HzmCont3.y / (u_HzmCont3.x + (2.0 * texelFetch(u_HzmDepthMap, iq, 0).r - 1.0));
 				if (dnq < dq && dq - dnq < 26.0 + 0.7 * sr)
 				{
-					float ek = (1.0 - smoothstep(0.78, 1.0, max(abs(nq.x), abs(nq.y)))) * (1.0 - smoothstep(1700.0, 2600.0, dist));
+					// [bug: far reflections were a stipple] past ~500 u a step is longer than a post or a low wreck is tall, so the jittered ray
+					// found it in one pixel and missed it in the next: dots under every far object. Mirrors are for the water near the eye.
+					float ek = (1.0 - smoothstep(0.78, 1.0, max(abs(nq.x), abs(nq.y)))) * (1.0 - smoothstep(450.0, 900.0, dist));
 					reflc = mix(reflc, texelFetch(u_HzmSceneColor, iq, 0).rgb, 0.85 * ek * smoothstep(0.10, 0.28, Fc));     // at a low angle only: looked down on, a mirrored post is a pale double beside the post
 					break;
 				}

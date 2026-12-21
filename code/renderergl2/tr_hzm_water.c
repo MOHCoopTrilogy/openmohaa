@@ -1169,6 +1169,7 @@ water against the sand in one ruled line). With the pass off (r_hzmWater 0, gl1)
 */
 static cvar_t	*r_hzmWaterOmaha;
 static cvar_t	*r_hzmWaterBlood;         // the beach: blood streaks in the wash (1), 0 = none
+static cvar_t	*r_hzmWaterBelow;         // the beach: the pass draws the surface from below too (bright window overhead, dark mirror beyond it) and light patterns play on the bed while the eye is under water; 0 = the painted underside, as shipped
 static cvar_t	*r_hzmWaterReflect;       // the beach: screen-space reflections of what stands in the water: 0 off, 1 (5 steps), 2 (8 steps)
 static qboolean	s_omahaAuto;              // m3l1a / m3l1b: r_hzmWaterOmaha -1 means on
 static qboolean HZM_WaterOmahaOn( void )
@@ -1247,9 +1248,10 @@ qboolean RB_HZMBeachActive( void )
 	if ( !HZM_WaterSurfOn() || ( r_hzmWaterDbg && ( r_hzmWaterDbg->integer & 4 ) ) ) {
 		return qfalse;
 	}
-	// an eye under the surface: the pass draws no water from below (hzmwater_fp discards it), the painted layers do
+	// an eye under the surface: with r_hzmWaterBelow the pass draws the surface from below itself (hzmwater_fp, u_HzmFx1.y);
+	// without it the pass discards there and the painted layers draw, as shipped
 	wz = s_surfSeamZ + ( backEnd.viewParms.or.origin[1] - s_surfSeamY ) * ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
-	if ( backEnd.viewParms.or.origin[2] < Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) ) {
+	if ( backEnd.viewParms.or.origin[2] < Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) && !( r_hzmWaterBelow && r_hzmWaterBelow->integer ) ) {
 		return qfalse;
 	}
 	if ( backEnd.depthFill || backEnd.projection2D || ( backEnd.viewParms.flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW | VPF_HZMPLANAR ) )
@@ -1410,8 +1412,17 @@ float RB_HZMWaterBloodNear( void )
 
 static int HZM_WaterFxCvar( const cvar_t *cv )
 {
-	if ( !cv || s_fxBlocked || !HZM_WaterOmahaOn() || ( tr.hzmOmahaWorld && cv == r_hzmWaterCaustics ) ) {
+	if ( !cv || s_fxBlocked || !HZM_WaterOmahaOn() ) {
 		return 0;
+	}
+	if ( tr.hzmOmahaWorld && cv == r_hzmWaterCaustics ) {
+		// Omaha: no caustic pass (a full-target pass the tuned frame has no room for) - except while the eye is under the
+		// beach water (r_hzmWaterBelow): light patterns on the sand and the obstacles' feet. Backend only.
+		float wz = s_surfSeamZ + ( backEnd.viewParms.or.origin[1] - s_surfSeamY ) * ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
+		if ( !HZM_WaterSurfOn() || !r_hzmWaterBelow || !r_hzmWaterBelow->integer
+		     || backEnd.viewParms.or.origin[2] >= Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) ) {
+			return 0;
+		}
 	}
 	return cv->integer < 0 ? ( cv == r_hzmWaterCaustics ? HZM_WATERFX_CAUSTICS_AUTO : HZM_WATERFX_AUTO ) : cv->integer;
 }
@@ -1908,6 +1919,7 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterOmaha = ri.Cvar_Get( "r_hzmWaterOmaha", "-1", 0 );     // -1 = AUTO = on for m3l1a / m3l1b (omahawater 2026-12-20), 0 = the v1.10.79 water
 	r_hzmWaterBlood = ri.Cvar_Get( "r_hzmWaterBlood", "1", 0 );
 	r_hzmWaterReflect = ri.Cvar_Get( "r_hzmWaterReflect", "1", 0 );
+	r_hzmWaterBelow = ri.Cvar_Get( "r_hzmWaterBelow", "1", 0 );
 	R_HZMWaterBeachBuild();
 	hzmSurfHideShader = NULL;
 	hzmSurfHideOn = qfalse;
@@ -2399,7 +2411,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 					{
 						vec4_t	fx1;
 						int		rq = r_hzmWaterReflect ? r_hzmWaterReflect->integer : 0;
-						HZM_V4( fx1, ( beach && beachSee && rq > 0 ) ? ( rq > 1 ? 8.0f : 5.0f ) : 0.0f, 0.0f, 0.0f, 0.0f );
+						HZM_V4( fx1, ( beach && beachSee && rq > 0 ) ? ( rq > 1 ? 8.0f : 5.0f ) : 0.0f, ( beach && r_hzmWaterBelow && r_hzmWaterBelow->integer ) ? 1.0f : 0.0f, 0.0f, 0.0f );
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, fx1 );
 					}
 					for ( h = 0; h < HZM_FX_BLOOD; h++ ) {
