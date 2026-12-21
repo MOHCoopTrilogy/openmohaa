@@ -1357,6 +1357,9 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now )
 		if ( live && ( b->x + 1.4f * age - x ) * ( b->x + 1.4f * age - x ) + ( b->y - y ) * ( b->y - y ) < 90.0f * 90.0f ) {
 			// the same man, or the man next to him: one cloud, fed (and pulled a little toward the new wound)
 			b->amt = MIN( b->amt + 0.35f, 2.0f );
+			if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD feed cloud %d amt %.2f\n", i, b->amt );
+			}
 			b->x += ( x - ( b->x + 1.4f * age ) ) * 0.3f;
 			b->y += ( y - b->y ) * 0.3f;
 			return;
@@ -1366,6 +1369,9 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now )
 			bestW = w;
 			best = i;
 		}
+	}
+	if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+		ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD new cloud %d at %.0f %.0f (hit z %.0f, water %.0f)\n", best, x, y, z, wz );
 	}
 	s_fxBlood[best].x = x;
 	s_fxBlood[best].y = y;
