@@ -315,13 +315,23 @@ void main()
 		vec3  sky  = mix(u_HzmWetSkyH.rgb, u_HzmWetSkyZ.rgb, 0.6);
 		// the mirror is never flat: every wave face tilted toward the window throws a streak of sky light down
 		float fac  = smoothstep(0.34, 0.66, clamp(-E.z + dot(rn, E.xy) * 1.25 + 0.30, 0.0, 1.0) + 0.5 * (rn.y + rn.x * 0.6));
-		vec3  mir  = murk * (0.85 + 0.50 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.12 * sw6) + sky * 0.25 * fac;
+		vec3  mir  = murk * (0.74 + 0.50 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.12 * sw6) + sky * 0.19 * fac;
 		vec3  thr  = sky;
 		if (u_HzmCont2.w > 0.5)
 		{
 			thr = texture2D(u_HzmSceneColor, clamp(gl_FragCoord.xy * u_HzmCont3.zw + rn * 0.035, vec2(0.002), vec2(0.998))).rgb;
 		}
-		vec3  ucol = mix(mir, thr * vec3(0.74, 0.93, 0.85), win) + sky * 0.10 * smoothstep(0.54, 0.64, cu) * (1.0 - win);     // a pale rim at the window's edge
+		vec3  ucol = mix(mir, thr * vec3(0.64, 0.92, 0.88), win) + sky * 0.10 * smoothstep(0.54, 0.64, cu) * (1.0 - win);     // a pale rim at the window's edge
+		if (u_HzmCont2.w > 0.5)
+		{
+			// what stands in the water close behind the surface (an obstacle, a man, a hull) stays a dark shape in the mirror, out
+			// to the range the painted underside showed it: the surface has its own depth now and would hide it altogether
+			float zsU = texelFetch(u_HzmDepthMap, ivec2(gl_FragCoord.xy), 0).r;
+			float dnU = u_HzmCont3.y / (u_HzmCont3.x + (2.0 * zsU - 1.0));
+			float gpU = dnU - dot(P - u_ViewOrigin, u_HzmCont0.xyz);
+			float sil = (zsU < 0.9999) ? (1.0 - smoothstep(160.0, 900.0, gpU)) * (1.0 - smoothstep(700.0, 1500.0, dnU)) * (1.0 - win) : 0.0;
+			ucol = mix(ucol, texelFetch(u_HzmSceneColor, ivec2(gl_FragCoord.xy), 0).rgb * vec3(0.20, 0.30, 0.27) + murk * 0.10, 0.88 * sil);
+		}
 		if (u_HzmFx2.w > 0.0)
 		{
 			float ub = HzmBlood(u_HzmBlood0, P.xy) + HzmBlood(u_HzmBlood1, P.xy) + HzmBlood(u_HzmBlood2, P.xy)
@@ -665,7 +675,9 @@ void main()
 				// [bug-13617] the two lookups repeated every 29 u and 11 u and were thresholded straight: thin foam came out as rows of
 				// scales. Larger, warped, smoothed; and thin foam is a net of filaments (the ridge), only thick foam is solid with holes
 				float fd  = clamp((texture2D(u_HzmFloeMap, HzmSm(P.xy / 67.0 + vec2(nW0, -nW0) * 0.6 + vec2(0.003, 0.006) * t)).r + texture2D(u_HzmFloeMap, HzmSm(qS / 26.0 - vec2(0.004, 0.002) * t)).b - 0.5 - 0.22) / 0.56, 0.0, 1.0);
-				surfF = mix(surfF, surfF * mix(smoothstep(0.35, 1.0, 1.0 - abs(fd - 0.5) * 4.5) * 1.5, smoothstep(0.25, 0.75, fd + (surfF - 0.5) * 0.5) * 1.15, smoothstep(0.30, 0.70, surfF)), fdK);
+				// [omahawater] thick foam was solid white with hard-rimmed holes (flaking paint from straight above): it is mottled now,
+				// thinner where the cells open, and only the thickest of it leaves the lace behind
+				surfF = mix(surfF, surfF * mix(smoothstep(0.35, 1.0, 1.0 - abs(fd - 0.5) * 4.5) * 1.5, mix(0.42, 1.12, smoothstep(0.10, 0.90, fd + (surfF - 0.5) * 0.6)), smoothstep(0.38, 0.88, surfF)), fdK);
 			}
 		}
 		// [omahawater] THE WATER STREAMING PAST what stands in it (a post, a hedgehog leg, a wreck, a wader): foam and stirred
@@ -729,7 +741,7 @@ void main()
 			bb += u_HzmWetSkyH.rgb * 0.085 * smoothstep(0.25, 0.75, fce) * farK;     // sky light on the faces turned up to it: a sea under cloud glints, it is not oil
 			bb *= 0.90 + 0.20 * (macro - 0.5) * 2.0;
 			body = mix(bb, vec3(0.105, 0.118, 0.094), 0.30 * (1.0 - smoothstep(200.0, 1000.0, sd))) + u_HzmWetSkyZ.rgb * 0.02;
-			if (u_HzmFx2.w > 0.0 && sd < 1000.0)
+			if (u_HzmFx2.w > 0.0 && sd < 2400.0)     // the live clouds reach as far out as men die in the water
 			{
 				// blood in the wash: thin red streaks drawn out along the shore, drifting (the painted blood layer of the
 				// waterline sheet lay on the new water as broad dark blotches and is not drawn with it)
@@ -815,7 +827,7 @@ void main()
 			reflc = mix(reflc, texture2D(u_HzmPlanarMap, clamp(puv, vec2(0.002), vec2(0.998))).rgb, u_HzmCold2.w * onPlane);
 		}
 
-		if (beach && u_HzmFx1.x > 0.5 && u_HzmFx0.x > 2.5 && u_HzmCont2.w > 0.5 && dist < 900.0 && Fc > 0.07)     // looking down into the water there is no mirror to pay for
+		if (beach && u_HzmFx1.x > 0.5 && u_HzmFx0.x > 2.5 && u_HzmCont2.w > 0.5 && dist < 900.0 && Fc > 0.105 && swCov > 0.02 && surfF < 0.80)     // looking down into the water there is no mirror to pay for
 		{
 			// [omahawater, phase 3] REFLECTIONS on the beach, from the scene snapshot the see-through shallows already
 			// take: the craft, the obstacles and the men in the water, mirrored where the mirrored ray finds them on
@@ -827,7 +839,7 @@ void main()
 			float sr  = stp * (0.35 + jit);
 			for (int k = 0; k < 8; k++)
 			{
-				if (float(k) >= u_HzmFx1.x)
+				if (float(k) >= u_HzmFx1.x - ((dist > 520.0) ? 2.0 : 0.0))     // far off it is fading out: three steps
 					break;
 				vec3  vq = P + Rr * sr - u_ViewOrigin;
 				float dq = dot(vq, u_HzmCont0.xyz);
@@ -898,7 +910,7 @@ void main()
 		// view off the ramp) the sea was one flat tone. A face turned up mirrors more sky, a face turned to the eye shows the water.
 		if (beach)
 		{
-			Fc = clamp(Fc * (1.0 + 1.1 * faceK), 0.0, 0.60);
+			Fc = clamp(Fc * (1.0 + 1.1 * faceK), 0.0, 0.60) * mix(0.66, 1.0, smoothstep(50.0, 420.0, dist));     // the nearest water keeps its own colour
 		}
 		vec3  wcol = body * (1.0 - Fc) + reflc * (beach ? 0.78 : 1.0) * mix(vec3(1.0), vec3(0.62, 0.30, 0.29), bldK) * Fc;     // blood: the sheen over it is red too, not a pink veil
 		// whitecaps: foam on the steep crests of the swell, broken up by noise; more with a bigger swell, fading with range

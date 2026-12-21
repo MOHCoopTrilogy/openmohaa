@@ -1438,6 +1438,7 @@ static int HZM_WaterFxCvar( const cvar_t *cv )
 		     || backEnd.viewParms.or.origin[2] >= Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) ) {
 			return 0;
 		}
+		return cv->integer ? 1 : 0;     // AUTO is OFF for caustics everywhere else (HZM_WATERFX_CAUSTICS_AUTO); here AUTO means on
 	}
 	return cv->integer < 0 ? ( cv == r_hzmWaterCaustics ? HZM_WATERFX_CAUSTICS_AUTO : HZM_WATERFX_AUTO ) : cv->integer;
 }
@@ -1828,7 +1829,7 @@ static void RB_HZMWaterCaustics( void )
 			           backEnd.viewParms.viewportHeight, fbo ? fbo->width : 0, fbo ? fbo->height : 0, HZM_WaterFade() );
 		}
 	}
-	if ( !HZM_WaterFxCvar( r_hzmWaterCaustics ) || !sp->program || !tr.hzmWaterMaskImage || !tr.hdrDepthImage || !fbo
+	if ( !HZM_WaterFxCvar( r_hzmWaterCaustics ) || !sp->program || ( !tr.hzmWaterMaskImage && !tr.hzmOmahaWorld ) || !tr.hdrDepthImage || !fbo
 	     || backEnd.viewParms.viewportX != 0 || backEnd.viewParms.viewportY != 0
 	     || backEnd.viewParms.viewportWidth != fbo->width || backEnd.viewParms.viewportHeight != fbo->height
 	     || HZM_WaterFade() <= 0.0f ) {
@@ -1858,7 +1859,13 @@ static void RB_HZMWaterCaustics( void )
 	}
 	HZM_V4( v, ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 64 ) ) ? 1.0f : 0.0f, tr.hzmOmahaWorld ? 1.0f : 0.0f, 1.2f * HZM_WaterFade() * ( ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 32 ) ) ? 4.0f : 1.0f ), (float)fmod( backEnd.refdef.floatTime, HZM_WATER_TIMEWRAP ) );
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX0, v );
-	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, tr.hzmWaterMaskXform );
+	if ( tr.hzmOmahaWorld ) {
+		// the beach: no mask, the water height is the sloped sheet (seam y, seam z, slope, land-edge z)
+		HZM_V4( v, s_surfSeamY, s_surfSeamZ, ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f ), s_surfEdgeZ );
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, v );
+	} else {
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, tr.hzmWaterMaskXform );
+	}
 	HZM_V4( v, tr.hzmWaterMaskZ[0], tr.hzmWaterMaskZ[1], Com_Clamp( 0.0f, 1.0f, sun ), 0.60f );
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX2, v );
 	if ( tr.hzmRainOccImage ) {
@@ -1870,7 +1877,7 @@ static void RB_HZMWaterCaustics( void )
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMWETOCC, zero );
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMWETOCCZ, zero );
 	}
-	GL_BindToTMU( tr.hzmWaterMaskImage, TB_DELUXEMAP );
+	GL_BindToTMU( tr.hzmWaterMaskImage ? tr.hzmWaterMaskImage : tr.whiteImage, TB_DELUXEMAP );
 	GL_BindToTMU( tr.hzmRainOccImage ? tr.hzmRainOccImage : tr.whiteImage, TB_HZMRAINOCC );
 	FBO_BlitFromTexture( R_MsaaDepthMinMaxOr( tr.hdrDepthImage ), NULL, NULL, fbo, NULL, sp, NULL,
 	                     GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE | GLS_DEPTHTEST_DISABLE );

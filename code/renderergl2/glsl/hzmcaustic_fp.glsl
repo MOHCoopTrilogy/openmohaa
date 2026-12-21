@@ -80,12 +80,15 @@ void main()
 	{
 		discard;
 	}
-	vec4  m  = texture2D(u_HzmWaterMask, (W.xy - u_HzmFx1.xy) * u_HzmFx1.zw);
+	// [omahawater] Omaha's beach has no water mask (its sheet is not a world surface): the water height there is the sloped
+	// sheet itself, u_HzmFx1 = (seam y, seam z, slope, land-edge z)
+	bool  bch = u_HzmFx0.y > 0.5;
+	vec4  m  = bch ? vec4(1.0) : texture2D(u_HzmWaterMask, (W.xy - u_HzmFx1.xy) * u_HzmFx1.zw);
 	if (m.r < 0.02)
 	{
 		discard;
 	}
-	float wz = u_HzmFx2.x + m.g * u_HzmFx2.y;
+	float wz = bch ? clamp(u_HzmFx1.y + (W.y - u_HzmFx1.x) * u_HzmFx1.z, u_HzmFx1.y, u_HzmFx1.w) : u_HzmFx2.x + m.g * u_HzmFx2.y;
 	float dz = W.z - wz;
 	if (dz < -110.0 || dz > 80.0)
 	{
@@ -99,9 +102,9 @@ void main()
 	// a wall / hull side (not a floor, not a depth discontinuity) that faces the water: the mask rises in front of it
 	float wall = (nl > 0.000001 && edge < 40.0) ? 1.0 - smoothstep(0.35, 0.75, abs(Nn.z)) : 0.0;
 	vec2  nh = Nn.xy / max(length(Nn.xy), 0.0001);
-	float mf = texture2D(u_HzmWaterMask, (W.xy + nh * 32.0 - u_HzmFx1.xy) * u_HzmFx1.zw).r;
-	float mb = texture2D(u_HzmWaterMask, (W.xy - nh * 32.0 - u_HzmFx1.xy) * u_HzmFx1.zw).r;
-	float facing = smoothstep(-0.10, 0.02, mf - mb);
+	float mf = bch ? 0.0 : texture2D(u_HzmWaterMask, (W.xy + nh * 32.0 - u_HzmFx1.xy) * u_HzmFx1.zw).r;
+	float mb = bch ? 1.0 : texture2D(u_HzmWaterMask, (W.xy - nh * 32.0 - u_HzmFx1.xy) * u_HzmFx1.zw).r;
+	float facing = smoothstep(-0.10, 0.02, mf - mb);     // the beach: nothing above the waterline is lit
 
 	// light: the sun's share under an open sky over the water in front, a little lamp / sky light under a roof
 	float shel = 0.0;
@@ -137,5 +140,5 @@ void main()
 	}
 	// [omahawater] u_HzmFx0.y: the beach seen from under its water - an overcast sky and thick murk, so the pattern is
 	// drawn stronger there or it is not seen at all
-	gl_FragColor = vec4(vec3(c * u_HzmFx0.z * ((u_HzmFx0.y > 0.5) ? 2.5 : 1.0)), 0.0);
+	gl_FragColor = vec4(vec3(c * u_HzmFx0.z * ((u_HzmFx0.y > 0.5) ? 1.5 : 1.0)), 0.0);
 }
