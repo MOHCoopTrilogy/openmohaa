@@ -3861,6 +3861,21 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
         if (s_deadT[s1->number] <= 0 || cg.time < s_deadT[s1->number] || cg.time - s_deadT[s1->number] > 600000) {
             s_deadT[s1->number] = cg.time;
         }
+        // a man killed in the water bleeds into it: a cloud starts where he fell and is fed for 20 s (the water pass
+        // spreads it, drifts it and thins it: tr_hzm_water.c HZM_WaterBloodAdd; it takes only hits at the beach water).
+        // However he died - most of Omaha's dead are scripted kills that send no flesh impact.
+        {
+            float by  = model.origin[1];
+            float bwz = (by <= -2160.0f) ? -520.0f : -520.0f + 41.0f * (by + 2160.0f) / 1392.0f;
+            float bd  = bwz - model.origin[2];
+            int   a1  = (cg.time - s_deadT[s1->number]) / 4000;
+            int   a0  = (cg.time - cg.frametime - s_deadT[s1->number]) / 4000;
+            if (bd > -8.0f && bd < 90.0f && a1 <= 5 && (a1 != a0 || s_deadT[s1->number] == cg.time)) {
+                vec3_t bp;
+                VectorSet(bp, model.origin[0], model.origin[1], bwz);
+                CG_HZMWaterHit(bp, 2);
+            }
+        }
         if (pOn->integer && pOm->integer != 0 && pSf->integer != 0 && strstr(pRen->string, "opengl2")
             && model.origin[1] > -7000.0f && model.origin[1] < -900.0f) {
             float y   = model.origin[1];

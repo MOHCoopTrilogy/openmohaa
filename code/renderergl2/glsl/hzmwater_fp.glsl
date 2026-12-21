@@ -602,7 +602,7 @@ void main()
 				surfF = max(surfF, swFoam) * mix(1.0, 0.36, smoothstep(350.0, 2400.0, dist));     // far off the foam patches average out: no solid white band
 				// foam is bubbles, not cloud: a fine cell pattern eats it from its thin parts inward (near the eye only: far off it is one white)
 				float fdK = 1.0 - smoothstep(500.0, 1100.0, dist);
-				// [bug-13615] the two lookups repeated every 29 u and 11 u and were thresholded straight: thin foam came out as rows of
+				// [bug-13617] the two lookups repeated every 29 u and 11 u and were thresholded straight: thin foam came out as rows of
 				// scales. Larger, warped, smoothed; and thin foam is a net of filaments (the ridge), only thick foam is solid with holes
 				float fd  = clamp((texture2D(u_HzmFloeMap, HzmSm(P.xy / 67.0 + vec2(nW0, -nW0) * 0.6 + vec2(0.003, 0.006) * t)).r + texture2D(u_HzmFloeMap, HzmSm(qS / 26.0 - vec2(0.004, 0.002) * t)).b - 0.5 - 0.22) / 0.56, 0.0, 1.0);
 				surfF = mix(surfF, surfF * mix(smoothstep(0.35, 1.0, 1.0 - abs(fd - 0.5) * 4.5) * 1.5, smoothstep(0.25, 0.75, fd + (surfF - 0.5) * 0.5) * 1.15, smoothstep(0.30, 0.70, surfF)), fdK);
