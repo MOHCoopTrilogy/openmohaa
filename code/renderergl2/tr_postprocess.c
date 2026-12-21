@@ -2725,6 +2725,14 @@ void RB_HZMExtraFx(FBO_t *srcFbo, ivec4_t srcBox)
 			s1 = 0.155f;
 			s2 = 0.135f;
 		}
+		{
+			// HZM [omahawater] under Omaha's surface inside a blood cloud the murk turns red (tr_hzm_water.c)
+			extern float RB_HZMWaterBloodNear( void );
+			float bk = 0.45f * RB_HZMWaterBloodNear();
+			s0 += ( 0.205f - s0 ) * bk;
+			s1 += ( 0.030f - s1 ) * bk;
+			s2 += ( 0.028f - s2 ) * bk;
+		}
 
 		// blur radius in TEXELS of the SOURCE FBO - which is the space u_InvTexRes is in
 		// (tr_fbo.c:601-602 divides by src->width/height), not the space glConfig.vidWidth is in.

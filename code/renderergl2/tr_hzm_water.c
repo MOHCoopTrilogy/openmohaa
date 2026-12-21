@@ -1373,6 +1373,35 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now )
 	s_fxBlood[best].t0 = now;
 }
 
+/*
+[omahawater, phase 3] how much blood is in the water round the eye, 0..1: the underwater view (tr_postprocess.c, the silt
+colour) clouds red inside a blood cloud. The same spread, drift and thinning as hzmwater_fp HzmBlood.
+*/
+float RB_HZMWaterBloodNear( void )
+{
+	const float	*o = backEnd.refdef.vieworg;
+	double		now = backEnd.refdef.floatTime;
+	float		sum = 0.0f;
+	int			i;
+
+	if ( !s_surfMap || !r_hzmWaterBlood || r_hzmWaterBlood->value <= 0.0f || !HZM_WaterSurfOn() ) {
+		return 0.0f;
+	}
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		const hzmFxBlood_t	*b = &s_fxBlood[i];
+		float				age = (float)( now - b->t0 ), r, dx, dy, k;
+		if ( b->amt <= 0.0f || age < 0.0f || age >= HZM_BLOOD_LIFE ) {
+			continue;
+		}
+		r = 20.0f + 30.0f * sqrtf( age );
+		dx = ( o[0] - b->x - 1.4f * age ) * 0.62f / r;
+		dy = ( o[1] - b->y ) / r;
+		k = age > 50.0f ? 1.0f - ( age - 50.0f ) / 30.0f : 1.0f;
+		sum += b->amt * expf( -( dx * dx + dy * dy ) * 1.7f ) * k * powf( 20.0f / r, 0.42f ) * MIN( age * 1.5f, 1.0f );
+	}
+	return Com_Clamp( 0.0f, 1.0f, sum * 1.6f );
+}
+
 static int HZM_WaterFxCvar( const cvar_t *cv )
 {
 	if ( !cv || s_fxBlocked || !HZM_WaterOmahaOn() || ( tr.hzmOmahaWorld && cv == r_hzmWaterCaustics ) ) {
