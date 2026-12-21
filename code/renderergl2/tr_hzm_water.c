@@ -1162,6 +1162,7 @@ and painted crest, the sand strip's painted wet line and foam; and the sheet's f
 water against the sand in one ruled line). With the pass off (r_hzmWater 0, gl1) all of them draw as before.
 */
 static cvar_t	*r_hzmWaterOmaha;
+static cvar_t	*r_hzmWaterBlood;         // the beach: blood streaks in the wash (1), 0 = none
 static qboolean	s_omahaAuto;              // m3l1a / m3l1b: r_hzmWaterOmaha -1 means on
 static qboolean HZM_WaterOmahaOn( void )
 {
@@ -1187,7 +1188,7 @@ maps, not by its index, so a reordered or regenerated .shader keeps working; a s
 */
 static void HZM_WaterBeachTag( shader_t *sh )
 {
-	static const char *const sheet[] = { "oceandday1", "breakfoam", "wash2", "ocean2a_shore" };
+	static const char *const sheet[] = { "oceandday1", "breakfoam", "wash2", "ocean2a_shore", "bloodwash" };     // its blood lay on the new water as dark blotches: the pass draws its own (r_hzmWaterBlood)
 	static const char *const sea[]   = { "froth2", "sky_sheen", "ocean2a_shore" };
 	static const char *const sand[]  = { "wetsand_swash", "wetsand_foam", "swashblood" };     // the blood rode the painted wet line: without it, it slid over dry sand
 	const char *const *list = NULL;
@@ -1198,7 +1199,7 @@ static void HZM_WaterBeachTag( shader_t *sh )
 		return;
 	}
 	if ( !Q_stricmp( sh->name, "textures/misc_outside/deepbluesea_shoreline" ) ) {
-		list = sheet; n = 4;
+		list = sheet; n = 5;
 		sh->hzmBeachHide |= HZM_BEACH_NODEFORM;
 	} else if ( !Q_stricmp( sh->name, "textures/misc_outside/deepbluesea" ) || !Q_stricmp( sh->name, "coop_sea_deep" ) ) {
 		list = sea; n = 3; first = 1;     // stage 0 is the lid: it writes the depth and is what shows from below
@@ -1797,6 +1798,7 @@ void R_HZMWaterBuild( void )
 	r_hzmRainNow = ri.Cvar_Get( "r_hzmRainNow", "0", 0 );
 	r_hzmWaterSurf = ri.Cvar_Get( "r_hzmWaterSurf", "-1", 0 );
 	r_hzmWaterOmaha = ri.Cvar_Get( "r_hzmWaterOmaha", "-1", 0 );     // -1 = AUTO = on for m3l1a / m3l1b (omahawater 2026-12-20), 0 = the v1.10.79 water
+	r_hzmWaterBlood = ri.Cvar_Get( "r_hzmWaterBlood", "1", 0 );
 	R_HZMWaterBeachBuild();
 	hzmSurfHideShader = NULL;
 	hzmSurfHideOn = qfalse;
@@ -2288,7 +2290,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 					GL_BindToTMU( shoreOn ? tr.hzmWaterColorImage : tr.whiteImage, TB_NORMALMAP );
 					{
 						vec4_t fx2;
-						HZM_V4( fx2, beach ? 1.0f : 0.0f, s_surfEdgeY - 32.0f, 0.030f, 0.0f );     // y: the still-water edge, 32 u seaward of the sheet's land edge
+						HZM_V4( fx2, beach ? 1.0f : 0.0f, s_surfEdgeY - 32.0f, 0.030f, r_hzmWaterBlood ? Com_Clamp( 0.0f, 2.0f, r_hzmWaterBlood->value ) : 1.0f );     // y: the still-water edge, 32 u seaward of the sheet's land edge
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMFX2, fx2 );
 					}
 				}

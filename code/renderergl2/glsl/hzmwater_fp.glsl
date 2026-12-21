@@ -182,8 +182,8 @@ vec4 HzmSurfTrain(float d, float tau, float T, float amp, float seed, float t, f
 	float dfdd  = (fa - fb) / (2.0 * e) / (c * T);
 	float a     = (p > 0.5) ? p - 1.0 : p;     // signed distance from the crest in wave fractions; < 0 = in front of it
 	float lip   = smoothstep(0.80, 1.0, stp) * (1.0 - brk) * exp(-(a + 0.02) * (a + 0.02) / 0.0009);
-	float front = brk * smoothstep(-0.075, -0.02, a) * (1.0 - smoothstep(0.0, 0.035, a));
-	float white = brk * smoothstep(-0.07, -0.015, a) * exp(-max(a, 0.0) * (24.0 - 10.0 * rnd)) * (0.55 + 0.45 * rnd);     // dying away behind the crest
+	float front = brk * smoothstep(-0.060, -0.02, a) * (1.0 - smoothstep(0.01, 0.10, a));
+	float white = brk * smoothstep(-0.07, -0.015, a) * exp(-max(a, 0.0) * (10.0 - 4.0 * rnd)) * (0.55 + 0.45 * rnd);     // dying away behind the crest
 	return vec4(H * (f0 - 0.35), H * dfdd, max(lip, front), white);
 }
 
@@ -434,6 +434,15 @@ void main()
 		// [2026-11-13] water extras, item 5: impact rings, boat wakes, rain rings (u_HzmFx0.y = 0 leaves the water as it was)
 		vec2  fxN    = vec2(0.0);
 		float fxFoam = 0.0;
+		if (u_HzmFx2.x > 0.5)
+		{
+			// [omahawater] the beach draws no painted ripple layers any more: the chop itself has to read from the deck of
+			// a landing craft - steeper, with two finer layers near the eye (faded out before they could shimmer)
+			float nearB = 1.0 - smoothstep(350.0, 1300.0, dist);
+			vec2  s4 = texture2D(u_HzmRippleMap, P.xy / 230.0 + vec2(0.021, 0.047) * t).xy * 2.0 - vec2(1.0);
+			vec2  s5 = texture2D(u_HzmRippleMap, vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660) / 97.0 - vec2(0.050, 0.031) * t).xy * 2.0 - vec2(1.0);
+			ch = ch * 2.3 + (s4 * 0.12 + s5 * 0.08) * nearB * mm;
+		}
 		float calmW  = 0.0;
 		if (u_HzmFx0.y > 0.5)
 		{
@@ -508,6 +517,8 @@ void main()
 				vec2  qS  = vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660);
 				float nW  = texture2D(u_HzmFloeMap, vec2(P.x / 190.0, P.y / 470.0) + vec2(0.004, 0.011) * t).b + texture2D(u_HzmFloeMap, vec2(qS.x / 70.0, qS.y / 150.0) + vec2(-0.006, 0.009) * t).g - 0.5;     // streaked along the run of the water
 				float edgeK = smoothstep(-30.0, 40.0, sd);     // landward of the still-water edge the trains have no travel time left
+				// each wave breaks in stretches, at other places than the one before it: staggered bands, not one line along the whole beach
+				edgeK *= mix(smoothstep(0.44, 0.58, texture2D(u_HzmFloeMap, vec2(P.x / 1500.0 + 0.37 * floor((t + tau) / 6.25 + 0.5), 0.61)).r), 1.0, 1.0 - smoothstep(120.0, 420.0, sd));
 				float core  = clamp(w1.z + 0.5 * w2.z + 0.4 * w3.z, 0.0, 1.0) * edgeK;
 				float trail = clamp(w1.w + 0.30 * w2.w + 0.25 * w3.w, 0.0, 0.80) * edgeK;
 				float swFoam = 0.0;
@@ -531,25 +542,25 @@ void main()
 					swThin = clamp(df / 110.0, 0.0, 1.0);
 					swBack = (q > qu) ? 1.0 - smoothstep(150.0, 260.0, f) : 0.0;
 					float upK  = (q < qu) ? 1.0 : max(0.0, 1.0 - (q - qu) / 0.40);     // foam: full on the uprush, dying in the backwash
-					float lw   = max(2.6, fw);
-					float lip  = exp(-(df - 3.5) * (df - 3.5) / (2.0 * lw * lw)) * sqrt(2.6 / lw) * (0.40 + 0.60 * upK);
+					float lw   = max(3.2, fw);
+					float lip  = exp(-(df - 4.0) * (df - 4.0) / (2.0 * lw * lw)) * pow(3.2 / lw, 0.25) * (0.45 + 0.55 * upK);
 					float nL   = texture2D(u_HzmFloeMap, vec2(P.x / 85.0, P.y / 140.0 + 0.010 * t)).g + texture2D(u_HzmFloeMap, qS / 37.0 - vec2(0.004, 0.006) * t).b - 0.5;
 					float lace = (1.0 - smoothstep(8.0, 34.0 + 46.0 * rnd, df)) * smoothstep(0.0, 6.0, df) * smoothstep(0.50, 0.72, nL) * (0.15 + 0.45 * upK);
 					swFoam = max(lip, lace) * (1.0 - smoothstep(1800.0, 3200.0, dist)) * mix(1.0, 0.55, smoothstep(250.0, 900.0, dist));
 					float dm   = f - (Fb - R + nE);          // from this wave's highest reach
 					float dry  = smoothstep(qu, 1.0, q);
 					float bw   = step(qu, q);
-					swLeft = bw * exp(-dm * dm / (2.0 * lw * lw)) * sqrt(2.6 / lw) * smoothstep(0.40, 0.58, nL + 0.08) * (1.0 - dry) * 0.6 * (1.0 - swCov);
+					swLeft = bw * exp(-dm * dm / (2.0 * lw * lw)) * pow(3.2 / lw, 0.25) * smoothstep(0.40, 0.58, nL + 0.08) * (1.0 - dry) * 0.6 * (1.0 - swCov);
 					float wetN = smoothstep(-12.0, 14.0, f - (max(Fb - 190.0 * cusp, 34.0) + nE * 0.7));     // below the line the big ones reach
 					float wetR = bw * smoothstep(-4.0, 6.0, dm);
 					float endK = smoothstep(3.0, 14.0, f);     // the sheet ends on the sand: nothing of it may show there
-					swWet = (1.0 - swCov) * max(0.55 * wetN, wetR * (1.0 - 0.45 * dry)) * endK;
+					swWet = (1.0 - swCov) * max(0.80 * wetN, wetR * (1.0 - 0.20 * dry)) * endK;
 					swShn = (1.0 - swCov) * wetR * (1.0 - dry) * endK;
 					swLeft *= endK;
 					swCov *= endK;
 				}
 				surfN = vec2(0.0, (w1.y + w2.y + w3.y) * 0.9 * aaS * smoothstep(0.06, 0.40, E.z) * swThin * (1.0 - smoothstep(2100.0, 2700.0, sd)));
-				surfF = max(core * (0.72 + 0.28 * smoothstep(0.30, 0.60, nW)), trail * smoothstep(0.42, 0.98, nW)) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin);
+				surfF = max(core * (0.72 + 0.28 * smoothstep(0.30, 0.60, nW)), trail * smoothstep(0.36, 0.80, nW)) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin);
 				surfF = max(surfF, swFoam) * mix(1.0, 0.36, smoothstep(350.0, 2400.0, dist));     // far off the foam patches average out: no solid white band
 				// foam is bubbles, not cloud: a fine cell pattern eats it from its thin parts inward (near the eye only: far off it is one white)
 				float fdK = 1.0 - smoothstep(500.0, 1100.0, dist);
@@ -589,7 +600,7 @@ void main()
 		vec3  Nn    = normalize(vec3(sw + ch * (1.0 - 0.6 * calmW) + fxN + surfN, 1.0));
 		float ndvC  = max(dot(Nn, E), 0.02);
 		bool  coldP = u_HzmCold0.x < 1.5;
-		float Fc    = min(0.02 + 0.98 * pow(1.0 - ndvC, 5.0), beach ? 0.50 : 0.80);     // the beach: a rough sea is never the mirror a flat sheet is at a low eye (it went white from the waterline out)
+		float Fc    = min(0.02 + 0.98 * pow(1.0 - ndvC, 5.0), beach ? 0.56 : 0.80);     // the beach: a rough sea is never the mirror a flat sheet is at a low eye (it went white from the waterline out)
 
 		// [2026-11-13, user decision 'rework water'] looking straight down shows the deep body colour, lifting only 35 % toward the lighter
 		// scattering one at grazing, so the middle distance does not turn grey (it was shallow straight down, deep at grazing). COLD preset only: Omaha keeps its presets exactly. The first
@@ -607,11 +618,20 @@ void main()
 			// By the seaward distance (the bed falls away with it), not by the view angle: from the bluff and from a boat
 			// the same water has the same colour. Stirred sand greys the breaker zone a little.
 			float kd = smoothstep(700.0, 2900.0, sd);
-			vec3  bb = mix(u_HzmCold2.rgb * vec3(0.60, 0.92, 0.84), u_HzmCold1.rgb * vec3(0.77, 1.03, 0.89), kd);
+			vec3  bb = mix(u_HzmCold2.rgb * vec3(0.90, 0.90, 0.75), u_HzmCold1.rgb * vec3(0.95, 1.03, 0.88), kd);
 			bb *= 1.0 + 0.30 * pow(1.0 - ndvC, 1.5);
 			bb *= 0.62 + 0.76 * crest;
+			bb *= 1.0 + clamp(dot(ch + sw, vec2(0.45, 0.80)) * 3.2, -0.38, 0.65);     // the faces of the chop: lit toward the sky, dark toward the eye
 			bb *= 0.90 + 0.20 * (macro - 0.5) * 2.0;
 			body = mix(bb, vec3(0.105, 0.118, 0.094), 0.30 * (1.0 - smoothstep(200.0, 1000.0, sd))) + u_HzmWetSkyZ.rgb * 0.02;
+			if (u_HzmFx2.w > 0.0 && sd < 1000.0)
+			{
+				// blood in the wash: thin red streaks drawn out along the shore, drifting (the painted blood layer of the
+				// waterline sheet lay on the new water as broad dark blotches and is not drawn with it)
+				float bz = smoothstep(10.0, 130.0, sd) * (1.0 - smoothstep(450.0, 1000.0, sd));
+				float bn = texture2D(u_HzmFloeMap, vec2(P.x / 1100.0 + 0.003 * t, P.y / 420.0 + 0.19)).r + 0.5 * texture2D(u_HzmFloeMap, vec2(P.x / 330.0, P.y / 170.0 - 0.006 * t)).g - 0.25;
+				body = mix(body, vec3(0.115, 0.012, 0.010), smoothstep(0.57, 0.73, bn) * bz * 0.42 * u_HzmFx2.w);
+			}
 		}
 		// [2026-11-13] water extras, item 3: SOFT SHORE EDGE. Where the bed (or a step, a hull, a quay foot) comes up to the
 		// surface, the water thins over it - by the eye ray's path through the water, so a grazing view does not open a wide
@@ -633,7 +653,8 @@ void main()
 			if (gapOwn > 1.5 && gapOwn < 1000.0)
 			{
 				vec3  bed = texelFetch(u_HzmSceneColor, ivec2(gl_FragCoord.xy), 0).rgb;
-				float trn = exp(-pathL * (0.10 + 0.90 * swThin) / 60.0) * (1.0 - smoothstep(1400.0, 2400.0, dist)) * (1.0 - smoothstep(500.0, 1150.0, sd));     // none left at the seam with the sea (its bed is unknown)
+				float trn = exp(-pathL * (0.10 + 0.90 * swThin) / 60.0) * (1.0 - smoothstep(1400.0, 2400.0, dist)) * (1.0 - smoothstep(500.0, 1150.0, sd));
+				trn *= 0.25 + 0.75 * smoothstep(0.05, 0.42, E.z);     // from the sand, at a low angle, water is its surface: the waterline must read     // none left at the seam with the sea (its bed is unknown)
 				body = mix(body, bed * vec3(0.34, 0.56, 0.52) * (0.45 + 0.55 * trn), trn * 0.85);
 			}
 		}
@@ -813,8 +834,8 @@ void main()
 		{
 			// [omahawater] the water covers what it covers completely (its see-through is in its colour); landward of the
 			// swash front only the sand it left wet: a third darker, the sky on it while it is fresh, and the foam line
-			float Fs  = min(0.03 + 1.5 * pow(1.0 - max(E.z, 0.0), 5.0), 0.55) * swShn;
-			float aS  = 1.0 - (1.0 - 0.32 * swWet) * (1.0 - Fs) * (1.0 - swLeft);
+			float Fs  = min(0.03 + 1.5 * pow(1.0 - max(E.z, 0.0), 5.0), 0.50) * max(swShn, 0.35 * swWet);
+			float aS  = 1.0 - (1.0 - 0.46 * swWet) * (1.0 - Fs) * (1.0 - swLeft);
 			vec3  cS  = envc * Fs * (1.0 - swLeft) + mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.66 * swLeft;
 			cS = mix(cS, u_GlobalFogColor.rgb * aS, fC);
 			float aB  = farK * u_HzmCold0.y * u_HzmWater.x * ramp;
