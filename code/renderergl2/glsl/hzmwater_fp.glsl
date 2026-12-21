@@ -330,7 +330,10 @@ void main()
 		// and dark, slow, hold at any distance)
 		float big  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 2900.0 + 0.004 * t, P.y / 1300.0 - 0.011 * t))).g + 0.5 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 1100.0, P.y / 520.0 - 0.017 * t) + vec2(0.37, 0.11))).r - 0.75;
 		fac = clamp(fac + 0.9 * big, 0.0, 1.0);
-		vec3  mir  = murk * clamp(0.74 + 0.50 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.22 * sw6 + 0.85 * big, 0.22, 1.75) + sky * 0.19 * fac;
+		// (and wave-sized streaks lying along the shore, running in with the swell: the surface reads as a surface)
+		float mid  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 760.0 + 0.002 * t, P.y / 150.0 - 0.035 * t))).b - 0.5;
+		fac = clamp(fac + 0.5 * mid, 0.0, 1.0);
+		vec3  mir  = murk * clamp(0.74 + 0.50 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.22 * sw6 + 0.85 * big + 0.55 * mid, 0.22, 1.75) + sky * 0.19 * fac;
 		vec3  thr  = sky;
 		if (u_HzmCont2.w > 0.5)
 		{
@@ -775,7 +778,8 @@ void main()
 				{
 					// streaks inside slow clouds of it (the shallows where the men fall): not a field of it across the sea
 					float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
-					bldK = smoothstep(0.46, 0.80, bcl) * (0.34 + 0.56 * smoothstep(0.36, 0.74, bn)) * bz * u_HzmFx2.w;
+					float bgr = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 2600.0 + 0.61, P.y / 5200.0 + 0.27))).r;     // stretches of shore with much of it and stretches with little
+					bldK = smoothstep(0.46, 0.80, bcl) * (0.34 + 0.56 * smoothstep(0.36, 0.74, bn)) * mix(0.30, 1.0, smoothstep(0.36, 0.60, bgr)) * bz * u_HzmFx2.w;
 				}
 				if (bLive)
 				{
@@ -785,7 +789,7 @@ void main()
 					qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
 					float bs = HzmBlood(u_HzmBlood0, qb) + HzmBlood(u_HzmBlood1, qb) + HzmBlood(u_HzmBlood2, qb)
 					         + HzmBlood(u_HzmBlood3, qb) + HzmBlood(u_HzmBlood4, qb) + HzmBlood(u_HzmBlood5, qb);
-					bldK = max(bldK, smoothstep(0.08, 1.00, bs * (0.25 + 1.5 * bn)) * 0.80);     // soft-edged: it thins out, it has no rim; dense round the body it comes from
+					bldK = max(bldK, smoothstep(0.10, 0.62, bs * (0.30 + 1.4 * bn)) * 0.84);     // soft-edged: it thins out, it has no rim; dense round the body it comes from
 				}
 				// (its colour goes on after the see-through shallows, below: over the sand the bed showed through it and it was gone)
 			}
@@ -838,6 +842,10 @@ void main()
 			// in the shallows and darkening only as the water deepens; where the sand shows through, the sand is stained.
 			vec3 bcol = mix(vec3(0.42, 0.035, 0.030), vec3(0.20, 0.016, 0.014), smoothstep(120.0, 700.0, sd)) * (0.80 + 0.40 * crest);
 			body = mix(body, mix(bcol, body * vec3(1.15, 0.20, 0.18), trnB), min(bldK, 0.88));
+			// half-strength blood over teal water mixes to grey (red and teal are opposites): the thin edge of a cloud is
+			// lifted in red and cut in green and blue so that it thins out as red, not as an oily grey rim
+			float bmid = 4.0 * min(bldK, 0.88) * (1.0 - min(bldK, 0.88));
+			body = max(body * vec3(1.0, 1.0 - 0.28 * bmid, 1.0 - 0.28 * bmid) + vec3(0.050, 0.0, 0.0) * bmid, vec3(0.0));
 		}
 
 		vec3 Rc = reflect(-E, Nn);
@@ -1001,7 +1009,8 @@ void main()
 				vec2  nuv = suv + vec2(cos(ang), sin(ang)) * rpx * u_HzmCont3.zw;
 				// [omahawater] a tap off the screen fetched nothing (depth 0 = at the camera) and counted as an occluder: with
 				// the eye low over the water a pale frame ran along the bottom and side edges of the screen
-				if (nuv.x <= 0.0 || nuv.x >= 1.0 || nuv.y <= 0.0 || nuv.y >= 1.0)
+				// (beach only: with r_hzmWaterOmaha 0 the picture is the shipped one to the pixel, that frame included)
+				if (beach && (nuv.x <= 0.0 || nuv.x >= 1.0 || nuv.y <= 0.0 || nuv.y >= 1.0))
 				{
 					continue;
 				}
