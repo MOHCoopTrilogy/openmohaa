@@ -52,6 +52,13 @@ uniform vec4      u_HzmBoat1;       // boat A (heading x, y, half beam, 0)
 uniform vec4      u_HzmBoat2;       // boat B
 uniform vec4      u_HzmBoat3;
 uniform sampler2D u_HzmSceneColor;  // the opaque scene under the water (copied with the depth snapshot)
+uniform vec4      u_HzmFx1;         // [omahawater] beach: (screen-space reflection steps, 0 = off; -, -, -)
+uniform vec4      u_HzmBlood0;      // [omahawater] blood clouds in the beach water: (x, y, age, amount), amount 0 = none
+uniform vec4      u_HzmBlood1;
+uniform vec4      u_HzmBlood2;
+uniform vec4      u_HzmBlood3;
+uniform vec4      u_HzmBlood4;
+uniform vec4      u_HzmBlood5;
 uniform vec4      u_HzmFx2;         // [2026-11-13] Omaha surf zone: (on, still-water edge y, beach slope, 0)
 
 varying vec3      var_Position;
@@ -144,6 +151,17 @@ vec4 HzmWake(vec4 b0, vec4 b1, vec3 P, float fpx)
 // [2026-11-13, user: 'take another stab at the shore waves'] ONE SWELL TRAIN ARRIVING AT OMAHA BEACH, analytic and
 // per pixel (the sheets have 64 vertices: nothing can be displaced, so the relief is shading + foam, which this pass
 // can do and the old shader-stage attempts could not - they had no normals and a zenith sun, bug-2524/2525).
+// [omahawater] one blood cloud at q: it spreads with the root of its age, is drawn out along the shore and carried
+// down it (1.4 u/s, the same drift tr_hzm_water.c merges new wounds by), and thins as it grows
+float HzmBlood(vec4 b, vec2 q)
+{
+	if (b.w <= 0.0)
+		return 0.0;
+	float r = 20.0 + 30.0 * sqrt(b.z);
+	vec2  d = (q - b.xy - vec2(1.4 * b.z, 0.0)) * vec2(0.62, 1.0) / r;
+	return b.w * exp(-dot(d, d) * 1.7) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(50.0, 80.0, b.z)) * pow(20.0 / r, 0.42);
+}
+
 // d = seaward distance from the still-water edge, h = d * slope. Shallow-water travel time tau = 2 sqrt(d / (g s)), so
 // crests slow and bunch up as they come in, and the phase stays continuous from the open sea to the edge. Height
 // shoals by Green's law (h^-1/4) until it reaches 0.78 h, where it breaks and runs on as a bore of ~0.55 h. Before the
@@ -493,6 +511,7 @@ void main()
 		float swShn  = 0.0;       // its sheen
 		float swLeft = 0.0;       // the foam line left at the top of the run-up
 		float surge  = 0.0;       // 1 as a crest passes (the foam collars pulse with it)
+		float bldK   = 0.0;       // blood in this water (the froth over it turns pink)
 		float swBack = 0.0;       // 1 = backwash on the sand (the lee side of a post is seaward)
 		if (beach)
 		{
@@ -630,7 +649,15 @@ void main()
 				// waterline sheet lay on the new water as broad dark blotches and is not drawn with it)
 				float bz = smoothstep(10.0, 130.0, sd) * (1.0 - smoothstep(450.0, 1000.0, sd));
 				float bn = texture2D(u_HzmFloeMap, vec2(P.x / 1100.0 + 0.003 * t, P.y / 420.0 + 0.19)).r + 0.5 * texture2D(u_HzmFloeMap, vec2(P.x / 330.0, P.y / 170.0 - 0.006 * t)).g - 0.25;
-				body = mix(body, vec3(0.115, 0.012, 0.010), smoothstep(0.57, 0.73, bn) * bz * 0.42 * u_HzmFx2.w);
+				bldK = smoothstep(0.57, 0.73, bn) * bz * 0.30 * u_HzmFx2.w;
+				// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
+				// noise that streaks the wash tears it into tendrils
+				vec2  qb = P.xy + (texture2D(u_HzmFloeMap, P.xy / 290.0 + vec2(0.002, 0.005) * t).gb - vec2(0.5)) * 150.0;
+				qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
+				float bs = HzmBlood(u_HzmBlood0, qb) + HzmBlood(u_HzmBlood1, qb) + HzmBlood(u_HzmBlood2, qb)
+				         + HzmBlood(u_HzmBlood3, qb) + HzmBlood(u_HzmBlood4, qb) + HzmBlood(u_HzmBlood5, qb);
+				bldK = max(bldK, smoothstep(0.08, 0.80, bs * (0.50 + 1.1 * bn)) * 0.80);
+				body = mix(body, vec3(0.125, 0.012, 0.010) * (0.75 + 0.5 * crest), bldK);
 			}
 		}
 		// [2026-11-13] water extras, item 3: SOFT SHORE EDGE. Where the bed (or a step, a hull, a quay foot) comes up to the
@@ -696,6 +723,38 @@ void main()
 			// [2026-11-12] only water on the plane the view was mirrored through (another level would show a shifted picture)
 			float onPlane = (u_HzmFar0.w > 0.5) ? 1.0 - smoothstep(3.0, 6.0, abs(P.z - u_HzmFar0.z)) : 1.0;
 			reflc = mix(reflc, texture2D(u_HzmPlanarMap, clamp(puv, vec2(0.002), vec2(0.998))).rgb, u_HzmCold2.w * onPlane);
+		}
+
+		if (beach && u_HzmFx1.x > 0.5 && u_HzmFx0.x > 2.5 && u_HzmCont2.w > 0.5 && dist < 2600.0 && Fc > 0.07)     // looking down into the water there is no mirror to pay for
+		{
+			// [omahawater, phase 3] REFLECTIONS on the beach, from the scene snapshot the see-through shallows already
+			// take: the craft, the obstacles and the men in the water, mirrored where the mirrored ray finds them on
+			// screen (a few growing steps, jittered per pixel; what is off screen falls back to the sky). No second
+			// scene render. Smoke and spray are drawn after the water and cannot be mirrored this way.
+			vec3  Rr  = normalize(vec3(Rc.xy * 0.75 + reflect(-E, vec3(0.0, 0.0, 1.0)).xy * 0.25, max(Rc.z, 0.07)));
+			float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+			float stp = 12.0 + 0.045 * dist;
+			float sr  = stp * (0.35 + jit);
+			for (int k = 0; k < 8; k++)
+			{
+				if (float(k) >= u_HzmFx1.x)
+					break;
+				vec3  vq = P + Rr * sr - u_ViewOrigin;
+				float dq = dot(vq, u_HzmCont0.xyz);
+				vec2  nq = vec2(dot(vq, u_HzmCont1.xyz) / (max(dq, 1.0) * u_HzmCont0.w), dot(vq, u_HzmCont2.xyz) / (max(dq, 1.0) * u_HzmCont1.w));
+				if (max(abs(nq.x), abs(nq.y)) > 1.0)
+					break;
+				ivec2 iq  = ivec2((nq * 0.5 + vec2(0.5)) / u_HzmCont3.zw);
+				float dnq = u_HzmCont3.y / (u_HzmCont3.x + (2.0 * texelFetch(u_HzmDepthMap, iq, 0).r - 1.0));
+				if (dnq < dq && dq - dnq < 26.0 + 0.7 * sr)
+				{
+					float ek = (1.0 - smoothstep(0.78, 1.0, max(abs(nq.x), abs(nq.y)))) * (1.0 - smoothstep(1700.0, 2600.0, dist));
+					reflc = mix(reflc, texelFetch(u_HzmSceneColor, iq, 0).rgb, 0.85 * ek);
+					break;
+				}
+				sr  += stp;
+				stp *= 1.5;
+			}
 		}
 
 		// glint: the legacy lobe (roughness floor 0.26 + Toksvig + range + haze): a narrower one is sparkle in motion
@@ -815,7 +874,7 @@ void main()
 		wcap = max(wcap, shoreF * 0.75);     // [2026-11-13] water extras: the shore line is foam
 		// [2026-11-13] Omaha surf: white water in the overcast dday2 light - grey-white from the sky it sits under, never
 		// brilliant (bug-2519's bloom budget), lighter where it is fresh
-		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70, clamp(surfF, 0.0, 0.86))
+		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70 * mix(vec3(1.0), vec3(1.0, 0.60, 0.58), min(bldK * 1.5, 1.0)), clamp(surfF, 0.0, 0.86))
 		             : mix(wcol, mix(envc, vec3(0.80, 0.81, 0.80), 0.45) * 0.68, surfF * 0.65);
 		// [v2] impacts and wakes churn the water rather than paint it white: aerated water is the water's own colour lifted
 		// toward what it reflects, lit by the same baked light, so it stays dim at night and grey under an overcast sky

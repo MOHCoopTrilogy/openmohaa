@@ -1255,6 +1255,12 @@ typedef enum
 	UNIFORM_HZMBOAT1,
 	UNIFORM_HZMBOAT2,
 	UNIFORM_HZMBOAT3,
+	UNIFORM_HZMBLOOD0,		// [omahawater] six blood clouds in the beach water: (x, y, age, amount), amount 0 = empty
+	UNIFORM_HZMBLOOD1,
+	UNIFORM_HZMBLOOD2,
+	UNIFORM_HZMBLOOD3,
+	UNIFORM_HZMBLOOD4,
+	UNIFORM_HZMBLOOD5,
 	UNIFORM_HZMSCENECOLOR,	// sampler, TB_NORMALMAP in the water program: the scene colour snapshot (shore)
 	UNIFORM_HZMWATERMASK,	// sampler, TB_DELUXEMAP: the water-proximity mask (caustics)
 

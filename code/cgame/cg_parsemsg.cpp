@@ -1437,6 +1437,11 @@ void CG_AddBulletImpacts()
     }
 
     if (flesh_impact_count) {
+        // HZM [omahawater] a man hit at the waterline bleeds into it: the gl2 water pass keeps the hits that are at Omaha's
+        // water and lets a cloud spread from each (tr_hzm_water.c HZM_WaterBloodAdd). At most two a frame.
+        for (i = 0; i < flesh_impact_count && i < 2; i++) {
+            CG_HZMWaterHit(flesh_impact_pos[i], 2);
+        }
         if (flesh_impact_count > 1) {
             fImpSndDistRA  = 9999.0;
             fImpSndDistRB  = 9999.0;

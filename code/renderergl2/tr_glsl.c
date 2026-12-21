@@ -348,6 +348,12 @@ static uniformInfo_t uniformsInfo[] =
 	{ "u_HzmBoat1",        GLSL_VEC4 },
 	{ "u_HzmBoat2",        GLSL_VEC4 },
 	{ "u_HzmBoat3",        GLSL_VEC4 },
+	{ "u_HzmBlood0",       GLSL_VEC4 },
+	{ "u_HzmBlood1",       GLSL_VEC4 },
+	{ "u_HzmBlood2",       GLSL_VEC4 },
+	{ "u_HzmBlood3",       GLSL_VEC4 },
+	{ "u_HzmBlood4",       GLSL_VEC4 },
+	{ "u_HzmBlood5",       GLSL_VEC4 },
 	{ "u_HzmSceneColor",   GLSL_INT },
 	{ "u_HzmWaterMask",    GLSL_INT },
 };
@@ -701,7 +707,7 @@ static qboolean GLSL_VerboseDump(void)
 
 // HZM [2026-09-28, bug-3179] the per-stage shader text buffer of GLSL_InitGPUShader (header + source + NUL must fit).
 // glsl_variant_lint.py parses this define: keep it a plain decimal literal.
-#define HZM_GLSL_TEXT_MAX 65536
+#define HZM_GLSL_TEXT_MAX 98304
 
 static int GLSL_LoadGPUShaderText(const char *name, const char *fallback,
 	GLenum shaderType, char *dest, int destSize)

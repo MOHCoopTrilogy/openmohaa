@@ -3840,6 +3840,46 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
             model.lightingOrigin[2] += lift;
         }
     }
+    // HZM [omahawater, phase 2] THE DEAD IN OMAHA'S SURF. A man killed in the water came to rest on the sea bed, up to 56 u
+    // under a surface that is no longer glass (the gl2 beach water is opaque offshore): out of sight. The dead float: a few
+    // seconds after the kill the body comes up to lie awash, and rises and falls with the 6.25 s swell, its phase running
+    // shoreward like the waves. Drawn only, like the terrain lift above: the server rest point is kept. Only with the
+    // reworked Omaha water (gl2, r_hzmWaterOmaha / r_hzmWaterSurf not 0), so the shipped look keeps its bodies on the bed.
+    // cg_hzmSurfBodies 0 = off.
+    {
+    static int s_deadT[MAX_GENTITIES];     // cg.time an entity was first seen dead, 0 while it lives
+    if (s1->number >= 0 && s1->number < MAX_GENTITIES && !(s1->eFlags & EF_DEAD)) {
+        s_deadT[s1->number] = 0;
+    } else if (s1->number >= 0 && s1->number < MAX_GENTITIES && strstr(cgs.mapname, "m3l1a")) {
+        static cvar_t *pOn = NULL, *pRen, *pOm, *pSf;
+        if (!pOn) {
+            pOn  = cgi.Cvar_Get("cg_hzmSurfBodies", "1", 0);
+            pRen = cgi.Cvar_Get("cl_renderer", "", 0);
+            pOm  = cgi.Cvar_Get("r_hzmWaterOmaha", "-1", 0);
+            pSf  = cgi.Cvar_Get("r_hzmWaterSurf", "-1", 0);
+        }
+        if (s_deadT[s1->number] <= 0 || cg.time < s_deadT[s1->number] || cg.time - s_deadT[s1->number] > 600000) {
+            s_deadT[s1->number] = cg.time;
+        }
+        if (pOn->integer && pOm->integer != 0 && pSf->integer != 0 && strstr(pRen->string, "opengl2")
+            && model.origin[1] > -7000.0f && model.origin[1] < -900.0f) {
+            float y   = model.origin[1];
+            float wz  = (y <= -2160.0f) ? -520.0f : -520.0f + 41.0f * (y + 2160.0f) / 1392.0f;
+            float d   = wz - model.origin[2];
+            float age = (cg.time - s_deadT[s1->number]) * 0.001f;
+            if (d > 14.0f && d < 80.0f && age > 2.5f) {
+                float k  = (age - 2.5f) / 4.0f;
+                float up;
+                k  = k > 1.0f ? 1.0f : k;
+                k  = k * k * (3.0f - 2.0f * k);
+                up = (d - 11.0f) * k + 2.6f * k * (float)sin(6.2831853 * (cg.time / 6250.0 - (double)y / 1900.0) + s1->number * 0.7);
+                model.origin[2] += up;
+                model.oldorigin[2] += up;
+                model.lightingOrigin[2] += up;
+            }
+        }
+    }
+    }
     // calculate the radius
     VectorSubtract(vMins, vMaxs, vTmp);
     model.radius = VectorLength(vTmp) * 0.5;

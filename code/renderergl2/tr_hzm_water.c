@@ -1113,6 +1113,12 @@ static hzmFxBoat_t	s_fxBoat[8];
 static struct { const void *tiki; int boat; } s_fxTikiCache[64];
 static int			s_fxTikiN;
 static double		s_fxDbgHitT;
+#define HZM_FX_BLOOD 6
+typedef struct { float x, y, amt; double t0; } hzmFxBlood_t;
+static hzmFxBlood_t	s_fxBlood[HZM_FX_BLOOD];
+static vec4_t		s_fxBloodU[HZM_FX_BLOOD];
+static double		s_fxDbgBloodT;
+#define HZM_BLOOD_LIFE 80.0f
 
 /*
 a water shader whose retail stages write depth (t1l3's canal_water) is already in the depth buffer - and so in the depth
@@ -1163,6 +1169,7 @@ water against the sand in one ruled line). With the pass off (r_hzmWater 0, gl1)
 */
 static cvar_t	*r_hzmWaterOmaha;
 static cvar_t	*r_hzmWaterBlood;         // the beach: blood streaks in the wash (1), 0 = none
+static cvar_t	*r_hzmWaterReflect;       // the beach: screen-space reflections of what stands in the water: 0 off, 1 (5 steps), 2 (8 steps)
 static qboolean	s_omahaAuto;              // m3l1a / m3l1b: r_hzmWaterOmaha -1 means on
 static qboolean HZM_WaterOmahaOn( void )
 {
@@ -1319,6 +1326,51 @@ static void R_HZMWaterBeachBuild( void )
 		}
 	}
 	ri.Printf( PRINT_ALL, "^~^~^ HZMBEACH map %s sheet y %.0f..%.0f z %.0f..%.0f (%d verts)\n", tr.world->baseName, s_surfSeamY, s_surfEdgeY, s_surfSeamZ, s_surfEdgeZ, nv );
+}
+
+/*
+[omahawater, phase 2] LIVE BLOOD. A man hit at Omaha's water (cgame: every flesh impact, kind 2) starts a cloud in it, or
+feeds the one already there: six clouds, each spreading, drifting along the shore and thinning out over 80 s
+(hzmwater_fp HzmBlood). Only hits at the water of the beach maps count: between the sea's outer bound and the land edge
+of the waterline sheet, and from wading depth below the surface to a standing man's chest above it.
+*/
+static void HZM_WaterBloodAdd( float x, float y, float z, double now )
+{
+	int		i, best = 0;
+	float	wz, bestW = 1e30f;
+
+	if ( !s_surfMap || !HZM_WaterSurfOn() ) {
+		return;
+	}
+	if ( x < s_seaRect[0] || x > s_seaRect[2] || y < s_seaRect[1] || y > s_surfEdgeY - 24.0f ) {
+		return;
+	}
+	wz = ( y <= s_surfSeamY ) ? s_surfSeamZ
+	     : s_surfSeamZ + ( s_surfEdgeZ - s_surfSeamZ ) * ( y - s_surfSeamY ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
+	if ( z < wz - 70.0f || z > wz + 64.0f ) {
+		return;
+	}
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		hzmFxBlood_t	*b = &s_fxBlood[i];
+		float			age = (float)( now - b->t0 ), w;
+		qboolean		live = ( b->amt > 0.0f && age >= 0.0f && age < HZM_BLOOD_LIFE );
+		if ( live && ( b->x + 1.4f * age - x ) * ( b->x + 1.4f * age - x ) + ( b->y - y ) * ( b->y - y ) < 90.0f * 90.0f ) {
+			// the same man, or the man next to him: one cloud, fed (and pulled a little toward the new wound)
+			b->amt = MIN( b->amt + 0.35f, 2.0f );
+			b->x += ( x - ( b->x + 1.4f * age ) ) * 0.3f;
+			b->y += ( y - b->y ) * 0.3f;
+			return;
+		}
+		w = live ? b->amt * ( 1.0f - age / HZM_BLOOD_LIFE ) : -1.0f;
+		if ( w < bestW ) {
+			bestW = w;
+			best = i;
+		}
+	}
+	s_fxBlood[best].x = x;
+	s_fxBlood[best].y = y;
+	s_fxBlood[best].amt = 0.7f;
+	s_fxBlood[best].t0 = now;
 }
 
 static int HZM_WaterFxCvar( const cvar_t *cv )
@@ -1528,7 +1580,9 @@ static void HZM_WaterFxFrame( void )
 			int id, kind;
 			float x, y, z;
 			if ( sscanf( s, "%d %f %f %f %d", &id, &x, &y, &z, &kind ) == 5 ) {
-				if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
+				if ( s_fxHitLastId >= 0 && id > s_fxHitLastId && kind == 2 ) {
+					HZM_WaterBloodAdd( x, y, z, now );
+				} else if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
 					hzmFxHit_t *hh = &s_fxHit[s_fxHitNext++ % HZM_FX_HITS];
 					VectorSet( hh->p, x, y, z );
 					hh->t0 = now;
@@ -1565,6 +1619,25 @@ static void HZM_WaterFxFrame( void )
 			HZM_V4( s_fxHitU[i], hh->p[0], hh->p[1], hh->p[2], age + 16.0f * hh->kind );
 		} else {
 			HZM_V4( s_fxHitU[i], 0.0f, 0.0f, 0.0f, -1.0f );
+		}
+	}
+
+	// r_hzmWaterFxDbg 8: a wound in the water 260 u ahead of the eye every 9 s (captures without a firefight)
+	if ( ( dbg & 8 ) && s_surfMap && now - s_fxDbgBloodT > 9.0 ) {
+		const float *o = backEnd.viewParms.or.origin, *f = backEnd.viewParms.or.axis[0];
+		float fl = sqrtf( f[0] * f[0] + f[1] * f[1] ) + 1e-4f;
+		float by = o[1] + f[1] / fl * 260.0f;
+		s_fxDbgBloodT = now;
+		HZM_WaterBloodAdd( o[0] + f[0] / fl * 260.0f, by,
+		                   ( by <= s_surfSeamY ) ? s_surfSeamZ : s_surfSeamZ + ( s_surfEdgeZ - s_surfSeamZ ) * ( by - s_surfSeamY ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f ), now );
+	}
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		const hzmFxBlood_t	*b = &s_fxBlood[i];
+		float				age = (float)( now - b->t0 );
+		if ( b->amt > 0.0f && age >= 0.0f && age < HZM_BLOOD_LIFE ) {
+			HZM_V4( s_fxBloodU[i], b->x, b->y, age, b->amt );
+		} else {
+			HZM_V4( s_fxBloodU[i], 0.0f, 0.0f, 0.0f, 0.0f );
 		}
 	}
 
@@ -1799,6 +1872,7 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterSurf = ri.Cvar_Get( "r_hzmWaterSurf", "-1", 0 );
 	r_hzmWaterOmaha = ri.Cvar_Get( "r_hzmWaterOmaha", "-1", 0 );     // -1 = AUTO = on for m3l1a / m3l1b (omahawater 2026-12-20), 0 = the v1.10.79 water
 	r_hzmWaterBlood = ri.Cvar_Get( "r_hzmWaterBlood", "1", 0 );
+	r_hzmWaterReflect = ri.Cvar_Get( "r_hzmWaterReflect", "1", 0 );
 	R_HZMWaterBeachBuild();
 	hzmSurfHideShader = NULL;
 	hzmSurfHideOn = qfalse;
@@ -2286,6 +2360,15 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 					}
 					for ( h = 0; h < 4; h++ ) {
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMBOAT0 + h, ripOn ? s_fxBoatU[h] : zero );
+					}
+					{
+						vec4_t	fx1;
+						int		rq = r_hzmWaterReflect ? r_hzmWaterReflect->integer : 0;
+						HZM_V4( fx1, ( beach && beachSee && rq > 0 ) ? ( rq > 1 ? 8.0f : 5.0f ) : 0.0f, 0.0f, 0.0f, 0.0f );
+						GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, fx1 );
+					}
+					for ( h = 0; h < HZM_FX_BLOOD; h++ ) {
+						GLSL_SetUniformVec4( sp, UNIFORM_HZMBLOOD0 + h, ( beach && r_hzmWaterBlood && r_hzmWaterBlood->value > 0.0f ) ? s_fxBloodU[h] : zero );
 					}
 					GL_BindToTMU( shoreOn ? tr.hzmWaterColorImage : tr.whiteImage, TB_NORMALMAP );
 					{
