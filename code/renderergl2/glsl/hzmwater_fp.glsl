@@ -760,8 +760,8 @@ void main()
 			bb *= 0.90 + 0.20 * (macro - 0.5) * 2.0;
 			body = mix(bb, vec3(0.105, 0.118, 0.094), 0.30 * (1.0 - smoothstep(200.0, 1000.0, sd))) + u_HzmWetSkyZ.rgb * 0.02;
 			// blood in the wash, and round the men who bleed into the water. The live clouds reach as far out as men die
-			// (2400 u), but only the pixels within reach of one pay for them: over the whole of that water the lookups cost
-			// 1.5 ms at the obstacles (session s10)
+			// (2400 u), but only the pixels within reach of one pay for them (with the lookups run over all of that water the
+			// frame at the obstacles measured 1.6 ms over shipped, session s10; it was 0.1 before the reach was widened)
 			float bz = smoothstep(-30.0, 40.0, sd) * (1.0 - smoothstep(180.0, 700.0, sd));     // the wash and the first of the wading water, thinning seaward
 			bool  bLive = u_HzmFx2.w > 0.0 && sd < 2400.0
 			              && (HzmBloodNear(u_HzmBlood0, P.xy) || HzmBloodNear(u_HzmBlood1, P.xy) || HzmBloodNear(u_HzmBlood2, P.xy)
