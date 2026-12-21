@@ -63,6 +63,28 @@ float HzmCaustic(vec2 p, float t)
 	return ca * 0.55 + cb * 0.35 + ca * cb * 0.9;
 }
 
+// [omahawater 2026-12-21, coordinator: 'a net of thin straight cracks (cracked glass)'] THE BEACH has its own pattern. The
+// cell borders above are straight segments; here the plane is bent first (two slow sine swells each way, so every line
+// is a curve and keeps changing its bend), the lines are soft-shouldered glows instead of thin strokes, their width and
+// their brightness wander from place to place, and the whole net drifts shoreward with the water. Other maps keep
+// HzmCaustic as it shipped.
+float HzmCausticBeach(vec2 p, float t)
+{
+	vec2  w  = p + vec2(2.2, 3.4) * t;     // drift, u/s
+	vec2  q  = w + 11.0 * vec2(sin(w.y / 37.0 + 0.31 * t) + 0.6 * sin(w.y / 17.0 - 0.23 * t + 1.3) + 0.5 * sin((w.x + w.y) / 53.0 + 0.17 * t),
+	                           sin(w.x / 41.0 - 0.27 * t + 0.7) + 0.6 * sin(w.x / 19.0 + 0.21 * t + 2.1) + 0.5 * sin((w.x - w.y) / 47.0 - 0.19 * t));
+	float a  = HzmCell(q / 40.0, t * 0.55, 0.0);
+	float b  = HzmCell((q + 9.0 * vec2(a, -a)) / 25.0 + vec2(0.37, 0.71), t * 0.70, 17.0);     // the fine net is pulled about by the coarse one
+	// width and brightness wander (slow, large): nowhere two neighbouring lines alike
+	float wd = 0.5 + 0.5 * sin(w.x / 71.0 + 0.13 * t) * sin(w.y / 59.0 - 0.11 * t + 1.9);
+	float br = 0.5 + 0.5 * sin(w.x / 113.0 - 0.09 * t + 0.8) * sin(w.y / 89.0 + 0.07 * t);
+	float wa = mix(0.10, 0.26, wd);
+	float wb = mix(0.12, 0.30, 1.0 - wd);
+	float ca = exp(-a * a / (wa * wa));
+	float cb = exp(-b * b / (wb * wb));
+	return (ca * 0.50 + cb * 0.30 + ca * cb * 0.85) * mix(0.45, 1.25, br);
+}
+
 void main()
 {
 	float zs  = texelFetch(u_TextureMap, ivec2(gl_FragCoord.xy), 0).r;
@@ -121,7 +143,7 @@ void main()
 		// below the waterline: strongest just under the surface, gone by 110 u; nothing on faces turned down
 		float kb = exp(dz / 50.0) * smoothstep(-110.0, -80.0, dz) * smoothstep(0.5, 4.0, -dz) * smoothstep(-0.6, -0.2, Nn.z);
 		vec2  p  = W.xy + vec2(0.6, -0.4) * W.z * wall;
-		c = HzmCaustic(p, t) * kb;
+		c = (bch ? HzmCausticBeach(p, t) : HzmCaustic(p, t)) * kb;
 	}
 	else
 	{

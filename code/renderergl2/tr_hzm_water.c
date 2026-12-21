@@ -1168,7 +1168,7 @@ and painted crest, the sand strip's painted wet line and foam; and the sheet's f
 water against the sand in one ruled line). With the pass off (r_hzmWater 0, gl1) all of them draw as before.
 */
 static cvar_t	*r_hzmWaterOmaha;
-static cvar_t	*r_hzmWaterBlood;         // the beach: blood streaks in the wash (1), 0 = none
+static cvar_t	*r_hzmWaterBlood;         // the beach: blood in the water. 1 = on (dark, small clouds), 2 = the strong bright blood of the 2026-12-21 stills (kept for comparison), 0 = none
 static cvar_t	*r_hzmWaterBelow;         // the beach: the pass draws the surface from below too (bright window overhead, dark mirror beyond it) and light patterns play on the bed while the eye is under water; 0 = the painted underside, as shipped
 static cvar_t	*r_hzmWaterReflect;       // the beach: screen-space reflections of what stands in the water: 0 off, 1 (5 steps), 2 (8 steps) - and off with the menu's Real Reflections row (r_hzmReflect 0)
 static qboolean	s_omahaAuto;              // m3l1a / m3l1b: r_hzmWaterOmaha -1 means on
