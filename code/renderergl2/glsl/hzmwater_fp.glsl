@@ -170,7 +170,7 @@ float HzmBlood(vec4 b, vec2 q)
 		return 0.0;
 	float r = 20.0 + 30.0 * sqrt(b.z);
 	vec2  d = (q - b.xy - vec2(1.4 * b.z, 0.0)) * vec2(0.62, 1.0) / r;
-	return b.w * exp(-dot(d, d) * 1.7) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(50.0, 80.0, b.z)) * pow(20.0 / r, 0.42);
+	return min(b.w, 1.5) * exp(-dot(d, d) * 1.7) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(50.0, 80.0, b.z)) * pow(20.0 / r, 0.42);
 }
 
 // is q within reach of this cloud at all (its spread, the 85 u the wash tears it by)? No exp, no texture: the test that
@@ -785,7 +785,7 @@ void main()
 					qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
 					float bs = HzmBlood(u_HzmBlood0, qb) + HzmBlood(u_HzmBlood1, qb) + HzmBlood(u_HzmBlood2, qb)
 					         + HzmBlood(u_HzmBlood3, qb) + HzmBlood(u_HzmBlood4, qb) + HzmBlood(u_HzmBlood5, qb);
-					bldK = max(bldK, smoothstep(0.03, 0.70, bs * (0.50 + 1.1 * bn)) * 0.88);     // soft-edged: it thins out, it has no rim; dense round the body it comes from
+					bldK = max(bldK, smoothstep(0.08, 1.00, bs * (0.25 + 1.5 * bn)) * 0.80);     // soft-edged: it thins out, it has no rim; dense round the body it comes from
 				}
 				// (its colour goes on after the see-through shallows, below: over the sand the bed showed through it and it was gone)
 			}
