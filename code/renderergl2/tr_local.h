@@ -755,6 +755,7 @@ typedef struct shader_s {
 	int			hzmWaterPreset;			// HZM water pass: HZM_WPRESET_* for the loaded map (0 = the plain reflection layer)
 	float		hzmWaterZ;				// HZM water pass: mean height of this shader's world water surfaces (the mirrored view is for one height)
 	float		hzmWaterScale;			// HZM water pass: 0.12..1 swell scale from the size of the water body this shader covers
+	int			hzmBeachHide;			// HZM Omaha beach: bit n = stage n is not drawn while the beach draws, 0x40000000 = no CPU deform (tr_hzm_water.c HZM_WaterBeachTag)
 	int			hzmReflect;				// HZM real reflections: 1 glass, 2 metal - a world shader whose first stage is an env stage (tr_hzm_reflect.c)
 	int			hzmGvClass;				// HZM ground variety: 0 none, 1 macro, 2 macro + hex (tr_hzm_groundvar.c)
 	float		hzmGvPeriod;			// HZM ground variety: world units per texture repeat (generated list)

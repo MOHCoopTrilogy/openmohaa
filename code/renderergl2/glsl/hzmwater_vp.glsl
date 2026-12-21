@@ -20,6 +20,7 @@ uniform mat4    u_ModelMatrix;
 varying vec3    var_Position;
 varying vec2    var_LightTex;
 varying vec2    var_St;          // the RAW texcoord (before any tcMod), for the shoreline alpha ramp
+varying float   var_NormalUp;    // [omahawater] the same normal's direction alone (the Omaha sea mesh keeps its wave amplitude in the normal's length)
 varying float   var_NormalZ;     // the BSP face's own (wound) normal: a cull-none underside reads < 0
 
 #if defined(USE_DEFORM_VERTEXES)
@@ -89,5 +90,11 @@ void main()
 	var_Position = (u_ModelMatrix * vec4(position, 1.0)).xyz;
 	var_LightTex = attr_TexCoord1.xy;
 	var_St       = attr_TexCoord0.xy;
-	var_NormalZ  = (u_ModelMatrix * vec4(attr_Normal, 0.0)).z;
+	// [omahawater] var_NormalUp: its direction only. The Omaha sea mesh carries its wave amplitude in the LENGTH of its
+	// normals (0.001 .. 0.99, docs/tools/gen_coop_sea.py), so the raw z failed the fragment shader's 'horizontal face'
+	// test on nearly the whole mesh and the pass never drew on Omaha's open sea. The reworked Omaha water tests the
+	// direction; everything else (and r_hzmWaterOmaha 0) keeps the raw z, so nothing shipped changes
+	vec3 nrmW = (u_ModelMatrix * vec4(attr_Normal, 0.0)).xyz;
+	var_NormalZ  = nrmW.z;
+	var_NormalUp = nrmW.z / max(length(nrmW), 0.00001);
 }

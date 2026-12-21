@@ -2188,6 +2188,7 @@ static void RB_HZM_FireDarkenStage( shaderCommands_t *input, shaderProgram_t *sp
 }
 
 static qboolean hzmWaterMidDone;
+qboolean RB_HZMBeachActive( void );     // tr_hzm_water.c: the Omaha beach draws in this view
 
 /*
 ================
@@ -2288,6 +2289,14 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 		{
 			hzmWaterMidDone = qtrue;
 			RB_HZMWaterPass( deformGen, deformParams );
+		}
+
+		// HZM Omaha beach (tr_hzm_water.c r_hzmWaterOmaha): the painted wash / foam / crest / wet-line stages the water
+		// pass replaces are not drawn while it is up. After the insertion above: the sheet's pass goes where its first
+		// painted foam stage was, and its blood stage still draws on top.
+		if ( input->shader->hzmBeachHide && ( ( input->shader->hzmBeachHide >> stage ) & 1 ) && RB_HZMBeachActive() )
+		{
+			continue;
 		}
 
 		// HZM gl2 volumetric clouds: the profile sky's (single) talonclouds stage goes through the composite when this
@@ -3715,7 +3724,8 @@ void RB_StageIteratorGeneric( void )
 	}
 
 	RB_HZMWaterPreDeform();     // bug-12035: the water's mirrored plane is measured on the rest geometry
-	if (tess.useInternalVao && !(backEnd.viewParms.flags & VPF_SUNWORLD))   // HZM gl2 P3 (bug-3244): W = rest pose
+	if (tess.useInternalVao && !(backEnd.viewParms.flags & VPF_SUNWORLD)   // HZM gl2 P3 (bug-3244): W = rest pose
+	    && !((tess.shader->hzmBeachHide & 0x40000000) && RB_HZMBeachActive()))   // HZM Omaha beach: the waterline sheet's flap hinge is not applied
 	{
 		RB_DeformTessGeometry();
 	}
