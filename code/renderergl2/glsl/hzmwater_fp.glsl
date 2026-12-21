@@ -545,7 +545,8 @@ void main()
 				surge = exp(-qh * qh / 0.012) * surfK;
 				// white water: the crest and its front face stay whole, the trail behind is what the noise breaks up
 				vec2  qS  = vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660);
-				float nW  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 190.0, P.y / 470.0) + vec2(0.004, 0.011) * t)).b + texture2D(u_HzmFloeMap, HzmSm(vec2(qS.x / 70.0, qS.y / 150.0) + vec2(-0.006, 0.009) * t)).g - 0.5;     // streaked along the run of the water
+				float nW0 = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 190.0, P.y / 470.0) + vec2(0.004, 0.011) * t)).b;
+				float nW  = nW0 + texture2D(u_HzmFloeMap, HzmSm(vec2(qS.x / 70.0, qS.y / 150.0) + vec2(nW0, -nW0) * 0.8 + vec2(-0.006, 0.009) * t)).g - 0.5;     // streaked along the run of the water
 				float edgeK = smoothstep(-30.0, 40.0, sd);     // landward of the still-water edge the trains have no travel time left
 				// each wave breaks in stretches, at other places than the one before it: staggered bands, not one line along the whole beach
 				edgeK *= mix(smoothstep(0.33, 0.47, texture2D(u_HzmFloeMap, vec2(P.x / 1500.0 + 0.37 * floor((t + tau) / 6.25 + 0.5), 0.61)).r), 1.0, 1.0 - smoothstep(120.0, 420.0, sd));
@@ -574,7 +575,8 @@ void main()
 					float upK  = (q < qu) ? 1.0 : max(0.0, 1.0 - (q - qu) / 0.40);     // foam: full on the uprush, dying in the backwash
 					float lw   = max(3.2, fw);
 					float lip  = exp(-(df - 4.0) * (df - 4.0) / (2.0 * lw * lw)) * pow(3.2 / lw, 0.25) * (0.45 + 0.55 * upK);
-					float nL   = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 85.0, P.y / 140.0 + 0.010 * t))).g + texture2D(u_HzmFloeMap, HzmSm(qS / 37.0 - vec2(0.004, 0.006) * t)).b - 0.5;
+					float nL0  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 85.0, P.y / 140.0 + 0.010 * t))).g;
+					float nL   = nL0 + texture2D(u_HzmFloeMap, HzmSm(qS / 43.0 + vec2(nL0, -nL0) * 0.9 - vec2(0.004, 0.006) * t)).b - 0.5;     // warped by the first: the ridges of a lattice noise alone drew a regular weave
 					float lace = (1.0 - smoothstep(8.0, 34.0 + 46.0 * rnd, df)) * smoothstep(0.0, 6.0, df) * max(smoothstep(0.50, 1.0, 1.0 - abs(nL - 0.5) * 8.0), 0.6 * smoothstep(0.62, 0.95, nL)) * (0.14 + 0.40 * upK);     // lace: a net of filaments (the ridges of the noise) with a few fuller patches, not blobs
 					swFoam = max(lip, lace) * (1.0 - smoothstep(1800.0, 3200.0, dist)) * mix(1.0, 0.55, smoothstep(250.0, 900.0, dist));
 					float dm   = f - (Fb - R + nE);          // from this wave's highest reach
@@ -691,7 +693,7 @@ void main()
 			if (gapOwn > 1.5 && gapOwn < 1000.0)
 			{
 				vec3  bed = texelFetch(u_HzmSceneColor, ivec2(gl_FragCoord.xy), 0).rgb;
-				float trn = exp(-pathL * (0.10 + 0.90 * swThin) / 60.0) * (1.0 - smoothstep(1400.0, 2400.0, dist)) * (1.0 - smoothstep(500.0, 1150.0, sd));
+				float trn = exp(-pathL * (0.10 + 0.90 * swThin) / 60.0) * (1.0 - smoothstep(1400.0, 2400.0, dist)) * (1.0 - smoothstep(110.0, 205.0, sd));     // over the sand strip only: its seaward edge (a ruled change of texture 224 u out) showed through as a straight line
 				trn *= 0.25 + 0.75 * smoothstep(0.05, 0.42, E.z);     // from the sand, at a low angle, water is its surface: the waterline must read     // none left at the seam with the sea (its bed is unknown)
 				body = mix(body, bed * vec3(0.34, 0.56, 0.52) * (0.45 + 0.55 * trn), trn * 0.85);
 			}
