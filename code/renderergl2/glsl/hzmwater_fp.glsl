@@ -330,7 +330,7 @@ void main()
 		// and dark, slow, hold at any distance)
 		float big  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 2900.0 + 0.004 * t, P.y / 1300.0 - 0.011 * t))).g + 0.5 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 1100.0, P.y / 520.0 - 0.017 * t) + vec2(0.37, 0.11))).r - 0.75;
 		fac = clamp(fac + 0.9 * big, 0.0, 1.0);
-		vec3  mir  = murk * (0.74 + 0.50 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.22 * sw6 + 0.85 * big) + sky * 0.19 * fac;
+		vec3  mir  = murk * clamp(0.74 + 0.50 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.22 * sw6 + 0.85 * big, 0.22, 1.75) + sky * 0.19 * fac;
 		vec3  thr  = sky;
 		if (u_HzmCont2.w > 0.5)
 		{
