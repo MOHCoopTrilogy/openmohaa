@@ -1793,6 +1793,9 @@ New bullet wound at (u,v): roll rotation + size jitter, record + composite +
 upload (splash halo + hole core).
 ================
 */
+// [gorefloat] NOTE for integration: the grapple session plans an R_GoreStampSized entry point beside this one
+// (a stamp with a caller-chosen size). R_GoreMarksCommit (wound marks, r_goreMarks) calls R_GoreStampInstance
+// with the stock size and skin flag; keep that call on the stock size when R_GoreStampSized lands.
 static void R_GoreStampInstance(
     goreInstance_t *inst, float u, float v, qboolean hasDown, float downAngle, qboolean skin)
 {

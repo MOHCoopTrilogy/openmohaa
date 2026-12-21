@@ -4805,7 +4805,7 @@ void Entity::CoopAmmoPropCheck(Event *ev)
     int            i;
 
     if (!pOn) {
-        pOn = gi.Cvar_Get("coop_reloadPropClean", "1", 0);
+        pOn = gi.Cvar_Get("coop_reloadPropClean", "0", 0); // OFF for .110: unverified, bug-13580 open
     }
     if (!pOn->integer) {
         return;
