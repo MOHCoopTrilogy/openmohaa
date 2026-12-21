@@ -738,7 +738,7 @@ void main()
 				// streaks drawn out along the shore inside slow clouds of it (the shallows where the men fall): red, never a dark disc
 				float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
 				// [omahawater] not a field of it across the sea (from above it read as a pattern): a few slow clouds, streaked inside
-				bldK = smoothstep(0.56, 0.90, bcl) * (0.14 + 0.46 * smoothstep(0.36, 0.74, bn)) * bz * u_HzmFx2.w;
+				bldK = smoothstep(0.52, 0.88, bcl) * (0.18 + 0.50 * smoothstep(0.36, 0.74, bn)) * bz * u_HzmFx2.w;
 				// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
 				// noise that streaks the wash tears it into tendrils
 				vec2  qb = P.xy + (texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).gb - vec2(0.5)) * 150.0;
