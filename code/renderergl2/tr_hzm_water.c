@@ -1170,7 +1170,7 @@ water against the sand in one ruled line). With the pass off (r_hzmWater 0, gl1)
 static cvar_t	*r_hzmWaterOmaha;
 static cvar_t	*r_hzmWaterBlood;         // the beach: blood streaks in the wash (1), 0 = none
 static cvar_t	*r_hzmWaterBelow;         // the beach: the pass draws the surface from below too (bright window overhead, dark mirror beyond it) and light patterns play on the bed while the eye is under water; 0 = the painted underside, as shipped
-static cvar_t	*r_hzmWaterReflect;       // the beach: screen-space reflections of what stands in the water: 0 off, 1 (5 steps), 2 (8 steps)
+static cvar_t	*r_hzmWaterReflect;       // the beach: screen-space reflections of what stands in the water: 0 off, 1 (5 steps), 2 (8 steps) - and off with the menu's Real Reflections row (r_hzmReflect 0)
 static qboolean	s_omahaAuto;              // m3l1a / m3l1b: r_hzmWaterOmaha -1 means on
 static qboolean HZM_WaterOmahaOn( void )
 {
@@ -2433,6 +2433,11 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 					{
 						vec4_t	fx1;
 						int		rq = r_hzmWaterReflect ? r_hzmWaterReflect->integer : 0;
+						// the player's switch is the menu's Real Reflections row (r_hzmReflect): Off there takes the beach
+						// mirror with it. r_hzmWaterReflect stays the mirror's own cvar (0 off, 1 five steps, 2 eight).
+						if ( R_HZM_ReflectLevel() < 1 ) {
+							rq = 0;
+						}
 						HZM_V4( fx1, ( beach && beachSee && rq > 0 ) ? ( rq > 1 ? 8.0f : 5.0f ) : 0.0f, ( beach && r_hzmWaterBelow && r_hzmWaterBelow->integer ) ? 1.0f : 0.0f, 0.0f, 0.0f );
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, fx1 );
 					}
