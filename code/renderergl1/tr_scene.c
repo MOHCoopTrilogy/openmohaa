@@ -242,6 +242,9 @@ void RE_AddRefEntityToScene( const refEntity_t *ent, int parentEntityNumber) {
 	if ( !tr.registered ) {
 		return;
 	}
+	if ( R_GoreWoundProp( ent, parentEntityNumber ) ) { // HZM coop [gorefloat] painted on the body instead
+		return;
+	}
   // https://zerowing.idsoftware.com/bugzilla/show_bug.cgi?id=402
 	if ( r_numentities >= MAX_ENTITIES ) { // HZM 07-20 (bug-935): was >= ENTITYNUM_WORLD, which the GENTITYNUM_BITS 11 op moved to 2046 while backEndData->entities[] still holds MAX_ENTITIES (1023, locked by drawsurf bit packing) - the old check would have allowed a heap overrun on a >1023-refentity frame; clamp against the ACTUAL array size (over-budget entities skip rendering gracefully)
 		return;

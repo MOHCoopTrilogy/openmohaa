@@ -1046,6 +1046,9 @@ RE_AddRefEntityToScene2
 void RE_AddRefEntityToScene2( const refEntity_t *ent, int parentEntityNumber ) {
 	int before = r_numentities;
 
+	if ( tr.registered && R_GoreWoundProp( ent, parentEntityNumber ) ) { // HZM coop [gorefloat] painted on the body instead
+		return;
+	}
 	RE_AddRefEntityToScene(ent);
 
 	// HZM gl2 (bug-1131): mirror gl1 tr_scene.c:241-260 - translate the caller's WORLD entity

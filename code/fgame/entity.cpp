@@ -56,6 +56,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "qfiles.h"
 #include "g_spawn.h"
 #include "g_phys.h"
+#include "animationevent.h" // HZM coop [gorefloat]
 #include "debuglines.h"
 #include <tiki.h>
 #include <utility>
@@ -391,6 +392,15 @@ Event EV_AttachModel
     "fadeoutdelay    - time to wait until we fade the attached model out\n"
     "fadeoutspeed    - time the model fades out over\n"
     "offset		     - vector offset for the model from the specified tag",
+    EV_NORMAL
+);
+Event EV_CoopAmmoPropCheck
+(
+    "_coop_ammoprop_check",
+    EV_DEFAULT,
+    "i",
+    "animation",
+    "HZM coop - remove an attached magazine once the animation that attached it stops",
     EV_NORMAL
 );
 Event EV_RemoveAttachedModel
@@ -1636,6 +1646,7 @@ CLASS_DECLARATION(SimpleEntity, Entity, NULL) {
     {&EV_Attach,                       &Entity::AttachEvent              },
     {&EV_AttachModel,                  &Entity::AttachModelEvent         },
     {&EV_RemoveAttachedModel,          &Entity::RemoveAttachedModelEvent },
+    {&EV_CoopAmmoPropCheck,            &Entity::CoopAmmoPropCheck        }, // HZM coop [gorefloat]
     {&EV_AttachedModelAnim,            &Entity::AttachedModelAnimEvent   },
     {&EV_Detach,                       &Entity::DetachEvent              },
     {&EV_TakeDamage,                   &Entity::TakeDamageEvent          },
@@ -4717,6 +4728,23 @@ void Entity::AttachModelEvent(Event *ev)
         if (obj->attach(this->entnum, tagnum, true, offset)) {
             obj->NewAnim("idle");
 
+            // HZM coop [gorefloat, user 2026-12-20] THE MAGAZINE LEFT IN THE HAND. The retail animations take the fresh
+            // magazine away again with `removeattachedmodel` on a LATER frame of the same animation; a reload cut short
+            // between the two (weapon change, death, vehicle, a down) never reaches that frame, and the statemap's
+            // correctweaponattachments only moves weapons. So the prop follows its animation instead.
+            if (!Q_stricmpn(modelname.c_str(), "models/ammo/", 12)) {
+                AnimationEvent *pAnimEv = dynamic_cast<AnimationEvent *>(ev);
+
+                if (pAnimEv && IsSubclassOfAnimate()) {
+                    Event *chk = new Event(EV_CoopAmmoPropCheck);
+                    chk->AddInteger(pAnimEv->GetAnimationNumber());
+                    obj->PostEvent(chk, 0.1f);
+                    if (gi.Cvar_Get("coop_magEjectDebug", "0", 0)->integer) {
+                        gi.Printf("^~^~^ MAGHAND attach %s owner %d anim %d\n", modelname.c_str(), entnum, pAnimEv->GetAnimationNumber());
+                    }
+                }
+            }
+
             // HZM coop [user 2026-09-04] MAGAZINE EJECT, ANIMATION-DRIVEN PATH. This is the
             // mag-change instant, and it is the only server-side moment that NAMES the magazine
             // model without a per-weapon table: the third-person reload alias attaches the fresh
@@ -4767,6 +4795,37 @@ void Entity::AttachModelEvent(Event *ev)
     }
 }
 
+// HZM coop [gorefloat] runs on the attached prop itself, ten times a second: gone when the animation that attached it is
+// no longer playing on the owner in any slot (a cross-fade still counts as playing).
+void Entity::CoopAmmoPropCheck(Event *ev)
+{
+    static cvar_t *pOn  = NULL;
+    Entity        *own  = edict->s.parent != ENTITYNUM_NONE ? G_GetEntity(edict->s.parent) : NULL;
+    int            anim = ev->GetInteger(1);
+    int            i;
+
+    if (!pOn) {
+        pOn = gi.Cvar_Get("coop_reloadPropClean", "1", 0);
+    }
+    if (!pOn->integer) {
+        return;
+    }
+    if (own) {
+        for (i = 0; i < MAX_FRAMEINFOS; i++) {
+            if (own->edict->s.frameInfo[i].index == anim && own->edict->s.frameInfo[i].weight > 0.0f) {
+                Event *chk = new Event(EV_CoopAmmoPropCheck);
+                chk->AddInteger(anim);
+                PostEvent(chk, 0.1f);
+                return;
+            }
+        }
+    }
+    if (gi.Cvar_Get("coop_magEjectDebug", "0", 0)->integer) {
+        gi.Printf("^~^~^ MAGHAND left behind by a cut reload, removed: owner %d %s\n", own ? own->entnum : -1, model.c_str());
+    }
+    PostEvent(EV_Remove, 0);
+}
+
 void Entity::RemoveAttachedModelEvent(Event *ev)
 {
     str     tag_name;
@@ -4814,6 +4873,9 @@ void Entity::RemoveAttachedModelEvent(Event *ev)
                         ent->PostEvent(fade_event, 0);
                     }
 
+                    if (!Q_stricmpn(ent->model.c_str(), "models/ammo/", 12) && gi.Cvar_Get("coop_magEjectDebug", "0", 0)->integer) {
+                        gi.Printf("^~^~^ MAGHAND detach %s owner %d (its animation took it away)\n", ent->model.c_str(), entnum);
+                    }
                     ent->PostEvent(EV_Remove, fade_rate);
                 }
             }
