@@ -315,7 +315,11 @@ void main()
 		vec3  sky  = mix(u_HzmWetSkyH.rgb, u_HzmWetSkyZ.rgb, 0.6);
 		// the mirror is never flat: every wave face tilted toward the window throws a streak of sky light down
 		float fac  = smoothstep(0.34, 0.66, clamp(-E.z + dot(rn, E.xy) * 1.25 + 0.30, 0.0, 1.0) + 0.5 * (rn.y + rn.x * 0.6));
-		vec3  mir  = murk * (0.74 + 0.50 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.12 * sw6) + sky * 0.19 * fac;
+		// (the ripple normals mip away at a low angle: half under the surface the mirror was one flat tone. Swell-sized light
+		// and dark, slow, hold at any distance)
+		float big  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 2900.0 + 0.004 * t, P.y / 1300.0 - 0.011 * t))).g + 0.5 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 1100.0, P.y / 520.0 - 0.017 * t) + vec2(0.37, 0.11))).r - 0.75;
+		fac = clamp(fac + 0.9 * big, 0.0, 1.0);
+		vec3  mir  = murk * (0.74 + 0.50 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.22 * sw6 + 0.85 * big) + sky * 0.19 * fac;
 		vec3  thr  = sky;
 		if (u_HzmCont2.w > 0.5)
 		{
@@ -372,7 +376,10 @@ void main()
 				discard;
 			}
 		}
-		farK = clamp((u_HzmFar0.y * 0.97 - dist) / (u_HzmFar0.y * 0.12), 0.0, 1.0);
+		// [omahawater] Omaha: the plane ends by its depth along the view, not by its distance from the eye. A ring of equal
+		// distance on a level sea is an arc on screen (lower at the sides): from the bluff the sea's far edge sagged at the
+		// frame corners. Equal depth is a level line - a horizon. (tr_hzm_water.c draws the quad wide enough for the corners.)
+		farK = clamp((u_HzmFar0.y * 0.97 - ((u_HzmFar0.w > 1.5) ? dot(P - u_ViewOrigin, u_HzmCont0.xyz) : dist)) / (u_HzmFar0.y * 0.12), 0.0, 1.0);
 		// G: the sea thinning out at a disc map's reach (1 everywhere else)
 		if (u_HzmWetOccZ.y > 0.0 && u_HzmFar0.w < 1.5)
 		{
@@ -745,21 +752,20 @@ void main()
 			{
 				// blood in the wash: thin red streaks drawn out along the shore, drifting (the painted blood layer of the
 				// waterline sheet lay on the new water as broad dark blotches and is not drawn with it)
-				float bz = smoothstep(-30.0, 60.0, sd) * (1.0 - smoothstep(300.0, 620.0, sd));
+				float bz = smoothstep(-30.0, 40.0, sd) * (1.0 - smoothstep(180.0, 700.0, sd));     // the wash and the first of the wading water, thinning seaward
 				float bn = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 1100.0 + 0.003 * t, P.y / 420.0 + 0.19))).r + 0.5 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 330.0, P.y / 170.0 - 0.006 * t))).g - 0.25;
 				// streaks drawn out along the shore inside slow clouds of it (the shallows where the men fall): red, never a dark disc
 				float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
 				// [omahawater] not a field of it across the sea (from above it read as a pattern): a few slow clouds, streaked inside
-				bldK = smoothstep(0.52, 0.88, bcl) * (0.18 + 0.50 * smoothstep(0.36, 0.74, bn)) * bz * u_HzmFx2.w;
+				bldK = smoothstep(0.46, 0.80, bcl) * (0.34 + 0.56 * smoothstep(0.36, 0.74, bn)) * bz * u_HzmFx2.w;
 				// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
 				// noise that streaks the wash tears it into tendrils
 				vec2  qb = P.xy + (texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).gb - vec2(0.5)) * 150.0;
 				qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
 				float bs = HzmBlood(u_HzmBlood0, qb) + HzmBlood(u_HzmBlood1, qb) + HzmBlood(u_HzmBlood2, qb)
 				         + HzmBlood(u_HzmBlood3, qb) + HzmBlood(u_HzmBlood4, qb) + HzmBlood(u_HzmBlood5, qb);
-				bldK = max(bldK, smoothstep(0.04, 1.15, bs * (0.50 + 1.1 * bn)) * 0.74);     // soft-edged: it thins out, it has no rim
-				// one red: the mod's blood red in the thin water over the sand, darkening as the water deepens
-				body = mix(body, mix(vec3(0.200, 0.013, 0.011), vec3(0.115, 0.009, 0.008), smoothstep(60.0, 520.0, sd)) * (0.75 + 0.5 * crest), min(bldK, 0.74));
+				bldK = max(bldK, smoothstep(0.03, 0.70, bs * (0.50 + 1.1 * bn)) * 0.88);     // soft-edged: it thins out, it has no rim; dense round the body it comes from
+				// (its colour goes on after the see-through shallows, below: over the sand the bed showed through it and it was gone)
 			}
 		}
 		// [2026-11-13] water extras, item 3: SOFT SHORE EDGE. Where the bed (or a step, a hull, a quay foot) comes up to the
@@ -767,6 +773,7 @@ void main()
 		// clear strip along a wall - and a broken foam line runs where they meet. shoreA 1 = the water as it was.
 		float shoreA = 1.0;
 		float shoreF = 0.0;
+		float trnB   = 0.0;       // the beach: how much of the bed shows through this water
 		// path length through the water, and how fast it changes per pixel: taken outside the branch (derivatives). A bed
 		// that comes up gently changes it slowly; a wall foot changes it by many units a pixel, and there the edge is one or
 		// two pixels of resolved wall / cap colour - a bright sliver along every quay in the first stills - so it stays water.
@@ -785,6 +792,7 @@ void main()
 				float trn = exp(-pathL * (0.10 + 0.90 * swThin) / 60.0) * (1.0 - smoothstep(1400.0, 2400.0, dist)) * (1.0 - smoothstep(110.0, 205.0, sd));     // over the sand strip only: its seaward edge (a ruled change of texture 224 u out) showed through as a straight line
 				trn *= 0.25 + 0.75 * smoothstep(0.05, 0.42, E.z);     // from the sand, at a low angle, water is its surface: the waterline must read     // none left at the seam with the sea (its bed is unknown)
 				body = mix(body, bed * mix(vec3(0.78, 0.86, 0.82), vec3(0.34, 0.56, 0.52), smoothstep(0.05, 0.75, swThin)) * (0.45 + 0.55 * trn), trn * mix(0.94, 0.85, swThin));
+				trnB = trn * mix(0.94, 0.85, swThin);
 			}
 		}
 		else if (u_HzmFx0.x > 0.5 && gapOwn < 1000.0)
@@ -799,6 +807,15 @@ void main()
 			float nSh = texture2D(u_HzmFloeMap, P.xy / 260.0 + vec2(0.012, -0.008) * t).g + texture2D(u_HzmFloeMap, qS / 113.0 + vec2(-0.009, 0.006) * t).b - 0.5;
 			shoreF = (1.0 - smoothstep(0.5, 3.0, depthV)) * (1.0 - smoothstep(6.0, 16.0, pathL)) * smoothstep(0.42, 0.68, nSh) * fadeS
 			       * ((u_HzmFx0.x > 1.5) ? 0.0 : 1.0);     // 2 = soft edge only (Omaha: the retail surf is the foam)
+		}
+
+		if (bldK > 0.0)
+		{
+			// [omahawater] BLOOD IS RED. It read as grey-brown stains: the colour was near black, the bed showed through it in
+			// the thin water (so it was missing just where men fall), and the grey sky sheen lay over it. One red, saturated
+			// in the shallows and darkening only as the water deepens; where the sand shows through, the sand is stained.
+			vec3 bcol = mix(vec3(0.42, 0.035, 0.030), vec3(0.20, 0.016, 0.014), smoothstep(120.0, 700.0, sd)) * (0.80 + 0.40 * crest);
+			body = mix(body, mix(bcol, body * vec3(1.15, 0.20, 0.18), trnB), min(bldK, 0.88));
 		}
 
 		vec3 Rc = reflect(-E, Nn);
@@ -912,7 +929,11 @@ void main()
 		{
 			Fc = clamp(Fc * (1.0 + 1.1 * faceK), 0.0, 0.60) * mix(0.66, 1.0, smoothstep(50.0, 420.0, dist));     // the nearest water keeps its own colour
 		}
-		vec3  wcol = body * (1.0 - Fc) + reflc * (beach ? 0.78 : 1.0) * mix(vec3(1.0), vec3(0.62, 0.30, 0.29), bldK) * Fc;     // blood: the sheen over it is red too, not a pink veil
+		if (beach)
+		{
+			Fc *= 1.0 - 0.40 * bldK;     // less of the grey sky on it: blood in water is seen as its colour
+		}
+		vec3  wcol = body * (1.0 - Fc) + reflc * (beach ? 0.78 : 1.0) * mix(vec3(1.0), vec3(0.72, 0.26, 0.24), bldK) * Fc;     // blood: the sheen over it is red too, not a pink veil
 		// whitecaps: foam on the steep crests of the swell, broken up by noise; more with a bigger swell, fading with range
 		float wcap = 0.0;
 		if (u_HzmCold5.x > 0.0)

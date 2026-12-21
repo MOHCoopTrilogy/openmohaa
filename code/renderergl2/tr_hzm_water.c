@@ -2494,6 +2494,9 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		if ( r > 60000.0f ) {
 			r = 60000.0f;
 		}
+		if ( tr.hzmOmahaWorld ) {
+			r *= 2.2f;     // Omaha's plane ends at a view depth (a level horizon): toward the frame corners that is further than zFar from the eye
+		}
 		tess.numVertexes = 0;
 		tess.numIndexes = 0;
 		tess.firstIndex = 0;
