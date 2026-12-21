@@ -577,8 +577,13 @@ void main()
 					float lip  = exp(-(df - 4.0) * (df - 4.0) / (2.0 * lw * lw)) * pow(3.2 / lw, 0.25) * (0.45 + 0.55 * upK);
 					float nL0  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 85.0, P.y / 140.0 + 0.010 * t))).g;
 					float nL   = nL0 + texture2D(u_HzmFloeMap, HzmSm(qS / 43.0 + vec2(nL0, -nL0) * 0.9 - vec2(0.004, 0.006) * t)).b - 0.5;     // warped by the first: the ridges of a lattice noise alone drew a regular weave
-					float lace = (1.0 - smoothstep(8.0, 34.0 + 46.0 * rnd, df)) * smoothstep(0.0, 6.0, df) * mix(max(smoothstep(0.50, 1.0, 1.0 - abs(nL - 0.5) * 8.0), 0.6 * smoothstep(0.62, 0.95, nL)), smoothstep(0.40, 1.0, 1.0 - abs(nW - 0.5) * 5.5), smoothstep(0.42, 0.58, nE / 150.0 + 0.5))
-					             * (0.14 + 0.40 * upK) * mix(smoothstep(0.30, 0.62, nL0 + nW0 - 0.5), 1.0, upK);     // lace: a net of filaments (the ridges of the noise) with a few fuller patches, not blobs
+					// lace: a fine net just behind the edge that opens into a coarse, thinner net further back, and tears into patches as the water runs out
+					float nA   = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 330.0, P.y / 270.0) + vec2(0.003, 0.006) * t)).r;
+					nA += texture2D(u_HzmFloeMap, HzmSm(qS / 128.0 + vec2(nA, -nA) * 0.7)).b - 0.5;
+					float back = smoothstep(5.0, 16.0 + 26.0 * rnd, df);
+					float net  = max(smoothstep(0.45, 1.0, 1.0 - abs(nL - 0.5) * 8.0) * (1.0 - 0.85 * back), smoothstep(0.55, 1.0, 1.0 - abs(nA - 0.5) * 6.0) * (0.30 + 0.70 * back));
+					float lace = (1.0 - smoothstep(8.0, 40.0 + 50.0 * rnd, df)) * smoothstep(0.0, 6.0, df) * net
+					             * (0.14 + 0.40 * upK) * mix(smoothstep(0.34, 0.60, nW0), 1.0, upK);
 					swFoam = max(lip, lace) * (1.0 - smoothstep(1800.0, 3200.0, dist)) * mix(1.0, 0.55, smoothstep(250.0, 900.0, dist));
 					float dm   = f - (Fb - R + nE);          // from this wave's highest reach
 					float dry  = smoothstep(qu, 1.0, q);
@@ -597,8 +602,10 @@ void main()
 				surfF = max(surfF, swFoam) * mix(1.0, 0.36, smoothstep(350.0, 2400.0, dist));     // far off the foam patches average out: no solid white band
 				// foam is bubbles, not cloud: a fine cell pattern eats it from its thin parts inward (near the eye only: far off it is one white)
 				float fdK = 1.0 - smoothstep(500.0, 1100.0, dist);
-				float fd  = clamp((texture2D(u_HzmFloeMap, P.xy / 29.0 + vec2(0.006, 0.013) * t).r + texture2D(u_HzmFloeMap, qS / 11.0 - vec2(0.008, 0.004) * t).b - 0.5 - 0.22) / 0.56, 0.0, 1.0);
-				surfF = mix(surfF, surfF * smoothstep(0.25, 0.75, fd + (surfF - 0.5) * 0.5) * 1.15, fdK);
+				// [bug-13615] the two lookups repeated every 29 u and 11 u and were thresholded straight: thin foam came out as rows of
+				// scales. Larger, warped, smoothed; and thin foam is a net of filaments (the ridge), only thick foam is solid with holes
+				float fd  = clamp((texture2D(u_HzmFloeMap, HzmSm(P.xy / 67.0 + vec2(nW0, -nW0) * 0.6 + vec2(0.003, 0.006) * t)).r + texture2D(u_HzmFloeMap, HzmSm(qS / 26.0 - vec2(0.004, 0.002) * t)).b - 0.5 - 0.22) / 0.56, 0.0, 1.0);
+				surfF = mix(surfF, surfF * mix(smoothstep(0.35, 1.0, 1.0 - abs(fd - 0.5) * 4.5) * 1.5, smoothstep(0.25, 0.75, fd + (surfF - 0.5) * 0.5) * 1.15, smoothstep(0.30, 0.70, surfF)), fdK);
 			}
 		}
 		// [omahawater] THE WATER STREAMING PAST what stands in it (a post, a hedgehog leg, a wreck, a wader): foam and stirred
@@ -668,7 +675,7 @@ void main()
 				float bn = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 1100.0 + 0.003 * t, P.y / 420.0 + 0.19))).r + 0.5 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 330.0, P.y / 170.0 - 0.006 * t))).g - 0.25;
 				// streaks drawn out along the shore inside slow clouds of it (the shallows where the men fall): red, never a dark disc
 				float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
-				bldK = (smoothstep(0.46, 0.78, bn) * 0.42 + smoothstep(0.50, 0.72, bcl) * (0.22 + 0.5 * smoothstep(0.40, 0.70, bn))) * bz * u_HzmFx2.w;
+				bldK = (smoothstep(0.46, 0.78, bn) * 0.42 + smoothstep(0.47, 0.80, bcl) * (0.16 + 0.5 * smoothstep(0.40, 0.70, bn))) * bz * u_HzmFx2.w;
 				// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
 				// noise that streaks the wash tears it into tendrils
 				vec2  qb = P.xy + (texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).gb - vec2(0.5)) * 150.0;
@@ -676,7 +683,7 @@ void main()
 				float bs = HzmBlood(u_HzmBlood0, qb) + HzmBlood(u_HzmBlood1, qb) + HzmBlood(u_HzmBlood2, qb)
 				         + HzmBlood(u_HzmBlood3, qb) + HzmBlood(u_HzmBlood4, qb) + HzmBlood(u_HzmBlood5, qb);
 				bldK = max(bldK, smoothstep(0.06, 0.95, bs * (0.50 + 1.1 * bn)) * 0.85);
-				body = mix(body, vec3(0.30, 0.016, 0.012) * (0.75 + 0.5 * crest), min(bldK, 0.9));
+				body = mix(body, vec3(0.185, 0.012, 0.010) * (0.75 + 0.5 * crest), min(bldK, 0.82));
 			}
 		}
 		// [2026-11-13] water extras, item 3: SOFT SHORE EDGE. Where the bed (or a step, a hull, a quay foot) comes up to the
@@ -821,7 +828,7 @@ void main()
 			}
 		}
 
-		vec3  wcol = body * (1.0 - Fc) + reflc * (beach ? 0.78 : 1.0) * mix(vec3(1.0), vec3(0.80, 0.34, 0.33), bldK) * Fc;     // blood: the sheen over it is red too, not a pink veil
+		vec3  wcol = body * (1.0 - Fc) + reflc * (beach ? 0.78 : 1.0) * mix(vec3(1.0), vec3(0.62, 0.30, 0.29), bldK) * Fc;     // blood: the sheen over it is red too, not a pink veil
 		// whitecaps: foam on the steep crests of the swell, broken up by noise; more with a bigger swell, fading with range
 		float wcap = 0.0;
 		if (u_HzmCold5.x > 0.0)
@@ -894,7 +901,7 @@ void main()
 		wcap = max(wcap, shoreF * 0.75);     // [2026-11-13] water extras: the shore line is foam
 		// [2026-11-13] Omaha surf: white water in the overcast dday2 light - grey-white from the sky it sits under, never
 		// brilliant (bug-2519's bloom budget), lighter where it is fresh
-		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70 * mix(vec3(1.0), vec3(1.0, 0.60, 0.58), min(bldK * 1.5, 1.0)), clamp(surfF, 0.0, 0.86))
+		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70 * mix(vec3(1.0), vec3(1.0, 0.74, 0.72), min(bldK * 1.2, 1.0)), clamp(surfF, 0.0, 0.86))
 		             : mix(wcol, mix(envc, vec3(0.80, 0.81, 0.80), 0.45) * 0.68, surfF * 0.65);
 		// [v2] impacts and wakes churn the water rather than paint it white: aerated water is the water's own colour lifted
 		// toward what it reflects, lit by the same baked light, so it stays dim at night and grey under an overcast sky
@@ -917,7 +924,7 @@ void main()
 			float stn = texture2D(u_HzmFloeMap, HzmSm(P.xy / 410.0 + vec2(0.17, 0.83))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(P.xy / 97.0)).g - 0.3;
 			float stK = smoothstep(0.56, 0.74, stn) * (0.35 + 0.65 * swWet) * 0.62 * u_HzmFx2.w * smoothstep(3.0, 26.0, sd + 32.0) * (1.0 - smoothstep(150.0, 230.0, sd));
 			float aS  = 1.0 - (1.0 - 0.46 * swWet) * (1.0 - Fs) * (1.0 - swLeft) * (1.0 - stK);
-			vec3  cS  = envc * Fs * (1.0 - swLeft) + mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.66 * swLeft * mix(vec3(1.0), vec3(1.0, 0.62, 0.60), stK) + vec3(0.21, 0.012, 0.010) * stK * (1.0 - swLeft);
+			vec3  cS  = envc * Fs * (1.0 - swLeft) + mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.66 * swLeft * mix(vec3(1.0), vec3(1.0, 0.62, 0.60), stK) + vec3(0.13, 0.010, 0.008) * stK * (1.0 - swLeft);
 			cS = mix(cS, u_GlobalFogColor.rgb * aS, fC);
 			float aB  = farK * u_HzmCold0.y * u_HzmWater.x * ramp;
 			gl_FragColor = vec4(col * swCov + cS * (1.0 - swCov), swCov + aS * (1.0 - swCov)) * aB;
