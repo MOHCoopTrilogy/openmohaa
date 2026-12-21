@@ -257,6 +257,14 @@ void main()
 		lmg = smoothstep(0.45 * u_HzmWater.z, 0.85 * u_HzmWater.z, lum);
 		lmb = clamp(lum / u_HzmWater.z, 0.0, 1.0);     // [waterfix] how lit this water is: dims the blocked-ray stand-in
 	}
+	if (u_HzmFx2.x > 0.5 && P.y < u_HzmFx2.y - 1450.0)
+	{
+		// [omahawater] the open sea off the beach has no baked light to obey: the heaving sea mesh has no lightmap, the flat
+		// sea brush under it has one, and where the mesh is cut out (over every landing craft's well - also the sunk
+		// one's) the brush showed through a shade darker: a dark slick the shape of the wreck.
+		lmg = 1.0;
+		lmb = 1.0;
+	}
 
 	// [waterfix 2026-10-05] where the reflected sky is blocked. This used a Gaussian-blurred (sigma 48 u) copy of the
 	// height map tested straight up: blurring HEIGHTS raised every bank and quay wall over the water beside it, so the
