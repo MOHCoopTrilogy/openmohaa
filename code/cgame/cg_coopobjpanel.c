@@ -13,7 +13,7 @@ gradients or glow:
   4. "Pinned challenges" with "N / 5": title left, "have / target" right (or "Done" in green), a 4 px bar under it.
 Sections with nothing in them do not draw. Text is word-wrapped to the measured width (a primary is re-joined from the
 server's two 55-char lines coop_oN + coop_oNb first) and the last line is ellipsized if it still does not fit; a panel
-taller than the free band (0.11H .. 0.775H, between the compass bar and the health cluster) is scaled down to fit.
+taller than the free band (0.11H .. 0.775H or the item row's top if higher, between the compass bar and the health cluster) is scaled down to fit.
 
 DIRECTION. The current objective's direction is the COMPASS bearing (north-east ...), not one relative to the player's
 facing: it reads against the compass bar's own cardinal letters, and it does not change while the player turns to read
@@ -81,7 +81,7 @@ typedef struct {
 
 static struct {
     int           init;
-    cvar_t       *on, *hud, *open, *session, *mission, *probe, *lastMap;
+    cvar_t       *on, *hud, *open, *session, *mission, *probe, *lastMap, *forceK;
     int           mapChecked;
     opObjCv_t     o[OP_NOBJ];
     opCv3_t       s[OP_NSEC], p[OP_NPIN];
@@ -101,6 +101,7 @@ static const float OP_WARM[3]  = {0.722f, 0.698f, 0.620f}; // #b8b29e
 static const float OP_TEXT[3]  = {0.910f, 0.898f, 0.863f}; // open rows
 static const float OP_WHITE[3] = {1.0f, 1.0f, 1.0f};
 
+float CG_CoopItemsTopPx(float *iconPxOut); // cg_coopfeed.c: the item row's top, in pixels
 static float s_k; // pixels per 1080p unit this frame (u x fit)
 
 void CG_CoopObjPanelInit(void)
@@ -116,6 +117,9 @@ void CG_CoopObjPanelInit(void)
     // NOT cleared here: CG_Init also runs on a vid_restart, which would blank the name for the rest of the map (the
     // server sends it once per spawn). The first frame of a NEW map clears it instead (cg_hzmObjMap, CG_DrawCoopObjPanel).
     op.lastMap = cgi.Cvar_Get("cg_hzmObjMap", "", 0);
+    // QA only: draw at a forced 1080p-relative scale (1 = 1080p, 1.333 = 1440p) with no fit, so a small test window
+    // shows the panel's top at the glyph size of a real display (0 = off, the normal path)
+    op.forceK = cgi.Cvar_Get("cg_hzmObjPanelK", "0", 0);
     op.probe   = cgi.Cvar_Get("coop_objPanelProbe", "0", 0);
     for (i = 0; i < OP_NOBJ; i++) {
         op.o[i].txt   = cgi.Cvar_Get(va("coop_o%d", i + 1), "", 0);
@@ -663,6 +667,9 @@ void CG_DrawCoopObjPanel(void)
     W = (float)cgs.glconfig.vidWidth;
     H = (float)cgs.glconfig.vidHeight;
     u = H / 1080.0f;
+    if (op.forceK->value > 0.0f) {
+        u = op.forceK->value;
+    }
     if (a <= 0.004f || W < 64.0f) {
         if (op.probe->integer && cg.time - op.lastProbe > 1000) {
             op.lastProbe = cg.time;
@@ -675,10 +682,18 @@ void CG_DrawCoopObjPanel(void)
 
     // fit between the compass bar / XP popup and the health cluster
     top  = OP_R(0.11f * H);
-    bot  = OP_R(0.775f * H); // clear of the item counters (their tops sit at ~0.79H)
+    bot  = OP_R(0.775f * H);
+    {
+        // clear of the item counters (medkit / sandbag / ammo, cg_coopfeed.c): ~0.79H at 16:9, but the row is lifted
+        // over the fixed-size health cluster on short screens (0.73H at 1152x482, the 21:9 test window)
+        float items = CG_CoopItemsTopPx(NULL) - OP_R(8.0f * u);
+        if (items < bot) {
+            bot = OP_R(items);
+        }
+    }
     s_k  = u < OP_MINK ? OP_MINK : u;
     ph   = OP_Layout();
-    if (ph > bot - top) {
+    if (ph > bot - top && op.forceK->value <= 0.0f) {
         fit = (bot - top) / ph;
         if (fit < 0.6f) {
             fit = 0.6f;

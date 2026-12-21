@@ -3936,8 +3936,9 @@ static void CG_CompassBarMarks(
     const float        *me;
     vec4_t              col;
     char                txt[32];
-    int                 i, n, size, nearest = -1;
-    float               nearD = 0.0f, nearX = 0.0f;
+    int                 i, n, m = 0, size, nearest = -1, cnt, grew;
+    float               mkX[CB_MARKS_MAX], mkD[CB_MARKS_MAX];
+    float               nearD = 0.0f, lo, hi, half, reach;
 
     if (!s_cbObj->integer || markerA <= 0.02f || !cg.snap) {
         return;
@@ -3979,30 +3980,74 @@ static void CG_CompassBarMarks(
         cgi.R_SetColor(col);
         CG_CompassBarShape(hWhite, g, shape, x, g->band - 1.0f, size, 0.0f);
 
-        len = VectorLength(d);
+        len    = VectorLength(d);
+        mkX[m] = x;
+        mkD[m] = len;
         if (nearest < 0 || len < nearD) {
-            nearest = i;
+            nearest = m;
             nearD   = len;
-            nearX   = x;
         }
+        m++;
     }
     if (nearest < 0) {
         return;
     }
-    // metres beside the nearest one: right of it, else left, never over the current objective's marker or text
-    CG_CompassBarDistanceText(txt, sizeof(txt), nearD, qtrue);
-    {
-        float tw    = CG_CompassBarTextWidth(cgs.media.hudDrawFont, txt, g->smallPx);
-        float half  = (float)size * 0.5f;
-        float x0    = nearX + half + gap;
-        int   align = -1;
-
-        if (x0 + tw > g->cx + g->half || (objOn && x0 < objR + 3.0f && x0 + tw > objL - 3.0f)) {
-            x0    = nearX - half - gap - tw;
-            align = 1;
-            if (x0 < g->cx - g->half || (objOn && x0 < objR + 3.0f && x0 + tw > objL - 3.0f)) {
-                return;
+    // [objpanel QA 2026-12-20] marks at nearly one bearing (two trucks parked together, or several pinned to the same
+    // edge) used to get the nearest one's metres printed across the others. The marks within a diamond + gap of each
+    // other, chained outward from the nearest, are one group: every diamond still draws, but there is ONE label for the
+    // group ("112 m x3" when it holds more than one), placed outside the whole group and never over any other mark
+    half  = (float)size * 0.5f;
+    reach = (float)size + gap;
+    lo = hi = mkX[nearest];
+    cnt     = 1;
+    do {
+        grew = 0;
+        cnt  = 0;
+        for (i = 0; i < m; i++) {
+            if (mkX[i] >= lo - reach && mkX[i] <= hi + reach) {
+                cnt++;
+                if (mkX[i] < lo) {
+                    lo   = mkX[i];
+                    grew = 1;
+                }
+                if (mkX[i] > hi) {
+                    hi   = mkX[i];
+                    grew = 1;
+                }
             }
+        }
+    } while (grew);
+    // metres beside the group: right of it, else left, never over the current objective's marker or text, or a mark
+    CG_CompassBarDistanceText(txt, sizeof(txt), nearD, qtrue);
+    if (cnt > 1) {
+        Q_strcat(txt, sizeof(txt), va(" x%d", cnt));
+    }
+    {
+        float tw = CG_CompassBarTextWidth(cgs.media.hudDrawFont, txt, g->smallPx);
+        int   side, align = -1;
+        float x0 = 0.0f;
+
+        for (side = 0; side < 2; side++) {
+            qboolean ok = qtrue;
+            x0          = side == 0 ? hi + half + gap : lo - half - gap - tw;
+            if (x0 < g->cx - g->half || x0 + tw > g->cx + g->half) {
+                ok = qfalse;
+            }
+            if (objOn && x0 < objR + 3.0f && x0 + tw > objL - 3.0f) {
+                ok = qfalse;
+            }
+            for (i = 0; ok && i < m; i++) {
+                if (x0 < mkX[i] + half + 1.0f && x0 + tw > mkX[i] - half - 1.0f) {
+                    ok = qfalse;
+                }
+            }
+            if (ok) {
+                align = side == 0 ? -1 : 1;
+                break;
+            }
+        }
+        if (side == 2) {
+            return; // no clean place for it: the diamonds alone, never a label over something
         }
         VectorCopy(cMark, col);
         col[3] = markerA * 0.95f;
