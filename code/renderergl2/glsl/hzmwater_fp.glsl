@@ -177,10 +177,12 @@ float HzmBlood(vec4 b, vec2 q, bool strong)
 		vec2  ds = (q - b.xy - vec2(1.4 * b.z, 0.0)) * vec2(0.62, 1.0) / rs;
 		return min(b.w, 1.5) * exp(-dot(ds, ds) * 1.7) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(50.0, 80.0, b.z)) * pow(20.0 / rs, 0.42);
 	}
-	float r  = 26.0 + 13.0 * sqrt(b.z);
+	// r: 46 u at 1 s, 66 at 5 s, 92 at 15 s. The first term is the dense middle (to about 0.6 r), the second the tint
+	// round it (gone by about 1.7 r: two body lengths at 15 s); both thin as the cloud widens and ages
+	float r  = 30.0 + 16.0 * sqrt(b.z);
 	vec2  d  = (q - b.xy - vec2(1.4 * b.z, 0.0)) * vec2(0.78, 1.0) / r;
 	float d2 = dot(d, d);
-	return min(b.w, 1.2) * (exp(-d2 * 1.7) + 0.22 * exp(-d2 * 0.40)) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(28.0, 55.0, b.z)) * pow(26.0 / r, 0.60);
+	return min(b.w, 1.2) * (exp(-d2 * 1.7) + 0.30 * exp(-d2 * 0.24)) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(28.0, 55.0, b.z)) * pow(30.0 / r, 0.60);
 }
 
 // is q within reach of this cloud at all (its spread, the 85 u the wash tears it by)? No exp, no texture: the test that
@@ -189,7 +191,7 @@ bool HzmBloodNear(vec4 b, vec2 q, bool strong)
 {
 	if (b.w <= 0.0)
 		return false;
-	float r = strong ? 2.7 * (20.0 + 30.0 * sqrt(b.z)) + 90.0 : 3.4 * (26.0 + 13.0 * sqrt(b.z)) + 55.0;
+	float r = strong ? 2.7 * (20.0 + 30.0 * sqrt(b.z)) + 90.0 : 2.7 * (30.0 + 16.0 * sqrt(b.z)) + 45.0;
 	vec2  d = q - b.xy - vec2(1.4 * b.z, 0.0);
 	return dot(d, d) < r * r;
 }
