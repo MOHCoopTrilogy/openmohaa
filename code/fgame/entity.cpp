@@ -4810,10 +4810,17 @@ void Entity::CoopAmmoPropCheck(Event *ev)
     if (!pOn->integer) {
         return;
     }
-    if (own) {
+    // a dead owner keeps the cut reload frozen in its torso slot at full weight (r4cut: colt clip still in the
+    // dead hand 9 s later), so death itself ends the reload
+    if (own && own->deadflag == DEAD_NO) {
         for (i = 0; i < MAX_FRAMEINFOS; i++) {
             if (own->edict->s.frameInfo[i].index == anim && own->edict->s.frameInfo[i].weight > 0.0f) {
                 Event *chk = new Event(EV_CoopAmmoPropCheck);
+
+                if (level.inttime % 2000 < 100 && gi.Cvar_Get("coop_magEjectDebug", "0", 0)->integer) {
+                    gi.Printf("^~^~^ MAGHAND still held %s owner %d: anim %d slot %d time %.2f weight %.2f\n", model.c_str(),
+                              own->entnum, anim, i, own->edict->s.frameInfo[i].time, own->edict->s.frameInfo[i].weight);
+                }
                 chk->AddInteger(anim);
                 PostEvent(chk, 0.1f);
                 return;
