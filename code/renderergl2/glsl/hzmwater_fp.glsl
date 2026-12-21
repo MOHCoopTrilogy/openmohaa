@@ -577,7 +577,8 @@ void main()
 					float lip  = exp(-(df - 4.0) * (df - 4.0) / (2.0 * lw * lw)) * pow(3.2 / lw, 0.25) * (0.45 + 0.55 * upK);
 					float nL0  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 85.0, P.y / 140.0 + 0.010 * t))).g;
 					float nL   = nL0 + texture2D(u_HzmFloeMap, HzmSm(qS / 43.0 + vec2(nL0, -nL0) * 0.9 - vec2(0.004, 0.006) * t)).b - 0.5;     // warped by the first: the ridges of a lattice noise alone drew a regular weave
-					float lace = (1.0 - smoothstep(8.0, 34.0 + 46.0 * rnd, df)) * smoothstep(0.0, 6.0, df) * max(smoothstep(0.50, 1.0, 1.0 - abs(nL - 0.5) * 8.0), 0.6 * smoothstep(0.62, 0.95, nL)) * (0.14 + 0.40 * upK);     // lace: a net of filaments (the ridges of the noise) with a few fuller patches, not blobs
+					float lace = (1.0 - smoothstep(8.0, 34.0 + 46.0 * rnd, df)) * smoothstep(0.0, 6.0, df) * mix(max(smoothstep(0.50, 1.0, 1.0 - abs(nL - 0.5) * 8.0), 0.6 * smoothstep(0.62, 0.95, nL)), smoothstep(0.40, 1.0, 1.0 - abs(nW - 0.5) * 5.5), smoothstep(0.42, 0.58, nE / 150.0 + 0.5))
+					             * (0.14 + 0.40 * upK) * mix(smoothstep(0.30, 0.62, nL0 + nW0 - 0.5), 1.0, upK);     // lace: a net of filaments (the ridges of the noise) with a few fuller patches, not blobs
 					swFoam = max(lip, lace) * (1.0 - smoothstep(1800.0, 3200.0, dist)) * mix(1.0, 0.55, smoothstep(250.0, 900.0, dist));
 					float dm   = f - (Fb - R + nE);          // from this wave's highest reach
 					float dry  = smoothstep(qu, 1.0, q);
@@ -650,19 +651,24 @@ void main()
 			// By the seaward distance (the bed falls away with it), not by the view angle: from the bluff and from a boat
 			// the same water has the same colour. Stirred sand greys the breaker zone a little.
 			float kd = smoothstep(700.0, 2900.0, sd);
-			vec3  bb = mix(u_HzmCold2.rgb * vec3(0.90, 0.90, 0.75), u_HzmCold1.rgb * vec3(0.95, 1.03, 0.88), kd);
+			vec3  bb = mix(u_HzmCold2.rgb * vec3(0.90, 0.90, 0.75), u_HzmCold1.rgb * vec3(1.50, 1.72, 1.50), kd);     // offshore: deep grey-green, not black
 			bb *= 1.0 + 0.30 * pow(1.0 - ndvC, 1.5);
-			bb *= 0.62 + 0.76 * crest;
-			bb *= 1.0 + clamp(dot(ch + sw, vec2(0.45, 0.80)) * 3.2, -0.38, 0.65);     // the faces of the chop: lit toward the sky, dark toward the eye
+			float farK = 1.0 - smoothstep(1500.0, 4200.0, dist);     // toward the horizon the rows of crests even out (they read as a ruled pattern from the bluff) and the haze takes them
+			bb *= mix(1.0, 0.62 + 0.76 * crest, 0.25 + 0.75 * farK);
+			float fce = dot(ch + sw, vec2(0.45, 0.80)) * 3.2;
+			bb *= 1.0 + clamp(fce, -0.38, 0.65) * (0.35 + 0.65 * farK);     // the faces of the chop: lit toward the sky, dark toward the eye
+			bb += u_HzmWetSkyH.rgb * 0.085 * smoothstep(0.25, 0.75, fce) * farK;     // sky light on the faces turned up to it: a sea under cloud glints, it is not oil
 			bb *= 0.90 + 0.20 * (macro - 0.5) * 2.0;
 			body = mix(bb, vec3(0.105, 0.118, 0.094), 0.30 * (1.0 - smoothstep(200.0, 1000.0, sd))) + u_HzmWetSkyZ.rgb * 0.02;
 			if (u_HzmFx2.w > 0.0 && sd < 1000.0)
 			{
 				// blood in the wash: thin red streaks drawn out along the shore, drifting (the painted blood layer of the
 				// waterline sheet lay on the new water as broad dark blotches and is not drawn with it)
-				float bz = smoothstep(10.0, 130.0, sd) * (1.0 - smoothstep(450.0, 1000.0, sd));
+				float bz = smoothstep(-30.0, 60.0, sd) * (1.0 - smoothstep(600.0, 1300.0, sd));
 				float bn = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 1100.0 + 0.003 * t, P.y / 420.0 + 0.19))).r + 0.5 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 330.0, P.y / 170.0 - 0.006 * t))).g - 0.25;
-				bldK = smoothstep(0.52, 0.80, bn) * bz * 0.30 * u_HzmFx2.w;
+				// streaks drawn out along the shore inside slow clouds of it (the shallows where the men fall): red, never a dark disc
+				float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
+				bldK = (smoothstep(0.46, 0.78, bn) * 0.42 + smoothstep(0.50, 0.72, bcl) * (0.22 + 0.5 * smoothstep(0.40, 0.70, bn))) * bz * u_HzmFx2.w;
 				// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
 				// noise that streaks the wash tears it into tendrils
 				vec2  qb = P.xy + (texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).gb - vec2(0.5)) * 150.0;
@@ -670,7 +676,7 @@ void main()
 				float bs = HzmBlood(u_HzmBlood0, qb) + HzmBlood(u_HzmBlood1, qb) + HzmBlood(u_HzmBlood2, qb)
 				         + HzmBlood(u_HzmBlood3, qb) + HzmBlood(u_HzmBlood4, qb) + HzmBlood(u_HzmBlood5, qb);
 				bldK = max(bldK, smoothstep(0.06, 0.95, bs * (0.50 + 1.1 * bn)) * 0.85);
-				body = mix(body, vec3(0.20, 0.012, 0.010) * (0.75 + 0.5 * crest), bldK);
+				body = mix(body, vec3(0.30, 0.016, 0.012) * (0.75 + 0.5 * crest), min(bldK, 0.9));
 			}
 		}
 		// [2026-11-13] water extras, item 3: SOFT SHORE EDGE. Where the bed (or a step, a hull, a quay foot) comes up to the
@@ -695,7 +701,7 @@ void main()
 				vec3  bed = texelFetch(u_HzmSceneColor, ivec2(gl_FragCoord.xy), 0).rgb;
 				float trn = exp(-pathL * (0.10 + 0.90 * swThin) / 60.0) * (1.0 - smoothstep(1400.0, 2400.0, dist)) * (1.0 - smoothstep(110.0, 205.0, sd));     // over the sand strip only: its seaward edge (a ruled change of texture 224 u out) showed through as a straight line
 				trn *= 0.25 + 0.75 * smoothstep(0.05, 0.42, E.z);     // from the sand, at a low angle, water is its surface: the waterline must read     // none left at the seam with the sea (its bed is unknown)
-				body = mix(body, bed * vec3(0.34, 0.56, 0.52) * (0.45 + 0.55 * trn), trn * 0.85);
+				body = mix(body, bed * mix(vec3(0.78, 0.86, 0.82), vec3(0.34, 0.56, 0.52), smoothstep(0.05, 0.75, swThin)) * (0.45 + 0.55 * trn), trn * mix(0.94, 0.85, swThin));
 			}
 		}
 		else if (u_HzmFx0.x > 0.5 && gapOwn < 1000.0)
@@ -825,7 +831,7 @@ void main()
 			float nW  = texture2D(u_HzmFloeMap, vec2(dot(P.xy, dpw) / 4200.0, dot(P.xy, d1) / 150.0) + vec2(0.19, 0.43)).b;
 			float nH  = texture2D(u_HzmFloeMap, vec2(dot(P.xy, dpw) / 900.0, dot(P.xy, d1) / 70.0) + vec2(0.71, 0.29)).g;     // fine breakup: thin broken lines, not blobs
 			wcap = 0.8 * smoothstep(0.86, 0.99, crest + (nW - 0.5) * 1.3) * smoothstep(0.42, 0.62, nH) * u_HzmCold5.x * clamp(u_HzmCold0.z / 1.8, 0.2, 1.0) * fadeC;
-			wcap *= beach ? 0.45 * smoothstep(500.0, 1400.0, sd) : 1.0;     // the beach has its own white water inshore; fewer white horses outside
+			wcap *= beach ? 0.45 * smoothstep(500.0, 1400.0, sd) * (1.0 - 0.9 * smoothstep(1300.0, 3800.0, dist)) : 1.0;     // the beach has its own white water inshore; fewer white horses outside
 		}
 		if (u_HzmCold6.y > 0.0 && u_HzmCold5.w > 0.5)
 		{
@@ -908,8 +914,10 @@ void main()
 			// [omahawater] the water covers what it covers completely (its see-through is in its colour); landward of the
 			// swash front only the sand it left wet: a third darker, the sky on it while it is fresh, and the foam line
 			float Fs  = min(0.03 + 1.5 * pow(1.0 - max(E.z, 0.0), 5.0), 0.50) * max(swShn, 0.35 * swWet);
-			float aS  = 1.0 - (1.0 - 0.46 * swWet) * (1.0 - Fs) * (1.0 - swLeft);
-			vec3  cS  = envc * Fs * (1.0 - swLeft) + mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.66 * swLeft;
+			float stn = texture2D(u_HzmFloeMap, HzmSm(P.xy / 410.0 + vec2(0.17, 0.83))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(P.xy / 97.0)).g - 0.3;
+			float stK = smoothstep(0.56, 0.74, stn) * (0.35 + 0.65 * swWet) * 0.62 * u_HzmFx2.w * smoothstep(3.0, 26.0, sd + 32.0) * (1.0 - smoothstep(150.0, 230.0, sd));
+			float aS  = 1.0 - (1.0 - 0.46 * swWet) * (1.0 - Fs) * (1.0 - swLeft) * (1.0 - stK);
+			vec3  cS  = envc * Fs * (1.0 - swLeft) + mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.66 * swLeft * mix(vec3(1.0), vec3(1.0, 0.62, 0.60), stK) + vec3(0.21, 0.012, 0.010) * stK * (1.0 - swLeft);
 			cS = mix(cS, u_GlobalFogColor.rgb * aS, fC);
 			float aB  = farK * u_HzmCold0.y * u_HzmWater.x * ramp;
 			gl_FragColor = vec4(col * swCov + cS * (1.0 - swCov), swCov + aS * (1.0 - swCov)) * aB;
