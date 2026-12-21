@@ -13,7 +13,7 @@ gradients or glow:
   4. "Pinned challenges" with "N / 5": title left, "have / target" right (or "Done" in green), a 4 px bar under it.
 Sections with nothing in them do not draw. Text is word-wrapped to the measured width (a primary is re-joined from the
 server's two 55-char lines coop_oN + coop_oNb first) and the last line is ellipsized if it still does not fit; a panel
-taller than the free band (0.11H .. 0.80H, between the compass bar and the health cluster) is scaled down to fit.
+taller than the free band (0.11H .. 0.775H, between the compass bar and the health cluster) is scaled down to fit.
 
 DIRECTION. The current objective's direction is the COMPASS bearing (north-east ...), not one relative to the player's
 facing: it reads against the compass bar's own cardinal letters, and it does not change while the player turns to read
@@ -81,7 +81,8 @@ typedef struct {
 
 static struct {
     int           init;
-    cvar_t       *on, *hud, *open, *session, *mission, *probe;
+    cvar_t       *on, *hud, *open, *session, *mission, *probe, *lastMap;
+    int           mapChecked;
     opObjCv_t     o[OP_NOBJ];
     opCv3_t       s[OP_NSEC], p[OP_NPIN];
     fontheader_t *font;
@@ -112,7 +113,9 @@ void CG_CoopObjPanelInit(void)
     op.open    = cgi.Cvar_Get("coop_objOpen", "0", 0);
     op.session = cgi.Cvar_Get("coop_isCoopSession", "0", 0);
     op.mission = cgi.Cvar_Get("coop_objMission", "", 0); // eager: a stuffed set of a missing cvar lands user-created (bug-2318)
-    cgi.Cvar_Set("coop_objMission", ""); // the last map's name never shows; the server re-sends it ~2 s after spawn
+    // NOT cleared here: CG_Init also runs on a vid_restart, which would blank the name for the rest of the map (the
+    // server sends it once per spawn). The first frame of a NEW map clears it instead (cg_hzmObjMap, CG_DrawCoopObjPanel).
+    op.lastMap = cgi.Cvar_Get("cg_hzmObjMap", "", 0);
     op.probe   = cgi.Cvar_Get("coop_objPanelProbe", "0", 0);
     for (i = 0; i < OP_NOBJ; i++) {
         op.o[i].txt   = cgi.Cvar_Get(va("coop_o%d", i + 1), "", 0);
@@ -387,6 +390,9 @@ static int     s_nSub;
 #define OP_PX_CAPS 11.0f
 #define OP_PX_HEAD 23.0f
 #define OP_ROWPAD  7.0f
+// readability floor: below ~780p the panel stops shrinking with the screen (15 px text at 1080p would be 9 px at
+// 648p, where the bitmap font's glyph boxes read as letter-spaced). It still shrinks to fit the band (fit, min 0.6).
+#define OP_MINK    0.72f
 
 static const char *const s_dirWords[8] = {"north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"};
 
@@ -463,7 +469,7 @@ static float OP_Layout(void)
     int   i, nr = 0;
     char  joined[OP_LINE * 2];
 
-    s_nPri = s_nSec = s_nPin = s_nDone = 0;
+    s_nPri = s_nSec = s_nPin = s_nDone = s_nSub = 0;
     s_cur  = -1;
     for (i = 0; i < OP_NOBJ; i++) {
         opObjCv_t *c = &op.o[i];
@@ -631,6 +637,14 @@ void CG_DrawCoopObjPanel(void)
     if (!op.init) {
         return;
     }
+    if (!op.mapChecked && cgs.mapname[0]) {
+        // a new map: the last map's mission name never shows (the server re-sends it ~2 s after spawn)
+        if (strcmp(op.lastMap->string, cgs.mapname)) {
+            cgi.Cvar_Set("coop_objMission", "");
+            cgi.Cvar_Set("cg_hzmObjMap", cgs.mapname);
+        }
+        op.mapChecked = 1;
+    }
     panel = (op.on->integer && op.session->integer) ? qtrue : qfalse;
     OP_HudSwitch(panel);
     gate   = CG_CoopObjPanelGate();
@@ -661,15 +675,15 @@ void CG_DrawCoopObjPanel(void)
 
     // fit between the compass bar / XP popup and the health cluster
     top  = OP_R(0.11f * H);
-    bot  = OP_R(0.80f * H);
-    s_k  = u;
+    bot  = OP_R(0.775f * H); // clear of the item counters (their tops sit at ~0.79H)
+    s_k  = u < OP_MINK ? OP_MINK : u;
     ph   = OP_Layout();
     if (ph > bot - top) {
         fit = (bot - top) / ph;
         if (fit < 0.6f) {
             fit = 0.6f;
         }
-        s_k = u * fit;
+        s_k = (u < OP_MINK ? OP_MINK : u) * fit;
         ph  = OP_Layout();
     }
     pw = OP_R(K(OP_W));
