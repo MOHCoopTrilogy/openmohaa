@@ -5095,6 +5095,7 @@ void R_HZMWaterLazyTag( shader_t *sh );
 void RB_HZMWaterPass( int deformGen, const vec5_t deformParams );
 void RB_HZMWaterPreDeform( void );
 void RB_HZMWaterDepthSnapshot( void );
+qboolean RB_HZMWaterEyeUnderBeach( void );
 void RB_HZMWaterFar( qboolean depthHacked );
 extern qboolean hzmWaterFarDone;
 extern qboolean hzmWaterSnapValid;

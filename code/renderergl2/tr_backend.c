@@ -1274,6 +1274,12 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	GL_SetModelviewMatrix( backEnd.viewParms.world.modelMatrix );
 
+	// HZM [omahawater]: an eye under the beach water that looks down at the bed has no water surface in view, so no water
+	// batch took the snapshot the light patterns on the sand ride on (they showed only with the surface in frame): take it here
+	if ( !hzmWaterSnapValid && !backEnd.depthFill && RB_HZMWaterEyeUnderBeach() ) {
+		RB_HZMWaterDepthSnapshot();
+	}
+
 	qglDepthRange (0, 1);
 }
 

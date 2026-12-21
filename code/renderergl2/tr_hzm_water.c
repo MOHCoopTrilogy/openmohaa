@@ -1410,6 +1410,21 @@ float RB_HZMWaterBloodNear( void )
 	return Com_Clamp( 0.0f, 1.0f, sum * 1.6f );
 }
 
+/*
+RB_HZMWaterEyeUnderBeach - the eye is under Omaha's beach water and the pass draws that water from below (r_hzmWaterBelow).
+Backend only.
+*/
+qboolean RB_HZMWaterEyeUnderBeach( void )
+{
+	float wz;
+
+	if ( !HZM_WaterSurfOn() || !r_hzmWaterBelow || !r_hzmWaterBelow->integer ) {
+		return qfalse;
+	}
+	wz = s_surfSeamZ + ( backEnd.viewParms.or.origin[1] - s_surfSeamY ) * ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
+	return backEnd.viewParms.or.origin[2] < Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) ? qtrue : qfalse;
+}
+
 static int HZM_WaterFxCvar( const cvar_t *cv )
 {
 	if ( !cv || s_fxBlocked || !HZM_WaterOmahaOn() ) {
@@ -1841,7 +1856,7 @@ static void RB_HZMWaterCaustics( void )
 			sun *= 1.0f - hs->sunFade;
 		}
 	}
-	HZM_V4( v, ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 64 ) ) ? 1.0f : 0.0f, 0.0f, 1.2f * HZM_WaterFade() * ( ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 32 ) ) ? 4.0f : 1.0f ), (float)fmod( backEnd.refdef.floatTime, HZM_WATER_TIMEWRAP ) );
+	HZM_V4( v, ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 64 ) ) ? 1.0f : 0.0f, tr.hzmOmahaWorld ? 1.0f : 0.0f, 1.2f * HZM_WaterFade() * ( ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 32 ) ) ? 4.0f : 1.0f ), (float)fmod( backEnd.refdef.floatTime, HZM_WATER_TIMEWRAP ) );
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX0, v );
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, tr.hzmWaterMaskXform );
 	HZM_V4( v, tr.hzmWaterMaskZ[0], tr.hzmWaterMaskZ[1], Com_Clamp( 0.0f, 1.0f, sun ), 0.60f );
@@ -2437,7 +2452,22 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	GL_BindToTMU( lm ? lm : tr.whiteImage, TB_LIGHTMAP );
 	GL_BindToTMU( ( s_farDraw && tr.hzmFarMaskImage ) ? tr.hzmFarMaskImage : tr.whiteImage, TB_HZMFARMASK );
 
-	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
+	{
+		// [omahawater] the beach surface seen from below writes depth. The under-water fog is a depth pass; without this it
+		// fogged each surface pixel by whatever stood BEHIND the surface, so the far murk covered the surface everywhere
+		// except in front of a near obstacle - whose shape then showed in the surface's colour (pale shapes in the murk,
+		// with the painted underside as shipped and with the pass's own alike).
+		unsigned long	st = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA;
+
+		if ( !s_farDraw && HZM_WaterSurfOn() && r_hzmWaterBelow && r_hzmWaterBelow->integer ) {
+			float wz = s_surfSeamZ + ( backEnd.viewParms.or.origin[1] - s_surfSeamY ) * ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
+
+			if ( backEnd.viewParms.or.origin[2] < Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) ) {
+				st |= GLS_DEPTHMASK_TRUE;
+			}
+		}
+		GL_State( st );
+	}
 	{
 		vec4_t far0;
 		// z, w: the height the mirrored view was rendered for, and 1 = test it per fragment (one water shader can lie at two

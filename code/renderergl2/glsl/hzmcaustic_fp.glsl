@@ -15,7 +15,7 @@ uniform vec4      u_HzmCont0;       // forward xyz, tan half fov x
 uniform vec4      u_HzmCont1;       // right xyz, tan half fov y
 uniform vec4      u_HzmCont2;       // up xyz
 uniform vec4      u_HzmCont3;       // proj[10], proj[14], 1/viewport w, 1/viewport h
-uniform vec4      u_HzmFx0;         // 0, 0, strength (x the master fade), time
+uniform vec4      u_HzmFx0;         // debug view, 1 = Omaha beach under water, strength (x the master fade), time
 uniform vec4      u_HzmFx1;         // mask world->uv (x0, y0, 1/w, 1/h)
 uniform vec4      u_HzmFx2;         // mask zmin, zrange, sun share 0..1, share left under a roof / without sun
 uniform vec4      u_HzmWetOcc;      // occlusion map world->uv
@@ -135,5 +135,7 @@ void main()
 		gl_FragColor = vec4(HzmCaustic(pd, t * 1.2) * 0.5, exp(-dz / 45.0) * smoothstep(0.0, 3.0, dz) * 0.5, light * m.r * 0.5, 0.0);
 		return;
 	}
-	gl_FragColor = vec4(vec3(c * u_HzmFx0.z), 0.0);
+	// [omahawater] u_HzmFx0.y: the beach seen from under its water - an overcast sky and thick murk, so the pattern is
+	// drawn stronger there or it is not seen at all
+	gl_FragColor = vec4(vec3(c * u_HzmFx0.z * ((u_HzmFx0.y > 0.5) ? 2.5 : 1.0)), 0.0);
 }
