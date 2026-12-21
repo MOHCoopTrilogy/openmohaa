@@ -236,6 +236,7 @@ void main()
 {
 	vec3  P    = var_Position;
 	float fwY  = fwidth(P.y);     // [omahawater] world units of beach depth per pixel (the swash edge widens with it)
+	vec3  gN   = cross(dFdx(P), dFdy(P));     // [omahawater] the face's own normal (before any branch: derivatives need the whole quad)
 	vec3  V    = u_ViewOrigin - P;
 	float dist = max(length(V), 0.001);
 	vec3  E    = V / dist;
@@ -283,7 +284,10 @@ void main()
 	float e   = sk;
 
 	// horizontal, from above only: sloped or vertical 'water' faces and cull-none undersides get nothing
-	bool hzmUnder = u_ViewOrigin.z < P.z;
+	// which side of the water the eye is on. The beach sheet slopes up the sand (41 u in 1392): a low eye in the swash is
+	// ABOVE the sheet yet lower than its far up-slope pixels, so 'eye z < pixel z' called those seen from below (they
+	// were discarded: the top of the wash vanished for a prone man). On the beach the face's own plane decides.
+	bool hzmUnder = (u_HzmFx2.x > 0.5) ? (dot((gN.z < 0.0) ? -gN : gN, V) < 0.0) : (u_ViewOrigin.z < P.z);
 	if (((u_HzmFx0.z > 0.5) ? var_NormalUp : var_NormalZ) < 0.7 || (hzmUnder && !(u_HzmFx2.x > 0.5 && u_HzmFx1.y > 0.5 && u_HzmFar0.x < 0.5)))     // [omahawater] the reworked Omaha sea: by direction (its mesh's normals are short)
 	{
 		discard;
