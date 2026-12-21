@@ -1187,7 +1187,7 @@ the old script icons were), unless that would put the key labels on the retail h
 fixed hi-res units - below about 1070 px of height it does, and then the row is lifted to clear it (the feed sits
 on top of the row and rises with it).
 */
-static float CG_CoopItemsTopPx(float *iconPxOut)
+float CG_CoopItemsTopPx(float *iconPxOut)
 {
     float sy = cgs.uiHiResScale[1] > 0.0f ? cgs.uiHiResScale[1] : 1.0f;
     float vs = (float)cgs.glconfig.vidHeight / 480.0f;
