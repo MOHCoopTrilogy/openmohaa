@@ -807,8 +807,12 @@ void main()
 						// shore have next to none
 						float bc2 = texture2D(u_HzmFloeMap, HzmSm(P.xy / 1900.0 + vec2(0.73, 0.18) + vec2(0.0005, 0.0002) * t)).g;
 						float bgr = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 2600.0 + 0.61, P.y / 5200.0 + 0.27))).r;
-						bldK = smoothstep(0.60, 0.80, 0.62 * bcl + 0.38 * bc2 + 0.10 * (bn - 0.5)) * (0.30 + 0.40 * smoothstep(0.36, 0.74, bn))
-						       * mix(0.15, 1.0, smoothstep(0.38, 0.62, bgr)) * bz * bAmt;
+						// (the noise fields are mean 0.5, sd 0.11; the sum below has sd 0.081. The first thresholds, 0.60..0.80,
+						// left 2% of the water tinted: in game there was no blood at all. 0.55..0.67: a tint on about a fifth of
+						// the wading water, clearly red on a tenth, dense on a twentieth - in the bloody stretches; a quarter
+						// of that strength in the others)
+						bldK = smoothstep(0.55, 0.67, 0.62 * bcl + 0.38 * bc2 + 0.10 * (bn - 0.5)) * (0.55 + 0.40 * smoothstep(0.36, 0.74, bn))
+						       * mix(0.25, 1.0, smoothstep(0.42, 0.58, bgr)) * bz * bAmt;
 					}
 				}
 				if (bLive)
