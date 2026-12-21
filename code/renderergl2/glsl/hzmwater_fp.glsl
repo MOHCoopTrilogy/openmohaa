@@ -1050,8 +1050,10 @@ void main()
 				vec2  nuv = suv + vec2(cos(ang), sin(ang)) * rpx * u_HzmCont3.zw;
 				// [omahawater] a tap off the screen fetched nothing (depth 0 = at the camera) and counted as an occluder: with
 				// the eye low over the water a pale frame ran along the bottom and side edges of the screen
-				// (beach only: with r_hzmWaterOmaha 0 the picture is the shipped one to the pixel, that frame included)
-				if (beach && (nuv.x <= 0.0 || nuv.x >= 1.0 || nuv.y <= 0.0 || nuv.y >= 1.0))
+				// (every map. Shipped through v1.10.109 without it: bug-13701. With r_hzmWaterOmaha 0 that frame is the ONE
+				// difference from the v1.10.109 picture; the commit before this one has the guard beach-only and is what the
+				// off-switch proof was built from)
+				if (nuv.x <= 0.0 || nuv.x >= 1.0 || nuv.y <= 0.0 || nuv.y >= 1.0)
 				{
 					continue;
 				}
