@@ -8250,6 +8250,10 @@ void Sentient::CoopEjectMagazine(const char *pszTik, const char *pszTag, int iSk
         }
     }
 
+    // HZM coop [gorefloat] a known-open point inside the owner: the drop point is traced from here, so a magazine is
+    // never born inside (or on the far side of) the wall the gun hand is poking into.
+    Vector vSafe = origin + Vector(0.0f, 0.0f, 24.0f);
+
     AngleVectors(angles, fwd, right, up);
     // half the owner's velocity so a sprinting player's magazine lands behind him instead of
     // hanging in the air where he was, plus a small forward/lateral shove and a light push down out
@@ -8267,6 +8271,7 @@ void Sentient::CoopEjectMagazine(const char *pszTik, const char *pszTag, int iSk
         mag->setOrigin(pos);
         mag->velocity = flat * -(12.0f + G_Random(8.0f)) + right * G_CRandom(6.0f) + Vector(0.0f, 0.0f, -20.0f);
     }
+    mag->CoopMagLaunch(pos, vSafe);
 
     // carry the gun's finish across the bug-2241 3-bit surface bus. On the animation path these
     // bits come straight off the in-hand magazine, so an ejected mag can never disagree with the

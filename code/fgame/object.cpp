@@ -619,14 +619,58 @@ void HeadGibObject::HeadGibStop(Event *ev)
 
 // HZM coop [user 2026-09-04] MAGAZINE EJECT - see the class comment in object.h for why SOLID_NOT,
 // why MOVETYPE_BOUNCE and why this clipmask and not another.
+Event EV_CoopMagThink
+(
+    "_coop_mag_think",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop - fall, bounce and rest of a dropped magazine",
+    EV_NORMAL
+);
+
 CLASS_DECLARATION(Entity, CoopMagObject, "coopmagobject") {
-    {&EV_Stop, &CoopMagObject::CoopMagStop},
-    {NULL,     NULL                       }
+    {&EV_Stop,         &CoopMagObject::CoopMagStop },
+    {&EV_CoopMagThink, &CoopMagObject::CoopMagThink},
+    {NULL,             NULL                        }
+};
+
+// HZM coop [gorefloat] THE REAL MESH BOXES of everything CoopEjectMagazine can be given, in model space at scale 1 of
+// the entity (the tik's own scale included), skinned at frame 0 of the model's idle. The TIKI bounds cannot be used: they
+// are the .skc's, which always take the origin in and for several retail clips belong to the whole weapon the clip was
+// cut out of (mp40_clip: -26.7 .. 23.4 for a 12 unit magazine). Measured by docs/proposals/gorefloat_2026-12-20/magtab.py.
+typedef struct {
+    const char *name;
+    vec3_t      mins, maxs;
+} coopMagBox_t;
+
+static const coopMagBox_t s_coopMagBoxes[] = {
+    {"bar_clip.tik", {-0.48f, -1.43f, -3.21f}, {4.09f, 0.11f, 3.63f}},
+    {"colt_clip.tik", {0.11f, 0.25f, -2.12f}, {7.10f, 1.24f, 0.24f}},
+    {"enfield_clip1.tik", {-0.29f, -0.04f, 0.05f}, {2.12f, 0.40f, 3.80f}},
+    {"enfield_clip2.tik", {-0.37f, -0.06f, 0.07f}, {2.75f, 0.52f, 4.94f}},
+    {"g43_clip.tik", {-10.06f, -1.90f, -0.50f}, {-5.32f, 1.92f, 0.46f}},
+    {"it_w_beretta_clip.tik", {-2.27f, -0.53f, -6.61f}, {1.57f, 0.51f, 0.39f}},
+    {"it_w_carcano_clip.tik", {-1.81f, -0.23f, -1.36f}, {1.80f, 0.20f, 1.36f}},
+    {"kar98_clip_reload.tik", {-3.61f, -3.87f, -2.07f}, {1.29f, -0.76f, 0.43f}},
+    {"mp40_clip.tik", {-0.86f, -0.45f, -4.22f}, {0.86f, 0.45f, 7.82f}},
+    {"mp44_clip.tik", {0.09f, -1.41f, -3.35f}, {4.80f, 1.98f, 9.48f}},
+    {"nagant_pistol_shell.tik", {-0.26f, -0.26f, -0.71f}, {0.26f, 0.26f, 0.71f}},
+    {"p38_clip.tik", {1.19f, 0.20f, -2.92f}, {8.24f, 1.15f, -0.17f}},
+    {"silencedpistol_clip.tik", {1.60f, -0.01f, -3.07f}, {9.83f, 1.20f, 1.23f}},
+    {"springfield_clip_reload.tik", {-1.70f, -2.39f, -1.84f}, {3.03f, -1.36f, -0.72f}},
+    {"sten_clip.tik", {-14.56f, 3.49f, -13.33f}, {-1.79f, 4.98f, -11.11f}},
+    {"thompson_clip.tik", {-6.08f, -0.02f, -1.06f}, {5.44f, 1.00f, 1.14f}},
 };
 
 CoopMagObject::CoopMagObject()
 {
     static cvar_t *pLife = NULL;
+
+    m_fLast = m_fStart = m_fStill = 0;
+    m_iBounces = 0;
+    m_iRest    = 0;
+    m_bLanded  = false;
 
     if (LoadingSavegame) {
         return;
@@ -777,7 +821,7 @@ qboolean G_CoopSurfSound(Entity *self, const char *szFamily, int surfaceFlags, q
     return qtrue;
 }
 
-static void CoopPropLandSound(Entity *self, const char *szFamily)
+static void CoopPropLandSound(Entity *self, const char *szFamily, const Vector& vAt, float fBelow)
 {
     const char *szClass = "hard";
     qboolean    bNear   = qfalse;
@@ -802,17 +846,17 @@ static void CoopPropLandSound(Entity *self, const char *szFamily)
     }
 
     tr = G_Trace(
-        self->origin,
+        vAt,
         Vector(-1, -1, 0),
         Vector(1, 1, 0),
-        self->origin + Vector(0, 0, self->mins.z - 6.0f),
+        vAt - Vector(0, 0, fBelow),
         self,
         self->edict->clipmask,
         qfalse,
         "CoopPropLand"
     );
     f = (tr.fraction < 1.0f && !tr.startsolid) ? tr.surfaceFlags : 0;
-    VectorCopy(self->origin, vPt);
+    VectorCopy(vAt, vPt);
 
     // HZM coop [sndhooks101] a disc mission's own landing, by surface name first (G_CoopSurfSound); its aliases come
     // from the map's override file (ubersound/maps/<map>.scr), which replaces the mod's pools of the same name
@@ -848,6 +892,7 @@ void CoopMagObject::CoopMagStop(Event *ev)
     static cvar_t *pFlat = NULL;
 
     avelocity = vec_zero;
+    if (m_fStart <= 0) { // coop_magRest 0: the old rest
     angles.x  = 0;
     angles.z  = 0;
     // HZM coop [reload audit phase B] magazine rest: pitch 0 / roll 0 is the in-the-well pose (long axis up), so the
@@ -859,6 +904,7 @@ void CoopMagObject::CoopMagStop(Event *ev)
         angles.z = (G_Random() < 0.5f) ? 90.0f : -90.0f;
     }
     setAngles(angles);
+    }
     setMoveType(MOVETYPE_NONE);
 
     if (!pSurf) {
@@ -873,7 +919,358 @@ void CoopMagObject::CoopMagStop(Event *ev)
 
     // HZM coop [user 2026-09-13, bug-2566] "Can we make magazine drops sound based on whatever type of ground
     // it's hitting (metal, wood, dirt, water etc)". The pick lives in CoopPropLandSound above, shared with helmets.
-    CoopPropLandSound(this, "coop_magland");
+    if (m_fStart > 0) {
+        CoopPropLandSound(this, "coop_magland", m_vPos, m_vLocHalf.length() + 6.0f);
+    } else {
+        CoopPropLandSound(this, "coop_magland", origin, 6.0f - mins.z);
+    }
+}
+
+// HZM coop [gorefloat, user 2026-12-20] "floating magazines from weapons after you or anyone reloads including AI".
+// What was wrong with the shared bounce physics (G_Physics_Toss) for this object:
+//  1. it parks the ORIGIN on the ground, and no clip model has its mesh on its origin (sten_clip: 15 units off);
+//  2. a bounce that leaves the velocity pointing along or into the ground keeps `groundentity` set, and the next frame
+//     returns at the "if onground" test before EV_Stop is ever sent - the magazine hangs there, still turning, for life;
+//  3. the rest pose was level whatever the slope, and a magazine born in solid froze where it was.
+Vector CoopMagObject::MagCentre() const
+{
+    vec3_t ax[3];
+
+    AnglesToAxis(angles, ax);
+    return origin + Vector(ax[0]) * m_vLocMid[0] + Vector(ax[1]) * m_vLocMid[1] + Vector(ax[2]) * m_vLocMid[2];
+}
+
+// put the entity where its MESH is centred on m_vPos under the current angles
+void CoopMagObject::MagPlace()
+{
+    vec3_t ax[3];
+
+    AnglesToAxis(angles, ax);
+    setOrigin(m_vPos - Vector(ax[0]) * m_vLocMid[0] - Vector(ax[1]) * m_vLocMid[1] - Vector(ax[2]) * m_vLocMid[2]);
+}
+
+void CoopMagObject::CoopMagLaunch(const Vector& vAt, const Vector& vSafe)
+{
+    static cvar_t *pNew = NULL;
+    char           base[MAX_QPATH];
+    vec3_t         mn, mx;
+    trace_t        tr;
+    int            i;
+
+    if (!pNew) {
+        pNew = gi.Cvar_Get("coop_magRest", "1", 0); // 0 = the old origin-based fall and rest
+    }
+    VectorSet(mn, -1, -1, -1);
+    VectorSet(mx, 1, 1, 1);
+    Q_strncpyz(base, COM_SkipPath(model.c_str()), sizeof(base));
+    for (i = 0; i < (int)ARRAY_LEN(s_coopMagBoxes); i++) {
+        if (!Q_stricmp(base, s_coopMagBoxes[i].name)) {
+            VectorCopy(s_coopMagBoxes[i].mins, mn);
+            VectorCopy(s_coopMagBoxes[i].maxs, mx);
+            break;
+        }
+    }
+    if (i == (int)ARRAY_LEN(s_coopMagBoxes) && edict->tiki) {
+        vec3_t tmn, tmx;
+
+        // not in the table: the TIKI box, unless it is plainly not a magazine's
+        gi.TIKI_CalculateBounds(edict->tiki, edict->s.scale, tmn, tmx);
+        if (tmx[0] - tmn[0] < 16 && tmx[1] - tmn[1] < 16 && tmx[2] - tmn[2] < 16 && tmx[0] > tmn[0]) {
+            VectorCopy(tmn, mn);
+            VectorCopy(tmx, mx);
+        }
+    }
+    if (gi.Cvar_Get("coop_magEjectDebug", "0", 0)->integer && i == (int)ARRAY_LEN(s_coopMagBoxes)) {
+        orientation_t orr;
+
+        GetTagPositionAndOrientation(0, &orr); // bone 0 of a model the table does not know: what a new row needs
+        gi.Printf("^~^~^ MAGBOX unknown %s box (%.2f %.2f %.2f) (%.2f %.2f %.2f) bone0 at (%.2f %.2f %.2f) ax (%.2f %.2f %.2f) (%.2f %.2f %.2f) (%.2f %.2f %.2f) org (%.2f %.2f %.2f) ang (%.1f %.1f %.1f)\n",
+            model.c_str(), mn[0], mn[1], mn[2], mx[0], mx[1], mx[2], orr.origin[0], orr.origin[1], orr.origin[2], orr.axis[0][0],
+            orr.axis[0][1], orr.axis[0][2], orr.axis[1][0], orr.axis[1][1], orr.axis[1][2], orr.axis[2][0], orr.axis[2][1],
+            orr.axis[2][2], origin[0], origin[1], origin[2], angles[0], angles[1], angles[2]);
+    }
+    m_vLocMid  = (Vector(mn) + Vector(mx)) * 0.5f;
+    m_vLocHalf = (Vector(mx) - Vector(mn)) * 0.5f;
+    m_vSafe    = vSafe;
+    PostEvent(EV_CoopMagThink, level.frametime);
+    if (!pNew->integer) {
+        return;
+    }
+
+    setMoveType(MOVETYPE_NONE);
+    m_vVel    = velocity;
+    m_vSpin   = avelocity;
+    velocity  = vec_zero;
+    avelocity = vec_zero;
+    m_fStart = m_fStill = m_fLast = level.time;
+    {
+        float r = m_vLocMid.length() + m_vLocHalf.length(); // for linking only: SOLID_NOT
+
+        setSize(Vector(-r, -r, -r), Vector(r, r, r));
+    }
+    m_vPos = vAt;
+    tr     = G_Trace(vSafe, Vector(-1, -1, -1), Vector(1, 1, 1), vAt, this, edict->clipmask, qfalse, "CoopMagLaunch");
+    if (tr.startsolid) {
+        tr = G_Trace(vSafe, vec_zero, vec_zero, vAt, this, edict->clipmask, qfalse, "CoopMagLaunch2");
+    }
+    if (!tr.startsolid && tr.fraction < 1.0f) {
+        m_vPos = tr.endpos;
+    }
+    m_vStillAt = m_vPos;
+    MagPlace();
+}
+
+void CoopMagObject::CoopMagThink(Event *ev)
+{
+    static cvar_t *pDbg = NULL;
+    trace_t        tr;
+    Vector         vEnd;
+    float          dt;
+
+    if (!pDbg) {
+        pDbg = gi.Cvar_Get("coop_magEjectDebug", "0", 0);
+    }
+
+    if (m_fStart <= 0) { // the old physics (coop_magRest 0): report only
+        if (pDbg->integer) {
+            if (m_fLast++ == 80) {
+                Vector c = MagCentre();
+
+                tr = G_Trace(c + Vector(0, 0, 2), vec_zero, vec_zero, c - Vector(0, 0, 400), this, edict->clipmask, qfalse, "MagDbg");
+                gi.Printf("^~^~^ MAGREST old %s movetype %d spin %.0f centre (%.1f %.1f %.1f) ground %.2f under it, n.z %.2f ss %d\n",
+                    model.c_str(), movetype, avelocity.length(), c[0], c[1], c[2], tr.fraction * 402.0f - 2.0f, tr.plane.normal[2],
+                    tr.startsolid);
+            }
+            PostEvent(EV_CoopMagThink, level.frametime);
+        }
+        return;
+    }
+
+    if (m_iRest == 1) {
+        return;
+    }
+    if (m_iRest == 2) {
+        // lying on a door, a lift, a vehicle: when that goes, fall again instead of staying behind in the air
+        tr = G_Trace(m_vPos, vec_zero, vec_zero, m_vPos - Vector(0, 0, m_vLocHalf.length() + 1.5f), this, edict->clipmask,
+                     qfalse, "CoopMagRest");
+        if (tr.startsolid || tr.fraction < 1.0f) {
+            PostEvent(EV_CoopMagThink, 0.2f);
+            return;
+        }
+        m_iRest    = 0;
+        m_iBounces = 0;
+        m_vVel     = vec_zero;
+        m_vSpin    = Vector(G_CRandom(90), 0, G_CRandom(90));
+        m_fStart = m_fStill = m_fLast = level.time;
+    }
+
+    dt      = level.time - m_fLast;
+    m_fLast = level.time;
+    if (dt > 0.1f) {
+        dt = 0.1f;
+    }
+    if (dt > 0) {
+        m_vVel[2] -= sv_gravity->value * dt;
+        vEnd = m_vPos + m_vVel * dt;
+        tr   = G_Trace(m_vPos, Vector(-0.75f, -0.75f, -0.75f), Vector(0.75f, 0.75f, 0.75f), vEnd, this, edict->clipmask, qfalse,
+                       "CoopMagFall");
+        if (tr.startsolid) {
+            MagSettle();
+            return;
+        }
+        m_vPos = tr.endpos;
+        setAngles(angles + m_vSpin * dt);
+        if (tr.fraction < 1.0f) {
+            Vector n    = tr.plane.normal;
+            float  into = DotProduct(m_vVel, n);
+
+            m_vVel = (m_vVel - n * (into * 1.4f)) * 0.8f; // the old bounce (1.4), and a scuffed rather than an icy floor
+            m_vSpin *= 0.6f;
+            m_iBounces++;
+            if (n[2] > 0.7f && (m_vVel.length() < 45.0f || m_iBounces > 8)) {
+                MagSettle();
+                return;
+            }
+        }
+        MagPlace();
+    }
+    // wedged on something too steep to lie on, or grinding along: lie down where it is
+    if ((m_vPos - m_vStillAt).lengthSquared() > 1.0f) {
+        m_vStillAt = m_vPos;
+        m_fStill   = level.time;
+    } else if (level.time - m_fStill > 0.35f) {
+        MagSettle();
+        return;
+    }
+    if (level.time - m_fStart > 8.0f) {
+        PostEvent(EV_Remove, 0); // fell out of the world
+        return;
+    }
+    PostEvent(EV_CoopMagThink, level.frametime);
+}
+
+// Lie down on the biggest face, on the ground that is really there: along its slope, clear of walls and stair risers.
+void CoopMagObject::MagSettle()
+{
+    vec3_t  ax[3], out[3];
+    trace_t tr, te;
+    Vector  n, A, B, C, H, start;
+    float   a, b, t, hp, hm, sgn;
+    int     kT = 0, kL = 0, kM, i, pass;
+
+    // thin, long and middle axis of the mesh box
+    for (i = 1; i < 3; i++) {
+        if (m_vLocHalf[i] < m_vLocHalf[kT] - 0.02f) {
+            kT = i;
+        }
+    }
+    kL = (kT + 1) % 3;
+    for (i = 0; i < 3; i++) {
+        if (i != kT && m_vLocHalf[i] > m_vLocHalf[kL]) {
+            kL = i;
+        }
+    }
+    kM = 3 - kT - kL;
+    a  = m_vLocHalf[kL];
+    b  = m_vLocHalf[kM];
+    t  = m_vLocHalf[kT];
+
+    // the ground under it; a magazine stuck in solid looks from a little higher, then from inside its owner
+    start = m_vPos;
+    for (pass = 0;; pass++) {
+        tr = G_Trace(start, vec_zero, vec_zero, start - Vector(0, 0, 4096), this, edict->clipmask, qfalse, "CoopMagSettle");
+        if (!tr.startsolid) {
+            break;
+        }
+        if (pass == 2) {
+            PostEvent(EV_Remove, 0);
+            return;
+        }
+        start = pass ? m_vSafe : m_vPos + Vector(0, 0, 12);
+    }
+    if (tr.fraction >= 1.0f) {
+        PostEvent(EV_Remove, 0);
+        return;
+    }
+    if (tr.fraction * 4096.0f > 24.0f && m_iBounces < 60) {
+        // stuck against something in mid-air: not on the ground yet, keep falling (bounded by the 8 s lifetime)
+        m_iBounces = 60;
+        m_vPos     = start;
+        m_vVel     = vec_zero;
+        m_fStill   = level.time;
+        MagPlace();
+        PostEvent(EV_CoopMagThink, level.frametime);
+        return;
+    }
+    n = tr.plane.normal;
+    if (n[2] < 0.5f) {
+        n = Vector(0, 0, 1);
+    }
+    H = tr.endpos;
+
+    // keep the heading and the side it is already showing
+    AnglesToAxis(angles, ax);
+    sgn = DotProduct(Vector(ax[kT]), n) < 0 ? -1.0f : 1.0f;
+    A   = Vector(ax[kL]) - n * DotProduct(Vector(ax[kL]), n);
+    if (A.length() < 0.2f) {
+        A = Vector(ax[kM]) - n * DotProduct(Vector(ax[kM]), n);
+    }
+    A.normalize();
+
+    for (pass = 0; pass < 4; pass++) {
+        Vector shove = vec_zero;
+        bool   tight = false;
+        int    k;
+
+        B.CrossProduct(n, A);
+        // a thin slab the height of the whole magazine: a stair nosing above the bottom face counts as a wall (bug-13579)
+        C = H + n * 0.4f;
+        Vector wmin(-0.2f, -0.2f, 0.0f), wmax(0.2f, 0.2f, t * 2.0f > 0.7f ? t * 2.0f - 0.5f : 0.2f);
+        for (k = 0; k < 2; k++) {
+            const Vector& d   = k ? B : A;
+            float         len = k ? b : a;
+            float         fp, fm;
+
+            te = G_Trace(C, wmin, wmax, C + d * len, this, edict->clipmask, qfalse, "CoopMagWall");
+            fp = te.startsolid ? 1.0f : te.fraction;
+            te = G_Trace(C, wmin, wmax, C - d * len, this, edict->clipmask, qfalse, "CoopMagWall");
+            fm = te.startsolid ? 1.0f : te.fraction;
+            if (fp < 1.0f && fm < 1.0f) {
+                tight = true;
+            }
+            shove += d * ((fp - 1.0f) * len + (1.0f - fm) * len);
+        }
+        if (!tight && shove.length() < 0.05f) {
+            break;
+        }
+        te = G_Trace(C, wmin, wmax, C + shove, this, edict->clipmask, qfalse, "CoopMagShove");
+        C  = te.endpos;
+        te = G_Trace(C, vec_zero, vec_zero, C - Vector(0, 0, 64), this, edict->clipmask, qfalse, "CoopMagShoveDown");
+        if (!te.startsolid && te.fraction < 1.0f && te.plane.normal[2] > 0.5f) {
+            tr = te;
+            H  = te.endpos;
+            n  = te.plane.normal;
+        }
+        if (tight) { // both ends blocked: turn it
+            A = A * 0.7071f + B * 0.7071f;
+        }
+        A = A - n * DotProduct(A, n);
+        A.normalize();
+    }
+
+    // both ends over ground that is not in one plane with the middle (a dip, a crest): lie on the line through the ends
+    te = G_Trace(H + A * a + n * 3.0f, vec_zero, vec_zero, H + A * a - n * 3.0f, this, edict->clipmask, qfalse, "CoopMagEnd");
+    hp = (!te.startsolid && te.fraction < 1.0f) ? 3.0f - 6.0f * te.fraction : -99.0f;
+    te = G_Trace(H - A * a + n * 3.0f, vec_zero, vec_zero, H - A * a - n * 3.0f, this, edict->clipmask, qfalse, "CoopMagEnd");
+    hm = (!te.startsolid && te.fraction < 1.0f) ? 3.0f - 6.0f * te.fraction : -99.0f;
+    if (hp > -90.0f && hm > -90.0f && a > 0.5f) {
+        float s = (hp - hm) / (2.0f * a);
+
+        if (hp + hm > 0) {
+            H += n * ((hp + hm) * 0.5f);
+        }
+        A = A + n * s;
+        A.normalize();
+        n = n - A * DotProduct(n, A);
+        n.normalize();
+    }
+
+    // model axes -> world: long along A, thin along +-n, the middle one completes a right-handed frame
+    VectorCopy(A, out[kL]);
+    VectorCopy(n * sgn, out[kT]);
+    CrossProduct(out[(kM + 1) % 3], out[(kM + 2) % 3], out[kM]);
+    {
+        vec3_t ang;
+
+        MatrixToEulerAngles(out, ang);
+        setAngles(ang);
+    }
+    m_vPos = H + n * (t - 0.05f);
+    MagPlace();
+    m_vVel = m_vSpin = vec_zero;
+
+    m_iRest = (tr.ent && tr.ent->s.number != ENTITYNUM_WORLD) ? 2 : 1;
+    if (m_iRest == 2) {
+        PostEvent(EV_CoopMagThink, 0.2f);
+    }
+    if (!m_bLanded) {
+        m_bLanded = true;
+        CoopMagStop(NULL);
+    }
+    if (gi.Cvar_Get("coop_magEjectDebug", "0", 0)->integer) {
+        // proof line: how far the lowest face is above the ground at the middle and at both ends
+        float g[3];
+
+        for (i = -1; i <= 1; i++) {
+            Vector p = m_vPos - n * t + A * (a * 0.95f * i);
+
+            // from inside the magazine's own thickness: -99 = that end of the magazine is in solid
+            te       = G_Trace(p + n * (t * 1.6f), vec_zero, vec_zero, p - n * 30.0f, this, edict->clipmask, qfalse, "MagDbg");
+            g[i + 1] = te.startsolid ? -99.0f : te.fraction * (30.0f + t * 1.6f) - t * 1.6f;
+        }
+        gi.Printf("^~^~^ MAGREST new %s at (%.1f %.1f %.1f) n.z %.2f gap end/mid/end %.2f %.2f %.2f bounces %d t %.2f rest %d\n",
+            model.c_str(), m_vPos[0], m_vPos[1], m_vPos[2], n[2], g[0], g[1], g[2], m_iBounces, level.time - m_fStart, m_iRest);
+    }
 }
 
 void HelmetObject::HelmetTouch(Event *ev)
@@ -901,7 +1298,7 @@ void HelmetObject::HelmetTouch(Event *ev)
             return;
         }
     }
-    CoopPropLandSound(this, "coop_helmland");
+    CoopPropLandSound(this, "coop_helmland", origin, 6.0f - mins.z);
 }
 
 // ------------------------------------------------------------------------------------------------------------------

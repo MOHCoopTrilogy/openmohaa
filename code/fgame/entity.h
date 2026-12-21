@@ -524,6 +524,7 @@ public:
 
     void AttachEvent(Event *ev);
     void AttachModelEvent(Event *ev);
+    void CoopAmmoPropCheck(Event *ev); // HZM coop [gorefloat]
     void RemoveAttachedModelEvent(Event *ev);
     void AttachedModelAnimEvent(Event *ev);
     void DetachEvent(Event *ev);

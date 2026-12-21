@@ -166,6 +166,7 @@ typedef struct gorePending_s {
     float    bestDistToEnd;
     float    bestU, bestV;
     int      bestEntityNumber;
+    vec3_t   bestAt, snapAt; // [gorefloat] world position of the mark
     image_t *bestImage;     // diffuse of the surface that was hit
     // bug-829 ("more leaks where the bullet holes are"): the direction of world-DOWN projected
     // onto the hit surface, expressed as a stamp rotation so the baked trickle tail runs down-body.
@@ -542,6 +543,334 @@ void RE_GoreImpact(const vec3_t vStart, const vec3_t vEnd)
     s_gorePendingCount++;
 }
 
+#define GORE_TC(i) (tess.texCoords[i])
+/*
+================
+WOUND MARKS FROM THE 3D WOUND PROPS          [gorefloat, user 2026-12-20 "floating bullet holes on bodies"]
+
+The server hangs a crossed-quad patch (models/fx/coop_wound1.tik) on the hit bone, on the shell of the location-damage
+SPHERE. The spheres are fatter than the cloth in places, the patch is rigid on one bone while the cloth there is skinned
+to several, and the art is lit by nothing - so on a thigh, a hip or a sleeve it hangs in the air as a red square. The
+server knows no mesh, so no offset it can choose is right for every uniform and every pose.
+
+The prop is therefore no longer DRAWN. It is the server's record "this bone was hit here", which is exactly what the UV
+stamps lack: they only see a bullet while the body is in view, and only where this client's pose matches the server's.
+Each prop is looked at once: if the bullet's own ray already painted a mark close by, there is nothing to do; otherwise
+the point of the skinned body nearest to the patch gets the same painted mark. Nothing within r_goreMarkSnap units =
+no mark at all. A painted mark is part of the skin texture: it cannot float, on a living man, a corpse or a ragdoll.
+r_goreMarks 0 = draw the old props (A/B).
+================
+*/
+#define GORE_MARK_WAIT_MS 350 // the bullet's own ray test gets this long first (GORE_PENDING_LIFE_MS + a frame or two)
+#define GORE_MARK_WANTS   64  // props looking for their cloth at the same time
+#define GORE_MARK_CREDITS 64  // ray marks recently painted
+#define GORE_MARK_NEAR    16.0f // a ray mark this close to the patch is the same bullet
+
+typedef struct {
+    byte  state;  // 0 unknown, 1 waiting for the ray, 2 looking for the cloth, 3 done
+    short parent; // entity number of the body
+    float scale;  // every prop gets its own random scale: a reused entity number shows as a new one
+    int   msec;
+    byte  measure; // r_goreDebug 2: only report the distance, paint nothing
+} goreMark_t;
+
+typedef struct {
+    float    best; // nearest distance found this frame
+    float    u, v;
+    image_t *image;
+    qboolean skin, hasDown;
+    float    downAngle, texels; // texels of the full image per world unit at the hit
+    vec3_t   clothAt;           // r_goreDebug: world point of the surface nearest to the patch
+} goreCand_t;
+
+typedef struct {
+    int        ent, parent;
+    int        frame;  // tr.frameCount the centre is from
+    qboolean   tested; // some surface of the body was skinned this frame
+    goreCand_t c, s;   // the nearest cloth and the nearest bare skin (face, neck, hands, bare arms)
+    vec3_t     centre;
+} goreWant_t;
+
+typedef struct {
+    int    ent, msec;
+    vec3_t at;
+} goreCredit_t;
+
+static goreMark_t   s_goreMark[GORE_MAX_ENTNUM];
+static goreWant_t   s_goreWant[GORE_MARK_WANTS];
+static int          s_goreWantCount;
+static goreCredit_t s_goreCredit[GORE_MARK_CREDITS];
+static int          s_goreCreditHead;
+static cvar_t      *r_goreMarks, *r_goreMarkSnap, *r_goreMarkSkinBias;
+
+static void R_GoreMarkCredit(int entityNumber, const vec3_t at)
+{
+    goreCredit_t *c = &s_goreCredit[s_goreCreditHead];
+
+    s_goreCreditHead = (s_goreCreditHead + 1) % GORE_MARK_CREDITS;
+    c->ent           = entityNumber;
+    c->msec          = ri.Milliseconds();
+    VectorCopy(at, c->at);
+}
+
+static void R_GoreMarksForget(int parent) // -1 = all
+{
+    int i;
+
+    for (i = 0; i < GORE_MAX_ENTNUM; i++) {
+        if (parent < 0 || (s_goreMark[i].state && s_goreMark[i].parent == parent)) {
+            s_goreMark[i].state = 0;
+        }
+    }
+    for (i = 0; i < s_goreWantCount;) {
+        if (parent < 0 || s_goreWant[i].parent == parent) {
+            s_goreWant[i] = s_goreWant[--s_goreWantCount];
+        } else {
+            i++;
+        }
+    }
+}
+
+/*
+================
+R_GoreWoundProp
+
+Called for every entity added to a scene. qtrue = this is a wound prop and it must not be drawn.
+================
+*/
+qboolean R_GoreWoundProp(const refEntity_t *ent, int parentEntityNumber)
+{
+    goreMark_t        *m;
+    goreWant_t        *w;
+    vec3_t             centre;
+    int                i, now;
+
+    if (!ent->tiki || !ent->tiki->a || !ent->tiki->a->name || Q_stricmp(ent->tiki->a->name, "models/fx/coop_wound1.tik")) {
+        return qfalse;
+    }
+    if (!r_goreMarks) {
+        r_goreMarks    = ri.Cvar_Get("r_goreMarks", "1", 0);
+        r_goreMarkSnap = ri.Cvar_Get("r_goreMarkSnap", "12", 0);
+        r_goreMarkSkinBias = ri.Cvar_Get("r_goreMarkSkinBias", "3", 0);
+    }
+    if (!r_goreMarks->integer) {
+        return qfalse;
+    }
+    if (!r_goreUV || !r_goreUV->integer || parentEntityNumber < 0 || parentEntityNumber >= GORE_MAX_ENTNUM
+        || ent->entityNumber < 0 || ent->entityNumber >= GORE_MAX_ENTNUM) {
+        return qtrue;
+    }
+
+    m   = &s_goreMark[ent->entityNumber];
+    now = ri.Milliseconds();
+    if (!m->state || m->parent != parentEntityNumber || m->scale != ent->scale) {
+        m->state  = 1;
+        m->parent = (short)parentEntityNumber;
+        m->scale  = ent->scale;
+        m->msec   = now;
+        m->measure = 0;
+    }
+    if (m->state == 3) {
+        if (!r_goreDebug || r_goreDebug->integer < 2 || now - m->msec < 2000) {
+            return qtrue;
+        }
+        m->state   = 2; // r_goreDebug 2: how far is the patch from the cloth NOW (a later pose, the corpse, the ragdoll)
+        m->measure = 1;
+        m->msec    = now;
+    }
+
+    // the middle of the art: xbeam.skd runs one-sided along model -X (bug-2191), half a beam is 0.953125
+    VectorMA(ent->origin, -0.953125f * ent->tiki->load_scale * ent->scale, ent->axis[0], centre);
+
+    if (m->state == 1) {
+        for (i = 0; i < GORE_MARK_CREDITS; i++) {
+            goreCredit_t *c = &s_goreCredit[i];
+
+            if (c->msec && c->ent == parentEntityNumber && now - c->msec < 800 && m->msec - c->msec < 500
+                && Distance(c->at, centre) < GORE_MARK_NEAR) {
+                c->msec  = 0; // one ray mark answers for one prop
+                m->state = 3;
+                if (r_goreDebug && r_goreDebug->integer >= 2) {
+                    ri.Printf(PRINT_ALL, "^~^~^ GORE MARK prop %d on ent %d: the ray mark %.2f away answers for it\n", ent->entityNumber,
+                        parentEntityNumber, Distance(c->at, centre));
+                    m->msec = now - 2000;
+                }
+                return qtrue;
+            }
+        }
+        if (now - m->msec < GORE_MARK_WAIT_MS) {
+            return qtrue;
+        }
+        m->state = 2;
+    }
+
+    w = NULL;
+    for (i = 0; i < s_goreWantCount; i++) {
+        if (s_goreWant[i].ent == ent->entityNumber) {
+            w = &s_goreWant[i];
+            break;
+        }
+    }
+    if (!w) {
+        if (s_goreWantCount >= GORE_MARK_WANTS) {
+            return qtrue; // next frame
+        }
+        w = &s_goreWant[s_goreWantCount++];
+        Com_Memset(w, 0, sizeof(*w));
+        w->ent = ent->entityNumber;
+    }
+    if (w->frame != tr.frameCount) {
+        w->frame  = tr.frameCount;
+        w->tested = qfalse;
+        w->c.best  = w->s.best = 1e9f;
+        w->c.image = w->s.image = NULL;
+    }
+    w->parent = parentEntityNumber;
+    VectorCopy(centre, w->centre);
+    return qtrue;
+}
+
+// nearest point of triangle abc to p, as barycentric weights of b and c (Ericson, Real-Time Collision Detection 5.1.5)
+static float R_GoreNearestOnTri(const vec3_t p, const vec3_t a, const vec3_t b, const vec3_t c, float *bv, float *bw)
+{
+    vec3_t ab, ac, ap, bp, cp, q;
+    float  d1, d2, d3, d4, d5, d6, va, vb, vc, v = 0, w = 0;
+
+    VectorSubtract(b, a, ab);
+    VectorSubtract(c, a, ac);
+    VectorSubtract(p, a, ap);
+    VectorSubtract(p, b, bp);
+    VectorSubtract(p, c, cp);
+    d1 = DotProduct(ab, ap);
+    d2 = DotProduct(ac, ap);
+    d3 = DotProduct(ab, bp);
+    d4 = DotProduct(ac, bp);
+    d5 = DotProduct(ab, cp);
+    d6 = DotProduct(ac, cp);
+    vc = d1 * d4 - d3 * d2;
+    vb = d5 * d2 - d1 * d6;
+    va = d3 * d6 - d5 * d4;
+    if (d1 <= 0 && d2 <= 0) {
+    } else if (d3 >= 0 && d4 <= d3) {
+        v = 1;
+    } else if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        v = d1 - d3 > 0 ? d1 / (d1 - d3) : 0;
+    } else if (d6 >= 0 && d5 <= d6) {
+        w = 1;
+    } else if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+        w = d2 - d6 > 0 ? d2 / (d2 - d6) : 0;
+    } else if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+        w = (d4 - d3) + (d5 - d6) > 0 ? (d4 - d3) / ((d4 - d3) + (d5 - d6)) : 0;
+        v = 1 - w;
+    } else {
+        float s = va + vb + vc;
+
+        v = s != 0 ? vb / s : 0;
+        w = s != 0 ? vc / s : 0;
+    }
+    *bv = v;
+    *bw = w;
+    VectorMA(a, v, ab, q);
+    VectorMA(q, w, ac, q);
+    return Distance(p, q);
+}
+
+// one freshly skinned surface of entityNumber against every prop that is looking for its cloth there
+static void R_GoreMarkSurface(const refEntity_t *e, int entityNumber, image_t *diffuse, qboolean isSkin, int baseIndex)
+{
+    int    k, i, n = tess.numIndexes;
+    vec3_t tmp, local;
+
+    for (k = 0; k < s_goreWantCount; k++) {
+        goreWant_t *w = &s_goreWant[k];
+        goreCand_t *cw;
+
+        if (w->parent != entityNumber || w->frame != tr.frameCount) {
+            continue;
+        }
+        w->tested = qtrue;
+        cw        = isSkin ? &w->s : &w->c;
+        VectorSubtract(w->centre, e->origin, tmp);
+        local[0] = DotProduct(tmp, e->axis[0]);
+        local[1] = DotProduct(tmp, e->axis[1]);
+        local[2] = DotProduct(tmp, e->axis[2]);
+        for (i = baseIndex; i + 2 < n; i += 3) {
+            int          i0 = tess.indexes[i], i1 = tess.indexes[i + 1], i2 = tess.indexes[i + 2];
+            const float *v0 = tess.xyz[i0], *v1 = tess.xyz[i1], *v2 = tess.xyz[i2];
+            const float *t0, *t1, *t2;
+            float        bv, bw, d, su, sv, area, uvArea;
+            vec3_t       e1, e2, cr, g;
+
+            if (fabs(v0[0] - local[0]) > 40.0f || fabs(v0[1] - local[1]) > 40.0f || fabs(v0[2] - local[2]) > 40.0f) {
+                continue;
+            }
+            d = R_GoreNearestOnTri(local, v0, v1, v2, &bv, &bw);
+            if (d >= cw->best) {
+                continue;
+            }
+            VectorSubtract(v1, v0, e1);
+            VectorSubtract(v2, v0, e2);
+            CrossProduct(e1, e2, cr);
+            area = VectorLength(cr);
+            if (area < 0.0001f) {
+                continue; // collapsed (a hidden or cut-off part)
+            }
+            t0 = GORE_TC(i0);
+            t1 = GORE_TC(i1);
+            t2 = GORE_TC(i2);
+            su = t0[0] + bv * (t1[0] - t0[0]) + bw * (t2[0] - t0[0]);
+            sv = t0[1] + bv * (t1[1] - t0[1]) + bw * (t2[1] - t0[1]);
+            if (su != su || sv != sv || su < -8.0f || su > 8.0f || sv < -8.0f || sv > 8.0f) {
+                continue;
+            }
+            cw->best  = d;
+            {
+                vec3_t q;
+
+                q[0] = v0[0] + bv * (v1[0] - v0[0]) + bw * (v2[0] - v0[0]);
+                q[1] = v0[1] + bv * (v1[1] - v0[1]) + bw * (v2[1] - v0[1]);
+                q[2] = v0[2] + bv * (v1[2] - v0[2]) + bw * (v2[2] - v0[2]);
+                VectorCopy(e->origin, cw->clothAt);
+                VectorMA(cw->clothAt, q[0], e->axis[0], cw->clothAt);
+                VectorMA(cw->clothAt, q[1], e->axis[1], cw->clothAt);
+                VectorMA(cw->clothAt, q[2], e->axis[2], cw->clothAt);
+            }
+            cw->u     = su;
+            cw->v     = sv;
+            cw->image = diffuse;
+            cw->skin  = isSkin;
+            uvArea   = fabs((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1]));
+            cw->texels = sqrt(uvArea * diffuse->uploadWidth * diffuse->uploadHeight / area);
+            // the trickle of the mark runs down the body (bug-829, same solve as the ray path)
+            cw->hasDown = qfalse;
+            {
+                float g11, g12, g22, ge1, ge2, gdet;
+
+                g[0] = -e->axis[0][2];
+                g[1] = -e->axis[1][2];
+                g[2] = -e->axis[2][2];
+                g11  = DotProduct(e1, e1);
+                g12  = DotProduct(e1, e2);
+                g22  = DotProduct(e2, e2);
+                ge1  = DotProduct(e1, g);
+                ge2  = DotProduct(e2, g);
+                gdet = g11 * g22 - g12 * g12;
+                if (gdet > 1e-9f) {
+                    float p  = (ge1 * g22 - ge2 * g12) / gdet;
+                    float q  = (g11 * ge2 - g12 * ge1) / gdet;
+                    float gx = (p * (t1[0] - t0[0]) + q * (t2[0] - t0[0])) * diffuse->uploadWidth;
+                    float gy = (p * (t1[1] - t0[1]) + q * (t2[1] - t0[1])) * diffuse->uploadHeight;
+
+                    if (gx * gx + gy * gy > 1e-12f) {
+                        cw->downAngle = (float)atan2(gx, gy);
+                        cw->hasDown   = qtrue;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /*
 ================
 RE_GoreReset
@@ -557,6 +886,7 @@ void RE_GoreReset(int entityNumber)
     if (entityNumber < 0 || entityNumber >= GORE_MAX_ENTNUM) {
         return;
     }
+    R_GoreMarksForget(entityNumber); // [gorefloat] any prop still hanging on it is a new wound again
 
     // bug-780: a respawn / slot reuse also cancels any pending killing-blow splash
     // (the flag can exist without instances, so clear it before the fast-out below)
@@ -889,7 +1219,7 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex)
     qboolean       isSkin;     // HZM coop (bloodier skin): this surface is exposed skin
     qboolean       isHeadgear; // HZM coop (headshot feedback): this surface is worn headgear
 
-    if (!s_gorePendingCount) {
+    if (!s_gorePendingCount && !s_goreWantCount) {
         return;
     }
     if (!r_goreUV || !r_goreUV->integer) {
@@ -938,6 +1268,9 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex)
     isSkin = R_GoreDiffuseIsSkin(diffuse);
     // HZM coop (headshot feedback): skin classification wins (faces/adhelm stays skin)
     isHeadgear = !isSkin && R_GoreDiffuseIsHeadgear(diffuse);
+    if (s_goreWantCount) {
+        R_GoreMarkSurface(&ent->e, entityNumber, diffuse, isSkin, baseIndex); // [gorefloat]
+    }
 
     for (iPending = 0; iPending < GORE_MAX_PENDING; iPending++) {
         gorePending_t *p = &s_gorePending[iPending];
@@ -1019,6 +1352,7 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex)
                 p->snapU            = su;
                 p->snapV            = sv;
                 p->snapEntityNumber = entityNumber;
+                VectorCopy(p->vEnd, p->snapAt);
                 p->snapImage        = diffuse;
                 p->snapHasDown      = qfalse; // simple fallback: trickle uses a random roll
                 p->snapDownAngle    = 0.0f;
@@ -1098,6 +1432,10 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex)
                 p->bestU            = su;
                 p->bestV            = sv;
                 p->bestEntityNumber = entityNumber;
+                VectorCopy(ent->e.origin, p->bestAt);
+                VectorMA(p->bestAt, hit[0], ent->e.axis[0], p->bestAt);
+                VectorMA(p->bestAt, hit[1], ent->e.axis[1], p->bestAt);
+                VectorMA(p->bestAt, hit[2], ent->e.axis[2], p->bestAt);
                 p->bestImage        = diffuse;
                 p->bestSkin         = isSkin;     // HZM coop (bloodier skin)
                 p->bestHeadgear     = isHeadgear; // HZM coop (headshot feedback)
@@ -2511,6 +2849,9 @@ New bullet wound at (u,v): roll rotation + size jitter, record + composite +
 upload (splash halo + hole core).
 ================
 */
+// [gorefloat] NOTE for integration: the grapple session plans an R_GoreStampSized entry point beside this one
+// (a stamp with a caller-chosen size). R_GoreMarksCommit (wound marks, r_goreMarks) calls R_GoreStampInstance
+// with the stock size and skin flag; keep that call on the stock size when R_GoreStampSized lands.
 static void R_GoreStampInstance(
     goreInstance_t *inst, float u, float v, qboolean hasDown, float downAngle, qboolean skin)
 {
@@ -2693,6 +3034,60 @@ static void R_GoreDebugCommand(void)
 
 /*
 ================
+R_GoreMarksCommit
+
+End of frame: paint the props whose cloth was found.
+================
+*/
+static void R_GoreMarksCommit(void)
+{
+    int k, painted = 0;
+
+    for (k = 0; k < s_goreWantCount;) {
+        goreWant_t *w = &s_goreWant[k];
+        goreCand_t *cw = &w->c;
+
+        // [gorefloat] a hit on skin leaves its hole on the skin: the nearest bare skin wins unless the cloth
+        // is clearly nearer (a neck or face prop next to the collar, a hand next to the cuff)
+        if (w->s.image && (!w->c.image || w->s.best <= w->c.best + r_goreMarkSkinBias->value)) {
+            cw = &w->s;
+        }
+
+        if (w->frame == tr.frameCount && w->tested) {
+            if (painted >= 4) {
+                k++;
+                continue; // a first mark copies a texture: spread a burst over frames
+            }
+            if (r_goreDebug && r_goreDebug->integer) {
+                ri.Printf(
+                    PRINT_ALL, "^~^~^ GORE MARK prop %d on ent %d: cloth %.2f from the patch, uv (%.3f %.3f) img %s %.1f texels/unit%s patch (%.1f %.1f %.1f) cloth (%.1f %.1f %.1f) nearest cloth %.2f skin %.2f\n",
+                    w->ent, w->parent, cw->best, cw->u, cw->v, cw->image ? cw->image->imgName : "-", cw->texels,
+                    s_goreMark[w->ent].measure ? " (measured only)" : cw->image && cw->best <= r_goreMarkSnap->value ? "" : " - NO MARK",
+                    w->centre[0], w->centre[1], w->centre[2], cw->clothAt[0], cw->clothAt[1], cw->clothAt[2], w->c.best < 1e8f ? w->c.best : -1.0f,
+                    w->s.best < 1e8f ? w->s.best : -1.0f
+                );
+            }
+            if (cw->image && cw->best <= r_goreMarkSnap->value && !s_goreMark[w->ent].measure) {
+                goreInstance_t *inst;
+
+                R_GoreLoadStamp();
+                inst = R_GoreAcquireInstance(w->parent, cw->image);
+                if (inst) {
+                    R_GoreStampInstance(inst, cw->u, cw->v, cw->hasDown, cw->downAngle, cw->skin);
+                    painted++;
+                }
+            }
+            s_goreMark[w->ent].state = 3;
+        } else if (tr.frameCount - w->frame <= 2) {
+            k++;
+            continue; // in the scene, body not drawn (behind the camera, culled): wait for it
+        }
+        s_goreWant[k] = s_goreWant[--s_goreWantCount];
+    }
+}
+
+/*
+================
 R_GoreCommitPending
 
 End of frame (all skel surfaces skinned and tested, GL work for the frame
@@ -2761,6 +3156,7 @@ void R_GoreCommitPending(void)
                     R_GoreStampInstance(
                         inst, p->bestU, p->bestV, p->bestHasDown, p->bestDownAngle, p->bestSkin
                     );
+                    R_GoreMarkCredit(p->bestEntityNumber, p->bestAt);
                 }
                 // HZM coop (headshot feedback): a WORN-HEADGEAR hit also stamps the nearest
                 // exposed-skin vertex of the SAME entity (the face under the rim).  On a killing
@@ -2814,6 +3210,7 @@ void R_GoreCommitPending(void)
                     R_GoreStampInstance(
                         inst, p->snapU, p->snapV, p->snapHasDown, p->snapDownAngle, qtrue
                     );
+                    R_GoreMarkCredit(p->snapEntityNumber, p->snapAt);
                 }
                 p->inuse = qfalse;
                 s_gorePendingCount--;
@@ -2833,6 +3230,10 @@ void R_GoreCommitPending(void)
                 p->hasSnap = qfalse;
             }
         }
+    }
+
+    if (s_goreWantCount) {
+        R_GoreMarksCommit(); // [gorefloat] the 3D wound props
     }
 
     // bug-780: killing blows -> 2-3 blood-only splashes at random body UVs, spread over
@@ -2908,6 +3309,8 @@ void R_GoreLevelReset(void)
         s_gorePending[i].inuse = qfalse;
     }
     s_gorePendingCount  = 0;
+    R_GoreMarksForget(-1);
+    Com_Memset(s_goreCredit, 0, sizeof(s_goreCredit));
     s_goreActiveCount   = 0;
     s_goreRebasePending = qfalse;
     Com_Memset(s_goreEntityHas, 0, sizeof(s_goreEntityHas));
