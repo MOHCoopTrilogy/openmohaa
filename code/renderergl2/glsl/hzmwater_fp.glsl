@@ -173,6 +173,17 @@ float HzmBlood(vec4 b, vec2 q)
 	return b.w * exp(-dot(d, d) * 1.7) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(50.0, 80.0, b.z)) * pow(20.0 / r, 0.42);
 }
 
+// is q within reach of this cloud at all (its spread, the 85 u the wash tears it by)? No exp, no texture: the test that
+// keeps the blood maths off every other pixel of the sea
+bool HzmBloodNear(vec4 b, vec2 q)
+{
+	if (b.w <= 0.0)
+		return false;
+	float r = 2.7 * (20.0 + 30.0 * sqrt(b.z)) + 90.0;
+	vec2  d = q - b.xy - vec2(1.4 * b.z, 0.0);
+	return dot(d, d) < r * r;
+}
+
 // d = seaward distance from the still-water edge, h = d * slope. Shallow-water travel time tau = 2 sqrt(d / (g s)), so
 // crests slow and bunch up as they come in, and the phase stays continuous from the open sea to the edge. Height
 // shoals by Green's law (h^-1/4) until it reaches 0.78 h, where it breaks and runs on as a bore of ~0.55 h. Before the
@@ -748,23 +759,34 @@ void main()
 			bb += u_HzmWetSkyH.rgb * 0.085 * smoothstep(0.25, 0.75, fce) * farK;     // sky light on the faces turned up to it: a sea under cloud glints, it is not oil
 			bb *= 0.90 + 0.20 * (macro - 0.5) * 2.0;
 			body = mix(bb, vec3(0.105, 0.118, 0.094), 0.30 * (1.0 - smoothstep(200.0, 1000.0, sd))) + u_HzmWetSkyZ.rgb * 0.02;
-			if (u_HzmFx2.w > 0.0 && sd < 2400.0)     // the live clouds reach as far out as men die in the water
+			// blood in the wash, and round the men who bleed into the water. The live clouds reach as far out as men die
+			// (2400 u), but only the pixels within reach of one pay for them: over the whole of that water the lookups cost
+			// 1.5 ms at the obstacles (session s10)
+			float bz = smoothstep(-30.0, 40.0, sd) * (1.0 - smoothstep(180.0, 700.0, sd));     // the wash and the first of the wading water, thinning seaward
+			bool  bLive = u_HzmFx2.w > 0.0 && sd < 2400.0
+			              && (HzmBloodNear(u_HzmBlood0, P.xy) || HzmBloodNear(u_HzmBlood1, P.xy) || HzmBloodNear(u_HzmBlood2, P.xy)
+			                  || HzmBloodNear(u_HzmBlood3, P.xy) || HzmBloodNear(u_HzmBlood4, P.xy) || HzmBloodNear(u_HzmBlood5, P.xy));
+			if (u_HzmFx2.w > 0.0 && (bz > 0.0 || bLive))
 			{
-				// blood in the wash: thin red streaks drawn out along the shore, drifting (the painted blood layer of the
-				// waterline sheet lay on the new water as broad dark blotches and is not drawn with it)
-				float bz = smoothstep(-30.0, 40.0, sd) * (1.0 - smoothstep(180.0, 700.0, sd));     // the wash and the first of the wading water, thinning seaward
+				// thin red streaks drawn out along the shore, drifting (the painted blood layer of the waterline sheet lay on
+				// the new water as broad dark blotches and is not drawn with it)
 				float bn = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 1100.0 + 0.003 * t, P.y / 420.0 + 0.19))).r + 0.5 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 330.0, P.y / 170.0 - 0.006 * t))).g - 0.25;
-				// streaks drawn out along the shore inside slow clouds of it (the shallows where the men fall): red, never a dark disc
-				float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
-				// [omahawater] not a field of it across the sea (from above it read as a pattern): a few slow clouds, streaked inside
-				bldK = smoothstep(0.46, 0.80, bcl) * (0.34 + 0.56 * smoothstep(0.36, 0.74, bn)) * bz * u_HzmFx2.w;
-				// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
-				// noise that streaks the wash tears it into tendrils
-				vec2  qb = P.xy + (texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).gb - vec2(0.5)) * 150.0;
-				qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
-				float bs = HzmBlood(u_HzmBlood0, qb) + HzmBlood(u_HzmBlood1, qb) + HzmBlood(u_HzmBlood2, qb)
-				         + HzmBlood(u_HzmBlood3, qb) + HzmBlood(u_HzmBlood4, qb) + HzmBlood(u_HzmBlood5, qb);
-				bldK = max(bldK, smoothstep(0.03, 0.70, bs * (0.50 + 1.1 * bn)) * 0.88);     // soft-edged: it thins out, it has no rim; dense round the body it comes from
+				if (bz > 0.0)
+				{
+					// streaks inside slow clouds of it (the shallows where the men fall): not a field of it across the sea
+					float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
+					bldK = smoothstep(0.46, 0.80, bcl) * (0.34 + 0.56 * smoothstep(0.36, 0.74, bn)) * bz * u_HzmFx2.w;
+				}
+				if (bLive)
+				{
+					// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
+					// noise that streaks the wash tears it into tendrils
+					vec2  qb = P.xy + (texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).gb - vec2(0.5)) * 150.0;
+					qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
+					float bs = HzmBlood(u_HzmBlood0, qb) + HzmBlood(u_HzmBlood1, qb) + HzmBlood(u_HzmBlood2, qb)
+					         + HzmBlood(u_HzmBlood3, qb) + HzmBlood(u_HzmBlood4, qb) + HzmBlood(u_HzmBlood5, qb);
+					bldK = max(bldK, smoothstep(0.03, 0.70, bs * (0.50 + 1.1 * bn)) * 0.88);     // soft-edged: it thins out, it has no rim; dense round the body it comes from
+				}
 				// (its colour goes on after the see-through shallows, below: over the sand the bed showed through it and it was gone)
 			}
 		}
