@@ -839,7 +839,7 @@ void main()
 			float sr  = stp * (0.35 + jit);
 			for (int k = 0; k < 8; k++)
 			{
-				if (float(k) >= u_HzmFx1.x - ((dist > 520.0) ? 2.0 : 0.0))     // far off it is fading out: three steps
+				if (float(k) >= u_HzmFx1.x)
 					break;
 				vec3  vq = P + Rr * sr - u_ViewOrigin;
 				float dq = dot(vq, u_HzmCont0.xyz);
@@ -853,7 +853,7 @@ void main()
 					// [bug: far reflections were a stipple] past ~500 u a step is longer than a post or a low wreck is tall, so the jittered ray
 					// found it in one pixel and missed it in the next: dots under every far object. Mirrors are for the water near the eye.
 					float ek = (1.0 - smoothstep(0.78, 1.0, max(abs(nq.x), abs(nq.y)))) * (1.0 - smoothstep(450.0, 900.0, dist));
-					reflc = mix(reflc, texelFetch(u_HzmSceneColor, iq, 0).rgb, 0.85 * ek * smoothstep(0.10, 0.28, Fc));     // at a low angle only: looked down on, a mirrored post is a pale double beside the post
+					reflc = mix(reflc, texelFetch(u_HzmSceneColor, iq, 0).rgb, 0.85 * ek * smoothstep(0.10, 0.28, Fc) * (1.0 - smoothstep(0.55, 0.80, surfF)) * smoothstep(0.02, 0.10, swCov));     // (fades out where the trace is skipped: thick foam, the dry edge of the sheet)     // at a low angle only: looked down on, a mirrored post is a pale double beside the post
 					break;
 				}
 				sr  += stp;
