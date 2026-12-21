@@ -302,10 +302,12 @@ void main()
 		vec2  rn   = s1.xy * 0.55 + s2.xy * 0.40 + 0.7 * (texture2D(u_HzmFloeMap, HzmSm(P.xy / 310.0 + vec2(0.004, 0.021) * t)).rg - vec2(0.5));
 		float cu   = clamp(-E.z + dot(rn, E.xy) * 0.35, 0.0, 1.0);     // how steeply up the eye looks, tilted by the waves
 		float win  = smoothstep(0.62, 0.72, cu);
-		vec3  murk = u_HzmCold1.rgb * vec3(0.40, 0.60, 0.50);
+		vec3  murk = vec3(0.17, 0.30, 0.28);
 		float sw6  = sin(6.2831853 * (t / 6.25 - P.y / 440.0));
-		vec3  mir  = murk * (0.80 + 0.60 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.10 * sw6);
 		vec3  sky  = mix(u_HzmWetSkyH.rgb, u_HzmWetSkyZ.rgb, 0.6);
+		// the mirror is never flat: every wave face tilted toward the window throws a streak of sky light down
+		float fac  = smoothstep(0.34, 0.66, clamp(-E.z + dot(rn, E.xy) * 1.25 + 0.30, 0.0, 1.0) + 0.5 * (rn.y + rn.x * 0.6));
+		vec3  mir  = murk * (0.85 + 0.50 * clamp(rn.y * 1.5 + rn.x * 0.8, -0.6, 1.0) + 0.12 * sw6) + sky * 0.42 * fac;
 		vec3  thr  = sky;
 		if (u_HzmCont2.w > 0.5)
 		{
