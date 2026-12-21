@@ -1358,12 +1358,21 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now )
 		qboolean		live = ( b->amt > 0.0f && age >= 0.0f && age < HZM_BLOOD_LIFE );
 		if ( live && ( b->x + 1.4f * age - x ) * ( b->x + 1.4f * age - x ) + ( b->y - y ) * ( b->y - y ) < 90.0f * 90.0f ) {
 			// the same man, or the man next to him: one cloud, fed (and pulled a little toward the new wound)
+			float cx = b->x + 1.4f * age;     // where the cloud is now (it drifts 1.4 u/s along the shore)
+
 			b->amt = MIN( b->amt + 0.35f, 2.0f );
-			if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
-				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD feed cloud %d amt %.2f\n", i, b->amt );
-			}
-			b->x += ( x - ( b->x + 1.4f * age ) ) * 0.3f;
+			cx += ( x - cx ) * 0.3f;
 			b->y += ( y - b->y ) * 0.3f;
+			// [2026-12-21] a fresh wound makes the cloud young again: the default cloud is gone from the picture at 55 s
+			// (hzmwater_fp HzmBlood), and a slot that was still being fed stayed invisible until it ran out at 80 s
+			if ( age > 8.0f ) {
+				age = 8.0f;
+				b->t0 = now - 8.0;
+			}
+			b->x = cx - 1.4f * age;
+			if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD feed cloud %d amt %.2f at %.0f %.0f (water %.0f)\n", i, b->amt, cx, b->y, wz );
+			}
 			return;
 		}
 		w = live ? b->amt * ( 1.0f - age / HZM_BLOOD_LIFE ) : -1.0f;
