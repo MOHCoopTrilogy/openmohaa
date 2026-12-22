@@ -1386,7 +1386,8 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
 				b->holdT = now;
 			}
 			if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
-				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD feed cloud %d amt %.2f at %.0f %.0f (water %.0f) ent %d\n", i, b->amt, b->x + 1.4f * age, b->y, wz, ent );
+				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD feed cloud %d amt %.2f at %.0f %.0f (water %.0f) ent %d, wound at %.0f %.0f (%.0f u off)\n", i, b->amt, b->x + 1.4f * age, b->y, wz, ent,
+				           x, y, sqrtf( ( b->x + 1.4f * age - x ) * ( b->x + 1.4f * age - x ) + ( b->y - y ) * ( b->y - y ) ) );
 			}
 			return;
 		}

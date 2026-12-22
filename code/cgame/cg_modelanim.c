@@ -5833,6 +5833,7 @@ coopOthersDone:;
                 }
             }
             bp[2] = hzmBleedZ;
+            void CG_HZMWaterHitEnt(const vec3_t pos, int kind, int ent);     // cg_view.c (not in cg_local.h: that would rebuild every file)
             CG_HZMWaterHitEnt(bp, hzmBleedKind, s1->number);
         }
         cgi.R_AddRefEntityToScene(&model, s1->parent);
