@@ -2939,6 +2939,10 @@ void R_RenderMissingCubemaps(void)
 			for (j = 0; j < 6; j++)
 			{
 				RE_ClearScene();
+				// HZM (bug-13684): the static model surfaces are a per-frame pool that only RE_BeginFrame empties, and this
+				// loop never calls it: the pool filled up over all sides of all probes (t1l2: 39 x 6 views) and the last
+				// probes were baked without their trees and lamps. Every side is issued below, so the slots are free again.
+				g_nStaticSurfaces = 0;
 				R_RenderCubemapSide(i, j, qfalse);
 				R_IssuePendingRenderCommands();
 				R_InitNextFrame();

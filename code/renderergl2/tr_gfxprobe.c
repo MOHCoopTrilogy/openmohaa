@@ -634,7 +634,11 @@ void R_GfxProbe_StaticOverflow(const char *model)
 	if (!gp.staticOverflowPrinted) {
 		gp.staticOverflowPrinted = qtrue;
 		ri.Printf(PRINT_ALL, "^~^~^ SHADOWBUDGET STATIC-OVERFLOW map=%s view=%s cap=%d first='%s' (static-model surfaces SKIPPED this frame; printed once per map)\n",
-			gp.map, (tr.viewParms.flags & VPF_DEPTHSHADOW) ? "shadow" : "main", R_StaticModelSurfCapacity(), model ? model : "?");
+			// bug-13684: the load-time reflection bake runs before R_GfxProbe_WorldLoaded names the map
+			tr.world ? tr.world->baseName : gp.map,
+			(tr.viewParms.flags & VPF_DEPTHSHADOW) ? "shadow"
+				: (tr.renderCubeFbo && tr.viewParms.targetFbo == tr.renderCubeFbo) ? "cubemap" : "main",
+			R_StaticModelSurfCapacity(), model ? model : "?");
 	}
 }
 
