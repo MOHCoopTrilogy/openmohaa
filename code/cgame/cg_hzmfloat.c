@@ -133,7 +133,7 @@ static void HullMotion(hzmHull_t *h, hzmHullState_t *st)
         float      dist = Distance(h->org, cg.refdef.vieworg);
 
         st->peak = 0.0f;
-        if (dist < 1500.0f && cg.time - st->sndT > 11000 && (cg.time - s_last > 2500 || cg.time < s_last)) {
+        if (dist < 1500.0f && cg.time - st->sndT > 21000 + (h->num % 7) * 2300 && (cg.time - s_last > 5000 || cg.time < s_last)) {
             static const char *const nm[4] = {"sound/mechanics/row_boat_slow01.wav", "sound/characters/fs_metalcreak_02.wav",
                                               "sound/mechanics/row_boat_slow03.wav", "sound/characters/fs_woodcreak_04.wav"};
             int                      w = ((cg.time / 1000) * 7 + h->num) & 3;
@@ -421,7 +421,7 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
                 }
             }
             for (i = 0; i < 3; i++) {
-                VectorNormalizeFast(model->axis[i]);
+                VectorNormalize(model->axis[i]);
             }
         }
         return 2;
@@ -549,11 +549,13 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
     if (kind == 4) {
         return 1;           // the piece hangs off a hidden body's root: turning the root would swing it
     }
-    sx  = (EtaT(x + 13.0f, y, 0.0) - EtaT(x - 13.0f, y, 0.0)) / 26.0f * afl;
-    sy  = (EtaT(x, y + 13.0f, 0.0) - EtaT(x, y - 13.0f, 0.0)) / 26.0f * afl;
+    sx  = (EtaT(x + 24.0f, y, 0.0) - EtaT(x - 24.0f, y, 0.0)) / 48.0f * afl;
+    sy  = (EtaT(x, y + 24.0f, 0.0) - EtaT(x, y - 24.0f, 0.0)) / 48.0f * afl;
     sx  = 0.42f * (float)tanh(sx / 0.42f) + 0.05f * afl * (float)sin(T * 1.3 + 6.28 * h1);
     sy  = 0.42f * (float)tanh(sy / 0.42f) + 0.05f * afl * (float)sin(T * 1.7 + 6.28 * h2);
-    yaw = deep * (0.7f * (float)sin(T / 19.0 + 6.28 * h1) + 0.35f * (float)sin(T / 7.3 + 6.28 * h2));
+    sx *= in;
+    sy *= in;
+    yaw = in * deep * (0.7f * (float)sin(T / 19.0 + 6.28 * h1) + 0.35f * (float)sin(T / 7.3 + 6.28 * h2));
     {
         vec3_t f, l, u, o[3];
         float  c = (float)cos(yaw), s = (float)sin(yaw);
