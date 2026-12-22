@@ -1184,6 +1184,7 @@ static float	s_surfSeamY = -2160.0f, s_surfSeamZ = -520.0f, s_surfEdgeZ = -479.0
 #define HZM_BEACH_NODEFORM 0x40000000     // shader->hzmBeachHide: do not apply the CPU deform (the sheet's flap)
 shader_t		*hzmSurfHideShader;         // R_AddDrawSurf (tr_main.c) skips it while the surf zone draws
 qboolean		hzmSurfHideOn;
+int				hzmSurfHideDbg[3];          // r_hzmWaterFxDbg 16: [0] counting on, [1] draws skipped, [2] draws of the same name NOT skipped
 
 static qboolean HZM_WaterSurfOn( void )
 {
@@ -1733,6 +1734,16 @@ static void HZM_WaterFxFrame( void )
 		shader_t *sh = R_FindShaderByName( "coop_surf_bore" );
 		if ( sh && sh != tr.defaultShader ) {
 			hzmSurfHideShader = sh;
+		}
+	}
+	hzmSurfHideDbg[0] = ( dbg & 16 ) ? 1 : 0;
+	if ( dbg & 16 ) {
+		static double s_hideLog;
+		if ( now < s_hideLog || now - s_hideLog >= 1.0 ) {
+			s_hideLog = now;
+			ri.Printf( PRINT_ALL, "^~^~^ HZMWATER surf mesh foam layer: hide %d, shader %s, skipped %d, still drawn %d (last second)\n", hzmSurfHideOn ? 1 : 0,
+			           hzmSurfHideShader ? "found" : "not found", hzmSurfHideDbg[1], hzmSurfHideDbg[2] );
+			hzmSurfHideDbg[1] = hzmSurfHideDbg[2] = 0;
 		}
 	}
 
