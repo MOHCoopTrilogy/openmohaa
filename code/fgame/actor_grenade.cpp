@@ -409,7 +409,7 @@ void Actor::Begin_Grenade(void)
             // m_bForceAttackPlayer latch (cleared only in the Actor ctor) with no player present at
             // all. Not a crash like the sight-trace site, but a permanent wrong state. Behaviour is
             // identical whenever entity 0 exists.
-            Sentient *pClient0 = static_cast<Sentient *>(G_GetEntity(0));
+            Sentient *pClient0 = CoopPlayerForAttackOrder(); // [bug-13862] client 0, or the nearest player while slot 0 is empty
             if (pClient0 && !IsTeamMate(pClient0)) {
                 ForceAttackPlayer();
             }
@@ -514,7 +514,7 @@ void Actor::Begin_Grenade(void)
         SetThinkState(THINKSTATE_IDLE, THINKLEVEL_IDLE);
     } else {
         // HZM [user 2026-08-10] B0: same NULL fall-through as the site above.
-        Sentient *pClient0 = static_cast<Sentient *>(G_GetEntity(0));
+        Sentient *pClient0 = CoopPlayerForAttackOrder(); // [bug-13862] client 0, or the nearest player while slot 0 is empty
         if (pClient0 && !IsTeamMate(pClient0)) {
             ForceAttackPlayer();
         }
