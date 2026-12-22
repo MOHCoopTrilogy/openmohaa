@@ -700,6 +700,9 @@ static const limbFace_t *Limb_FaceFor(const skelHeaderGame_t *skel)
                 f->rad[a][b] = best;
                 kk[a][b]     = best > 1.0f ? best / (s_faceRef[a * FACE_RP + b] * 0.001f) : 1.0f;
                 kk[a][b]     = kk[a][b] < 0.8f ? 0.8f : (kk[a][b] > 1.3f ? 1.3f : kk[a][b]);
+                if (a >= FACE_RT * 7 / 10 && kk[a][b] > 1.0f) {
+                    kk[a][b] = 1.0f; // down into the neck: never wider than the reference, or the throat comes through it
+                }
             }
         }
         for (pass = 0; pass < 2; pass++) { // an ear is not where the reference's is: no spikes
