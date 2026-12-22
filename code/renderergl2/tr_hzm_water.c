@@ -1338,8 +1338,9 @@ of the waterline sheet, and from wading depth below the surface to a standing ma
 */
 static void HZM_WaterBloodAdd( float x, float y, float z, double now )
 {
-	int		i, best = 0;
-	float	wz, bestW = 1e30f;
+	int		i, best = 0, farI = -1;
+	float	wz, bestW = 1e30f, farD = 0.0f;
+	const float	*eye = backEnd.viewParms.or.origin;
 
 	if ( !s_surfMap || !HZM_WaterSurfOn() ) {
 		return;
@@ -1375,10 +1376,34 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now )
 			}
 			return;
 		}
-		w = live ? b->amt * ( 1.0f - age / HZM_BLOOD_LIFE ) : -1.0f;
+		// how much of this cloud is still in the picture (hzmwater_fp HzmBlood: it fades out between 28 and 55 s)
+		w = live ? MIN( b->amt, 1.4f ) * ( 1.0f - Com_Clamp( 0.0f, 1.0f, ( age - 28.0f ) / 27.0f ) ) : -1.0f;
 		if ( w < bestW ) {
 			bestW = w;
 			best = i;
+		}
+		if ( live ) {
+			float dx = b->x + 1.4f * age - eye[0], dy = b->y - eye[1], d = sqrtf( dx * dx + dy * dy );
+			if ( d > farD ) {
+				farD = d;
+				farI = i;
+			}
+		}
+	}
+	// [2026-12-21] a slot is taken only from a cloud that is spent or nearly gone from the picture. Taking the weakest
+	// one whatever its strength made men hit at the same time steal one slot from each other: six men hit every 4 s
+	// after the landing, and the newest cloud was replaced within the second, each time (session s14: 'new cloud 5' at
+	// five places in one second, no blood at the place filmed). The one exception: a wound much nearer the eye than the
+	// farthest cloud takes that far cloud's slot (a man hit in front of the player always bleeds).
+	if ( bestW > 0.25f ) {
+		float dx = x - eye[0], dy = y - eye[1], dNew = sqrtf( dx * dx + dy * dy );
+		if ( farI >= 0 && farD > 900.0f && dNew < 0.5f * farD ) {
+			best = farI;
+		} else {
+			if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD no slot for %.0f %.0f (weakest %.2f)\n", x, y, bestW );
+			}
+			return;
 		}
 	}
 	if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
