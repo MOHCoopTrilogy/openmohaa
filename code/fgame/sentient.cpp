@@ -6510,6 +6510,39 @@ void Sentient::CoopGoreHeadHit(
     }
 }
 
+// The host turned the gore down (Off or Low) with damaged heads about: the shape damage goes from every body and every
+// severed head at once, not only from the next one. Run once a frame; costs nothing while the setting stands.
+void CoopGoreHeadTierTick(void)
+{
+    static int s_last = -1;
+    int        tier = CoopGoreTier(), i, k, n = 0;
+
+    if (tier == s_last) {
+        return;
+    }
+    if (tier < 2) {
+        for (i = maxclients->integer; i < globals.num_entities; i++) {
+            Entity *ent = g_entities[i].inuse ? g_entities[i].entity : NULL;
+
+            if (!ent || !(ent->IsSubclassOfActor() || ent->isSubclassOf(CoopLimbGib)) || !ent->edict->tiki
+                || gi.TIKI_NumSurfaces(ent->edict->tiki) > 25) {
+                continue;
+            }
+            for (k = 25; k < 30; k++) {
+                int z = ent->edict->s.surfaces[k] & 63;
+                if (z >= 57 && z <= 62) {
+                    ent->edict->s.surfaces[k] = 0;
+                    n++;
+                }
+            }
+        }
+        if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+            gi.Printf("^~^~^ HEADTIER %d -> %d: %d head stages taken off\n", s_last, tier, n);
+        }
+    }
+    s_last = tier;
+}
+
 bool Sentient::CoopGoreHeadStage(int stage, Entity *attacker, const Vector& dir, int headgear)
 {
     int           i, slot = -1, t;
