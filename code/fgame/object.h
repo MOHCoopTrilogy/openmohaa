@@ -210,7 +210,11 @@ private:
     Vector MagCentre() const;
     void   MagPlace();
     void   MagSettle();
+    trace_t MagTrace(const Vector& vFrom, const Vector& mn, const Vector& mx, const Vector& vTo, const char *szWhy);
+    void   MagRide();
 
+    SafePtr<Entity> m_pRide;                // m_iRest 2: what it lies on, and where that was last frame
+    Vector          m_vRideOrg, m_vRideAng;
     Vector          m_vLocMid, m_vLocHalf; // mesh box in model space: middle and half size
     Vector          m_vPos, m_vVel, m_vSpin; // the middle of the mesh, its velocity, its turn rate
     Vector          m_vSafe;                 // a point inside the owner: known to be open air
