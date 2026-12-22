@@ -1860,14 +1860,23 @@ static void HZM_WaterFxFrame( void )
 		}
 	}
 
-	// r_hzmWaterFxDbg 8: a wound in the water 260 u ahead of the eye every 9 s (captures without a firefight)
-	if ( ( dbg & 8 ) && s_surfMap && now - s_fxDbgBloodT > 9.0 ) {
+	// r_hzmWaterFxDbg 8: a wound in the water 260 u ahead of the eye every 9 s (captures without a firefight);
+	// with 64 every 0.6 s (two clouds in one capture: set the bits for less than that); with 32 the cloud is born
+	// 18.5 s old (a 25 s cloud in a recording 26 s long)
+	if ( ( dbg & 8 ) && s_surfMap && now - s_fxDbgBloodT > ( ( dbg & 64 ) ? 0.6 : 9.0 ) ) {
 		const float *o = backEnd.viewParms.or.origin, *f = backEnd.viewParms.or.axis[0];
 		float fl = sqrtf( f[0] * f[0] + f[1] * f[1] ) + 1e-4f;
 		float by = o[1] + f[1] / fl * 260.0f;
 		s_fxDbgBloodT = now;
 		HZM_WaterBloodAdd( o[0] + f[0] / fl * 260.0f, by,
 		                   ( by <= s_surfSeamY ) ? s_surfSeamZ : s_surfSeamZ + ( s_surfEdgeZ - s_surfSeamZ ) * ( by - s_surfSeamY ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f ), now, -1 );
+		if ( dbg & 32 ) {
+			for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+				if ( s_fxBlood[i].amt > 0.0f && s_fxBlood[i].t0 == now && s_fxBlood[i].ent == -1 ) {
+					s_fxBlood[i].t0 = now - 18.5;     // its last feed (tf) stays now: a body's last feed is 5 to 9 s before 25 s
+				}
+			}
+		}
 	}
 	HZM_WaterBloodHoldFrame( now );
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {

@@ -405,11 +405,35 @@ void main()
 			float sil = (zsU < 0.9999) ? (1.0 - smoothstep(160.0, 900.0, gpU)) * (1.0 - smoothstep(700.0, 1500.0, dnU)) * (1.0 - win) : 0.0;
 			ucol = mix(ucol, texelFetch(u_HzmSceneColor, ivec2(gl_FragCoord.xy), 0).rgb * vec3(0.20, 0.30, 0.27) + murk * 0.10, 0.88 * sil);
 		}
-		if (u_HzmFx2.w > 0.0)
+		if (u_HzmFx2.w > 1.5)
 		{
-			float ub = HzmBlood(u_HzmBlood0, P.xy, vec2(0.0), u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood1, P.xy, vec2(0.0), u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood2, P.xy, vec2(0.0), u_HzmFx2.w > 1.5)
-			         + HzmBlood(u_HzmBlood3, P.xy, vec2(0.0), u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood4, P.xy, vec2(0.0), u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood5, P.xy, vec2(0.0), u_HzmFx2.w > 1.5);
-			ucol = mix(ucol, vec3(0.150, 0.012, 0.010) * (0.6 + 0.8 * win), min(ub * 0.9 * min(u_HzmFx2.w, 1.0), 0.85));     // a cloud of blood overhead
+			float ub = HzmBlood(u_HzmBlood0, P.xy, vec2(0.0), true) + HzmBlood(u_HzmBlood1, P.xy, vec2(0.0), true) + HzmBlood(u_HzmBlood2, P.xy, vec2(0.0), true)
+			         + HzmBlood(u_HzmBlood3, P.xy, vec2(0.0), true) + HzmBlood(u_HzmBlood4, P.xy, vec2(0.0), true) + HzmBlood(u_HzmBlood5, P.xy, vec2(0.0), true);
+			ucol = mix(ucol, vec3(0.150, 0.012, 0.010) * (0.6 + 0.8 * win), min(ub * 0.9, 0.85));     // a cloud of blood overhead (the strong comparison look)
+		}
+		else if (u_HzmFx2.w > 0.0
+		         && (HzmBloodNear(u_HzmBlood0, P.xy, false) || HzmBloodNear(u_HzmBlood1, P.xy, false) || HzmBloodNear(u_HzmBlood2, P.xy, false)
+		             || HzmBloodNear(u_HzmBlood3, P.xy, false) || HzmBloodNear(u_HzmBlood4, P.xy, false) || HzmBloodNear(u_HzmBlood5, P.xy, false)))
+		{
+			// [2026-12-22, coordinator] A CLOUD OF BLOOD OVERHEAD, THE DEFAULT LOOK. Since the cloud went on its budget
+			// (HzmBloodB) this block still called HzmBlood, which returns 0 for the default cloud: from under water a cloud
+			// on the surface did not show at all (dc21: stills with and without blood identical to the pixel). It is the
+			// top side's own cloud - the same noise, the same budget (nothing beyond R, the stronger of two clouds, never
+			// their sum, thin outside the core) - as a stain on what the underside shows: the light through it loses
+			// its green and blue, a little dark red is added. Nothing in the water column.
+			float bn = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 1100.0 + 0.003 * t, P.y / 420.0 + 0.19))).r + 0.5 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 330.0, P.y / 170.0 - 0.006 * t))).g - 0.25;
+			vec3  nA = texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).rgb;
+			vec2  wA = clamp(nA.gb - vec2(0.5), -0.22, 0.22);
+			vec3  nS = texture2D(u_HzmFloeMap, vec2((P.x + wA.x * 130.0) / 130.0 + 0.004 * t, (P.y + wA.y * 130.0) / 560.0 + 0.37 - 0.002 * t), 3.0).rgb;
+			float wS = clamp(nS.r - 0.5, -0.14, 0.14);
+			float swB = sin(6.2832 * t / 6.25 + P.y / 110.0);
+			float bW = (0.50 + 0.80 * smoothstep(0.40, 0.60, nS.g)) / 0.95;
+			float bE = 0.035 * (1.0 + clamp(nA.r - 0.5, -0.22, 0.22) * 7.3);
+			float bm = max(max(max(HzmBloodB(u_HzmBlood0, P.xy, wA, wS, swB), HzmBloodB(u_HzmBlood1, P.xy, wA, wS, swB)),
+			                   max(HzmBloodB(u_HzmBlood2, P.xy, wA, wS, swB), HzmBloodB(u_HzmBlood3, P.xy, wA, wS, swB))),
+			               max(HzmBloodB(u_HzmBlood4, P.xy, wA, wS, swB), HzmBloodB(u_HzmBlood5, P.xy, wA, wS, swB)));
+			float uk = min(smoothstep(0.03, 1.35, bm * bW * (0.45 + bn) - bE) * 0.80 * 1.2, 1.0) * min(u_HzmFx2.w, 1.0);
+			ucol = mix(ucol, ucol * vec3(0.60, 0.13, 0.10) + vec3(0.060, 0.005, 0.004) * (0.6 + 0.8 * win), uk);
 		}
 		if (u_HzmCont2.w > 0.5)
 		{
@@ -1202,8 +1226,20 @@ void main()
 		wcap = max(wcap, shoreF * 0.75);     // [2026-11-13] water extras: the shore line is foam
 		// [2026-11-13] Omaha surf: white water in the overcast dday2 light - grey-white from the sky it sits under, never
 		// brilliant (bug-2519's bloom budget), lighter where it is fresh
-		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70 * mix(vec3(1.0), vec3(1.0, 0.74, 0.72), min(bldK * 1.2, 1.0)), clamp(surfF, 0.0, 0.86))
+		// [2026-12-22, coordinator] BLOOD OVER FOAM NEVER READS BRIGHTER THAN BLOOD ON OPEN WATER. The froth over blood was
+		// tinted pink (1.0, 0.74, 0.72): foam is the brightest thing on the water, so a cloud lying half on the wash foam
+		// read as a brighter red than the same cloud on open water (dc21, the wash from above: red 101 against 65). Now
+		// the froth over blood is a dusky red (0.62, 0.36, 0.34) and its colour is scaled down until its red is no more
+		// than the red of the blooded water under it. Debug bit 131072 = the old pink.
+		vec3  wPre = wcol;
+		bool  bfOld = beach && HzmDbgOff(131072.0) < 0.5;
+		float bfK  = min(bldK * 1.2, 1.0);
+		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70 * mix(vec3(1.0), bfOld ? vec3(1.0, 0.74, 0.72) : vec3(0.62, 0.36, 0.34), bfK), clamp(surfF, 0.0, 0.86))
 		             : mix(wcol, mix(envc, vec3(0.80, 0.81, 0.80), 0.45) * 0.68, surfF * 0.65);
+		if (beach && !bfOld && bldK > 0.0 && wcol.r > wPre.r)
+		{
+			wcol *= mix(1.0, wPre.r / wcol.r, bfK);
+		}
 		// [v2] impacts and wakes churn the water rather than paint it white: aerated water is the water's own colour lifted
 		// toward what it reflects, lit by the same baked light, so it stays dim at night and grey under an overcast sky
 		vec3 churn = max(wcol * 1.8 + envc * 0.35, envc * 0.75) * (0.55 + 0.45 * min(lmb * 1.2, 1.0));     // never below a share of the sky it mirrors: still reads at night
