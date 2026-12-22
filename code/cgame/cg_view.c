@@ -123,7 +123,7 @@ static float s_lagPubY = 0.0f;
 // no frame stamp; a stamp would zero the gun mid-gesture on any frame the publish is skipped,
 // which reads as a strobe rather than a graceful degradation.
 static float    s_inspPubRoll = 0.0f;
-#define INSPECT_MS        4400 // the whole look: out, left side, across, right side, home
+#define INSPECT_MS        4800 // the whole look: out, left side, across, right side, home
 #define INSPECT_CANCEL_MS 180  // fire, aim, sprint, reload, a weapon switch or +use: back to rest
 
 static float CoopSmootherstep(float t)
@@ -133,15 +133,32 @@ static float CoopSmootherstep(float t)
     return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
 }
 
-// HZM coop [bug-13807] the idle inspect's sweep, p = 0..1 through the look: +1 = left side shown, -1 = right side shown.
-// Starts and ends at 0 with no speed, so neither end can step.
-static float CoopInspectSweep(float p)
+// HZM coop [bug-13807] the idle inspect's sweep, p = 0..1 through the look. Returns the pose (+1 = left side shown, -1 = right side
+// shown) and, in *pfDip, how far of its dip the gun is lowered: 1 whenever it passes under the eye, going over and coming home.
+// Both start and end at 0 with no speed, so neither end can step.
+static float CoopInspectSweep(float p, float *pfDip)
 {
-    if (p < 0.16f) { return CoopSmootherstep(p / 0.16f); }
-    if (p < 0.36f) { return 1.0f; }
-    if (p < 0.62f) { return 1.0f - 2.0f * CoopSmootherstep((p - 0.36f) / 0.26f); }
-    if (p < 0.82f) { return -1.0f; }
-    return CoopSmootherstep((p - 0.82f) / 0.18f) - 1.0f;
+    float fDip = 0.0f, u;
+
+    if (p >= 0.34f && p < 0.62f) {
+        fDip = CoopSmootherstep((p - 0.34f) / 0.10f) * (1.0f - CoopSmootherstep((p - 0.52f) / 0.10f));
+    } else if (p >= 0.79f) {
+        fDip = CoopSmootherstep((p - 0.79f) / 0.08f) * (1.0f - CoopSmootherstep((p - 0.92f) / 0.08f));
+    }
+    *pfDip = fDip;
+
+    if (p < 0.15f) {
+        u = CoopSmootherstep(p / 0.15f);
+    } else if (p < 0.34f) {
+        u = 1.0f;
+    } else if (p < 0.60f) {
+        u = 1.0f - 2.0f * CoopSmootherstep((p - 0.34f) / 0.26f);
+    } else if (p < 0.79f) {
+        u = -1.0f;
+    } else {
+        u = CoopSmootherstep((p - 0.79f) / 0.17f) - 1.0f;
+    }
+    return u;
 }
 
 static float s_dizzySev   = 0.0f;
@@ -5455,7 +5472,8 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                     static int     s_inspEnd   = 0;     // when the current inspect ends, 0 = none running
                     static int     s_inspStart = 0;     // when it began - phase source for the sweep
                     static int     s_inspCancel  = 0;   // when it was cancelled
-                    static float   s_inspCancelU = 0.0f; // the pose it was cancelled from
+                    static float   s_inspDip     = 0.0f; // 0..1 lowered, while the gun passes under the eye
+                    static float   s_inspCancelU = 0.0f, s_inspCancelDip = 0.0f; // the pose it was cancelled from
                     static cvar_t *pInspNow = NULL, *pInspHold = NULL;
                     static unsigned s_inspSeed = 2463534242u;
                     static int     s_lastWpn2  = -2;
@@ -5517,6 +5535,7 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                         if (s_inspEnd != 0) {
                             s_inspCancel  = cg.time;
                             s_inspCancelU = s_inspU;
+                            s_inspCancelDip = s_inspDip;
                         }
                         s_actTime  = cg.time;
                         s_inspEnd  = 0;
@@ -5534,14 +5553,14 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                     // faces the eye, so it slides RIGHT (muzzle in, left side tipped up) for its left side, then LEFT across the
                     // view (the mirror image) for its right side, and settles back.
                     //
-                    // ONE NUMBER, s_inspU, is the whole pose: 0 = rest, +1 = left side shown, -1 = right side shown. The end of the
-                    // sweep and a cancel both bring that number to 0 along the same path, so there is nothing left to snap home and
-                    // every pose the player can see is one the clearance measure looked at (every gun, fov 80-160, 16:9 and 21:9).
-                    // The arms and the gun turn together about the grip; only INSPECT_GUNROLL is the gun turning in the hand.
+                    // TWO NUMBERS are the whole pose. s_inspU: 0 = rest, +1 = left side shown, -1 = right side shown. s_inspDip: 0..1,
+                    // lowered while the gun passes under the eye. The end of the sweep and a cancel both bring them to 0, so there is
+                    // nothing left to snap home. The arms and the gun turn together about the grip; s_inspPubRoll is the gun's own
+                    // extra roll in the hand.
                     if (cg.time < s_actTime || cg.time < s_inspStart || cg.time < s_inspCancel) { // a new map: the clock restarted
                         s_actTime  = cg.time;
                         s_inspNext = s_inspEnd = s_inspStart = s_inspCancel = 0;
-                        s_inspU    = 0.0f;
+                        s_inspU    = s_inspDip = 0.0f;
                     }
                     if (!pInspNow) {
                         pInspNow  = cgi.Cvar_Get("coop_inspectNow", "0", CVAR_CHEAT);   // tests: 1 = start one now
@@ -5568,26 +5587,29 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                         s_inspEnd  = 0;
                         s_inspNext = 0;
                         s_actTime  = cg.time;
-                        s_inspU    = 0.0f;
+                        s_inspU    = s_inspDip = 0.0f;
                     }
                     if (pInspHold->value >= 0.0f) {
-                        s_inspU = CoopInspectSweep(pInspHold->value);
+                        s_inspU = CoopInspectSweep(pInspHold->value, &s_inspDip);
                     } else if (s_inspEnd != 0) {
-                        s_inspU = CoopInspectSweep((float)(cg.time - s_inspStart) / (float)INSPECT_MS);
-                    } else if (s_inspU != 0.0f) { // cancelled: back along the path it came
+                        s_inspU = CoopInspectSweep((float)(cg.time - s_inspStart) / (float)INSPECT_MS, &s_inspDip);
+                    } else if (s_inspU != 0.0f || s_inspDip != 0.0f) { // cancelled: straight back to rest
                         float t = (float)(cg.time - s_inspCancel) / (float)INSPECT_CANCEL_MS;
-                        s_inspU = (t >= 1.0f || s_inspCancel == 0) ? 0.0f : s_inspCancelU * (1.0f - CoopSmootherstep(t));
+                        t         = (t >= 1.0f || s_inspCancel == 0) ? 0.0f : 1.0f - CoopSmootherstep(t);
+                        s_inspU   = s_inspCancelU * t;
+                        s_inspDip = s_inspCancelDip * t;
                     }
 
                     // [bug-2462] cleared EVERY frame, before the gesture's own gate, so a finished inspect leaves nothing latched
                     s_inspPubRoll = 0.0f;
 
-                    if (s_inspU != 0.0f) {
+                    if (s_inspU != 0.0f || s_inspDip != 0.0f) {
                         static int    s_iWpnTag  = -2;
                         static int    s_iWpnTiki = 0;
                         vec3_t        vF, vL, vU, vTmp, vTagOfs, vBefore, vAfter, vMove;
                         orientation_t oW;
                         float         u, uu, fSlide, fYaw, fRoll, fDip;
+                        const char   *szWpn;
                         int           r;
 
                         // a very wide field of view sees round the end of the sleeve: turn less there
@@ -5603,11 +5625,16 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                         fRoll         = INSPECT_CH(8.0f, -14.0f);  // degrees, + = left side up
                         s_inspPubRoll = INSPECT_CH(12.0f, -12.0f); // the same sense, the gun alone, at the grip
 #undef INSPECT_CH
-                        // on its way across the gun passes under the eye: dip 2 units there, so a long stock, tube or receiver comes
-                        // no nearer the eye than it rests. Zero again well before either side is shown.
+                        // Passing under the eye the gun dips 2 units, so a long stock or receiver comes no nearer the eye than it
+                        // rests. A shoulder tube reaches back past the eye, and Frontline's StG 44 rests 3.6 units from it: those go
+                        // 6 units under. The second term keeps a cancel from the right side clear too; it is 0 at rest and at -1.
                         fDip = (u + 0.42f) / 0.42f;
                         fDip = 1.0f - fDip * fDip;
-                        fDip = (fDip > 0.0f) ? 2.0f * fDip * fDip : 0.0f;
+                        fDip = (fDip > 0.0f) ? fDip * fDip : 0.0f;
+                        if (fDip < s_inspDip) { fDip = s_inspDip; }
+                        szWpn = (iWpn2 >= 0) ? CG_ConfigString(CS_WEAPONS + iWpn2) : "";
+                        fDip *= (strstr(szWpn, "Bazooka") || strstr(szWpn, "Panzerschreck") || !Q_stricmp(szWpn, "StG 44 (Frontline)"))
+                                    ? 6.0f : 2.0f;
 
                         // the drawn view's axes, not mat[] (half the pitch): the slide stays level on screen at any look angle
                         AngleVectorsLeft(cg.refdefViewAngles, vF, vL, vU);
