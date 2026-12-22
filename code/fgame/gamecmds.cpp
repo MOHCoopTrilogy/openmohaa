@@ -120,6 +120,54 @@ static qboolean G_SurfScanCmd(gentity_t *ent)
 
 // HZM coop [user 2026-08-24] QUICK GRENADE. Registered as +/- console commands because the usercmd
 // button field has no free bits left (bit 13 was documented as the last one). See Player::TickCoopNade.
+// HZM [omahawater 2026-12-22] coop_entdump [x y z [r]]: every entity within r (600) of a point, one line each: what
+// stands there (a soldier hangs in mid-air over Omaha's beach in every test session: which entity is it?)
+static qboolean G_CoopEntDumpCmd(gentity_t *ent)
+{
+    float x = gi.Argc() > 1 ? (float)atof(gi.Argv(1)) : 0.0f;
+    float y = gi.Argc() > 2 ? (float)atof(gi.Argv(2)) : 0.0f;
+    float z = gi.Argc() > 3 ? (float)atof(gi.Argv(3)) : 0.0f;
+    float r = gi.Argc() > 4 ? (float)atof(gi.Argv(4)) : 600.0f;
+    int   i, n = 0;
+
+    gi.Printf("^~^~^ ENTDUMP begin at %.0f %.0f %.0f r %.0f\n", x, y, z, r);
+    for (i = 0; i < globals.num_entities; i++) {
+        gentity_t *e = &g_entities[i];
+        Entity    *o;
+        float      dx, dy, dz;
+
+        if (!e->inuse || !e->entity) {
+            continue;
+        }
+        o  = e->entity;
+        dx = o->origin[0] - x;
+        dy = o->origin[1] - y;
+        dz = o->origin[2] - z;
+        if (dx * dx + dy * dy + dz * dz > r * r) {
+            continue;
+        }
+        gi.Printf(
+            "^~^~^ ENTDUMP ent=%d class=%s targetname=%s model=%s origin=%.0f %.0f %.0f angles=%.0f %.0f client=%d solid=%d nodraw=%d parent=%d\n",
+            i,
+            o->getClassname(),
+            o->targetname.length() ? o->targetname.c_str() : "<none>",
+            o->model.length() ? o->model.c_str() : "<none>",
+            o->origin[0],
+            o->origin[1],
+            o->origin[2],
+            o->angles[0],
+            o->angles[1],
+            e->client ? 1 : 0,
+            (int)e->solid,
+            (e->s.renderfx & RF_DONTDRAW) ? 1 : 0,
+            e->s.parent
+        );
+        n++;
+    }
+    gi.Printf("^~^~^ ENTDUMP end, %d entities\n", n);
+    return qtrue;
+}
+
 static qboolean G_CoopNadeDownCmd(gentity_t *ent)
 {
     if (ent && ent->entity && ent->entity->isSubclassOf(Player)) {
@@ -197,6 +245,7 @@ consolecmd_t G_ConsoleCmds[] = {
     {"+coopsidearm",   G_CoopSidearmDownCmd, qtrue },
     {"-coopsidearm",   G_CoopSidearmUpCmd,   qtrue },
     {"coop_surfscan",   G_SurfScanCmd,        qtrue },
+    {"coop_entdump",    G_CoopEntDumpCmd,     qtrue },
     //   command name       function             available in multiplayer?
     {"say",             G_SayCmd,             qtrue },
     {"eventlist",       G_EventListCmd,       qfalse},

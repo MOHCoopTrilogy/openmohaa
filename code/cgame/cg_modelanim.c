@@ -3893,12 +3893,36 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
                 k  = k > 1.0f ? 1.0f : k;
                 k  = k * k * (3.0f - 2.0f * k);
                 up = (d - 11.0f) * k + 2.6f * k * (float)sin(6.2831853 * (cg.time / 6250.0 - (double)y / 1900.0) + s1->number * 0.7);
+                if (CG_HzmSwellOn(NULL)) {
+                    // the swell has real height: the body lies awash on that surface, not on a swell of its own
+                    up = (d - 11.0f) * k + k * CG_HzmSwellEta(model.origin[0], y);
+                }
                 model.origin[2] += up;
                 model.oldorigin[2] += up;
                 model.lightingOrigin[2] += up;
             }
         }
     }
+    }
+    // HZM [omahawater 2026-12-22] THE RIDE: a living man standing in deep enough water is drawn up with the crest that
+    // passes him (cg_view.c CG_HzmSwellRide; drawn only). Players and soldiers; not what is bound to something (a man in
+    // a boat, a gunner), and whatever he carries follows him (attachments are placed from the drawn parent).
+    if (s1->number >= 0 && s1->number < MAX_GENTITIES && !(s1->eFlags & EF_DEAD) && s1->parent == ENTITYNUM_NONE
+        && (s1->eType == ET_PLAYER || s1->eType == ET_MODELANIM || s1->eType == ET_MODELANIM_SKEL) && CG_HzmSwellOn(NULL)) {
+        qboolean man = (s1->eType == ET_PLAYER) ? qtrue : qfalse;
+
+        if (!man && s1->modelindex > 0) {
+            dtiki_t *tk = cgi.R_Model_GetHandle(cgs.model_draw[s1->modelindex]);
+            man = (tk && tk->name && strstr(tk->name, "models/human/")) ? qtrue : qfalse;
+        }
+        if (man) {
+            float up = CG_HzmSwellRide(s1->number, model.origin, qtrue, model.origin[2] + 94.0f);
+            if (up > 0.0f) {
+                model.origin[2] += up;
+                model.oldorigin[2] += up;
+                model.lightingOrigin[2] += up;
+            }
+        }
     }
     // calculate the radius
     VectorSubtract(vMins, vMaxs, vTmp);

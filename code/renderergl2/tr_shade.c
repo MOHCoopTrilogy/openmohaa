@@ -68,6 +68,7 @@ SURFACE SHADERS
 */
 
 shaderCommands_t	tess;
+qboolean RB_HZMSwellHideStage( const shader_t *sh, int stage );     // HZM [omahawater] tr_hzm_water.c
 
 
 /*
@@ -2294,7 +2295,7 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 		// HZM Omaha beach (tr_hzm_water.c r_hzmWaterOmaha): the painted wash / foam / crest / wet-line stages the water
 		// pass replaces are not drawn while it is up. After the insertion above: the sheet's pass goes where its first
 		// painted foam stage was, and its blood stage still draws on top.
-		if ( input->shader->hzmBeachHide && ( ( input->shader->hzmBeachHide >> stage ) & 1 ) && RB_HZMBeachActive() )
+		if ( input->shader->hzmBeachHide && ( ( ( input->shader->hzmBeachHide >> stage ) & 1 ) || RB_HZMSwellHideStage( input->shader, stage ) ) && RB_HZMBeachActive() )
 		{
 			continue;
 		}

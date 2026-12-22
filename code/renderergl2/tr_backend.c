@@ -1789,6 +1789,10 @@ const void	*RB_DrawSurfs( const void *data ) {
 	hzmWaterSnapValid = qfalse;     // HZM water presets: this view's scene-depth snapshot is not taken yet
 	hzmWaterColorSnapValid = qfalse;
 	hzmWaterFarDone = qfalse;
+	{
+		extern int hzmSwellView;     // HZM [omahawater] tr_hzm_water.c: the swell grid is drawn once a view
+		hzmSwellView++;
+	}
 
 	// HZM coop [scopes1025] the scope picture-in-picture's view weapon: not drawn here, kept and drawn last on top of the composited scene (tr_hzm_lens.c)
 	if ( backEnd.viewParms.flags & VPF_ONLYVIEWMODEL ) {

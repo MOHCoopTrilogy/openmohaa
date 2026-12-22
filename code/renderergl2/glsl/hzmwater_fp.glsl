@@ -52,7 +52,7 @@ uniform vec4      u_HzmBoat1;       // boat A (heading x, y, half beam, 0)
 uniform vec4      u_HzmBoat2;       // boat B
 uniform vec4      u_HzmBoat3;
 uniform sampler2D u_HzmSceneColor;  // the opaque scene under the water (copied with the depth snapshot)
-uniform vec4      u_HzmFx1;         // [omahawater] beach: (screen-space reflection steps, 0 = off; -, -, -)
+uniform vec4      u_HzmFx1;         // [omahawater] beach: (screen-space reflection steps, 0 = off; the surface from below; r_hzmWaterSurfDbg; the swell as real height: 0 off, > 0 this batch is displaced, < 0 on but not this batch)
 uniform vec4      u_HzmBlood0;      // [omahawater] blood clouds in the beach water: (x, y, age, amount), amount 0 = none
 uniform vec4      u_HzmBlood1;
 uniform vec4      u_HzmBlood2;
@@ -258,9 +258,15 @@ vec4 HzmSurfTrain(float d, float tau, float T, float amp, float seed, float t, f
 	float h     = dd * sl;
 	float c     = sqrt(386.0 * h);
 	float ph    = (t + tau) / T + seed;
-	float n     = floor(ph);
-	float p     = ph - n;
-	float rnd   = fract(sin(n * 12.9898 + seed * 78.233) * 43758.5453);
+	// [omahawater 2026-12-22] THE SWELL AS REAL HEIGHT (u_HzmFx1.w != 0; hzmwater_vp displaces the surface by
+	// qcommon/hzm_swell.h): the wave index changes in the trough, not at the crest (a wave's height stepped across its
+	// own crest line - nothing to see in the lighting, a cliff in the geometry), and the per-wave height is a rational
+	// sequence a CPU and a graphics card agree on, repeating with the 1000 s clock (160 or 80 waves)
+	bool  swl   = u_HzmFx1.w != 0.0;
+	float n     = swl ? floor(ph + 0.5) : floor(ph);
+	float p     = ph - floor(ph);
+	float per   = (T > 10.0) ? 80.0 : 160.0;
+	float rnd   = swl ? fract((n - per * floor(n / per)) * (31.0 / 80.0) + seed * 0.377 + 0.25) : fract(sin(n * 12.9898 + seed * 78.233) * 43758.5453);
 	float Hs    = amp * (0.55 + 0.9 * rnd) * env * pow(60.0 / max(h, 3.0), 0.25);
 	float Hb    = 0.78 * h + 1.0;
 	float r     = Hs / Hb;
@@ -279,7 +285,14 @@ vec4 HzmSurfTrain(float d, float tau, float T, float amp, float seed, float t, f
 	float lip   = smoothstep(0.80, 1.0, stp) * (1.0 - brk) * exp(-(a + 0.02) * (a + 0.02) / 0.0009);
 	float front = brk * smoothstep(-0.060, -0.02, a) * (1.0 - smoothstep(0.02, 0.17, a));
 	float white = brk * smoothstep(-0.07, -0.015, a) * exp(-max(a, 0.0) * (10.0 - 4.0 * rnd)) * (0.55 + 0.45 * rnd);     // dying away behind the crest
-	return vec4(H * (f0 - 0.35), H * dfdd, max(lip * HzmDbgOff(1.0), front * HzmDbgOff(2.0)), white * HzmDbgOff(4.0));
+	float hgt   = H * (f0 - 0.35);
+	if (swl)
+	{
+		// the trough level is the mean wave's, whatever this wave's own height: continuous where the index changes
+		float Hsm = amp * env * pow(60.0 / max(h, 3.0), 0.25);
+		hgt = H * f0 - 0.35 * mix(Hsm, 0.55 * h + 1.0, smoothstep(0.92, 1.12, Hsm / Hb));
+	}
+	return vec4(hgt, H * dfdd, max(lip * HzmDbgOff(1.0), front * HzmDbgOff(2.0)), white * HzmDbgOff(4.0));
 }
 
 // [2026-11-13] rain rings: one drop per cell of a jittered grid, each on its own clock; the ring never leaves its cell
@@ -693,13 +706,18 @@ void main()
 			{
 				float sl  = u_HzmFx2.z;
 				// along the shore the crests arrive a little early or late: oblique, bowed, and never a ruled line
-				float tauX = P.x * 0.00025 + 0.9 * sin(P.x / 1300.0) + 0.5 * sin(P.x / 570.0) + 2.4 * (texture2D(u_HzmFloeMap, vec2(P.x / 2600.0, 0.47)).g - 0.5);
+				// [omahawater 2026-12-22] with the swell as real height the delay is the analytic one of qcommon/hzm_swell.h
+				// (three more sines in place of the noise row): the foam sits on the crest the geometry raises
+				bool  swlM = u_HzmFx1.w != 0.0;
+				float tauX = P.x * 0.00025 + 0.9 * sin(P.x / 1300.0) + 0.5 * sin(P.x / 570.0)
+				           + (swlM ? 0.36 * sin(P.x / 431.0 + 1.3) + 0.24 * sin(P.x / 233.0 + 4.1) + 0.15 * sin(P.x / 127.0 + 2.2)
+				                   : 2.4 * (texture2D(u_HzmFloeMap, vec2(P.x / 2600.0, 0.47)).g - 0.5));
 				// (tauX bends the crest line over hundreds of units; over the 300 u a wading man sees, the white water of a
 				// bore had two dead-straight edges. In the shallows each stretch of some 100-250 u runs a little ahead or behind)
 				float tauS = (texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 230.0, 0.19 + P.y / 2100.0))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 97.0 + 0.4, 0.71 + P.y / 1300.0))).g - 0.8) * 3.2 * (1.0 - smoothstep(250.0, 900.0, sd)) * HzmDbgOff(512.0);     // the noise is mean 0.5 sd 0.11: x 3.2 = about 0.4 s either way, 16 u of travel in the shallows (x 0.55 moved the edge 3 u: seen, still ruled)
 				float tau = HzmSurfTau(sd, sl) + tauX + tauS;
-				float en1 = 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 3100.0 + 0.013 * t, 0.31)).r;
-				float en2 = 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 2300.0 - 0.009 * t, 0.67)).g;
+				float en1 = swlM ? 1.0 + 0.09 * sin(P.x / 489.7 + 0.0816814 * t) : 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 3100.0 + 0.013 * t, 0.31)).r;
+				float en2 = swlM ? 1.0 + 0.09 * sin(P.x / 367.0 - 0.0565487 * t + 2.0) : 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 2300.0 - 0.009 * t, 0.67)).g;
 				vec4  w1  = HzmSurfTrain(sd, tau, 6.25, 21.0, 0.0, t, sl, en1);
 				vec4  w2  = HzmSurfTrain(sd, tau, 12.5, 9.0, 0.0, t, sl, en2) * HzmDbgOff(2048.0);
 				vec4  w3  = HzmSurfTrain(sd, tau, 6.25, 6.0, 0.5, t, sl, 0.5 * (en1 + en2)) * HzmDbgOff(4096.0);
@@ -1245,6 +1263,13 @@ void main()
 		vec3 churn = max(wcol * 1.8 + envc * 0.35, envc * 0.75) * (0.55 + 0.45 * min(lmb * 1.2, 1.0));     // never below a share of the sky it mirrors: still reads at night
 		wcol = mix(wcol, churn, fxFoam * 0.75);
 		wcol = mix(wcol, vec3(0.74, 0.80, 0.82) * (0.40 + 0.60 * min(lmb * 1.3, 1.2)), wcap * 0.9);
+		// [2026-12-22, coordinator, after dc22] the churn of impacts, the whitecaps and the shore foam are white layers too
+		// and they go on after the clamp above: over blood the foam was still the brighter of the two (red 67 on the foam
+		// against 44 on open water). The clamp again, after the last white layer, and at full weight from a thin cloud on.
+		if (beach && !bfOld && bldK > 0.0 && wcol.r > wPre.r)
+		{
+			wcol *= mix(1.0, wPre.r / wcol.r, min(bldK * 2.5, 1.0));
+		}
 		vec3  col  = mix(wcol + u_HzmWetSunCol.rgb * gc * 0.6 * (1.0 - wcap), iceCol, iceA);
 		col = mix(col, u_GlobalFogColor.rgb * (beach ? 0.80 : 1.0), fC * (beach ? 0.55 : 1.0));     // the beach: the far sea a shade under the sky, no white band on the horizon
 		float ramp = 1.0;
