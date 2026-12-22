@@ -1083,7 +1083,7 @@ void main()
 		{
 			// the lee streak: foam drawn out along the flow, coming and going
 			float nK = texture2D(u_HzmFloeMap, vec2(P.x / 26.0, P.y / 95.0 + 0.045 * t)).g + texture2D(u_HzmFloeMap, P.xy / 150.0 + vec2(0.27, 0.64)).r - 0.5;
-			wcap = max(wcap, wkF * smoothstep(0.42, 0.70, nK) * 0.55 * swCov);
+			wcap = max(wcap, wkF * smoothstep(0.42, 0.70, nK) * 0.55 * swCov * (1.0 - 0.85 * min(bldK * 1.5, 1.0)));     // not through a blood cloud: behind a floating body the streaks were straight white rays fanning across the red
 		}
 		wcap = max(wcap, shoreF * 0.75);     // [2026-11-13] water extras: the shore line is foam
 		// [2026-11-13] Omaha surf: white water in the overcast dday2 light - grey-white from the sky it sits under, never
