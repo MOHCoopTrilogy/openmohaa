@@ -288,6 +288,7 @@ void G_InitGame(int levelTime, int randomSeed)
     G_Printf("gamedate: %s\n", __DATE__);
     // HZM coop [EA decode 2026-11-23] scripts may event_subscribe "projectile_exploded" (weaputils.cpp)
     gi.Cvar_Get("g_hzmProjDelegate", "1", CVAR_ROM);
+    gi.Cvar_Get("g_hzmLastEnemyPos", "1", CVAR_ROM); // HZM coop [fl110 bug-13692]: Actor coop_lastenemypos exists
     gi.Cvar_Get("sv_hzmCoverNodes", "1", CVAR_ROM); // HZM coop [sqcover]: coop_covernodes exists
     gi.Cvar_Get("sv_hzmPlayerTalk", "1", CVAR_ROM); // HZM coop [squadatk]: Player coop_playertalk exists (coop_mod/sqlip.scr)
     gi.Cvar_Get("sv_hzmObjPos", "1", CVAR_ROM); // HZM coop [objpos]: Player coop_objpos / coop_objpos_clear exist (t1l1 leg bags)

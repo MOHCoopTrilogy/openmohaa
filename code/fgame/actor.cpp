@@ -1974,6 +1974,17 @@ Event EV_Actor_GetEnemyVisibleChangeTime
     "Get the last time whether or not the enemy is visible changed, in seconds",
     EV_NORMAL
 );
+// HZM coop [fl110 bug-13692] the spot his attack thinks aim at when the enemy is out of sight (the Frontline turn to
+// the enemy turns him there: coop_mod anim/fl_walk.scr mvturn)
+Event EV_Actor_GetCoopLastEnemyPos
+(
+    "coop_lastenemypos",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: the enemy position his attack thinks aim at (m_vLastEnemyPos)",
+    EV_GETTER
+);
 Event EV_Actor_GetLastEnemyVisibleTime
 (
     "last_enemy_visible_time",
@@ -3113,6 +3124,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Sound,                               &Actor::EventSound                        },
     {&EV_Actor_IsEnemyVisible,                &Actor::EventIsEnemyVisible               },
     {&EV_Actor_GetEnemyVisibleChangeTime,     &Actor::EventGetEnemyVisibleChangeTime    },
+    {&EV_Actor_GetCoopLastEnemyPos,           &Actor::EventGetCoopLastEnemyPos          },
     {&EV_Actor_GetLastEnemyVisibleTime,       &Actor::EventGetLastEnemyVisibleTime      },
     {&EV_Actor_SetFallHeight,                 &Actor::EventSetFallHeight                },
     {&EV_Actor_GetFallHeight,                 &Actor::EventGetFallHeight                },
@@ -13601,6 +13613,12 @@ Actor::EventGetEnemyVisibleChangeTime
 void Actor::EventGetEnemyVisibleChangeTime(Event *ev)
 {
     ev->AddFloat(m_iEnemyVisibleChangeTime / 100.f);
+}
+
+// HZM coop [fl110 bug-13692]
+void Actor::EventGetCoopLastEnemyPos(Event *ev)
+{
+    ev->AddVector(m_vLastEnemyPos);
 }
 
 /*

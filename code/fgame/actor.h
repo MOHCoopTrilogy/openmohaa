@@ -1702,6 +1702,7 @@ public:
     void             EventSound(Event *ev);
     void             EventIsEnemyVisible(Event *ev);
     void             EventGetEnemyVisibleChangeTime(Event *ev);
+    void             EventGetCoopLastEnemyPos(Event *ev); // HZM coop [fl110 bug-13692]
     void             EventGetLastEnemyVisibleTime(Event *ev);
     void             EventSetFallHeight(Event *ev);
     void             EventGetFallHeight(Event *ev);
