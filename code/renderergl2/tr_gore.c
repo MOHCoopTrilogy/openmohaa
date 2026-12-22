@@ -1251,7 +1251,7 @@ static float R_GoreSkinCap(const image_t *image, float sizeFrac)
     int            i;
 
     if (!pUnits) {
-        pUnits = ri.Cvar_Get("r_goreSkinMarkUnits", "2.0", 0);
+        pUnits = ri.Cvar_Get("r_goreSkinMarkUnits", "1.5", 0);
     }
     if (pUnits->value <= 0 || !image || image->uploadWidth <= 0) {
         return sizeFrac;
