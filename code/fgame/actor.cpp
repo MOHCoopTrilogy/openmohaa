@@ -15210,6 +15210,28 @@ void Actor::EventCoopMgHandGun(Event *ev)
 
 /*
 ===============
+Actor::CoopHandHoldsGun - HZM coop [fl110 2026-12-22 bug-13817]
+
+His hand holds a mounted gun (0xc808 seen, no 0xc809 since): the gun follows the hand bone every frame, so a
+cross-blend between two clips swung it through the blend's in-between poses (1_3 gun 2 pitched to 64.6 deg for
+0.35 s at the 3125 -> 3113 change, d13n). While he holds it his clips change on the frame (CoopCrossblendTime 0),
+his death clip too, so a gunner shot on the gun does not whip the gun he still carries. Disc actors only (the
+caller's CoopDiscRootGate). g_hzmMgHandNoBlend 0 = the 10 / 60 s blend as before
+===============
+*/
+bool Actor::CoopHandHoldsGun(void)
+{
+    static cvar_t *g_hzmMgHandNoBlend = NULL;
+    TurretGun     *pGun               = m_pHzmHandGun;
+
+    if (!g_hzmMgHandNoBlend) {
+        g_hzmMgHandNoBlend = gi.Cvar_Get("g_hzmMgHandNoBlend", "1", 0);
+    }
+    return g_hzmMgHandNoBlend->integer != 0 && pGun && pGun->CoopHandHolds(this);
+}
+
+/*
+===============
 Actor::EventCoopFaceAnim - HZM coop [flface 2026-12-02]
 
 The Frontline face (XBE 0x58a70: expression w[11 + e] cross-faded A -> B, blink w[13], breathing mouth, all added to
