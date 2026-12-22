@@ -182,10 +182,11 @@ vec2 HzmSm(vec2 uv)
 // [2026-12-21, coordinator: 'too much and too bright'] the default cloud is small: dense within a body length of the man
 // it comes from (72 u), a thin tint round that, nothing beyond three body lengths, thinner with every second and gone in
 // under a minute. strong (r_hzmWaterBlood 2) = the wide cloud of the 2026-12-21 stills, kept for comparison.
-float HzmBlood(vec4 b, vec2 q, bool strong)
+float HzmBlood(vec4 b, vec2 q, vec2 wsp, bool strong)
 {
 	if (b.w <= 0.0)
 		return 0.0;
+	q += wsp * min(0.35 + b.z / 12.0, 1.0);     // the wash draws a cloud out over its first seconds (wsp: main)
 	if (strong)
 	{
 		float rs = 20.0 + 30.0 * sqrt(b.z);
@@ -208,7 +209,7 @@ bool HzmBloodNear(vec4 b, vec2 q, bool strong)
 {
 	if (b.w <= 0.0)
 		return false;
-	float r = strong ? 2.7 * (20.0 + 30.0 * sqrt(b.z)) + 90.0 : 3.0 * (24.0 + 12.0 * sqrt(b.z)) + 35.0;
+	float r = strong ? 2.7 * (20.0 + 30.0 * sqrt(b.z)) + 90.0 : 3.0 * (24.0 + 12.0 * sqrt(b.z)) + 95.0;     // + the reach of the default cloud's warp (44 + 42 u)
 	vec2  d = q - b.xy - vec2(1.4 * b.z, 0.0);
 	return dot(d, d) < r * r;
 }
@@ -381,8 +382,8 @@ void main()
 		}
 		if (u_HzmFx2.w > 0.0)
 		{
-			float ub = HzmBlood(u_HzmBlood0, P.xy, u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood1, P.xy, u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood2, P.xy, u_HzmFx2.w > 1.5)
-			         + HzmBlood(u_HzmBlood3, P.xy, u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood4, P.xy, u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood5, P.xy, u_HzmFx2.w > 1.5);
+			float ub = HzmBlood(u_HzmBlood0, P.xy, vec2(0.0), u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood1, P.xy, vec2(0.0), u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood2, P.xy, vec2(0.0), u_HzmFx2.w > 1.5)
+			         + HzmBlood(u_HzmBlood3, P.xy, vec2(0.0), u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood4, P.xy, vec2(0.0), u_HzmFx2.w > 1.5) + HzmBlood(u_HzmBlood5, P.xy, vec2(0.0), u_HzmFx2.w > 1.5);
 			ucol = mix(ucol, vec3(0.150, 0.012, 0.010) * (0.6 + 0.8 * win), min(ub * 0.9 * min(u_HzmFx2.w, 1.0), 0.85));     // a cloud of blood overhead
 		}
 		if (u_HzmCont2.w > 0.5)
@@ -836,12 +837,31 @@ void main()
 				{
 					// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
 					// noise that streaks the wash tears it into tendrils
-					vec2  qb = P.xy + (texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).gb - vec2(0.5)) * (bStr ? 150.0 : 50.0);
+					vec3  nA = texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).rgb;
+					vec2  qb = P.xy;
+					vec2  wsp = vec2(0.0);
+					float bW = 1.0, bE = 0.0;
+					if (bStr)
+					{
+						qb += (nA.gb - vec2(0.5)) * 150.0;
+					}
+					else
+					{
+						// [2026-12-21, coordinator: 'an airbrushed round patch'] the default cloud has structure: a lumpy
+						// outline, wisps drawn out along the wash (y: strips of water 60 u wide slide past each other, and
+						// carry more or less of the blood), an edge eaten away unevenly so it thins out raggedly. Tuned on
+						// tools/blood_sim.py. (The noise has sd 0.11: the old 50 u warp moved the outline by 5 u, a disc.)
+						vec3 nS = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 260.0 + 0.004 * t, P.y / 1300.0 + 0.37 - 0.002 * t)), 1.0).rgb;
+						qb   += clamp(nA.gb - vec2(0.5), -0.22, 0.22) * 200.0;
+						wsp   = vec2(0.0, clamp(nS.r - 0.5, -0.22, 0.22) * 190.0);
+						bW    = (0.62 + 0.62 * smoothstep(0.38, 0.62, nS.g)) / 0.95;
+						bE    = 0.040 * (1.0 + clamp(nA.r - 0.5, -0.22, 0.22) * 7.3);
+					}
 					qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
-					float bs = HzmBlood(u_HzmBlood0, qb, bStr) + HzmBlood(u_HzmBlood1, qb, bStr) + HzmBlood(u_HzmBlood2, qb, bStr)
-					         + HzmBlood(u_HzmBlood3, qb, bStr) + HzmBlood(u_HzmBlood4, qb, bStr) + HzmBlood(u_HzmBlood5, qb, bStr);
+					float bs = HzmBlood(u_HzmBlood0, qb, wsp, bStr) + HzmBlood(u_HzmBlood1, qb, wsp, bStr) + HzmBlood(u_HzmBlood2, qb, wsp, bStr)
+					         + HzmBlood(u_HzmBlood3, qb, wsp, bStr) + HzmBlood(u_HzmBlood4, qb, wsp, bStr) + HzmBlood(u_HzmBlood5, qb, wsp, bStr);
 					bldK = max(bldK, bStr ? smoothstep(0.08, 1.00, bs * (0.25 + 1.5 * bn)) * 0.80
-					                      : smoothstep(0.10, 0.75, bs * (0.45 + 1.0 * bn)) * 0.86);     // soft-edged: it thins out, it has no rim; dense round the body it comes from
+					                      : smoothstep(0.03, 0.78, bs * bW * (0.45 + bn) - bE) * 0.86);     // dense round the body it comes from, thinning out raggedly
 				}
 				// (its colour goes on after the see-through shallows, below: over the sand the bed showed through it and it was gone)
 			}

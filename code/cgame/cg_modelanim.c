@@ -3632,6 +3632,8 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     const char    *szTagName;
     int            iAnimFlags;
     qboolean       bThirdPerson = qfalse;
+    int            hzmBleedKind = 0;     // [omahawater] a floating body's blood message of this frame, sent once its pose is known
+    float          hzmBleedZ = 0.0f;
     qboolean       bCoopHideDraw = qfalse; // HZM coop - process commands/sounds but do not render [219]
     qboolean       bCoopFpBody   = qfalse; // HZM coop [bug-2569] full-body first-person copies built this frame
     qboolean       bDemoPipBody  = qfalse; // HZM coop [demo-pip] the first-person player's body for the demo's corner view only
@@ -3870,10 +3872,13 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
             float bd  = bwz - model.origin[2];
             int   a1  = (cg.time - s_deadT[s1->number]) / 4000;
             int   a0  = (cg.time - cg.frametime - s_deadT[s1->number]) / 4000;
-            if (bd > -8.0f && bd < 90.0f && a1 <= 5 && (a1 != a0 || s_deadT[s1->number] == cg.time)) {
-                vec3_t bp;
-                VectorSet(bp, model.origin[0], model.origin[1], bwz);
-                CG_HZMWaterHit(bp, 2);
+            // [2026-12-21] sent from the body's chest, not its origin, once the pose is set (below, before the model is
+            // added): the death animation lays a man down up to a body length and a half from where he stood, and the
+            // cloud lay that far beside him. After the 20 s of bleeding the cloud is held on the body for another
+            // 36 s (kind 3: no more blood, the cloud's centre is pulled to him), or the 1.4 u/s drift carried it off.
+            if (bd > -8.0f && bd < 90.0f && a1 <= 14 && (a1 != a0 || s_deadT[s1->number] == cg.time)) {
+                hzmBleedKind = a1 <= 5 ? 2 : 3;
+                hzmBleedZ    = bwz;
             }
         }
         if (pOn->integer && pOm->integer != 0 && pSf->integer != 0 && strstr(pRen->string, "opengl2")
@@ -5816,6 +5821,19 @@ coopOthersDone:;
                     }
                 }
             }
+        }
+        if (hzmBleedKind) {
+            vec3_t bp;
+            int    kB, iSp = cgi.Tag_NumForName(model.tiki, "Bip01 Spine1");
+            VectorCopy(model.origin, bp);
+            if (iSp >= 0) {
+                orientation_t oSp = cgi.TIKI_Orientation(&model, iSp);
+                for (kB = 0; kB < 3; kB++) {
+                    VectorMA(bp, oSp.origin[kB] * model.scale, model.axis[kB], bp);
+                }
+            }
+            bp[2] = hzmBleedZ;
+            CG_HZMWaterHit(bp, hzmBleedKind);
         }
         cgi.R_AddRefEntityToScene(&model, s1->parent);
         if (bCoopHandGun && cg.snap && s1->parent == cg.snap->ps.clientNum && (model.renderfx & RF_FIRST_PERSON)) {

@@ -1362,8 +1362,8 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now )
 			float cx = b->x + 1.4f * age;     // where the cloud is now (it drifts 1.4 u/s along the shore)
 
 			b->amt = MIN( b->amt + 0.35f, 2.0f );
-			cx += ( x - cx ) * 0.3f;
-			b->y += ( y - b->y ) * 0.3f;
+			cx += ( x - cx ) * 0.5f;
+			b->y += ( y - b->y ) * 0.5f;
 			// [2026-12-21] a fresh wound makes the cloud young again: the default cloud is gone from the picture at 55 s
 			// (hzmwater_fp HzmBlood), and a slot that was still being fed stayed invisible until it ran out at 80 s
 			if ( age > 8.0f ) {
@@ -1413,6 +1413,44 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now )
 	s_fxBlood[best].y = y;
 	s_fxBlood[best].amt = 0.7f;
 	s_fxBlood[best].t0 = now;
+}
+
+/*
+[omahawater] kind 3 (cgame, a floating body after its bleeding stopped): the cloud that came from this body stays on it.
+No blood is added; the nearest live cloud within 150 u has its centre pulled to the body (the drift would carry it
+1.4 u/s down the shore while the body stays where it lies).
+*/
+static void HZM_WaterBloodAnchor( float x, float y, double now )
+{
+	int		i, best = -1;
+	float	bestD = 150.0f * 150.0f;
+
+	if ( !s_surfMap || !HZM_WaterSurfOn() ) {
+		return;
+	}
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		const hzmFxBlood_t	*b = &s_fxBlood[i];
+		float				age = (float)( now - b->t0 ), dx, dy;
+		if ( b->amt <= 0.0f || age < 0.0f || age >= HZM_BLOOD_LIFE ) {
+			continue;
+		}
+		dx = b->x + 1.4f * age - x;
+		dy = b->y - y;
+		if ( dx * dx + dy * dy < bestD ) {
+			bestD = dx * dx + dy * dy;
+			best = i;
+		}
+	}
+	if ( best >= 0 ) {
+		hzmFxBlood_t	*b = &s_fxBlood[best];
+		float			age = (float)( now - b->t0 ), cx = b->x + 1.4f * age;
+		cx += ( x - cx ) * 0.7f;
+		b->y += ( y - b->y ) * 0.7f;
+		b->x = cx - 1.4f * age;
+		if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD hold cloud %d on the body at %.0f %.0f (it was %.0f u off)\n", best, x, y, sqrtf( bestD ) );
+		}
+	}
 }
 
 /*
@@ -1678,6 +1716,10 @@ static void HZM_WaterFxFrame( void )
 			if ( sscanf( s, "%d %f %f %f %d", &id, &x, &y, &z, &kind ) == 5 ) {
 				if ( s_fxHitLastId >= 0 && id > s_fxHitLastId && kind == 2 ) {
 					HZM_WaterBloodAdd( x, y, z, now );
+				} else if ( kind == 3 ) {
+					if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
+						HZM_WaterBloodAnchor( x, y, now );
+					}
 				} else if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
 					hzmFxHit_t *hh = &s_fxHit[s_fxHitNext++ % HZM_FX_HITS];
 					VectorSet( hh->p, x, y, z );
@@ -1820,9 +1862,9 @@ static void HZM_WaterFxFrame( void )
 			sp = sqrtf( b->v[0] * b->v[0] + b->v[1] * b->v[1] );
 			{
 				static int s_dbgT;
-				if ( ri.Milliseconds() - s_dbgT > 3000 ) {     // developer: which boat makes the wake (QA)
+				if ( ri.Milliseconds() - s_dbgT > ( ( dbg & 16 ) ? 1000 : 3000 ) ) {     // which boat makes the wake (QA): developer, or r_hzmWaterFxDbg 16
 					s_dbgT = ri.Milliseconds();
-					ri.Printf( PRINT_DEVELOPER, "^~^~^ HZMWATER fx boat ent %d at %.0f %.0f %.0f speed %.0f heading %.2f %.2f\n", b->ent,
+					ri.Printf( ( dbg & 16 ) ? PRINT_ALL : PRINT_DEVELOPER, "^~^~^ HZMWATER fx boat ent %d at %.0f %.0f %.0f speed %.0f heading %.2f %.2f\n", b->ent,
 					           b->p[0], b->p[1], b->p[2], sp, b->v[0] / sp, b->v[1] / sp );
 				}
 			}
