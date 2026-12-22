@@ -177,12 +177,14 @@ float HzmBlood(vec4 b, vec2 q, bool strong)
 		vec2  ds = (q - b.xy - vec2(1.4 * b.z, 0.0)) * vec2(0.62, 1.0) / rs;
 		return min(b.w, 1.5) * exp(-dot(ds, ds) * 1.7) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(50.0, 80.0, b.z)) * pow(20.0 / rs, 0.42);
 	}
-	// r: 46 u at 1 s, 66 at 5 s, 92 at 15 s. The first term is the dense middle (to about 0.6 r), the second the tint
-	// round it (gone by about 1.7 r: two body lengths at 15 s); both thin as the cloud widens and ages
-	float r  = 30.0 + 16.0 * sqrt(b.z);
+	// r: 36 u at 1 s, 51 at 5 s, 62 at 10 s. The first term is the dense middle (to about half r: under a body length
+	// across), the second the tint round it (gone by about 1.8 r: three body lengths across at 10 s); both thin as the
+	// cloud widens and ages. (Seen 2026-12-21 with r = 30 + 16 sqrt: a body hit every 4 s for half a minute lay in a
+	// dense cloud 200 u wide and 350 u long.) A cloud fed to the full is no denser in the middle, only its tint is.
+	float r  = 24.0 + 12.0 * sqrt(b.z);
 	vec2  d  = (q - b.xy - vec2(1.4 * b.z, 0.0)) * vec2(0.78, 1.0) / r;
 	float d2 = dot(d, d);
-	return min(b.w, 1.2) * (exp(-d2 * 1.7) + 0.30 * exp(-d2 * 0.24)) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(28.0, 55.0, b.z)) * pow(30.0 / r, 0.60);
+	return (min(b.w, 1.0) * exp(-d2 * 1.7) + min(b.w, 1.4) * 0.34 * exp(-d2 * 0.22)) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(28.0, 55.0, b.z)) * pow(24.0 / r, 0.50);
 }
 
 // is q within reach of this cloud at all (its spread, the 85 u the wash tears it by)? No exp, no texture: the test that
@@ -191,7 +193,7 @@ bool HzmBloodNear(vec4 b, vec2 q, bool strong)
 {
 	if (b.w <= 0.0)
 		return false;
-	float r = strong ? 2.7 * (20.0 + 30.0 * sqrt(b.z)) + 90.0 : 2.7 * (30.0 + 16.0 * sqrt(b.z)) + 45.0;
+	float r = strong ? 2.7 * (20.0 + 30.0 * sqrt(b.z)) + 90.0 : 3.0 * (24.0 + 12.0 * sqrt(b.z)) + 35.0;
 	vec2  d = q - b.xy - vec2(1.4 * b.z, 0.0);
 	return dot(d, d) < r * r;
 }
@@ -629,7 +631,7 @@ void main()
 				float tauX = P.x * 0.00025 + 0.9 * sin(P.x / 1300.0) + 0.5 * sin(P.x / 570.0) + 2.4 * (texture2D(u_HzmFloeMap, vec2(P.x / 2600.0, 0.47)).g - 0.5);
 				// (tauX bends the crest line over hundreds of units; over the 300 u a wading man sees, the white water of a
 				// bore had two dead-straight edges. In the shallows each stretch of some 100-250 u runs a little ahead or behind)
-				float tauS = (texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 230.0, 0.19 + P.y / 2100.0))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 97.0 + 0.4, 0.71 + P.y / 1300.0))).g - 0.8) * 0.55 * (1.0 - smoothstep(250.0, 900.0, sd));
+				float tauS = (texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 230.0, 0.19 + P.y / 2100.0))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 97.0 + 0.4, 0.71 + P.y / 1300.0))).g - 0.8) * 3.2 * (1.0 - smoothstep(250.0, 900.0, sd));     // the noise is mean 0.5 sd 0.11: x 3.2 = about 0.4 s either way, 16 u of travel in the shallows (x 0.55 moved the edge 3 u: seen, still ruled)
 				float tau = HzmSurfTau(sd, sl) + tauX + tauS;
 				float en1 = 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 3100.0 + 0.013 * t, 0.31)).r;
 				float en2 = 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 2300.0 - 0.009 * t, 0.67)).g;
@@ -651,7 +653,7 @@ void main()
 				float bandM = mix(smoothstep(0.29, 0.53, texture2D(u_HzmFloeMap, vec2(P.x / 1500.0 + 0.37 * floor((t + tau) / 6.25 + 0.5), 0.61)).r + 0.05 * (nW - 0.5)), 1.0, 1.0 - smoothstep(120.0, 420.0, sd));
 				edgeK *= bandM;
 				float core  = pow(clamp(w1.z + 0.5 * w2.z + 0.4 * w3.z, 0.0, 1.0), 1.0 + 2.5 * (1.0 - bandM)) * edgeK;
-				core *= smoothstep(0.0, 0.30, core + 0.50 * (nW - 0.5));     // the thin edges of it ragged, the body of it whole
+				core *= smoothstep(0.0, 0.30, core + 1.60 * (nW - 0.5));     // the thin edges of it ragged, the body of it whole
 				float trail = clamp(w1.w + 0.30 * w2.w + 0.25 * w3.w, 0.0, 0.80) * edgeK;
 				float swFoam = 0.0;
 				float f   = sd + 32.0;     // from the sheet's land edge
@@ -819,7 +821,7 @@ void main()
 				{
 					// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
 					// noise that streaks the wash tears it into tendrils
-					vec2  qb = P.xy + (texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).gb - vec2(0.5)) * (bStr ? 150.0 : 70.0);
+					vec2  qb = P.xy + (texture2D(u_HzmFloeMap, HzmSm(P.xy / 290.0 + vec2(0.002, 0.005) * t)).gb - vec2(0.5)) * (bStr ? 150.0 : 50.0);
 					qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
 					float bs = HzmBlood(u_HzmBlood0, qb, bStr) + HzmBlood(u_HzmBlood1, qb, bStr) + HzmBlood(u_HzmBlood2, qb, bStr)
 					         + HzmBlood(u_HzmBlood3, qb, bStr) + HzmBlood(u_HzmBlood4, qb, bStr) + HzmBlood(u_HzmBlood5, qb, bStr);
