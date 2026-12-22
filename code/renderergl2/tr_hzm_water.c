@@ -1513,26 +1513,24 @@ static void HZM_WaterBloodHoldFrame( double now )
 }
 
 /*
-[omahawater, phase 3] how much blood is in the water round the eye, 0..1: the underwater view (tr_postprocess.c, the silt
-colour) clouds red inside a blood cloud. The same spread, drift and thinning as hzmwater_fp HzmBlood.
+[omahawater, phase 3] how much blood is in the water round a point, 0..1: the same spread, drift and budget as the cloud
+hzmwater_fp HzmBloodB draws, red only inside its dense middle.
 */
-float RB_HZMWaterBloodNear( void )
-{
-	const float	*o = backEnd.refdef.vieworg;
-	double		now = backEnd.refdef.floatTime;
-	float		sum = 0.0f;
-	int			i;
+static float	s_fxBloodEye;                  // at the eye of the frame's scene (HZM_WaterFxFrame)
+static int		s_fxBloodEyeFrame = -1000;
+static vec3_t	s_fxBloodEyeOrg;
 
-	if ( !s_surfMap || !r_hzmWaterBlood || r_hzmWaterBlood->value <= 0.0f || !HZM_WaterSurfOn() ) {
-		return 0.0f;
-	}
+static float HZM_BloodDensityAt( const float *o, double now )
+{
+	float	sum = 0.0f;
+	int		i;
+
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
 		const hzmFxBlood_t	*b = &s_fxBlood[i];
 		float				age = (float)( now - b->t0 ), r, dx, dy, k;
 		if ( !HZM_BloodLive( b, now ) ) {
 			continue;
 		}
-		// the budgeted cloud of hzmwater_fp HzmBloodB: red only inside its dense middle
 		r = MIN( 17.0f + 11.0f * sqrtf( age ), 72.0f );
 		dx = ( o[0] - b->x - 1.4f * age ) / r;
 		dy = ( o[1] - b->y ) / r;
@@ -1540,6 +1538,34 @@ float RB_HZMWaterBloodNear( void )
 		sum = MAX( sum, k );
 	}
 	return Com_Clamp( 0.0f, 1.0f, sum * 1.2f );
+}
+
+/*
+RB_HZMWaterBloodNear - the blood round the eye for the underwater post pass (tr_postprocess.c, underwater_fp step 6b: a
+red-brown haze). The value is the one HZM_WaterFxFrame took at the scene's own eye this frame: read here from
+backEnd.refdef, at post-process time, it came out 0 with the eye in the middle of a cloud (session dc21, stills with and
+without blood identical to the pixel). 0 when the water pass did not run this frame or the last.
+*/
+float RB_HZMWaterBloodNear( void )
+{
+	static int	logMs;
+	float		k;
+
+	if ( !s_surfMap || !r_hzmWaterBlood || r_hzmWaterBlood->value <= 0.0f || !HZM_WaterSurfOn() ) {
+		return 0.0f;
+	}
+	k = ( tr.frameCount - s_fxBloodEyeFrame <= 1 ) ? s_fxBloodEye : 0.0f;
+	if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+		int ms = ri.Milliseconds();
+		if ( ms - logMs > 1000 || ms < logMs ) {
+			logMs = ms;
+			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD eye density %.2f (taken %d frames ago at %.0f %.0f %.0f); at post time refdef says %.2f at %.0f %.0f %.0f, clock %.2f\n",
+			           k, tr.frameCount - s_fxBloodEyeFrame, s_fxBloodEyeOrg[0], s_fxBloodEyeOrg[1], s_fxBloodEyeOrg[2],
+			           HZM_BloodDensityAt( backEnd.refdef.vieworg, backEnd.refdef.floatTime ),
+			           backEnd.refdef.vieworg[0], backEnd.refdef.vieworg[1], backEnd.refdef.vieworg[2], (float)backEnd.refdef.floatTime );
+		}
+	}
+	return k;
 }
 
 /*
@@ -1861,6 +1887,10 @@ static void HZM_WaterFxFrame( void )
 			HZM_V4( s_fxBloodU[i], 0.0f, 0.0f, 0.0f, 0.0f );
 		}
 	}
+	// the blood round this scene's eye, for the underwater post pass (RB_HZMWaterBloodNear)
+	s_fxBloodEye = HZM_BloodDensityAt( backEnd.viewParms.or.origin, now );
+	s_fxBloodEyeFrame = tr.frameCount;
+	VectorCopy( backEnd.viewParms.or.origin, s_fxBloodEyeOrg );
 
 	// rain on this map now (cgame); the debug bit rains everywhere
 	s_fxRain = ( dbg & 1 ) ? 1.0f : ( r_hzmRainNow ? Com_Clamp( 0.0f, 1.0f, r_hzmRainNow->value ) : 0.0f );
