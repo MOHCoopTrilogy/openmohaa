@@ -851,17 +851,21 @@ void main()
 						// outline, wisps drawn out along the wash (y: strips of water 60 u wide slide past each other, and
 						// carry more or less of the blood), an edge eaten away unevenly so it thins out raggedly. Tuned on
 						// tools/blood_sim.py. (The noise has sd 0.11: the old 50 u warp moved the outline by 5 u, a disc.)
-						vec3 nS = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 260.0 + 0.004 * t, P.y / 1300.0 + 0.37 - 0.002 * t)), 1.0).rgb;
-						qb   += clamp(nA.gb - vec2(0.5), -0.22, 0.22) * 200.0;
-						wsp   = vec2(0.0, clamp(nS.r - 0.5, -0.22, 0.22) * 190.0);
-						bW    = (0.62 + 0.62 * smoothstep(0.38, 0.62, nS.g)) / 0.95;
-						bE    = 0.040 * (1.0 + clamp(nA.r - 0.5, -0.22, 0.22) * 7.3);
+						// [2026-12-22] the first version sheared the cloud with every octave of the noise (4-8 u columns): ruled
+						// streaks, a barcode. The strips now come from a low mip of the noise (lod 3: 16 u and wider) read at
+						// the WARPED place, so the wisps are few, soft and bent, and the density ramp is longer (a dense middle
+						// that thins out, not a flat fill). tools/blood_sim3.py set g.
+						qb   += clamp(nA.gb - vec2(0.5), -0.22, 0.22) * 130.0;
+						vec3 nS = texture2D(u_HzmFloeMap, vec2(qb.x / 130.0 + 0.004 * t, qb.y / 560.0 + 0.37 - 0.002 * t), 3.0).rgb;
+						wsp   = vec2(0.0, clamp(nS.r - 0.5, -0.14, 0.14) * 260.0);
+						bW    = (0.50 + 0.80 * smoothstep(0.40, 0.60, nS.g)) / 0.95;
+						bE    = 0.035 * (1.0 + clamp(nA.r - 0.5, -0.22, 0.22) * 7.3);
 					}
 					qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
 					float bs = HzmBlood(u_HzmBlood0, qb, wsp, bStr) + HzmBlood(u_HzmBlood1, qb, wsp, bStr) + HzmBlood(u_HzmBlood2, qb, wsp, bStr)
 					         + HzmBlood(u_HzmBlood3, qb, wsp, bStr) + HzmBlood(u_HzmBlood4, qb, wsp, bStr) + HzmBlood(u_HzmBlood5, qb, wsp, bStr);
 					bldK = max(bldK, bStr ? smoothstep(0.08, 1.00, bs * (0.25 + 1.5 * bn)) * 0.80
-					                      : smoothstep(0.03, 0.78, bs * bW * (0.45 + bn) - bE) * 0.86);     // dense round the body it comes from, thinning out raggedly
+					                      : smoothstep(0.03, 0.92, bs * bW * (0.45 + bn) - bE) * 0.86);     // dense round the body it comes from, thinning out raggedly
 				}
 				// (its colour goes on after the see-through shallows, below: over the sand the bed showed through it and it was gone)
 			}
