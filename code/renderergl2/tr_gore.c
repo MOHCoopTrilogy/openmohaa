@@ -653,10 +653,10 @@ qboolean R_GoreWoundProp(const refEntity_t *ent, int parentEntityNumber)
         r_goreMarkSnap = ri.Cvar_Get("r_goreMarkSnap", "12", 0);
         r_goreMarkSkinBias = ri.Cvar_Get("r_goreMarkSkinBias", "3", 0);
     }
-    if (!r_goreMarks->integer) {
-        return qfalse;
+    if (!r_goreMarks->integer || !r_goreUV || !r_goreUV->integer) {
+        return qfalse; // painting is off (r_goreUV is a saved setting): the old patches, never a man with no wound at all
     }
-    if (!r_goreUV || !r_goreUV->integer || parentEntityNumber < 0 || parentEntityNumber >= GORE_MAX_ENTNUM
+    if (parentEntityNumber < 0 || parentEntityNumber >= GORE_MAX_ENTNUM
         || ent->entityNumber < 0 || ent->entityNumber >= GORE_MAX_ENTNUM) {
         return qtrue;
     }
