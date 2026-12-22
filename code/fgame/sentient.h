@@ -158,6 +158,10 @@ protected:
     void             CoopAuditHeldWeapon(void); // HZM coop - bug-2546: an active weapon must be in a hand
     void             DropBloodPool(void);     // HZM coop - persistent blood pool under a killed sentient
     const char      *CoopGoreKeepsAliveWhy(void);
+    // [goreface, user 2026-12-22 "obliterates their face"] the head stages; 4 = the face destroyed. See the script event
+    // "coop_headstage". headgear: 1 = the helmet or cap comes off first, 0 = it stays on. Returns true if the head took it.
+    bool             CoopGoreHeadStage(int stage, Entity *attacker, const Vector& dir, int headgear);
+    void             EventCoopHeadStage(Event *ev);
     bool             CoopGoreKeepsAlive(void); // [gore109 ally parity] a mission NPC that must not die / a German boss
     void             DropBloodPoolNow(bool settled); // [gore109 pools] the pool itself (settled = from the lying torso)
     void             CoopGoreTryDripAttach(qboolean corpse); // HZM coop - gore tier 2: attach looping drip FX

@@ -1625,10 +1625,19 @@ void CoopLimbGib::Launch(
             pSide = gi.Cvar_Get("coop_headDamageSide", "-1", 0);
             pSize = gi.Cvar_Get("coop_headDamageSize", "-1", 0);
         }
+        qboolean bFace = qfalse; // [goreface] a face destroyed before the head came off stays destroyed
+
+        for (i = 25; i < 30; i++) {
+            if ((victim->edict->s.surfaces[i] & 63) == 57) {
+                bFace = qtrue;
+            }
+        }
         for (i = 25; i < 30; i++) {
             edict->s.surfaces[i] = 0;
         }
-        if (pHD->integer) {
+        if (bFace) {
+            edict->s.surfaces[25] = 57;
+        } else if (pHD->integer) {
             v = pHD->integer == 2 ? 0 : (pHD->integer == 3 ? 1 : (G_Random() < 0.5f ? 0 : 1));
             if (v == 0) {
                 side = pSide->integer >= 0 ? (pSide->integer & 3) : (int)G_Random(4.0f) & 3;

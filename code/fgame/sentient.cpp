@@ -535,6 +535,17 @@ Event EV_Sentient_CoopEjectMag
     "HZM coop - drop a spent magazine prop from this sentient's weapon",
     EV_NORMAL
 );
+// HZM coop [goreface, user 2026-12-22] <sentient> coop_headstage <stage> [attacker] [direction] [headgear off 0/1, default 1]
+// -> 1 the head took it, 0 refused (gore not Full, protected or a mission NPC, a player, no head left, not flesh).
+Event EV_Sentient_CoopHeadStage
+(
+    "coop_headstage",
+    EV_DEFAULT,
+    "ieVI",
+    "stage attacker direction headgear_off",
+    "HZM coop - damages the head's shape for good: stage 4 = the face destroyed (skull open, brain, broken jaw)",
+    EV_RETURN
+);
 // HZM coop [reload audit phase B] spent cases: revolver reload notetracks drop the FIRED cases (apply_ejectcases.py)
 Event EV_Sentient_CoopEjectCases
 (
@@ -833,6 +844,7 @@ CLASS_DECLARATION(Animate, Sentient, NULL) {
     {&EV_Sentient_SetupHelmet,            &Sentient::EventSetupHelmet             },
     {&EV_Sentient_PopHelmet,              &Sentient::EventPopHelmet               },
     {&EV_Sentient_CoopEjectMag,           &Sentient::EventCoopEjectMag            },
+    {&EV_Sentient_CoopHeadStage,          &Sentient::EventCoopHeadStage           },
     {&EV_Sentient_CoopEjectCases,         &Sentient::EventCoopEjectCases          },
     {&EV_Sentient_GetThreatBias,          &Sentient::EventGetThreatBias           },
     {&EV_Sentient_SetThreatBias,          &Sentient::EventSetThreatBias           },
@@ -6340,6 +6352,106 @@ void Sentient::CoopWaistSplit(Entity *attacker, int meansofdeath, qboolean corps
         gi.Printf("^~^~^ LIMBWAIST ent=%d prev=%d now=%d mod=%d corpse=%d attacker=%d t=%.2f\n", entnum, prev, CoopLimbBits(),
                   meansofdeath, corpse ? 1 : 0, attacker ? attacker->entnum : -1, level.time);
     }
+}
+
+void Sentient::EventCoopHeadStage(Event *ev)
+{
+    int n = ev->NumArgs();
+
+    ev->AddInteger(CoopGoreHeadStage(ev->GetInteger(1), n > 1 ? ev->GetEntity(2) : NULL, n > 2 ? ev->GetVector(3) : vec_zero,
+                                     n > 3 ? ev->GetInteger(4) : 1)
+                       ? 1
+                       : 0);
+}
+
+// [goreface, user 2026-12-22 "Headshot that is dramatic and obliterates their face (you can see jawbone, brains, etc.)"]
+// ONE networked byte in s.surfaces[25..29] (zone 57, the crater bytes' free range): every client draws it from the bone
+// weights (hzm_limb_core.inl "face destroyed"), it stays on the corpse and the ragdoll, late joiners get it, and a head
+// that comes off later takes it along (CoopLimbGib::Launch). Stages 1-3 (skin torn, skull showing, brain showing) are
+// kept for the progressive damage: refused until they are drawn.
+bool Sentient::CoopGoreHeadStage(int stage, Entity *attacker, const Vector& dir, int headgear)
+{
+    int           i, slot = -1, t;
+    orientation_t o;
+    Vector        vDir = dir, vHead;
+
+    if (stage != 4 || !edict->tiki || CoopGoreTier() < 2 || !GetBloodSplatName().length()) {
+        return false;
+    }
+    if (IsSubclassOfPlayer() || (CoopLimbBits() & (COOP_LIMB_NECKBIT | COOP_LIMB_WAISTBIT))) {
+        return false; // never a player; no head on this body any more
+    }
+    if (gi.TIKI_NumSurfaces(edict->tiki) > 25) {
+        return false; // the bytes are surface flags on such a model
+    }
+    if (!IsDead() && health > 0 && CoopGoreKeepsAlive()) {
+        return false;
+    }
+    t = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[COOP_LIMB_NECK]);
+    if (t < 0) {
+        return false;
+    }
+    for (i = 0; i < 5; i++) {
+        int cur = edict->s.surfaces[25 + i];
+
+        if ((cur & 63) >= 57 && (cur & 63) < 61) {
+            if ((cur & 63) == 57) {
+                return true; // destroyed already
+            }
+            slot = i; // an earlier stage: this one replaces it
+            break;
+        }
+        if (!cur && slot < 0) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        slot = 4; // five body craters: the newest gives way
+    }
+
+    if (headgear) {
+        if (WearingHelmet()) {
+            ProcessEvent(EV_Sentient_PopHelmet);
+        } else {
+            // headgear that is plain geometry on this model (CoopGoreTryDecapitate's list)
+            static const char *gear[] = {"outside", "inside", "us_helmet", "hat", "creasecap", "camocover", "helmet"};
+            int                ns     = gi.TIKI_NumSurfaces(edict->tiki), k;
+
+            for (i = 0; i < ns && i < MAX_MODEL_SURFACES; i++) {
+                const char *sn = gi.Surface_NumToName(edict->tiki, i);
+
+                for (k = 0; sn && k < (int)ARRAY_LEN(gear); k++) {
+                    if (!Q_stricmp(sn, gear[k])) {
+                        edict->s.surfaces[i] |= MDL_SURFACE_NODRAW;
+                    }
+                }
+            }
+        }
+    }
+    CoopGoreDisfigureHead(); // what is left of the skin: the mod's own bloodied face
+    m_bCoopHeadGore               = qtrue;
+    edict->s.surfaces[25 + slot] = (byte)57;
+
+    GetTagPositionAndOrientation(t, &o);
+    vHead = Vector(o.origin) + Vector(o.axis[0]) * 5.0f;
+    // a wound patch or an eye hanging on the old face
+    for (i = 0; i < 12; i++) {
+        if (m_pCoopWoundProp[i] && m_pCoopWoundProp[i]->edict->s.parent == entnum
+            && (m_pCoopWoundProp[i]->edict->s.tag_num & TAG_MASK) == t) {
+            m_pCoopWoundProp[i]->PostEvent(EV_Remove, 0);
+            m_pCoopWoundProp[i] = NULL;
+        }
+    }
+    if (vDir.length() < 0.01f) {
+        vDir = attacker ? vHead - attacker->centroid : Vector(o.axis[1]); // from the front: the back of the head
+    }
+    vDir.normalize();
+    CoopGoreThrowChunks(vHead, vDir, 4, "models/fx/coop_gorechunk.tik", 0.8f);
+    CoopWallBloodFx(attacker, HITLOC_TORSO_UPPER, MOD_BULLET, vHead, vDir, 150.0f);
+    if (gi.Cvar_Get("coop_goreDebug", "0", 0)->integer) {
+        gi.Printf("^~^~^ HEADSTAGE ent=%d stage=%d slot=%d model=%s dead=%d\n", entnum, stage, 25 + slot, model.c_str(), IsDead());
+    }
+    return true;
 }
 
 // [C3 decap, user 2026-12-18] THE NECK: the head (Bip01 Head and everything on it - a helmet or cap goes with it) flies
