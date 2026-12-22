@@ -832,6 +832,7 @@ void main()
 			bool  bLive = u_HzmFx2.w > 0.0 && sd < 2400.0
 			              && (HzmBloodNear(u_HzmBlood0, P.xy, bStr) || HzmBloodNear(u_HzmBlood1, P.xy, bStr) || HzmBloodNear(u_HzmBlood2, P.xy, bStr)
 			                  || HzmBloodNear(u_HzmBlood3, P.xy, bStr) || HzmBloodNear(u_HzmBlood4, P.xy, bStr) || HzmBloodNear(u_HzmBlood5, P.xy, bStr));
+			vec4  bSt   = vec4(0.0);     // the wash's own patch at this pixel, in the form of a live cloud (x, y, age, strength)
 			if (u_HzmFx2.w > 0.0 && (bz > 0.0 || bLive))
 			{
 				// thin red streaks drawn out along the shore, drifting (the painted blood layer of the waterline sheet lay on
@@ -847,20 +848,32 @@ void main()
 					}
 					else
 					{
-						// separate drifting clouds of unequal size with clear water between them (it was a band along the whole
-						// waterline): two sizes of cloud added, only the densest tops of them show, and whole stretches of
-						// shore have next to none
-						float bc2 = texture2D(u_HzmFloeMap, HzmSm(P.xy / 1900.0 + vec2(0.73, 0.18) + vec2(0.0005, 0.0002) * t)).g;
-						float bgr = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 2600.0 + 0.61, P.y / 5200.0 + 0.27))).r;
-						// (the noise fields are mean 0.5, sd 0.11; the sum below has sd 0.081. The first thresholds, 0.60..0.80,
-						// left 2% of the water tinted: in game there was no blood at all. 0.55..0.67: a tint on about a fifth of
-						// the wading water, clearly red on a tenth, dense on a twentieth - in the bloody stretches; a quarter
-						// of that strength in the others)
-						bldK = smoothstep(0.55, 0.67, 0.62 * bcl + 0.38 * bc2 + 0.10 * (bn - 0.5)) * (0.55 + 0.40 * smoothstep(0.36, 0.74, bn))
-						       * mix(0.25, 1.0, smoothstep(0.42, 0.58, bgr)) * bz * bAmt;
+						// [2026-12-22, coordinator] THE BLOOD OF THE WASH UNDER THE LIVE CLOUDS' RULES. It was the densest tops of
+						// two noise fields: patches of any width (several body lengths) and near solid (0.95); in the knee-deep
+						// view looking out to sea one of them was the biggest and darkest red in the frame. Now: the same field
+						// says WHERE there is blood (0.62 bcl + 0.38 bc2 over 0.55..0.67, the bloody stretches of shore, the wash
+						// zone), but it shows only inside one patch per 210 u cell, drawn by the live cloud's own function: a
+						// ragged disc of radius 36..60 u (1 to 1.67 body lengths across, 48 u or more of clear water to the next),
+						// dense only in a small core, a thin tint round it. The cells drift with the old field (0.91 u/s).
+						vec2  pd  = P.xy + vec2(0.912 * t, 0.0);
+						vec2  ci  = floor(pd / 210.0);
+						float hA  = fract(sin(dot(ci, vec2(12.9898, 78.233))) * 43758.5453);
+						float hB  = fract(sin(dot(ci, vec2(39.3468, 11.1351))) * 24634.6345);
+						vec2  cc  = (ci + vec2(0.5) + (vec2(hA, hB) - vec2(0.5)) * 0.2) * 210.0 - vec2(0.912 * t, 0.0);
+						float Rs  = 36.0 + 24.0 * fract(hA * 7.31 + hB * 3.17);
+						vec2  od  = P.xy - cc;
+						if (dot(od, od) < Rs * Rs)
+						{
+							float bc2 = texture2D(u_HzmFloeMap, HzmSm(P.xy / 1900.0 + vec2(0.73, 0.18) + vec2(0.0005, 0.0002) * t)).g;
+							float bgr = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 2600.0 + 0.61, P.y / 5200.0 + 0.27))).r;
+							float ag  = (Rs - 17.0) / 11.0;     // the age at which a live cloud has this radius (HzmBloodB)
+							ag *= ag;
+							bSt = vec4(cc.x - 1.4 * ag, cc.y, ag, 0.75 * smoothstep(0.55, 0.67, 0.62 * bcl + 0.38 * bc2 + 0.10 * (bn - 0.5))
+							                                        * mix(0.25, 1.0, smoothstep(0.42, 0.58, bgr)) * bz * bAmt);
+						}
 					}
 				}
-				if (bLive)
+				if (bLive || bSt.w > 0.0)
 				{
 					// live clouds: each wound spreads, drifts and thins; the swell carries the cloud to and fro, the same
 					// noise that streaks the wash tears it into tendrils
@@ -889,9 +902,10 @@ void main()
 						float bm = max(max(max(HzmBloodB(u_HzmBlood0, P.xy, wA, wS, sw), HzmBloodB(u_HzmBlood1, P.xy, wA, wS, sw)),
 						                   max(HzmBloodB(u_HzmBlood2, P.xy, wA, wS, sw), HzmBloodB(u_HzmBlood3, P.xy, wA, wS, sw))),
 						               max(HzmBloodB(u_HzmBlood4, P.xy, wA, wS, sw), HzmBloodB(u_HzmBlood5, P.xy, wA, wS, sw)));
+						bm = max(bm, HzmBloodB(bSt, P.xy, wA, wS, sw));
 						bldK = max(bldK, smoothstep(0.03, 1.35, bm * bW * (0.45 + bn) - bE) * 0.80);
 					}
-					if (bStr)
+					if (bStr && bLive)
 					{
 						qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
 						float bs = HzmBlood(u_HzmBlood0, qb, wsp, bStr) + HzmBlood(u_HzmBlood1, qb, wsp, bStr) + HzmBlood(u_HzmBlood2, qb, wsp, bStr)

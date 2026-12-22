@@ -4206,6 +4206,93 @@ void RB_StageIteratorGeneric( void )
 /*
 ** RB_EndSurface
 */
+/*
+[omahawater, debug] r_hzmSurfProbe "u v [u2 v2]": points of the picture, 0..1 from the left and from the TOP (a screenshot
+pixel divided by the picture's size). Once a second, for one frame, every batch that draws a triangle over a point is
+logged in drawing order with its shader, entity, target and the triangle's size on screen: what is drawn at that pixel,
+by name. Batches from a cached VAO have no vertices here and are listed as 'unprobed'. Triangles with a corner behind
+the eye are skipped. Vertex deforms and vertex-shader displacement come after this point and are not in it.
+*/
+static void RB_HZM_SurfProbe( void )
+{
+	static cvar_t	*cv;
+	static int		lastMs, capFrame = -1, order;
+	float			pt[4];
+	int				n, i, k, hits[2] = { 0, 0 };
+	float			bw[2] = { 0, 0 }, bh[2] = { 0, 0 }, wd[2] = { 0, 0 };
+	const float		*m = glState.modelviewProjection;
+
+	if ( !cv ) {
+		cv = ri.Cvar_Get( "r_hzmSurfProbe", "", 0 );
+	}
+	if ( !cv->string[0] || backEnd.projection2D || backEnd.depthFill
+	     || ( backEnd.viewParms.flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW | VPF_PSHADOW | VPF_SUNWORLD | VPF_SUNSTABLE ) ) ) {
+		return;
+	}
+	if ( backEnd.viewParms.frameCount != capFrame ) {
+		int ms = ri.Milliseconds();
+		if ( ms - lastMs < 1000 && ms >= lastMs ) {
+			return;
+		}
+		lastMs = ms;
+		capFrame = backEnd.viewParms.frameCount;
+		order = 0;
+		ri.Printf( PRINT_ALL, "^~^~^ HZMPROBE frame %d begin (%s)\n", capFrame, cv->string );
+	}
+	n = sscanf( cv->string, "%f %f %f %f", &pt[0], &pt[1], &pt[2], &pt[3] ) / 2;
+	if ( n < 1 ) {
+		return;
+	}
+	order++;
+	if ( !tess.useInternalVao ) {
+		ri.Printf( PRINT_ALL, "^~^~^ HZMPROBE #%d unprobed shader %s sort %.1f ent %d fbo %s\n", order, tess.shader->name, tess.shader->sort,
+		           backEnd.currentEntity ? (int)( backEnd.currentEntity - backEnd.refdef.entities ) : -1,
+		           backEnd.viewParms.targetFbo ? backEnd.viewParms.targetFbo->name : "none" );
+		return;
+	}
+	for ( i = 0; i + 2 < tess.numIndexes; i += 3 ) {
+		float	sx[3], sy[3], sw[3];
+		int		c, bad = 0;
+		for ( c = 0; c < 3; c++ ) {
+			const float	*v = tess.xyz[ tess.indexes[i + c] ];
+			float		cx = m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12];
+			float		cy = m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13];
+			float		cw = m[3] * v[0] + m[7] * v[1] + m[11] * v[2] + m[15];
+			if ( cw <= 0.01f ) {
+				bad = 1;
+				break;
+			}
+			sx[c] = cx / cw * 0.5f + 0.5f;
+			sy[c] = 1.0f - ( cy / cw * 0.5f + 0.5f );
+			sw[c] = cw;
+		}
+		if ( bad ) {
+			continue;
+		}
+		for ( k = 0; k < n; k++ ) {
+			float px = pt[k * 2], py = pt[k * 2 + 1];
+			float e0 = ( sx[1] - sx[0] ) * ( py - sy[0] ) - ( sy[1] - sy[0] ) * ( px - sx[0] );
+			float e1 = ( sx[2] - sx[1] ) * ( py - sy[1] ) - ( sy[2] - sy[1] ) * ( px - sx[1] );
+			float e2 = ( sx[0] - sx[2] ) * ( py - sy[2] ) - ( sy[0] - sy[2] ) * ( px - sx[2] );
+			if ( ( e0 >= 0 && e1 >= 0 && e2 >= 0 ) || ( e0 <= 0 && e1 <= 0 && e2 <= 0 ) ) {
+				if ( !hits[k] ) {
+					bw[k] = MAX( sx[0], MAX( sx[1], sx[2] ) ) - MIN( sx[0], MIN( sx[1], sx[2] ) );
+					bh[k] = MAX( sy[0], MAX( sy[1], sy[2] ) ) - MIN( sy[0], MIN( sy[1], sy[2] ) );
+					wd[k] = ( sw[0] + sw[1] + sw[2] ) / 3.0f;
+				}
+				hits[k]++;
+			}
+		}
+	}
+	for ( k = 0; k < n; k++ ) {
+		if ( hits[k] ) {
+			ri.Printf( PRINT_ALL, "^~^~^ HZMPROBE #%d point %d shader %s sort %.1f ent %d fbo %s tris %d first %.3f x %.3f of the picture, %.0f u off\n", order, k,
+			           tess.shader->name, tess.shader->sort, backEnd.currentEntity ? (int)( backEnd.currentEntity - backEnd.refdef.entities ) : -1,
+			           backEnd.viewParms.targetFbo ? backEnd.viewParms.targetFbo->name : "none", hits[k], bw[k], bh[k], wd[k] );
+		}
+	}
+}
+
 void RB_EndSurface( void ) {
 	shaderCommands_t *input;
 
@@ -4214,6 +4301,7 @@ void RB_EndSurface( void ) {
 	if (input->numIndexes == 0 || input->numVertexes == 0) {
 		return;
 	}
+	RB_HZM_SurfProbe();
 
 	if (input->indexes[SHADER_MAX_INDEXES-1] != 0) {
 		ri.Error (ERR_DROP, "RB_EndSurface() - SHADER_MAX_INDEXES hit");

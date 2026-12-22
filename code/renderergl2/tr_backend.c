@@ -935,6 +935,18 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			bStaticModel = qfalse;
         }
         //=========================
+		// [omahawater, debug] r_hzmSkipShader <part of a shader name>: surfaces with such a shader are not drawn (to name
+		// what draws a thing on screen: the thing is gone with exactly one name skipped). Default empty.
+		{
+			static cvar_t	*hzmSkip;
+			if ( !hzmSkip ) {
+				hzmSkip = ri.Cvar_Get( "r_hzmSkipShader", "", 0 );
+			}
+			if ( hzmSkip->string[0] && shader && Q_stristr( shader->name, hzmSkip->string ) ) {
+				oldSort = -1;     // the next surface decodes its own sort again
+				continue;
+			}
+		}
 		// HZM coop [scopes1025] the rifle layer (the scope's real body around the lens) never draws the ocular GLASS surface: it is a translucent sheen
 		// that showed as grey haze over the world, and the lens picture replaces it anyway
 		if ((backEnd.viewParms.flags & VPF_ONLYVIEWMODEL) && shader && ri.Cvar_Get("r_ppScopeCrash", "0", 0)->integer > 1) {
