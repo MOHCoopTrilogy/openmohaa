@@ -105,7 +105,8 @@ vec3 HzmHit(vec4 h, vec3 P, float fpx)
 
 // [2026-11-13] a moving boat: the two Kelvin arms (19.5 deg) with their crests, and a churned, flattened centre line with
 // foam behind the hull. xy = tilt, z = foam, w = how much the chop is calmed (the centre line)
-vec4 HzmWake(vec4 b0, vec4 b1, vec3 P, float fpx)
+vec2 HzmSm(vec2 uv);
+vec4 HzmWake(vec4 b0, vec4 b1, vec3 P, float fpx, bool bch)
 {
 	if (b0.w < 12.0 || abs(P.z - b0.z) > 96.0)
 	{
@@ -127,9 +128,23 @@ vec4 HzmWake(vec4 b0, vec4 b1, vec3 P, float fpx)
 	float arm  = 0.354 * sb + 0.5 * beam;
 	float aw   = 5.0 + 0.12 * sb;
 	float xa   = al - arm;
+	float bK   = 1.0;
+	float bS   = 1.0;
+	if (bch)
+	{
+		// [omahawater] the beach: a landing craft backing off at walking pace drew two ruled pale bands 1600 u long over
+		// the inshore water (straight white rays through the dead-man clip). In the surf the arms wander, break up
+		// and are gone within a few boat lengths, and a craft that barely moves throws none.
+		// (u_HzmFloeMap channels: mean 0.5, sd 0.11)
+		float nW = texture2D(u_HzmFloeMap, HzmSm(rel / 330.0 + vec2(0.31, 0.17))).r - 0.5;
+		float nG = texture2D(u_HzmFloeMap, HzmSm(vec2(s / 190.0, l / 520.0) + vec2(0.63, 0.41))).g;
+		xa += nW * 5.0 * aw;
+		bS  = smoothstep(25.0, 90.0, b0.w);
+		bK  = bS * exp(-sb / 240.0) * smoothstep(0.44, 0.58, nG);
+	}
 	float lam  = 14.0 + 10.0 * sp;
 	float spA  = max(sp, 0.55);     // [v2] a rowboat at 75 u/s still throws a readable V
-	float envA = exp(-(xa * xa) / (aw * aw)) * exp(-sb / (520.0 * spA + 120.0)) * spA;
+	float envA = exp(-(xa * xa) / (aw * aw)) * exp(-sb / (520.0 * spA + 120.0)) * spA * bK;
 	float aaA  = 1.0 - smoothstep(lam * 0.2, lam * 0.45, fpx);
 	vec2  g    = -dir * 0.94 + prp * (l < 0.0 ? -0.34 : 0.34);
 	vec2  n    = g * (0.95 * envA * aaA * cos(6.2831853 * dot(rel, g) / lam));
@@ -145,7 +160,7 @@ vec4 HzmWake(vec4 b0, vec4 b1, vec3 P, float fpx)
 	float bow  = exp(-bx * bx) * smoothstep(-0.3, 0.4, dot(bq, dir) / max(bd, 0.001) + 0.2) * spA;
 	n += bq / max(bd, 0.5) * (0.45 * bow * aaA * cos(6.2831853 * (bd - beam * 0.75) / 9.0));
 	float foam = (cen * min(1.1 * spA, 1.0) * 0.85 + envA * (1.0 - smoothstep(0.0, 420.0, sb)) * 0.75 + vee + bow * 0.8) * 1.6;     // [v3] reads on the t1l3 night ride
-	return vec4(n, clamp(foam, 0.0, 1.0), cen);
+	return vec4(n * bS, clamp(foam, 0.0, 1.0) * bS, cen * bS);
 }
 
 // [2026-11-13, user: 'take another stab at the shore waves'] ONE SWELL TRAIN ARRIVING AT OMAHA BEACH, analytic and
@@ -575,8 +590,8 @@ void main()
 			float fpx = max(myD, 1.0) / max(u_HzmCont4.x, 1.0);
 			vec3  hr  = HzmHit(u_HzmHit0, P, fpx) + HzmHit(u_HzmHit1, P, fpx) + HzmHit(u_HzmHit2, P, fpx) + HzmHit(u_HzmHit3, P, fpx)
 			          + HzmHit(u_HzmHit4, P, fpx) + HzmHit(u_HzmHit5, P, fpx) + HzmHit(u_HzmHit6, P, fpx) + HzmHit(u_HzmHit7, P, fpx);
-			vec4  wa  = HzmWake(u_HzmBoat0, u_HzmBoat1, P, fpx);
-			vec4  wb  = HzmWake(u_HzmBoat2, u_HzmBoat3, P, fpx);
+			vec4  wa  = HzmWake(u_HzmBoat0, u_HzmBoat1, P, fpx, u_HzmFx2.x > 0.5);
+			vec4  wb  = HzmWake(u_HzmBoat2, u_HzmBoat3, P, fpx, u_HzmFx2.x > 0.5);
 			fxN    = hr.xy + (wa.xy + wb.xy) * ((u_HzmFx2.x > 0.5) ? 0.2 : 1.0);     // the beach: in the open swell the ruled wake stripes read as hatching
 			calmW  = max(wa.w, wb.w);
 			// foam broken up by two drifting noise layers, never a solid disc or band
@@ -1083,7 +1098,7 @@ void main()
 		{
 			// the lee streak: foam drawn out along the flow, coming and going
 			float nK = texture2D(u_HzmFloeMap, vec2(P.x / 26.0, P.y / 95.0 + 0.045 * t)).g + texture2D(u_HzmFloeMap, P.xy / 150.0 + vec2(0.27, 0.64)).r - 0.5;
-			wcap = max(wcap, wkF * smoothstep(0.42, 0.70, nK) * 0.55 * swCov * (1.0 - 0.85 * min(bldK * 1.5, 1.0)));     // not through a blood cloud: behind a floating body the streaks were straight white rays fanning across the red
+			wcap = max(wcap, wkF * smoothstep(0.42, 0.70, nK) * 0.55 * swCov);
 		}
 		wcap = max(wcap, shoreF * 0.75);     // [2026-11-13] water extras: the shore line is foam
 		// [2026-11-13] Omaha surf: white water in the overcast dday2 light - grey-white from the sky it sits under, never
