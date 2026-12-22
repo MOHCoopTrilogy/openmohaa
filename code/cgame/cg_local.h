@@ -616,6 +616,12 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     qboolean CG_HzmSwellOn(qboolean *ride);
     float    CG_HzmSwellEta(float x, float y);
     void     CG_HzmSwellLiftPoint(vec3_t p); // a still-water surface point onto the drawn surface
+    const void *CG_HzmSwellSheet(float *K);  // the hzmSwellSheet_t (hzm_swell.h) and the height scale; valid while CG_HzmSwellOn
+    // HZM [omahawater 2026-12-22] hulls and light things in the swell, drawn only (cg_hzmfloat.c)
+    int      CG_HzmFloatPose(centity_t *cent, refEntity_t *model);
+    float    CG_HzmBodySurge(float x, float y, float d);
+    qboolean CG_HzmInHull(const vec3_t p);
+    void     CG_HzmSurfStrikes(void);
     float    CG_HzmSwellRide(int num, const vec3_t feet, qboolean can, float headZ);
     // HZM coop [user 2026-09-04] true for another player's 2D "local" loop sound, which
     // this client must not emit. Defined in cg_ents.c.

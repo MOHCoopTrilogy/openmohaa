@@ -391,6 +391,20 @@ void main()
 	// ABOVE the sheet yet lower than its far up-slope pixels, so 'eye z < pixel z' called those seen from below (they
 	// were discarded: the top of the wash vanished for a prone man). On the beach the face's own plane decides.
 	bool hzmUnder = (u_HzmFx2.x > 0.5) ? (dot((gN.z < 0.0) ? -gN : gN, V) < 0.0) : (u_ViewOrigin.z < P.z);
+	// [omahawater 2026-12-22] what stands in the surf (tr_hzm_water.c HZM_ObsBuild): r near it, g the streak behind it, b a hull's
+	// lee, a the edge of a hull's well (< 0.5 inside). No water is drawn inside a grounded boat or one under way
+	vec4 obS = vec4(0.0, 0.0, 0.0, 1.0);
+	if (u_HzmFx2.x > 0.5 && u_HzmFx1.w != 0.0 && u_HzmFar0.x < 0.5)
+	{
+		vec2 obU = (P.xy + vec2(4608.0, 2776.0)) / vec2(9216.0, 2048.0);
+		if (obU.x > 0.0 && obU.x < 1.0 && obU.y > 0.0 && obU.y < 1.0)
+			obS = texture2D(u_HzmQuayMap, obU);
+		vec2 bA = P.xy - u_HzmBoat0.xy, bB = P.xy - u_HzmBoat2.xy;
+		if (obS.a < 0.5
+		    || (u_HzmBoat0.w > 0.0 && u_HzmBoat1.z > 40.0 && abs(dot(bA, u_HzmBoat1.xy) + 9.0) < 271.0 && abs(bA.x * u_HzmBoat1.y - bA.y * u_HzmBoat1.x) < 82.0 && u_HzmBoat0.z > P.z - 110.0)
+		    || (u_HzmBoat2.w > 0.0 && u_HzmBoat3.z > 40.0 && abs(dot(bB, u_HzmBoat3.xy) + 9.0) < 271.0 && abs(bB.x * u_HzmBoat3.y - bB.y * u_HzmBoat3.x) < 82.0 && u_HzmBoat2.z > P.z - 110.0))
+			discard;
+	}
 	if (((u_HzmFx0.z > 0.5) ? var_NormalUp : var_NormalZ) < 0.7 || (hzmUnder && !(u_HzmFx2.x > 0.5 && u_HzmFx1.y > 0.5 && u_HzmFar0.x < 0.5)))     // [omahawater] the reworked Omaha sea: by direction (its mesh's normals are short)
 	{
 		discard;
@@ -843,6 +857,7 @@ void main()
 					          + 0.24 / 233.0 * cos(P.x / 233.0 + 4.1) + 0.15 / 127.0 * cos(P.x / 127.0 + 2.2) + 0.07 / 61.0 * cos(P.x / 61.0 + 0.7);
 					float sD  = w1.y + w2.y + w3.y;
 					surfN = vec2(-(sD * cS * dTx + dxS + hzmSwDx), sD) * Ks * surfK * swThin * (1.0 - smoothstep(6.0, 16.0, max(myD, 1.0) / max(u_HzmCont4.x, 1.0))) * HzmDbgOff(32.0);
+					surfN *= 1.0 - 0.45 * obS.b;
 					swEta = (w1.x + w2.x + w3.x) * Ks * surfK;
 					// FOAM BY COVERAGE. How much of the water is white is one smooth number: nearly all of it at the lip of a broken
 					// crest, falling away down the face, a long thinning trail behind, old patches in the wash. A torn noise
@@ -856,6 +871,14 @@ void main()
 					float bckS = tr1.y * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
 					float cov  = max(max(lipS * 0.84, facS * 1.06), max(bckS, 0.45 * (w2.w + w3.w))) * edgeK;
 					cov = max(cov, 0.21 * (1.0 - smoothstep(250.0, 1300.0, sd)) * smoothstep(20.0, 160.0, sd) * HzmDbgOff(4.0));
+					// round what stands in the water: a collar of foam that is always there and jumps up as the crest strikes, and
+					// the broken water it trails shoreward; in a hull's lee the surf is torn down
+					float hitS = smoothstep(-34.0, -4.0, uS) * exp(-max(uS, 0.0) / 70.0);
+					float strS = smoothstep(-6.0, 30.0, uS) * exp(-max(uS, 0.0) / 330.0);
+					float obA  = smoothstep(-20.0, 60.0, sd) * (0.55 + 0.45 * smoothstep(0.35, 0.95, tr1.z));
+					cov *= 1.0 - 0.65 * obS.b;
+					cov = max(cov, obS.r * (0.62 + 0.40 * hitS) * obA);
+					cov = max(cov, obS.g * (0.36 + 0.44 * strS) * obA);
 					vec2  qA   = vec2(P.x / 88.0 + 0.37 * floor((t + tau) / 6.25 + 0.5), uS / 61.0 + 0.5 * t);     // on the face it slides down with the breaker, each wave its own
 					float nA1  = texture2D(u_HzmFloeMap, HzmSm(qA)).g;
 					float nFr  = 0.62 * nA1 + 0.38 * texture2D(u_HzmFloeMap, HzmSm(vec2(qA.y * 1.9 + nA1 * 0.5, qA.x * 2.3 - nA1 * 0.5))).r;

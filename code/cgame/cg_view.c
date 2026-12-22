@@ -9304,6 +9304,12 @@ float CG_HzmSwellEta(float x, float y)
     return CG_HzmSwellOn(NULL) ? HzmSwell_Eta(&s_swSheet, x, y, cg.time * 0.001, s_swK) : 0.0f;
 }
 
+const void *CG_HzmSwellSheet(float *K)
+{
+    *K = s_swK;
+    return &s_swSheet;
+}
+
 // how far entity num, standing with its feet at feet and the top of its head at headZ, is drawn up this frame. can:
 // it is a living man on his feet and not held by anything (the caller's rules). Eased per entity; asked twice in one
 // frame (the local eye, then the local body) it answers the same.
@@ -12060,6 +12066,7 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         CG_AddMarks();
         CG_AddFootprints(); // HZM coop footprints (own pool, own toggle)
         CG_HzmSurfSpray();  // HZM Omaha swell: spray off the breaking crests
+        CG_HzmSurfStrikes(); // ... and where they strike a hull or a post
         CG_CoopSquadAddScene(); // HZM coop [squad commands 2026-11-16] the placement marker on the ground
     }
 

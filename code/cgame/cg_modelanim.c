@@ -3624,6 +3624,7 @@ static void CG_EaTankTreads(centity_t *cent, refEntity_t *model)
 
 void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
 {
+    vec3_t hzmPoseShift; // HZM [omahawater] how far the swell has moved this model from its entity's place
     entityState_t *s1;
     entityState_t *sNext = NULL;
     refEntity_t    model;
@@ -3887,7 +3888,7 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
             float wz  = (y <= -2160.0f) ? -520.0f : -520.0f + 41.0f * (y + 2160.0f) / 1392.0f;
             float d   = wz - model.origin[2];
             float age = (cg.time - s_deadT[s1->number]) * 0.001f;
-            if (d > 14.0f && d < 80.0f && age > 2.5f) {
+            if (d > 14.0f && d < 80.0f && age > 2.5f && !(CG_HzmSwellOn(NULL) && ((s1->surfaces[30] & 0x01) || CG_HzmInHull(model.origin)))) {
                 float k  = (age - 2.5f) / 4.0f;
                 float up;
                 k  = k > 1.0f ? 1.0f : k;
@@ -3895,7 +3896,12 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
                 up = (d - 11.0f) * k + 2.6f * k * (float)sin(6.2831853 * (cg.time / 6250.0 - (double)y / 1900.0) + s1->number * 0.7);
                 if (CG_HzmSwellOn(NULL)) {
                     // the swell has real height: the body lies awash on that surface, not on a swell of its own
-                    up = (d - 11.0f) * k + k * CG_HzmSwellEta(model.origin[0], y);
+                    float sg = k * CG_HzmBodySurge(model.origin[0], y, d);     // and is carried forward and back with it
+
+                    up = (d - 11.0f) * k + k * CG_HzmSwellEta(model.origin[0], y + sg);
+                    model.origin[1] += sg;
+                    model.oldorigin[1] += sg;
+                    model.lightingOrigin[1] += sg;
                 }
                 model.origin[2] += up;
                 model.oldorigin[2] += up;
@@ -3962,6 +3968,18 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
 
     // convert angles to axis
     AnglesToAxis(cent->lerpAngles, model.axis);
+
+    // HZM [omahawater 2026-12-22] a landing craft on the sand, whatever is aboard her, and light things afloat are drawn
+    // where the swell has them (cg_hzmfloat.c). The emitters below take the entity's own place: they get the same shift.
+    VectorClear(hzmPoseShift);
+    if (CG_HzmSwellOn(NULL)) {
+        vec3_t was;
+
+        VectorCopy(model.origin, was);
+        if (CG_HzmFloatPose(cent, &model)) {
+            VectorSubtract(model.origin, was, hzmPoseShift);
+        }
+    }
 
     // copy shader specific data
     if (s1->shader_data[0]) {
@@ -5887,7 +5905,17 @@ coopOthersDone:;
         }
     }
 
-    CG_UpdateEntityEmitters(s1->number, &model, cent);
+    if (hzmPoseShift[0] != 0.0f || hzmPoseShift[1] != 0.0f || hzmPoseShift[2] != 0.0f) {
+        // HZM [omahawater] fire and smoke aboard a hull the swell lifts go with her
+        vec3_t keep;
+
+        VectorCopy(cent->lerpOrigin, keep);
+        VectorAdd(cent->lerpOrigin, hzmPoseShift, cent->lerpOrigin);
+        CG_UpdateEntityEmitters(s1->number, &model, cent);
+        VectorCopy(keep, cent->lerpOrigin);
+    } else {
+        CG_UpdateEntityEmitters(s1->number, &model, cent);
+    }
 
     // HZM coop [225] - the hidden 1P viewmodel still processes its frame commands for the FIRE
     // SOUND (bug-315 kept them), but its VISUAL commands (tagdlight + tagspawnlinked muzzle

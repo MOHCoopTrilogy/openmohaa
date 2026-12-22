@@ -1502,6 +1502,219 @@ qboolean RB_HZMBeachActive( void )
 }
 
 /*
+[omahawater 2026-12-22, user: "how would these waves impact the higgins boats that are near the shore and lightweight
+objects?" ... "implement that too"] WHAT STANDS IN THE SURF. A map of the beach water (9 u x 8 u texels) with, for every
+pixel of water, how near a post, a hedgehog leg, a ramp's log, a crate or a grounded hull stands (r), the streak of broken
+water that trails shoreward of it (g), the calm in a hull's lee (b) and the signed distance to the inside of a hull's well
+(a, 0.5 = its edge): hzmwater_fp throws foam round them as a crest passes and draws no water inside a boat. The fixed
+things are the map's own static models, drawn in once at load; the hulls come from the client game (r_hzmHulls, written by
+cg_hzmfloat.c when one comes to rest or leaves) and are drawn in again only when that list changes. Only read with the
+swell on. The list of the fixed things goes back to the client game (r_hzmSurfPosts) for the spray they throw.
+*/
+#define HZM_OBS_W	1024
+#define HZM_OBS_H	256
+#define HZM_OBS_X0	-4608.0f
+#define HZM_OBS_Y0	-2776.0f
+#define HZM_OBS_CX	9.0f
+#define HZM_OBS_CY	8.0f
+static image_t	*s_obsImage;
+static byte		s_obsBase[HZM_OBS_W * HZM_OBS_H * 4], s_obsNow[HZM_OBS_W * HZM_OBS_H * 4];
+static cvar_t	*r_hzmHulls;
+static int		s_obsMod;
+static int		s_obsRow0, s_obsRow1;           // rows the hulls of the last list touched
+
+static void HZM_ObsMax( byte *b, float v )
+{
+	int i = (int)( v * 255.0f + 0.5f );
+	if ( i > *b ) {
+		*b = (byte)MIN( i, 255 );
+	}
+}
+
+// a round thing of radius r at (x, y): the ring at it, the streak behind it
+static void HZM_ObsPost( byte *img, float x, float y, float r )
+{
+	int		i, j;
+	int		i0 = (int)floor( ( x - r - 60.0f - HZM_OBS_X0 ) / HZM_OBS_CX ), i1 = (int)ceil( ( x + r + 60.0f - HZM_OBS_X0 ) / HZM_OBS_CX );
+	int		j0 = (int)floor( ( y - r - 40.0f - HZM_OBS_Y0 ) / HZM_OBS_CY ), j1 = (int)ceil( ( y + r + 170.0f - HZM_OBS_Y0 ) / HZM_OBS_CY );
+
+	for ( j = MAX( j0, 1 ); j <= MIN( j1, HZM_OBS_H - 2 ); j++ ) {
+		for ( i = MAX( i0, 1 ); i <= MIN( i1, HZM_OBS_W - 2 ); i++ ) {
+			byte	*p = img + ( j * HZM_OBS_W + i ) * 4;
+			float	dx = HZM_OBS_X0 + ( i + 0.5f ) * HZM_OBS_CX - x, dy = HZM_OBS_Y0 + ( j + 0.5f ) * HZM_OBS_CY - y;
+			float	d = sqrtf( dx * dx + dy * dy ) - r;
+			HZM_ObsMax( p, d <= 0.0f ? 1.0f : expf( -d / 11.0f ) );
+			if ( dy > 0.0f && dy < 160.0f ) {
+				float w = r * 0.8f + 6.0f + 0.16f * dy, q = 1.0f - fabsf( dx ) / w;
+				if ( q > 0.0f ) {
+					HZM_ObsMax( p + 1, q * ( 2.0f - q ) * ( 1.0f - dy / 160.0f ) * MIN( 1.0f, dy / 14.0f + 0.4f ) );
+				}
+			}
+		}
+	}
+}
+
+// a hull: well 1 = an intact boat with a dry deck (no water is drawn in it)
+static void HZM_ObsHull( byte *img, float x, float y, float yaw, int well )
+{
+	const float	hx = 300.0f, hy = 104.0f;       // the outside at the waterline (higginslite.skd * 0.52)
+	float		c = cosf( DEG2RAD( yaw ) ), s = sinf( DEG2RAD( yaw ) );
+	int			i, j;
+	int			i0 = (int)floor( ( x - 520.0f - HZM_OBS_X0 ) / HZM_OBS_CX ), i1 = (int)ceil( ( x + 520.0f - HZM_OBS_X0 ) / HZM_OBS_CX );
+	int			j0 = (int)floor( ( y - 400.0f - HZM_OBS_Y0 ) / HZM_OBS_CY ), j1 = (int)ceil( ( y + 640.0f - HZM_OBS_Y0 ) / HZM_OBS_CY );
+
+	j0 = MAX( j0, 1 );
+	j1 = MIN( j1, HZM_OBS_H - 2 );
+	if ( j0 > j1 ) {
+		return;
+	}
+	s_obsRow0 = MIN( s_obsRow0, j0 );
+	s_obsRow1 = MAX( s_obsRow1, j1 );
+	for ( j = j0; j <= j1; j++ ) {
+		for ( i = MAX( i0, 1 ); i <= MIN( i1, HZM_OBS_W - 2 ); i++ ) {
+			byte	*p = img + ( j * HZM_OBS_W + i ) * 4;
+			float	dx = HZM_OBS_X0 + ( i + 0.5f ) * HZM_OBS_CX - x, dy = HZM_OBS_Y0 + ( j + 0.5f ) * HZM_OBS_CY - y;
+			float	l = dx * c + dy * s, w = -dx * s + dy * c;
+			float	ax = fabsf( l ) - hx, ay = fabsf( w ) - hy, d;
+			d = ( ax > 0.0f && ay > 0.0f ) ? sqrtf( ax * ax + ay * ay ) : MAX( ax, ay );
+			HZM_ObsMax( p, d <= 0.0f ? 1.0f : expf( -d / 17.0f ) );
+			// foam streams along both sides and off the bow's corners
+			if ( ay > -20.0f && l > -hx ) {
+				float	al = l + hx, w0 = 26.0f + 0.05f * al, q = 1.0f - fabsf( ay - 4.0f ) / w0;
+				if ( q > 0.0f && al < 2.0f * hx + 160.0f ) {
+					HZM_ObsMax( p + 1, 0.9f * q * ( 2.0f - q ) * ( al < 420.0f ? 1.0f : 1.0f - ( al - 420.0f ) / ( 2.0f * hx - 260.0f ) ) );
+				}
+			}
+			// the lee: shoreward of her, narrowing
+			if ( l > -60.0f ) {
+				float	q = 1.0f - fabsf( w ) / ( hy + 30.0f - 0.10f * MAX( l, 0.0f ) ), e = 1.0f - MAX( l - 200.0f, 0.0f ) / 420.0f;
+				if ( q > 0.0f && e > 0.0f ) {
+					HZM_ObsMax( p + 2, MIN( 1.0f, q * 2.2f ) * e * MIN( 1.0f, ( l + 60.0f ) / 160.0f ) );
+				}
+			}
+			if ( well ) {
+				float	wx = fabsf( l + 9.0f ) - 271.0f, wy = fabsf( w ) - 82.0f, wd = MAX( wx, wy );      // local x -280 .. 262, the ramp's hinge
+				int		a = (int)( 128.0f + wd * 2.0f );
+				a = MAX( 0, MIN( 255, a ) );
+				if ( a < p[3] ) {
+					p[3] = (byte)a;
+				}
+			}
+		}
+	}
+}
+
+static void HZM_ObsBuild( void )
+{
+	static char	list[4096];
+	int			i, n = 0, len = 0;
+
+	s_obsImage = NULL;
+	s_obsMod = -1;
+	for ( i = 0; i < HZM_OBS_W * HZM_OBS_H; i++ ) {
+		s_obsBase[i * 4] = s_obsBase[i * 4 + 1] = s_obsBase[i * 4 + 2] = 0;
+		s_obsBase[i * 4 + 3] = 255;
+	}
+	list[0] = 0;
+	for ( i = 0; i < tr.world->numStaticModels; i++ ) {
+		const cStaticModelUnpacked_t *sm = &tr.world->staticModels[i];
+		float	x = sm->origin[0], y = sm->origin[1], z = sm->origin[2], sc = sm->scale > 0.0f ? sm->scale : 1.0f;
+		float	c = cosf( DEG2RAD( sm->angles[1] ) ), s = sinf( DEG2RAD( sm->angles[1] ) ), wz, h, r;
+		float	cx = x, cy = y, cr = 10.0f;
+		int		k;
+
+		if ( y < HZM_OBS_Y0 || y > s_surfEdgeY || fabsf( x ) > 4500.0f ) {
+			continue;
+		}
+		wz = y <= s_surfSeamY ? s_surfSeamZ : s_surfSeamZ + ( s_surfEdgeZ - s_surfSeamZ ) * ( y - s_surfSeamY ) / ( s_surfEdgeY - s_surfSeamY );
+		h = ( wz - z ) / sc;          // where the still water cuts it, over its foot
+		if ( h < -4.0f ) {
+			continue;
+		}
+		if ( Q_stristr( sm->model, "hedgehog" ) ) {
+			if ( h > 108.0f ) {
+				continue;             // wholly under
+			}
+			r = 57.0f * fabsf( 1.0f - 2.0f * MAX( h, 0.0f ) / 97.0f );
+			for ( k = 0; k < 3; k++ ) {
+				float a = DEG2RAD( sm->angles[1] + 30.0f + 120.0f * k + ( h > 48.0f ? 60.0f : 0.0f ) );
+				HZM_ObsPost( s_obsBase, x + cosf( a ) * r * sc, y + sinf( a ) * r * sc, 9.0f );
+			}
+			cr = 14.0f + 0.5f * r;
+		} else if ( Q_stristr( sm->model, "minepole" ) ) {
+			if ( h > 108.0f ) {
+				continue;
+			}
+			r = ( -38.0f + 93.0f * MAX( h, 0.0f ) / 102.0f ) * sc;
+			cx = x + c * r;
+			cy = y + s * r;
+			HZM_ObsPost( s_obsBase, cx, cy, 8.0f );
+		} else if ( Q_stristr( sm->model, "ramp_" ) ) {
+			r = ( -239.0f + 393.0f * MIN( 1.0f, MAX( h, 0.0f ) / 140.0f ) ) * sc;
+			HZM_ObsPost( s_obsBase, x + c * r, y + s * r, 10.0f );
+			cx = x + c * 105.0f * sc;
+			cy = y + s * 105.0f * sc;
+			HZM_ObsPost( s_obsBase, cx - s * 36.0f * sc, cy + c * 36.0f * sc, 8.0f );
+			HZM_ObsPost( s_obsBase, cx + s * 36.0f * sc, cy - c * 36.0f * sc, 8.0f );
+			cr = 34.0f;
+		} else if ( Q_stristr( sm->model, "crate" ) ) {
+			if ( h > 26.0f ) {
+				continue;
+			}
+			HZM_ObsPost( s_obsBase, x, y, 13.0f );
+			cr = 14.0f;
+		} else {
+			continue;
+		}
+		if ( n < 96 && len < (int)sizeof( list ) - 32 ) {
+			len += Com_sprintf( list + len, sizeof( list ) - len, "%.0f %.0f %.0f;", cx, cy, cr );
+			n++;
+		}
+	}
+	ri.Cvar_Get( "r_hzmSurfPosts", "", 0 );
+	ri.Cvar_Set( "r_hzmSurfPosts", list );
+	Com_Memcpy( s_obsNow, s_obsBase, sizeof( s_obsNow ) );
+	s_obsRow0 = HZM_OBS_H;
+	s_obsRow1 = -1;
+	s_obsImage = R_CreateImage( "*hzmSurfObs", s_obsNow, HZM_OBS_W, HZM_OBS_H, IMGTYPE_COLORALPHA,
+	                            IMGFLAG_NO_COMPRESSION | IMGFLAG_NOLIGHTSCALE | IMGFLAG_CLAMPTOEDGE, GL_RGBA8 );
+	ri.Printf( PRINT_ALL, "^~^~^ HZMBEACH things standing in the surf: %d\n", n );
+}
+
+// once a frame with the swell on: has the list of grounded hulls changed
+static void HZM_ObsFrame( void )
+{
+	const char	*s;
+	int			a0 = s_obsRow0, a1 = s_obsRow1;
+
+	if ( !s_obsImage || !r_hzmHulls || r_hzmHulls->modificationCount == s_obsMod ) {
+		return;
+	}
+	s_obsMod = r_hzmHulls->modificationCount;
+	if ( a1 >= a0 ) {
+		Com_Memcpy( s_obsNow + a0 * HZM_OBS_W * 4, s_obsBase + a0 * HZM_OBS_W * 4, ( a1 - a0 + 1 ) * HZM_OBS_W * 4 );
+	}
+	s_obsRow0 = HZM_OBS_H;
+	s_obsRow1 = -1;
+	for ( s = r_hzmHulls->string; s && *s; ) {
+		float	x, y, yaw;
+		int		well;
+		if ( sscanf( s, "%f %f %f %d", &x, &y, &yaw, &well ) == 4 ) {
+			HZM_ObsHull( s_obsNow, x, y, yaw, well );
+		}
+		s = strchr( s, ';' );
+		if ( s ) {
+			s++;
+		}
+	}
+	a0 = MIN( a0, s_obsRow0 );
+	a1 = MAX( a1, s_obsRow1 );
+	if ( a1 >= a0 ) {
+		R_UpdateSubImage( s_obsImage, s_obsNow + a0 * HZM_OBS_W * 4, 0, a0, HZM_OBS_W, a1 - a0 + 1, GL_RGBA8 );
+	}
+}
+
+/*
 R_HZMWaterBeachBuild - map load: is this one of the two beach maps, where its waterline sheet ends on the sand, and the
 stages the beach replaces
 */
@@ -1516,6 +1729,7 @@ static void R_HZMWaterBeachBuild( void )
 	s_surfMap = qfalse;
 	s_swellVao = NULL;
 	s_swellGrpN = 0;
+	s_obsImage = NULL;
 	if ( !s_omahaAuto ) {
 		return;
 	}
@@ -1569,6 +1783,7 @@ static void R_HZMWaterBeachBuild( void )
 	}
 	ri.Printf( PRINT_ALL, "^~^~^ HZMBEACH map %s sheet y %.0f..%.0f z %.0f..%.0f (%d verts)\n", tr.world->baseName, s_surfSeamY, s_surfEdgeY, s_surfSeamZ, s_surfEdgeZ, nv );
 	HZM_SwellGridBuild();
+	HZM_ObsBuild();
 }
 
 /*
@@ -2368,6 +2583,7 @@ void R_HZMWaterBuild( void )
 	sv_omahaSwell = ri.Cvar_Get( "sv_omahaSwell", "0", CVAR_SYSTEMINFO );
 	r_hzmWaterSwell = ri.Cvar_Get( "r_hzmWaterSwell", "-1", 0 );
 	r_hzmWaterSwellK = ri.Cvar_Get( "r_hzmWaterSwellK", va( "%g", HZM_SWELL_K ), 0 );
+	r_hzmHulls = ri.Cvar_Get( "r_hzmHulls", "", 0 );
 	R_HZMWaterBeachBuild();
 	// for the client game's ride (cg_view.c CG_HzmSwellOn): the sheet of this map, and whether the grid stands
 	ri.Cvar_Get( "r_hzmBeachSheet", "", 0 );
@@ -2903,7 +3119,12 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 				}
 			}
 		}
-		GL_BindToTMU( tr.hzmQuayImage ? tr.hzmQuayImage : tr.whiteImage, TB_HZMQUAY );
+		if ( s_surfMap && s_obsImage && !tr.hzmQuayImage ) {
+			HZM_ObsFrame();
+			GL_BindToTMU( s_obsImage, TB_HZMQUAY );     // the beach has no quay map: what stands in the surf (read only with the swell on)
+		} else {
+			GL_BindToTMU( tr.hzmQuayImage ? tr.hzmQuayImage : tr.whiteImage, TB_HZMQUAY );
+		}
 		GL_BindToTMU( tr.hzmFloeImage ? tr.hzmFloeImage : tr.whiteImage, TB_HZMFLOE );
 		GL_BindToTMU( tr.hzmIceImage ? tr.hzmIceImage : tr.whiteImage, TB_HZMICE );
 		GL_BindToTMU( ( tr.hzmPlanarLive && tr.hzmPlanarImage ) ? tr.hzmPlanarImage : tr.whiteImage, TB_HZMPLANAR );
