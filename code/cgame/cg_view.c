@@ -10628,6 +10628,7 @@ static int CG_CalcViewValues(void)
         if (up > 0.0f) {
             cg.refdef.vieworg[2] += up;
             cg.currentViewPos[2] += up;
+            cg.playerHeadPos[2] += up;     // what CG_EyeOffset sends: his shots leave the lifted eye, where the crosshair is
             cg.SoundOrg[2] += up;
         }
         {   // cg_hzmSwellDbg 1: ten times a second, the clock, where he stands, the drawn surface there and at two fixed
