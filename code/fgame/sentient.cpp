@@ -541,7 +541,7 @@ Event EV_Sentient_CoopHeadStage
 (
     "coop_headstage",
     EV_DEFAULT,
-    "ieVI",
+    "iEVI",
     "stage attacker direction headgear_off",
     "HZM coop - damages the head's shape for good: stage 4 = the face destroyed (skull open, brain, broken jaw)",
     EV_RETURN
