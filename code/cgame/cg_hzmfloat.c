@@ -248,7 +248,7 @@ static void HullFrame(void)
         st->k = st->k < 0.0f ? 0.0f : (st->k > 1.0f ? 1.0f : st->k);
         HullMotion(h, st);
         if (pDbg->integer > 1 && cg.time / 250 != (cg.time - cg.frametime) / 250 && Distance(h->org, cg.refdef.vieworg) < 1600.0f) {
-            cgi.Printf("HULLDBG t=%d ent=%d y=%.0f k=%.2f wreck=%d well=%d lift=%.2f pitch=%.2f roll=%.2f heave=%.2f\n", cg.time, h->num, h->org[1], st->k,
+            cgi.Printf("^~^~^ HULLDBG t=%d ent=%d y=%.0f k=%.2f wreck=%d well=%d lift=%.2f pitch=%.2f roll=%.2f heave=%.2f\n", cg.time, h->num, h->org[1], st->k,
                        h->wreck, h->well, h->a * (HULL_BOW - HULL_STERN), RAD2DEG(h->a), RAD2DEG(h->b), h->h);
         }
     }
@@ -530,6 +530,17 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
             return 0;
         }
         // from the moment it goes under it is held at the surface; no rise from the bed
+    }
+    if (kind < 5) {
+        static cvar_t *pDbg = NULL;
+
+        if (!pDbg) {
+            pDbg = cgi.Cvar_Get("cg_hzmSwellDbg", "0", 0);
+        }
+        if (pDbg->integer > 1 && cg.time / 500 != (cg.time - cg.frametime) / 500) {
+            cgi.Printf("^~^~^ FLOATDBG t=%d ent=%d kind=%d at %.0f %.0f %.1f surf %.1f depth %.0f afloat %.2f %s\n", cg.time, num, kind, x, y, at[2] + up, surf, d0, afl,
+                       COM_SkipPath((char *)nm));
+        }
     }
     VectorSet(at, x - at[0], y - at[1], up);
     VectorAdd(model->origin, at, model->origin);
