@@ -841,34 +841,38 @@ void main()
 				if (bz > 0.0)
 				{
 					// streaks inside slow clouds of it (the shallows where the men fall): not a field of it across the sea
-					float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
 					if (bStr)
 					{
+						float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
 						bldK = smoothstep(0.46, 0.80, bcl) * (0.34 + 0.56 * smoothstep(0.36, 0.74, bn)) * bz;
 					}
 					else
 					{
 						// [2026-12-22, coordinator] THE BLOOD OF THE WASH UNDER THE LIVE CLOUDS' RULES. It was the densest tops of
-						// two noise fields: patches of any width (several body lengths) and near solid (0.95); in the knee-deep
-						// view looking out to sea one of them was the biggest and darkest red in the frame. Now: the same field
-						// says WHERE there is blood (0.62 bcl + 0.38 bc2 over 0.55..0.67, the bloody stretches of shore, the wash
-						// zone), but it shows only inside one patch per 210 u cell, drawn by the live cloud's own function: a
-						// ragged disc of radius 36..60 u (1 to 1.67 body lengths across, 48 u or more of clear water to the next),
-						// dense only in a small core, a thin tint round it. The cells drift with the old field (0.91 u/s).
+						// two noise fields: patches of any width (to 6 body lengths) and near solid (0.95); in the knee-deep view
+						// looking out to sea one of them was the biggest and darkest red in the frame. Now the same field says
+						// WHERE there is blood, and what shows there is the live cloud's own drawing (HzmBloodB): one whole cloud
+						// per 150 u cell whose CENTRE lies in the old field's blood, radius 40..60 u (1.1 to 1.67 body lengths
+						// across at the very most, 15 u or more between two budgets, 39 u or more between two reds), dense only in
+						// a small core, a thin tint round it. The strength comes from the field at the cell's centre: taken per
+						// pixel (the first try, filmed in session dc20) the cloud was cut down to specks and the final ramp ate
+						// them - no blood in view at all. The cells drift with the old field (0.91 u/s along the shore), so a
+						// cloud keeps its strength as it goes. No lookup outside the discs (a quarter of the wash zone).
 						vec2  pd  = P.xy + vec2(0.912 * t, 0.0);
-						vec2  ci  = floor(pd / 210.0);
+						vec2  ci  = floor(pd / 150.0);
 						float hA  = fract(sin(dot(ci, vec2(12.9898, 78.233))) * 43758.5453);
 						float hB  = fract(sin(dot(ci, vec2(39.3468, 11.1351))) * 24634.6345);
-						vec2  cc  = (ci + vec2(0.5) + (vec2(hA, hB) - vec2(0.5)) * 0.2) * 210.0 - vec2(0.912 * t, 0.0);
-						float Rs  = 36.0 + 24.0 * fract(hA * 7.31 + hB * 3.17);
+						vec2  cc  = (ci + vec2(0.5) + (vec2(hA, hB) - vec2(0.5)) * 0.1) * 150.0 - vec2(0.912 * t, 0.0);
+						float Rs  = 40.0 + 20.0 * fract(hA * 7.31 + hB * 3.17);
 						vec2  od  = P.xy - cc;
 						if (dot(od, od) < Rs * Rs)
 						{
-							float bc2 = texture2D(u_HzmFloeMap, HzmSm(P.xy / 1900.0 + vec2(0.73, 0.18) + vec2(0.0005, 0.0002) * t)).g;
-							float bgr = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 2600.0 + 0.61, P.y / 5200.0 + 0.27))).r;
+							float fcl = texture2D(u_HzmFloeMap, HzmSm(cc / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
+							float fc2 = texture2D(u_HzmFloeMap, HzmSm(cc / 1900.0 + vec2(0.73, 0.18) + vec2(0.0005, 0.0002) * t)).g;
+							float bgr = texture2D(u_HzmFloeMap, HzmSm(vec2(cc.x / 2600.0 + 0.61, cc.y / 5200.0 + 0.27))).r;
 							float ag  = (Rs - 17.0) / 11.0;     // the age at which a live cloud has this radius (HzmBloodB)
 							ag *= ag;
-							bSt = vec4(cc.x - 1.4 * ag, cc.y, ag, 0.75 * smoothstep(0.55, 0.67, 0.62 * bcl + 0.38 * bc2 + 0.10 * (bn - 0.5))
+							bSt = vec4(cc.x - 1.4 * ag, cc.y, ag, 0.9 * smoothstep(0.50, 0.58, 0.62 * fcl + 0.38 * fc2)
 							                                        * mix(0.25, 1.0, smoothstep(0.42, 0.58, bgr)) * bz * bAmt);
 						}
 					}
@@ -1107,7 +1111,13 @@ void main()
 			float nW  = texture2D(u_HzmFloeMap, vec2(dot(P.xy, dpw) / 4200.0, dot(P.xy, d1) / 150.0) + vec2(0.19, 0.43)).b;
 			float nH  = texture2D(u_HzmFloeMap, vec2(dot(P.xy, dpw) / 900.0, dot(P.xy, d1) / 70.0) + vec2(0.71, 0.29)).g;     // fine breakup: thin broken lines, not blobs
 			wcap = 0.8 * smoothstep(0.86, 0.99, crest + (nW - 0.5) * 1.3) * smoothstep(0.42, 0.62, nH) * u_HzmCold5.x * clamp(u_HzmCold0.z / 1.8, 0.2, 1.0) * fadeC;
-			wcap *= beach ? 0.45 * smoothstep(500.0, 1400.0, sd) * (1.0 - 0.9 * smoothstep(1300.0, 3800.0, dist)) * HzmDbgOff(8192.0) : 1.0;     // the beach has its own white water inshore; fewer white horses outside
+			// [2026-12-22, dc20] THE PALE STRIPS ARE THESE WHITECAPS (r_hzmWaterSurfDbg 8192 takes every one of them away and
+			// nothing else does; r_hzmSurfProbe names only the water's own two surfaces under them). Their noise is drawn out
+			// 28:1 along the crest: from a low eye far off a thin white crest line, but beside the eye, among the wading men,
+			// a hard pale stripe 10..17 u wide and over 200 u long. STAGED, not the default: with debug bit 32768 none
+			// within 350 u of the eye, all of them from 900 u (the pair has to be filmed before the default changes).
+			wcap *= beach ? 0.45 * smoothstep(500.0, 1400.0, sd) * (1.0 - 0.9 * smoothstep(1300.0, 3800.0, dist)) * HzmDbgOff(8192.0)
+			                * mix(smoothstep(350.0, 900.0, dist), 1.0, HzmDbgOff(32768.0)) : 1.0;     // the beach has its own white water inshore; fewer white horses outside
 		}
 		if (u_HzmCold6.y > 0.0 && u_HzmCold5.w > 0.5)
 		{
