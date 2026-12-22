@@ -103,6 +103,12 @@ static fontheader_t *s_fType, *s_fHead, *s_fBody;
 static qhandle_t     s_hPaper, s_hFill, s_hTrack, s_hGlow, s_hVig, s_hShadow, s_hStamp, s_hPip;
 static int           s_dbInit;
 
+// HZM coop [objpanel v1.10.110] is the debrief on screen (the objectives panel never draws over it)
+int CG_CoopDebriefActive(void)
+{
+    return (db.phase != DB_OFF && db.phase != DB_LOADING) ? 1 : 0;
+}
+
 void CG_CoopDebriefInit(void)
 {
     memset(&db, 0, sizeof(db));

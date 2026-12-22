@@ -199,4 +199,24 @@ public:
 
     CoopMagObject();
     void CoopMagStop(Event *ev);
+
+    // HZM coop [gorefloat, user 2026-12-20] "floating magazines". Every clip model is modelled in the gun's or the
+    // hand's space, so the mesh sits up to 15 units away from its origin, while the physics (a +-1 box) and the tumble
+    // both worked on the ORIGIN. The magazine now falls, turns and lies down on the middle of its own mesh.
+    void CoopMagLaunch(const Vector& vAt, const Vector& vSafe);
+    void CoopMagThink(Event *ev);
+
+private:
+    Vector MagCentre() const;
+    void   MagPlace();
+    void   MagSettle();
+
+    Vector          m_vLocMid, m_vLocHalf; // mesh box in model space: middle and half size
+    Vector          m_vPos, m_vVel, m_vSpin; // the middle of the mesh, its velocity, its turn rate
+    Vector          m_vSafe;                 // a point inside the owner: known to be open air
+    Vector          m_vStillAt;
+    float           m_fLast, m_fStart, m_fStill;
+    int             m_iBounces;
+    int             m_iRest;    // 0 falling, 1 at rest on the world, 2 at rest on something that can move away
+    bool            m_bLanded;  // the landing sound has been played
 };

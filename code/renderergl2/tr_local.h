@@ -3996,6 +3996,7 @@ void R_FreeRawImage(byte *pic);
 void RE_SetDynamicImage(const char *name, int width, int height, const byte *rgba); // HZM coop [engraving] tr_hzm_dynimage.c
 void R_HZM_DynImagesRecreate(void);
 void RE_GoreImpact(const vec3_t vStart, const vec3_t vEnd); // exported to cgame (bullet segment)
+qboolean R_GoreWoundProp(const refEntity_t *ent, int parentEntityNumber); // [gorefloat] qtrue = painted, do not draw
 void RE_GoreReset(int entityNumber);                        // exported to cgame (entity fresh again)
 // HZM coop - ragdoll (tr_ragdoll.cpp, gl2 lockstep)
 struct ragdollSlot_s *R_RagdollSlotFor(int entityNumber, dtiki_t *tiki);
