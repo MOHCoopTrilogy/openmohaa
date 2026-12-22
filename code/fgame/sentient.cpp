@@ -543,7 +543,8 @@ Event EV_Sentient_CoopHeadStage
     EV_DEFAULT,
     "iEVI",
     "stage attacker direction headgear_off",
-    "HZM coop - damages the head's shape for good: stage 4 = the face destroyed (skull open, brain, broken jaw)",
+    "HZM coop - damages the head's shape for good: 1 skin torn, 2 bone showing, 3 broken open (at the place the direction "
+    "enters), 4 = the face destroyed (skull open, brain, broken jaw)",
     EV_RETURN
 );
 // HZM coop [reload audit phase B] spent cases: revolver reload notetracks drop the FIRED cases (apply_ejectcases.py)
@@ -949,6 +950,8 @@ Sentient::Sentient()
     m_iCoopGoreSkinTier     = 0;            // HZM coop - gore tier 1 (damage-tier blood skins)
     m_bCoopGoreGibMark      = qfalse;
     m_bCoopHeadGore         = qfalse;        // HZM coop [user 2026-08-17] - headshot face disfigurement
+    m_iCoopHeadScore        = 0;
+    m_iCoopHeadShotFrame    = -1;
     m_iCoopWoundNext        = 0;            // HZM coop [user 2026-08-17] - wound-prop recycle cursor
     m_iCoopArteryStage      = 0;            // HZM coop [gore phase A] no open artery
     m_iCoopArteryDir        = 0;
@@ -3976,6 +3979,7 @@ void Sentient::EventCoopGoreReset(Event *ev)
 
     m_iCoopGoreSkinTier = 0;
     m_bCoopHeadGore     = qfalse; // HZM coop [user 2026-08-17] - a revive clears the disfigured face too
+    m_iCoopHeadScore    = 0;
     if (edict->tiki) { // force-clear the skin bits even if the cvars were toggled off mid-life
         numsurfaces = gi.TIKI_NumSurfaces(edict->tiki);
         if (numsurfaces > MAX_MODEL_SURFACES) {
@@ -5700,6 +5704,10 @@ void Sentient::CoopLimbDamage(
         return;
     }
     if (damage >= 100000.0f) {
+        if (tier >= 2 && health <= 0 && position != vec_zero) {
+            // [goreface] the same round again, now that it has killed him: no new points, but the head shows all of them
+            CoopGoreHeadHit(attacker, -1.0f, position, meansofdeath, location, qtrue);
+        }
         return; // a scripted kill blow (aihandler's 150000 re-dispatch of a hit already rolled, `kill`-style damage)
     }
     if (!corpse && (IsDead() || health <= 0)) {
@@ -5715,6 +5723,10 @@ void Sentient::CoopLimbDamage(
     }
     have = CoopLimbBits();
     dist = (attacker && attacker != world) ? (attacker->origin - origin).length() : 300.0f;
+
+    if (tier >= 2 && position != vec_zero) {
+        CoopGoreHeadHit(attacker, dist, position, meansofdeath, location, corpse); // [goreface] the head, round by round
+    }
 
     explosive = CoopGoreModIsExplosive(meansofdeath, inflictor);
     m_vCoopLimbFrom = (attacker && attacker != world) ? attacker->origin : position - Vector(0, 0, 0);
@@ -6367,15 +6379,144 @@ void Sentient::EventCoopHeadStage(Event *ev)
 // [goreface, user 2026-12-22 "Headshot that is dramatic and obliterates their face (you can see jawbone, brains, etc.)"]
 // ONE networked byte in s.surfaces[25..29] (zone 57, the crater bytes' free range): every client draws it from the bone
 // weights (hzm_limb_core.inl "face destroyed"), it stays on the corpse and the ragdoll, late joiners get it, and a head
-// that comes off later takes it along (CoopLimbGib::Launch). Stages 1-3 (skin torn, skull showing, brain showing) are
-// kept for the progressive damage: refused until they are drawn.
+// that comes off later takes it along (CoopLimbGib::Launch).
+// [user 2026-12-22 "the more I shoot into a head the more deteriorated it should become (skull, brain, etc.) should start to
+// peer, broken jaws, etc."] stages 1-3 are one byte for each place that was hit: zones 57-62, code = (zone - 57) * 4 +
+// size = 1 + place * 3 + depth. CoopGoreHeadHit deals them round by round.
+int Sentient::CoopGoreHeadPlace(const Vector& at)
+{
+    // directions from the middle of the head in the head bone's frame (x up, y out of the face, z his side); the
+    // renderer's reliefs sit on the same six (hzm_limb_core.inl Limb_RelFrame)
+    static const float dirs[6][3] = {
+        {-0.594f, 0.805f, 0.0f}, {-0.437f, 0.708f, 0.555f}, {-0.437f, 0.708f, -0.555f}, {0.541f, 0.841f, 0.0f}, {0.993f, 0.119f, 0.0f}, {0.264f, -0.965f, 0.0f}
+    };
+    orientation_t o;
+    Vector        d;
+    float         best = -2.0f, v[3];
+    int           i, t = gi.Tag_NumForName(edict->tiki, s_coopLimbRoot[COOP_LIMB_NECK]), place = 3;
+
+    if (t < 0) {
+        return -1;
+    }
+    GetTagPositionAndOrientation(t, &o);
+    d    = at - Vector(o.origin);
+    v[0] = DotProduct(d, o.axis[0]) - 9.0f;
+    v[1] = DotProduct(d, o.axis[1]) - 2.5f;
+    v[2] = DotProduct(d, o.axis[2]);
+    for (i = 0; i < 6; i++) {
+        float q = v[0] * dirs[i][0] + v[1] * dirs[i][1] + v[2] * dirs[i][2];
+        if (q > best || !i) {
+            best  = q;
+            place = i;
+        }
+    }
+    return place;
+}
+
+void Sentient::CoopGoreHeadOpen(int place, int depth)
+{
+    int i, slot = -1, places = 0, code = 1 + place * 3 + depth;
+
+    if (place < 0 || place > 5 || depth < 0 || depth > 2) {
+        return;
+    }
+    for (i = 0; i < 5; i++) {
+        int cur = edict->s.surfaces[25 + i], z = cur & 63;
+
+        if (!cur) {
+            if (slot < 0) {
+                slot = i;
+            }
+        } else if (z >= 57 && z <= 62) {
+            int c = (z - 57) * 4 + (cur >> 6);
+
+            if (!c) {
+                return; // the face is gone already
+            }
+            if ((c - 1) / 3 == place) {
+                if ((c - 1) % 3 >= depth) {
+                    return;
+                }
+                slot = i;
+                break;
+            }
+            places++;
+        }
+    }
+    if (i == 5 && places >= 3) {
+        return; // three places at most: the next step is the whole face
+    }
+    if (slot >= 0) {
+        edict->s.surfaces[25 + slot] = (byte)((57 + (code >> 2)) | ((code & 3) << 6));
+    }
+}
+
+void Sentient::CoopGoreHeadHit(
+    Entity *attacker, float dist, const Vector& position, int meansofdeath, int location, qboolean corpse
+)
+{
+    static cvar_t *pOn = NULL, *pDbg = NULL;
+    int            pts, stage, place, wc = 0;
+
+    if (!pOn) {
+        pOn  = gi.Cvar_Get("coop_headStages", "1", 0); // 0 = marks only, as before
+        pDbg = gi.Cvar_Get("coop_goreDebug", "0", 0);
+    }
+    if (!pOn->integer || (location != HITLOC_HEAD && location != HITLOC_HELMET) || (CoopLimbBits() & (COOP_LIMB_NECKBIT | COOP_LIMB_WAISTBIT))
+        || gi.TIKI_NumSurfaces(edict->tiki) > 25) {
+        return;
+    }
+    if (meansofdeath != MOD_BULLET && meansofdeath != MOD_FAST_BULLET && meansofdeath != MOD_SHOTGUN) {
+        return;
+    }
+    if (attacker && attacker->IsSubclassOfSentient()) {
+        Weapon *w = ((Sentient *)attacker)->GetActiveWeapon(WEAPON_MAIN);
+
+        wc = ((Sentient *)attacker)->m_pTurret ? WEAPON_CLASS_MG : (w ? w->GetWeaponClass() : 0);
+    }
+    // what a round does to bone: a pistol or SMG round 1, a rifle or machine-gun round 3, with the muzzle against him
+    // more; a shotgun blast counts once (close up it takes the head off by its own rule)
+    if (meansofdeath == MOD_SHOTGUN) {
+        if (m_iCoopHeadShotFrame == level.framenum && dist >= 0.0f) {
+            return;
+        }
+        m_iCoopHeadShotFrame = level.framenum;
+        pts                  = dist < 160.0f ? 5 : (dist < 400.0f ? 2 : 1);
+    } else if (wc & (WEAPON_CLASS_RIFLE | WEAPON_CLASS_MG)) {
+        pts = dist < 72.0f ? 8 : 3;
+    } else {
+        pts = dist < 72.0f ? 2 : 1;
+    }
+    if (dist < 0.0f) {
+        pts = 0;
+    }
+    m_iCoopHeadScore += pts;
+    stage = m_iCoopHeadScore >= 8 ? 4 : (m_iCoopHeadScore >= 5 ? 3 : (m_iCoopHeadScore >= 3 ? 2 : (m_iCoopHeadScore >= 2 ? 1 : 0)));
+    if (!corpse && stage > 2) {
+        stage = 2; // a man on his feet never walks about with his skull open; the round that kills him goes on from here
+    }
+    place = CoopGoreHeadPlace(position);
+    if (stage == 4) {
+        CoopGoreHeadStage(4, attacker, vec_zero, 0);
+    } else if (stage && location == HITLOC_HEAD) { // a round on a helmet he still wears tells later, not through the steel
+        CoopGoreHeadOpen(place, stage - 1);
+    }
+    if (pDbg->integer) {
+        gi.Printf(
+            "^~^~^ HEADHIT ent=%d mod=%d wc=%d dist=%.0f loc=%d corpse=%d +%d = %d stage %d place %d bytes %d %d %d %d %d\n", entnum,
+            meansofdeath, wc, dist, location, corpse ? 1 : 0, pts, m_iCoopHeadScore, stage, place, edict->s.surfaces[25],
+            edict->s.surfaces[26], edict->s.surfaces[27], edict->s.surfaces[28], edict->s.surfaces[29]
+        );
+    }
+}
+
 bool Sentient::CoopGoreHeadStage(int stage, Entity *attacker, const Vector& dir, int headgear)
 {
     int           i, slot = -1, t;
     orientation_t o;
     Vector        vDir = dir, vHead;
 
-    if (stage != 4 || !edict->tiki || CoopGoreTier() < 2 || !GetBloodSplatName().length()) {
+    if (stage < 1 || stage > 4 || !edict->tiki || CoopGoreTier() < 2 || !GetBloodSplatName().length()) {
         return false;
     }
     if (IsSubclassOfPlayer() || (CoopLimbBits() & (COOP_LIMB_NECKBIT | COOP_LIMB_WAISTBIT))) {
@@ -6391,15 +6532,25 @@ bool Sentient::CoopGoreHeadStage(int stage, Entity *attacker, const Vector& dir,
     if (t < 0) {
         return false;
     }
+    if (stage < 4) {
+        GetTagPositionAndOrientation(t, &o);
+        vHead = Vector(o.origin) + Vector(o.axis[0]) * 9.0f + Vector(o.axis[1]) * 2.5f;
+        if (vDir.length() < 0.01f) {
+            vDir = attacker ? vHead - (attacker->IsSubclassOfSentient() ? ((Sentient *)attacker)->EyePosition() : attacker->centroid) : Vector(o.axis[1]) * -1.0f;
+        }
+        vDir.normalize();
+        CoopGoreHeadOpen(CoopGoreHeadPlace(vHead - vDir * 8.0f), stage - 1);
+        return true;
+    }
     for (i = 0; i < 5; i++) {
         int cur = edict->s.surfaces[25 + i];
 
-        if ((cur & 63) >= 57 && (cur & 63) < 61) {
-            if ((cur & 63) == 57) {
+        if ((cur & 63) >= 57 && (cur & 63) <= 62) {
+            if (cur == 57) {
                 return true; // destroyed already
             }
-            slot = i; // an earlier stage: this one replaces it
-            break;
+            edict->s.surfaces[25 + i] = 0; // the earlier stages: this one takes them all
+            cur                       = 0;
         }
         if (!cur && slot < 0) {
             slot = i;
@@ -6443,7 +6594,7 @@ bool Sentient::CoopGoreHeadStage(int stage, Entity *attacker, const Vector& dir,
         }
     }
     if (vDir.length() < 0.01f) {
-        vDir = attacker ? vHead - attacker->centroid : Vector(o.axis[1]); // from the front: the back of the head
+        vDir = attacker ? vHead - attacker->centroid : Vector(o.axis[1]) * -1.0f; // from the front
     }
     vDir.normalize();
     CoopGoreThrowChunks(vHead, vDir, 4, "models/fx/coop_gorechunk.tik", 0.8f);
