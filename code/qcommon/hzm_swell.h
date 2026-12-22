@@ -21,6 +21,10 @@ Everything is periodic in 1000 s (the water pass wraps its clock there): every t
   per train: a height that shoals (Green's law), breaks at 0.78 of the depth and runs on as a bore of 0.55 of it; a crest
         that sharpens and leans as it steepens. The wave index changes in the TROUGH and the trough level does not depend
         on the wave's own height, so the surface is continuous everywhere (the lighting-only form stepped at the crest).
+  farther out than HZM_SWELL_FAR0 the trains hand over to the open sea's long swell: the three waves the coop sea mesh
+        used to heave by (scripts/zz_coop_sea.shader deformVertexes: periods 6.25, 4 and 4.17 s, up to 32 u), here as
+        sines of place and time. The displaced mesh does not add its own deform any more, so this function is the whole
+        height from the horizon to the sand.
 */
 #ifndef HZM_SWELL_H
 #define HZM_SWELL_H
@@ -30,7 +34,10 @@ Everything is periodic in 1000 s (the water pass wraps its clock there): every t
 #define HZM_SWELL_SLOPE     0.030f      // the bed slope the travel time is built on (u_HzmFx2.z)
 #define HZM_SWELL_EDGE_IN   32.0f       // the still-water edge lies this far seaward of the sheet's land edge
 #define HZM_SWELL_K         1.45f       // default height scale: mean breaker 36 u = 0.9 m = 3 ft (Omaha, 6 June: 3-4 ft)
-#define HZM_SWELL_CAP       18.0f       // the ride: a man is lifted by at most this (1.5 ft)
+#define HZM_SWELL_FAR0      2000.0f     // seaward of this the breakers' trains give way to the open sea's swell ...
+#define HZM_SWELL_FAR1      3600.0f     // ... wholly from here
+#define HZM_SWELL_CAP       20.0f       // the ride: the lift levels off toward this (1.7 ft); a tanh, so no kink at the top
+#define HZM_SWELL_CAPE      24.0f       // ... for a crest this high over the still level it is 0.76 of it
 #define HZM_SWELL_D0        40.0f       // ... not at all in water shallower than this at his feet (waist),
 #define HZM_SWELL_D1        56.0f       // ... fully from this depth (chest)
 
@@ -95,6 +102,17 @@ static float HzmSwell_Train( float sd, float tau, float T, float amp, float seed
 	return H * f0 - 0.35f * Hm;
 }
 
+// the open sea's long swell, K taken out (at the default K these are the sea mesh's own 17.8 + 7.4 + 7.1 u): it eases from
+// full height to 0.72 of it far out, so the water grows toward the shore
+static float HzmSwell_Open( float x, float y, float t, float sd )
+{
+	float u = x + y + 7672.0f;
+	float g = 0.72f + 0.28f * (float)exp( -( sd > 1810.0f ? sd - 1810.0f : 0.0f ) / 1200.0f );
+
+	return g * ( 12.293f * (float)sin( 6.2831853 * ( 0.16 * t - u / 3396.0 ) ) + 5.131f * (float)sin( 6.2831853 * ( 0.25 * t - u / 1390.0 ) )
+	             + 4.928f * (float)sin( 6.2831853 * ( 0.24 * t - u / 1500.0 ) ) );
+}
+
 // the surface above its still level at (x, y), time t in seconds (any value: wrapped to 1000 s here), height scale K
 static float HzmSwell_Eta( const hzmSwellSheet_t *s, float x, float y, double time, float K )
 {
@@ -102,20 +120,27 @@ static float HzmSwell_Eta( const hzmSwellSheet_t *s, float x, float y, double ti
 	float sd  = ( s->edgeY - HZM_SWELL_EDGE_IN ) - y;
 	float tau, e1, e2, hh;
 
-	if ( sd <= -32.0f || sd >= 2600.0f || K <= 0.0f ) {
+	float open;
+
+	if ( sd <= -32.0f || K <= 0.0f ) {
 		return 0.0f;
 	}
+	open = HzmSwell_Step( HZM_SWELL_FAR0, HZM_SWELL_FAR1, sd );
 	tau = HzmSwell_TauD( sd ) + HzmSwell_TauX( x );
 	e1  = 1.0f + 0.09f * (float)sin( x / 489.7 + 0.0816814 * t );
 	e2  = 1.0f + 0.09f * (float)sin( x / 367.0 - 0.0565487 * t + 2.0 );
 	hh  = HzmSwell_Train( sd, tau, 6.25f, 21.0f, 0.0f, t, e1, 160.0f )
 	    + HzmSwell_Train( sd, tau, 12.5f, 9.0f, 0.0f, t, e2, 80.0f )
 	    + HzmSwell_Train( sd, tau, 6.25f, 6.0f, 0.5f, t, 0.5f * ( e1 + e2 ), 160.0f );
-	return K * hh * ( 1.0f - HzmSwell_Step( 1300.0f, 2600.0f, sd ) ) * HzmSwell_Step( -32.0f, 40.0f, sd );
+	hh  = hh * ( 1.0f - open ) * HzmSwell_Step( -32.0f, 40.0f, sd );
+	if ( open > 0.0f ) {
+		hh += open * HzmSwell_Open( x, y, t, sd );
+	}
+	return K * hh;
 }
 
 // THE RIDE: how far a standing man with his feet at (x, y, feetZ) is carried up by the swell. Only the part of a crest
-// above the still level lifts him, never more than the cap, and only where the still water is deep enough at his feet -
+// above the still level lifts him, levelling off toward the cap, and only where the still water is deep enough at his feet -
 // in knee or waist water the wave rises up his legs instead. A man whose feet are on a deck, a beam or a ladder is not in
 // deep water by this measure and is not lifted. *etaOut: the surface above its still level at him.
 static float HzmSwell_Ride( const hzmSwellSheet_t *s, float x, float y, float feetZ, double time, float K, float *etaOut )
@@ -127,9 +152,7 @@ static float HzmSwell_Ride( const hzmSwellSheet_t *s, float x, float y, float fe
 	if ( etaOut ) {
 		*etaOut = eta;
 	}
-	if ( up > HZM_SWELL_CAP ) {
-		up = HZM_SWELL_CAP;
-	}
+	up = HZM_SWELL_CAP * (float)tanh( up / HZM_SWELL_CAPE );
 	return up * HzmSwell_Step( HZM_SWELL_D0, HZM_SWELL_D1, d ) * ( 1.0f - HzmSwell_Step( 150.0f, 220.0f, d ) );
 }
 

@@ -615,6 +615,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     // HZM [omahawater 2026-12-22] the Omaha swell as real height, and the ride on it (cg_view.c)
     qboolean CG_HzmSwellOn(qboolean *ride);
     float    CG_HzmSwellEta(float x, float y);
+    void     CG_HzmSwellLiftPoint(vec3_t p); // a still-water surface point onto the drawn surface
     float    CG_HzmSwellRide(int num, const vec3_t feet, qboolean can, float headZ);
     // HZM coop [user 2026-09-04] true for another player's 2D "local" loop sound, which
     // this client must not emit. Defined in cg_ents.c.

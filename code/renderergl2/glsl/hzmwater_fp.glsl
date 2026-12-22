@@ -702,7 +702,10 @@ void main()
 		if (beach)
 		{
 			sd = (u_HzmFar0.x > 0.5) ? 1.0e5 : u_HzmFx2.y - P.y;     // the far plane is deep water
-			if (sd > -60.0 && sd < 2700.0 && HzmDbgOff(128.0) > 0.5)
+			// [omahawater] with the swell as real height the breakers' trains reach out to 3600 u (hzm_swell.h HZM_SWELL_FAR1)
+			float farA = (u_HzmFx1.w != 0.0) ? 2000.0 : 1300.0;
+			float farB = (u_HzmFx1.w != 0.0) ? 3600.0 : 2600.0;
+			if (sd > -60.0 && sd < farB + 100.0 && HzmDbgOff(128.0) > 0.5)
 			{
 				float sl  = u_HzmFx2.z;
 				// along the shore the crests arrive a little early or late: oblique, bowed, and never a ruled line
@@ -714,7 +717,7 @@ void main()
 				                   : 2.4 * (texture2D(u_HzmFloeMap, vec2(P.x / 2600.0, 0.47)).g - 0.5));
 				// (tauX bends the crest line over hundreds of units; over the 300 u a wading man sees, the white water of a
 				// bore had two dead-straight edges. In the shallows each stretch of some 100-250 u runs a little ahead or behind)
-				float tauS = (texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 230.0, 0.19 + P.y / 2100.0))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 97.0 + 0.4, 0.71 + P.y / 1300.0))).g - 0.8) * 3.2 * (1.0 - smoothstep(250.0, 900.0, sd)) * HzmDbgOff(512.0);     // the noise is mean 0.5 sd 0.11: x 3.2 = about 0.4 s either way, 16 u of travel in the shallows (x 0.55 moved the edge 3 u: seen, still ruled)
+				float tauS = (texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 230.0, 0.19 + P.y / 2100.0))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 97.0 + 0.4, 0.71 + P.y / 1300.0))).g - 0.8) * 3.2 * (1.0 - smoothstep(250.0, 900.0, sd)) * HzmDbgOff(512.0) * (swlM ? 0.3 : 1.0);     // the noise is mean 0.5 sd 0.11: x 3.2 = about 0.4 s either way, 16 u of travel in the shallows (x 0.55 moved the edge 3 u: seen, still ruled)
 				float tau = HzmSurfTau(sd, sl) + tauX + tauS;
 				float en1 = swlM ? 1.0 + 0.09 * sin(P.x / 489.7 + 0.0816814 * t) : 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 3100.0 + 0.013 * t, 0.31)).r;
 				float en2 = swlM ? 1.0 + 0.09 * sin(P.x / 367.0 - 0.0565487 * t + 2.0) : 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 2300.0 - 0.009 * t, 0.67)).g;
@@ -722,7 +725,7 @@ void main()
 				vec4  w2  = HzmSurfTrain(sd, tau, 12.5, 9.0, 0.0, t, sl, en2) * HzmDbgOff(2048.0);
 				vec4  w3  = HzmSurfTrain(sd, tau, 6.25, 6.0, 0.5, t, sl, 0.5 * (en1 + en2)) * HzmDbgOff(4096.0);
 				float aaS = 1.0 - smoothstep(2.5, 6.0, max(myD, 1.0) / max(u_HzmCont4.x, 1.0));
-				surfK = 1.0 - smoothstep(1300.0, 2600.0, sd);
+				surfK = 1.0 - smoothstep(farA, farB, sd);
 				float qh  = fract((t + tau) / 6.25);
 				qh = (qh > 0.5) ? qh - 1.0 : qh;
 				surge = exp(-qh * qh / 0.012) * surfK;
@@ -790,7 +793,7 @@ void main()
 					swLeft *= endK * HzmDbgOff(16.0);
 					swCov *= endK;
 				}
-				surfN = vec2(0.0, (w1.y + w2.y + w3.y) * 0.9 * aaS * smoothstep(0.06, 0.40, E.z) * swThin * (1.0 - smoothstep(2100.0, 2700.0, sd)) * HzmDbgOff(32.0));
+				surfN = vec2(0.0, (w1.y + w2.y + w3.y) * 0.9 * aaS * smoothstep(0.06, 0.40, E.z) * swThin * (1.0 - smoothstep(farB - 500.0, farB + 100.0, sd)) * HzmDbgOff(32.0));
 				surfF = max(core * (0.72 - 0.50 * (1.0 - bandM) + (0.28 + 0.50 * (1.0 - bandM)) * smoothstep(0.30, 0.60, nW)), trail * mix(max(smoothstep(0.45, 1.0, 1.0 - abs(nW - 0.5) * 7.0), 0.7 * smoothstep(0.55, 0.95, nW)), 1.0, 0.62 * smoothstep(0.40, 0.78, trail))) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
 				surfF = max(surfF, swFoam) * mix(1.0, 0.36, smoothstep(350.0, 2400.0, dist));     // far off the foam patches average out: no solid white band
 				// foam is bubbles, not cloud: a fine cell pattern eats it from its thin parts inward (near the eye only: far off it is one white)

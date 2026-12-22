@@ -113,18 +113,31 @@ float HzmSwTrain(float sd, float tau, float T, float amp, float seed, float t, f
 }
 float HzmSwEta(vec2 w, float t)
 {
-	float sd = u_HzmFx2.y - w.y;
-	if (sd <= -32.0 || sd >= 2600.0)
+	float sd  = u_HzmFx2.y - w.y;
+	float far = HzmSwStep(2000.0, 3600.0, sd);
+	float hh  = 0.0;
+	if (sd <= -32.0)
 	{
 		return 0.0;
+	}
+	if (far > 0.0)
+	{
+		// the open sea's long swell (HzmSwell_Open)
+		float u = w.x + w.y + 7672.0;
+		float g = 0.72 + 0.28 * exp(-max(sd - 1810.0, 0.0) / 1200.0);
+		hh = far * g * (12.293 * sin(6.2831853 * (0.16 * t - u / 3396.0)) + 5.131 * sin(6.2831853 * (0.25 * t - u / 1390.0)) + 4.928 * sin(6.2831853 * (0.24 * t - u / 1500.0)));
+		if (far >= 1.0)
+		{
+			return hh;
+		}
 	}
 	float tau = 2.0 * sqrt((max(sd, 0.0) + 30.0) / (386.0 * u_HzmFx2.z))
 	          + w.x * 0.00025 + 0.9 * sin(w.x / 1300.0) + 0.5 * sin(w.x / 570.0) + 0.36 * sin(w.x / 431.0 + 1.3) + 0.24 * sin(w.x / 233.0 + 4.1) + 0.15 * sin(w.x / 127.0 + 2.2);
 	float e1  = 1.0 + 0.09 * sin(w.x / 489.7 + 0.0816814 * t);
 	float e2  = 1.0 + 0.09 * sin(w.x / 367.0 - 0.0565487 * t + 2.0);
-	float hh  = HzmSwTrain(sd, tau, 6.25, 21.0, 0.0, t, e1, 160.0) + HzmSwTrain(sd, tau, 12.5, 9.0, 0.0, t, e2, 80.0)
+	float tr  = HzmSwTrain(sd, tau, 6.25, 21.0, 0.0, t, e1, 160.0) + HzmSwTrain(sd, tau, 12.5, 9.0, 0.0, t, e2, 80.0)
 	          + HzmSwTrain(sd, tau, 6.25, 6.0, 0.5, t, 0.5 * (e1 + e2), 160.0);
-	return hh * (1.0 - HzmSwStep(1300.0, 2600.0, sd)) * HzmSwStep(-32.0, 40.0, sd);
+	return hh + tr * (1.0 - far) * HzmSwStep(-32.0, 40.0, sd);
 }
 
 void main()
@@ -138,8 +151,17 @@ void main()
 	if (u_HzmFx2.x > 0.5 && u_HzmFx1.w > 0.0 && u_HzmFar0.x < 0.5)
 	{
 		// straight up: the beach's water entities are turned about z only, so model z is world z
-		vec3 wp = (u_ModelMatrix * vec4(position, 1.0)).xyz;
-		position.z += u_HzmFx1.w * HzmSwEta(wp.xy, u_HzmWater.y);
+		// (the sheet keeps its own ramp; the sea mesh is flat at its model z 0, and its shader's deformVertexes - already in
+		// attr_Position - are replaced by the same three waves in HzmSwEta: u_HzmFx1.w carries + 100 for it)
+		vec3  wp = (u_ModelMatrix * vec4(position, 1.0)).xyz;
+		float kS = u_HzmFx1.w;
+		float z0 = position.z;
+		if (kS > 50.0)
+		{
+			kS -= 100.0;
+			z0  = 0.0;
+		}
+		position.z = z0 + kS * HzmSwEta(wp.xy, u_HzmWater.y);
 	}
 
 	gl_Position  = u_ModelViewProjectionMatrix * vec4(position, 1.0);

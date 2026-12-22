@@ -170,6 +170,7 @@ cvar_t *g_smoothClients;
 
 cvar_t *pmove_fixed;
 cvar_t *pmove_msec;
+cvar_t *sv_omahaSwell;
 
 cvar_t *g_inactivespectate;
 cvar_t *g_inactivekick;
@@ -529,6 +530,9 @@ void CVAR_Init(void)
     g_smoothClients = gi.Cvar_Get("g_smoothClients", "1", 0);
     pmove_fixed     = gi.Cvar_Get("pmove_fixed", "0", CVAR_SYSTEMINFO);
     pmove_msec      = gi.Cvar_Get("pmove_msec", "0", CVAR_SYSTEMINFO);
+    // HZM [omahawater 2026-12-22] the one switch of Omaha's swell with real height: the clients draw it and lift their
+    // wading men by it, the script moves the landing craft on it (coop_swell). 0 = the flat sheet, as shipped
+    sv_omahaSwell   = gi.Cvar_Get("sv_omahaSwell", "0", CVAR_SYSTEMINFO);
 
     g_inactivespectate = gi.Cvar_Get("g_inactiveSpectate", "60", CVAR_ARCHIVE);
     g_inactivekick     = gi.Cvar_Get("g_inactivekick", "900", CVAR_ARCHIVE);

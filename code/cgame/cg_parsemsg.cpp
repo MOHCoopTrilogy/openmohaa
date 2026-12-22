@@ -116,6 +116,9 @@ void CG_MakeBulletHoleSound(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarg
     }
 
     VectorAdd(trace.endpos, trace.plane.normal, vFrom);
+    if (trace.contents & CONTENTS_WATER) {
+        CG_HzmSwellLiftPoint(vFrom); // HZM [omahawater] the splash on the drawn swell (no change anywhere else)
+    }
     sSoundName = "snd_bh_";
 
     switch (iSurfType) {
@@ -316,6 +319,9 @@ CG_MakeBulletHole(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarge, trace_t
     }
 
     VectorAdd(trace.endpos, trace.plane.normal, vFrom);
+    if (trace.contents & CONTENTS_WATER) {
+        CG_HzmSwellLiftPoint(vFrom); // HZM [omahawater] the splash on the drawn swell (no change anywhere else)
+    }
     fRadius     = 2.0f;
     sBulletHole = "bhole_";
 
