@@ -1355,7 +1355,7 @@ of the waterline sheet, and from wading depth below the surface to a standing ma
 */
 static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
 {
-	int		i, best = 0;
+	int		i, best = 0, own = -1;
 	float	wz, bestS = 1e30f, bestW = 0.0f, nNew, dx, dy;
 	const float	*eye = backEnd.viewParms.or.origin;
 
@@ -1370,6 +1370,18 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
 	if ( z < wz - 70.0f || z > wz + 64.0f ) {
 		return;
 	}
+	// [2026-12-22] a body that has a cloud of its own feeds that one. (It fed the first cloud within 90 u: two bodies that
+	// came to rest 71 u apart both bled into the first one's cloud and the second one's own cloud starved, session s18.)
+	for ( i = 0; ent >= 0 && i < HZM_FX_BLOOD; i++ ) {
+		const hzmFxBlood_t	*b = &s_fxBlood[i];
+		float				age = (float)( now - b->t0 );
+		dx = b->x + 1.4f * age - x;
+		dy = b->y - y;
+		if ( HZM_BloodLive( b, now ) && b->ent == ent && dx * dx + dy * dy < 220.0f * 220.0f ) {
+			own = i;
+			break;
+		}
+	}
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
 		hzmFxBlood_t	*b = &s_fxBlood[i];
 		float			age = (float)( now - b->t0 ), w, d2, n;
@@ -1377,7 +1389,7 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
 		dx = b->x + 1.4f * age - x;
 		dy = b->y - y;
 		d2 = dx * dx + dy * dy;
-		if ( live && ( d2 < 90.0f * 90.0f || ( ent >= 0 && b->ent == ent && d2 < 220.0f * 220.0f ) ) ) {
+		if ( live && ( own >= 0 ? i == own : d2 < 90.0f * 90.0f ) ) {
 			// the same man, or the man next to him: one cloud, fed
 			b->amt = MIN( b->amt + 0.35f, 2.0f );
 			b->tf = now;     // the core is refreshed; the cloud keeps its age and its size
@@ -1524,7 +1536,7 @@ float RB_HZMWaterBloodNear( void )
 		r = MIN( 17.0f + 11.0f * sqrtf( age ), 72.0f );
 		dx = ( o[0] - b->x - 1.4f * age ) / r;
 		dy = ( o[1] - b->y ) / r;
-		k = HZM_BloodFade( b, now ) * expf( -( dx * dx + dy * dy ) / 0.19f ) * MIN( age * 1.5f, 1.0f );
+		k = HZM_BloodFade( b, now ) * expf( -( dx * dx + dy * dy ) / 0.37f ) * MIN( age * 1.5f, 1.0f );
 		sum = MAX( sum, k );
 	}
 	return Com_Clamp( 0.0f, 1.0f, sum * 1.2f );

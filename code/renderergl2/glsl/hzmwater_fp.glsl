@@ -201,8 +201,9 @@ float HzmBlood(vec4 b, vec2 q, vec2 wsp, bool strong)
 // does not grow when the body is hit again (b.z is the cloud's true age; b.w = 0.7 one wound .. 1 a body bled out,
 // times the fade, tr_hzm_water.c). Inside R the wash tears it (wA: sideways, wS: strips drawn out along the wash, sw:
 // the swell carries it to and fro), all in proportion to R, so a young cloud is torn no further than it is wide. A
-// dense middle beside the wound (to about 0.4 R) and a thin veil round it. Tuned on tools/blood_sim4.py: seen from
-// above about 0.7 / 1.1 / 1.6 body lengths across at 3 / 10 / 25 s.
+// dense middle beside the wound (to about 0.35 R) and a thinner tint round it that the water shows through. Filmed
+// 2026-12-22 (session s18) with a narrower profile (0.19 / 0.72, cut from 0.7 R, ramp to 1.15): the red seen from above
+// was 0.5 / 0.75 / 0.85 body lengths across at 4 / 8 / 29 s, half the budget; widened to this.
 float HzmBloodB(vec4 b, vec2 p, vec2 wA, float wS, float sw)
 {
 	if (b.w <= 0.0)
@@ -214,7 +215,7 @@ float HzmBloodB(vec4 b, vec2 p, vec2 wA, float wS, float sw)
 		return 0.0;
 	vec2  q  = o + wA * (1.8 * R) + vec2(0.0, (wS * 3.6 * min(0.35 + b.z / 12.0, 1.0) + sw * 0.125) * R);
 	float d2 = dot(q, q) / (R * R);
-	return b.w * (exp(-d2 / 0.19) + 0.30 * exp(-d2 / 0.72)) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(0.49, 1.0, tr));
+	return b.w * (exp(-d2 / 0.37) + 0.30 * exp(-d2 / 1.4)) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(0.64, 1.0, tr));
 }
 
 // is q within reach of this cloud at all (its spread, the 85 u the wash tears it by)? No exp, no texture: the test that
@@ -887,7 +888,7 @@ void main()
 						float bm = max(max(max(HzmBloodB(u_HzmBlood0, P.xy, wA, wS, sw), HzmBloodB(u_HzmBlood1, P.xy, wA, wS, sw)),
 						                   max(HzmBloodB(u_HzmBlood2, P.xy, wA, wS, sw), HzmBloodB(u_HzmBlood3, P.xy, wA, wS, sw))),
 						               max(HzmBloodB(u_HzmBlood4, P.xy, wA, wS, sw), HzmBloodB(u_HzmBlood5, P.xy, wA, wS, sw)));
-						bldK = max(bldK, smoothstep(0.03, 1.15, bm * bW * (0.45 + bn) - bE) * 0.80);
+						bldK = max(bldK, smoothstep(0.03, 1.35, bm * bW * (0.45 + bn) - bE) * 0.80);
 					}
 					if (bStr)
 					{
