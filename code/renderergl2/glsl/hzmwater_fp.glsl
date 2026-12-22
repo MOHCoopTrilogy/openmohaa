@@ -942,7 +942,7 @@ void main()
 				bb *= 0.98 + 0.40 * smoothstep(-8.0, 30.0, swEta);
 				bb += vec3(0.008, 0.036, 0.030) * smoothstep(10.0, 34.0, swEta);
 			}
-			float fce = dot(ch + sw + surfN * 0.35, vec2(0.45, 0.80)) * 3.2;
+			float fce = dot(ch + sw + surfN * ((u_HzmFx1.w != 0.0) ? 0.35 : 0.0), vec2(0.45, 0.80)) * 3.2;
 			faceK = clamp(fce, -0.38, 0.65) * (0.35 + 0.65 * farK);
 			bb *= 1.0 + faceK;     // the faces of the chop: lit toward the sky, dark toward the eye
 			bb += u_HzmWetSkyH.rgb * 0.085 * smoothstep(0.25, 0.75, fce) * farK;     // sky light on the faces turned up to it: a sea under cloud glints, it is not oil
