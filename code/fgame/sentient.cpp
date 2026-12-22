@@ -2009,7 +2009,11 @@ void Sentient::ArmorDamage(Event *ev)
         // fraction, because aihandler.scr fakes rank-and-file AI health at 5000 (real HP lives script-side).
         m_fCoopGoreDamage += damage;
         CoopGoreUpdateSkinTier(); // HZM coop - gore tier 1: bloody the uniform as damage accumulates
-        CoopGoreTryWoundProp(location, meansofdeath, position); // HZM coop - gore tier 3: wound prop at the hit point
+        if (damage < 100000.0f) {
+            // HZM coop - gore tier 3: wound prop at the hit point. [gorehead] Not for a scripted kill blow: aihandler.scr
+            // re-sends the killing bullet as 150000 damage at the same spot, so every kill left TWO wounds for one round.
+            CoopGoreTryWoundProp(location, meansofdeath, position);
+        }
         CoopGoreTryArtery(location, meansofdeath, position, attacker); // HZM coop [gore phase A] artery spurt + bleed-out
         CoopWallBloodFx(attacker, location, meansofdeath, position, direction, damage); // HZM coop [user 2026-11-29] wall spatter
         CoopLimbDamage(attacker, inflictor, damage, position, meansofdeath, location, qfalse); // HZM coop [dismember C1]
