@@ -4093,13 +4093,44 @@ void Actor::GetMoveInfo(mmove_t *mm)
                 }
 
                 if (m_Path.CurrentNode() == m_Path.StartNode()) {
-                    Com_Printf(
-                        "^~^~^ BAD FAILSAFE: %.2f %.2f %.2f, '%s'\n",
-                        origin[0],
-                        origin[1],
-                        origin[2],
-                        targetname.c_str()
-                    );
+                    // [fl110 2026-12-22 bug-13692] rate-limited per actor and naming him: a man stuck on his path's
+                    // start printed this every frame (1_1 bridge: 209 lines over the d11 runs; logfile 2 flushes each
+                    // line - the console spam and the lag the user saw). g_hzmFailsafeLog 2 = every time (before), 0 = off
+                    static cvar_t *pFsLog = NULL;
+                    static int     s_fsT[MAX_GENTITIES];
+                    static int     s_fsN[MAX_GENTITIES];
+                    if (!pFsLog) {
+                        pFsLog = gi.Cvar_Get("g_hzmFailsafeLog", "1", 0);
+                    }
+                    if (pFsLog->integer >= 2) {
+                        Com_Printf(
+                            "^~^~^ BAD FAILSAFE: %.2f %.2f %.2f, '%s'\n",
+                            origin[0],
+                            origin[1],
+                            origin[2],
+                            targetname.c_str()
+                        );
+                    } else if (pFsLog->integer == 1 && entnum >= 0 && entnum < MAX_GENTITIES) {
+                        s_fsN[entnum]++;
+                        if (!s_fsT[entnum] || level.inttime - s_fsT[entnum] >= 10000 || level.inttime < s_fsT[entnum]) {
+                            Vector vGoal = m_Path.LastNode() ? Vector(m_Path.LastNode()->point) : vec_zero;
+                            Com_Printf(
+                                "^~^~^ BAD FAILSAFE: %.2f %.2f %.2f, '%s' ent %d x%d (10 s) goal %.0f %.0f %.0f t %.1f\n",
+                                origin[0],
+                                origin[1],
+                                origin[2],
+                                targetname.c_str(),
+                                entnum,
+                                s_fsN[entnum],
+                                vGoal[0],
+                                vGoal[1],
+                                vGoal[2],
+                                level.time
+                            );
+                            s_fsT[entnum] = level.inttime ? level.inttime : 1;
+                            s_fsN[entnum] = 0;
+                        }
+                    }
                 }
 
                 // [HZM eawire 2026-12-17] the failsafe is a straight noclip move (Think_NoClip, no collision). It must
