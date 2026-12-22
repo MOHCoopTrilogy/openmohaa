@@ -1883,6 +1883,11 @@ void RB_SetGlobalFogUniforms( shaderProgram_t *sp, int stateBits, qboolean fogAs
 			|| ( blendSrcBits == GLS_SRCBLEND_ZERO           && blendDstBits == GLS_DSTBLEND_SRC_COLOR ) ) {
 			// modulate -> fog toward white, i.e. fade the darkening out
 			fogColor[0] = fogColor[1] = fogColor[2] = 1.0f;
+		} else if ( blendSrcBits == GLS_SRCBLEND_DST_COLOR && blendDstBits == GLS_DSTBLEND_SRC_COLOR ) {
+			// modulate x2 (a detail / shade stage) -> fog toward 0.5, what leaves the surface as it is. Unfogged, the stage
+			// went on shading ground that had already gone over to the fog colour: the t1l1 countryside kept its shade
+			// where the map's own ground beside it was plain fog (bug-13588)
+			fogColor[0] = fogColor[1] = fogColor[2] = 0.5f;
 		} else if ( !( blendSrcBits == GLS_SRCBLEND_SRC_ALPHA && blendDstBits == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
 			&& !( blendSrcBits == GLS_SRCBLEND_ONE_MINUS_SRC_ALPHA && blendDstBits == GLS_DSTBLEND_SRC_ALPHA ) ) {
 			// gl1 calls this combination unfoggable and leaves fog off
