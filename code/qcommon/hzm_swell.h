@@ -38,6 +38,8 @@ Everything is periodic in 1000 s (the water pass wraps its clock there): every t
 #define HZM_SWELL_FAR1      3600.0f     // ... wholly from here
 #define HZM_SWELL_CAP       20.0f       // the ride: the lift levels off toward this (1.7 ft); a tanh, so no kink at the top
 #define HZM_SWELL_CAPE      24.0f       // ... for a crest this high over the still level it is 0.76 of it
+#define HZM_SWELL_EYE       82.0f       // a standing man's eye over his feet ...
+#define HZM_SWELL_OVER      14.0f       // ... which the ride keeps at least this far over the drawn water (offline: 1.5 million places and times, least 12)
 #define HZM_SWELL_D0        40.0f       // ... not at all in water shallower than this at his feet (waist),
 #define HZM_SWELL_D1        56.0f       // ... fully from this depth (chest)
 
@@ -68,7 +70,7 @@ static float HzmSwell_WaterZ( const hzmSwellSheet_t *s, float y )
 static float HzmSwell_TauX( float x )
 {
 	return x * 0.00025f + 0.9f * (float)sin( x / 1300.0 ) + 0.5f * (float)sin( x / 570.0 ) + 0.36f * (float)sin( x / 431.0 + 1.3 )
-	       + 0.24f * (float)sin( x / 233.0 + 4.1 ) + 0.15f * (float)sin( x / 127.0 + 2.2 );
+	       + 0.24f * (float)sin( x / 233.0 + 4.1 ) + 0.15f * (float)sin( x / 127.0 + 2.2 ) + 0.07f * (float)sin( x / 61.0 + 0.7 );
 }
 
 static float HzmSwell_TauD( float sd )
@@ -76,7 +78,20 @@ static float HzmSwell_TauD( float sd )
 	return 2.0f * (float)sqrt( ( ( sd > 0.0f ? sd : 0.0f ) + 30.0f ) / ( 386.0f * HZM_SWELL_SLOPE ) );
 }
 
-static float HzmSwell_Train( float sd, float tau, float T, float amp, float seed, float t, float env, float per )
+// a crest is not a ruled edge: the height of each wave goes up and down along its length, in hummocks of 210 to 610 u that
+// are its own (their places come from the wave's index), before it breaks and, a little less, while it runs on as a bore
+static float HzmSwell_Crv( float x, float nn, float seed )
+{
+	float a = nn * ( 13.0f / 80.0f ) + seed * 0.7f, b = nn * ( 27.0f / 80.0f ) + 0.3f, c = nn * ( 51.0f / 80.0f ) + 0.6f;
+
+	a -= (float)floor( a );
+	b -= (float)floor( b );
+	c -= (float)floor( c );
+	return 1.0f + 0.24f * (float)sin( x / 97.0 + 6.2831853 * a ) + 0.16f * (float)sin( x / 57.0 + 6.2831853 * b )
+	       + 0.08f * (float)sin( x / 33.0 + 6.2831853 * c );
+}
+
+static float HzmSwell_Train( float x, float sd, float tau, float T, float amp, float seed, float t, float env, float per )
 {
 	float dd  = ( sd > 0.0f ? sd : 0.0f ) + 30.0f;
 	float h   = dd * HZM_SWELL_SLOPE;
@@ -86,14 +101,14 @@ static float HzmSwell_Train( float sd, float tau, float T, float amp, float seed
 	float nn  = n - per * (float)floor( n / per );
 	float rnd = nn * ( 31.0f / 80.0f ) + seed * 0.377f + 0.25f;
 	float g   = (float)pow( 60.0f / ( h > 3.0f ? h : 3.0f ), 0.25f );
-	float Hs, Hb, r, brk, H, stp, q, f0, Hsm, Hm;
+	float Hs, Hb, r, brk, H, stp, q, f0, Hsm, Hm, crv = HzmSwell_Crv( x, nn, seed );
 
 	rnd -= (float)floor( rnd );
-	Hs  = amp * ( 0.55f + 0.9f * rnd ) * env * g;
+	Hs  = amp * ( 0.55f + 0.9f * rnd ) * env * g * crv;
 	Hb  = 0.78f * h + 1.0f;
 	r   = Hs / Hb;
 	brk = HzmSwell_Step( 0.92f, 1.12f, r );
-	H   = Hs + ( 0.55f * h + 1.0f - Hs ) * brk;
+	H   = Hs + ( ( 0.55f * h + 1.0f ) * ( 0.3f + 0.7f * crv ) - Hs ) * brk;
 	stp = r < 0.0f ? 0.0f : ( r > 1.1f ? 1.1f : r );
 	q   = p + ( 0.10f + 0.10f * brk ) * stp * (float)sin( 6.2831853 * p );
 	f0  = (float)pow( 0.5f + 0.5f * (float)cos( 6.2831853 * q ), 1.0f + 3.0f * stp );
@@ -129,14 +144,27 @@ static float HzmSwell_Eta( const hzmSwellSheet_t *s, float x, float y, double ti
 	tau = HzmSwell_TauD( sd ) + HzmSwell_TauX( x );
 	e1  = 1.0f + 0.09f * (float)sin( x / 489.7 + 0.0816814 * t );
 	e2  = 1.0f + 0.09f * (float)sin( x / 367.0 - 0.0565487 * t + 2.0 );
-	hh  = HzmSwell_Train( sd, tau, 6.25f, 21.0f, 0.0f, t, e1, 160.0f )
-	    + HzmSwell_Train( sd, tau, 12.5f, 9.0f, 0.0f, t, e2, 80.0f )
-	    + HzmSwell_Train( sd, tau, 6.25f, 6.0f, 0.5f, t, 0.5f * ( e1 + e2 ), 160.0f );
+	hh  = HzmSwell_Train( x, sd, tau, 6.25f, 21.0f, 0.0f, t, e1, 160.0f )
+	    + HzmSwell_Train( x, sd, tau, 12.5f, 9.0f, 0.0f, t, e2, 80.0f )
+	    + HzmSwell_Train( x, sd, tau, 6.25f, 6.0f, 0.5f, t, 0.5f * ( e1 + e2 ), 160.0f );
 	hh  = hh * ( 1.0f - open ) * HzmSwell_Step( -32.0f, 40.0f, sd );
 	if ( open > 0.0f ) {
 		hh += open * HzmSwell_Open( x, y, t, sd );
 	}
 	return K * hh;
+}
+
+// how white the crest of the 6.25 s train is at this place: 0 = whole water, 1 = broken. nn: the wave's index (any), as floor(phase)
+static float HzmSwell_Lip( float x, float sd, float n, float t )
+{
+	float h   = ( ( sd > 0.0f ? sd : 0.0f ) + 30.0f ) * HZM_SWELL_SLOPE;
+	float nn  = n - 160.0f * (float)floor( n / 160.0f );
+	float rnd = nn * ( 31.0f / 80.0f ) + 0.25f;
+	float e1  = 1.0f + 0.09f * (float)sin( x / 489.7 + 0.0816814 * t );
+
+	rnd -= (float)floor( rnd );
+	return HzmSwell_Step( 0.86f, 1.12f, 21.0f * ( 0.55f + 0.9f * rnd ) * e1 * (float)pow( 60.0f / ( h > 3.0f ? h : 3.0f ), 0.25f )
+	                                        * HzmSwell_Crv( x, nn, 0.0f ) / ( 0.78f * h + 1.0f ) );
 }
 
 // THE RIDE: how far a standing man with his feet at (x, y, feetZ) is carried up by the swell. Only the part of a crest
@@ -147,13 +175,18 @@ static float HzmSwell_Ride( const hzmSwellSheet_t *s, float x, float y, float fe
 {
 	float eta = HzmSwell_Eta( s, x, y, time, K );
 	float d   = HzmSwell_WaterZ( s, y ) - feetZ;
-	float up  = eta > 0.0f ? eta : 0.0f;
+	float up  = eta > 0.0f ? eta : 0.0f, q;
 
 	if ( etaOut ) {
 		*etaOut = eta;
 	}
-	up = HZM_SWELL_CAP * (float)tanh( up / HZM_SWELL_CAPE );
-	return up * HzmSwell_Step( HZM_SWELL_D0, HZM_SWELL_D1, d ) * ( 1.0f - HzmSwell_Step( 150.0f, 220.0f, d ) );
+	up = HZM_SWELL_CAP * (float)tanh( up / HZM_SWELL_CAPE ) * HzmSwell_Step( HZM_SWELL_D0, HZM_SWELL_D1, d );
+	// a crest that would still close over his eyes carries him higher: as much as keeps them clear of it, eased in (no kink)
+	q  = eta - ( HZM_SWELL_EYE - d ) + HZM_SWELL_OVER - up;
+	if ( d > 8.0f && q > -30.0f ) {
+		up += 5.0f * (float)log( 1.0 + exp( ( q < 200.0f ? q : 200.0f ) / 5.0 ) ) * HzmSwell_Step( -30.0f, -8.0f, q );
+	}
+	return up * ( 1.0f - HzmSwell_Step( 150.0f, 220.0f, d ) );
 }
 
 #endif

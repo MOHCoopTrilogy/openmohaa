@@ -1200,7 +1200,7 @@ not drawn. gl2 only; the client game's ride (cg_hzmSwellRide) reads the same cva
 static cvar_t	*r_hzmWaterSwell;
 static cvar_t	*sv_omahaSwell;
 static cvar_t	*r_hzmWaterSwellK;
-#define HZM_SWELL_CX      43            // cells of the grid along the shore per sheet face (61.5 u on m3l1a)
+#define HZM_SWELL_CX      64            // cells of the grid along the shore per sheet face (41 u on m3l1a: the hummocks along a crest are 210 u and up)
 #define HZM_SWELL_CY      27            // ... and across it (25.8 u)
 #define HZM_SWELL_FACES   32
 typedef struct {

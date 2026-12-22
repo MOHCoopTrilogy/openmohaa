@@ -9359,7 +9359,7 @@ float CG_HzmSwellRide(int num, const vec3_t feet, qboolean can, float headZ)
     if (dt < 0.0f || dt > 0.5f) {
         s_up[num] = target;     // not seen for a while: nothing to ease from
     } else {
-        s_up[num] += (target - s_up[num]) * (1.0f - (float)exp(-dt / 0.10f));
+        s_up[num] += (target - s_up[num]) * (1.0f - (float)exp(-dt / (target > s_up[num] ? 0.05f : 0.10f)));     // up quickly: the crest does not wait
     }
     return s_up[num];
 }
@@ -9385,6 +9385,118 @@ void CG_HzmSwellLiftPoint(vec3_t p)
 {
     if (CG_HzmSwellOn(NULL) && p[1] < s_swSheet.edgeY && fabs(p[2] - HzmSwell_WaterZ(&s_swSheet, p[1])) < 10.0f) {
         p[2] += HzmSwell_Eta(&s_swSheet, p[0], p[1], cg.time * 0.001, s_swK);
+    }
+}
+
+/*
+HZM [omahawater 2026-12-22, coordinator: "a little spray or mist at the lip"] SPRAY OFF THE BREAKING CRESTS. Nothing is
+stored: which puffs there are, where and how old, follows from the clock and the swell's own formula (hzm_swell.h), so it
+runs the same in a demo and on every client. Every 46 u along the shore within reach of the eye the place of each crest is
+solved for; where that crest is breaking, up to two puffs rise off its lip, hang and fall behind it. Polys, soft-edged
+own images (scripts/coop_surfspray.shader). cg_hzmSwellSpray 0 = none.
+*/
+#define HZM_SPRAY_STEP 46.0f
+#define HZM_SPRAY_LIFE 1.1f
+void CG_HzmSurfSpray(void)
+{
+    static cvar_t   *pOn = NULL;
+    qhandle_t        sh[3];
+    float            t, ex, ey;
+    int              i, i0, w, j, k, polys = 0;
+
+    if (!pOn) {
+        pOn = cgi.Cvar_Get("cg_hzmSwellSpray", "1", 0);
+    }
+    if (pOn->value <= 0.0f || !CG_HzmSwellOn(NULL)) {
+        return;
+    }
+    ex = cg.refdef.vieworg[0];
+    ey = cg.refdef.vieworg[1];
+    if (ey < s_swSheet.seamY - 1400.0f || ey > s_swSheet.edgeY + 1400.0f) {
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        sh[i] = cgi.R_RegisterShader(va("coop_surfspray%d", i + 1));     // a name lookup; never a handle kept across a renderer restart
+    }
+    t  = (float)(cg.time % 1000000) * 0.001f;
+    i0 = (int)floor(ex / HZM_SPRAY_STEP);
+    for (i = i0 - 26; i <= i0 + 26; i++) {
+        float x0   = (i + 0.5f) * HZM_SPRAY_STEP;
+        float base = (t + HzmSwell_TauX(x0)) / 6.25f;
+        float n0   = (float)ceil(base + HzmSwell_TauD(0.0f) / 6.25f);
+
+        for (w = 0; w < 4; w++) {
+            float n    = n0 + w;
+            float half = (n - base) * 6.25f * 0.5f;     // the crest of wave n is where the travel time has run up to it
+            float sd   = half * half * 386.0f * HZM_SWELL_SLOPE - 30.0f;
+            float lip;
+
+            if (sd < 90.0f) {
+                continue;
+            }
+            if (sd > 1500.0f) {
+                break;
+            }
+            lip = HzmSwell_Lip(x0, sd, n, t);
+            if (lip < 0.05f) {
+                continue;
+            }
+            for (j = 0; j < 2; j++) {
+                float      ph = t / HZM_SPRAY_LIFE + 0.5f * j + 0.6180340f * i + 0.31f * n;
+                float      cy = (float)floor(ph), a = ph - cy;
+                float      h1 = 43758.5453f * (float)sin(i * 12.9898 + cy * 4.1414 + j * 1.7), h2 = 24634.6345f * (float)sin(i * 39.3468 + cy * 7.233 + n * 2.1);
+                float      size, al, dist, c, s, rot;
+                vec3_t     o, d, r, u;
+                polyVert_t v[4];
+
+                h1 -= (float)floor(h1);
+                h2 -= (float)floor(h2);
+                if (h1 > 0.30f + 0.55f * lip) {
+                    continue;     // it comes off in places, not off the whole crest
+                }
+                size = (9.0f + 24.0f * a) * (0.7f + 0.7f * h2) * (sd > 420.0f ? 1.0f : 0.45f + 0.55f * sd / 420.0f);
+                o[0] = x0 + (h2 - 0.5f) * HZM_SPRAY_STEP;
+                o[1] = s_swSheet.edgeY - HZM_SWELL_EDGE_IN - sd - 34.0f * a + (h1 - 0.5f) * 14.0f;     // the crest runs on, the spray stays behind
+                o[2] = HzmSwell_WaterZ(&s_swSheet, o[1]) + HzmSwell_Eta(&s_swSheet, o[0], o[1] + 34.0f * a, cg.time * 0.001, s_swK)
+                     + size * 0.35f + (30.0f * a - 24.0f * a * a) * (0.5f + h1);
+                VectorSubtract(o, cg.refdef.vieworg, d);
+                dist = VectorLength(d);
+                if (dist > 1500.0f || dist < 30.0f || DotProduct(d, cg.refdef.viewaxis[0]) < 0.0f) {
+                    continue;
+                }
+                al = 0.46f * lip * (float)pow(sin(3.14159265 * a), 0.7) * (1.0f - 0.35f * a) * pOn->value;
+                al *= HzmSwell_Step(30.0f, 150.0f, dist) * (1.0f - HzmSwell_Step(900.0f, 1500.0f, dist));
+                if (al < 0.01f) {
+                    continue;
+                }
+                if (al > 1.0f) {
+                    al = 1.0f;
+                }
+                rot = 6.2831853f * h1 + (h2 - 0.5f) * a;
+                c   = (float)cos(rot) * size;
+                s   = (float)sin(rot) * size;
+                for (k = 0; k < 3; k++) {
+                    r[k] = cg.refdef.viewaxis[1][k] * c + cg.refdef.viewaxis[2][k] * s;
+                    u[k] = cg.refdef.viewaxis[2][k] * c - cg.refdef.viewaxis[1][k] * s;
+                }
+                for (k = 0; k < 4; k++) {
+                    float su = (k == 1 || k == 2) ? 1.0f : -1.0f, sv = (k >= 2) ? 1.0f : -1.0f;
+
+                    VectorMA(o, su, r, v[k].xyz);
+                    VectorMA(v[k].xyz, sv, u, v[k].xyz);
+                    v[k].st[0]       = su > 0.0f ? 1.0f : 0.0f;
+                    v[k].st[1]       = sv > 0.0f ? 1.0f : 0.0f;
+                    v[k].modulate[0] = 196;
+                    v[k].modulate[1] = 202;
+                    v[k].modulate[2] = 201;
+                    v[k].modulate[3] = (byte)(al * 255.0f);
+                }
+                cgi.R_AddPolyToScene(sh[(int)(h2 * 2.999f)], 4, v, 0);
+                if (++polys >= 160) {
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -11947,6 +12059,7 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         CG_AddPacketEntities(); // after calcViewValues, so predicted player state is correct
         CG_AddMarks();
         CG_AddFootprints(); // HZM coop footprints (own pool, own toggle)
+        CG_HzmSurfSpray();  // HZM Omaha swell: spray off the breaking crests
         CG_CoopSquadAddScene(); // HZM coop [squad commands 2026-11-16] the placement marker on the ground
     }
 

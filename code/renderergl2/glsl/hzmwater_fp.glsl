@@ -252,7 +252,11 @@ float HzmDbgOff(float bit)
 {
 	return (mod(floor(u_HzmFx1.z / bit), 2.0) >= 1.0) ? 0.0 : 1.0;
 }
-vec4 HzmSurfTrain(float d, float tau, float T, float amp, float seed, float t, float sl, float env)
+// [omahawater, swell as real height] the last train looked at: x = distance from its crest in wave fractions (< 0 = in front),
+// y = broken 0..1, z = how near to breaking, w = its random number; hzmSwDx = the slope of its height along the shore
+vec4  hzmSwTr;
+float hzmSwDx;
+vec4 HzmSurfTrain(float x, float d, float tau, float T, float amp, float seed, float t, float sl, float env)
 {
 	float dd    = max(d, 0.0) + 30.0;
 	float h     = dd * sl;
@@ -267,11 +271,21 @@ vec4 HzmSurfTrain(float d, float tau, float T, float amp, float seed, float t, f
 	float p     = ph - floor(ph);
 	float per   = (T > 10.0) ? 80.0 : 160.0;
 	float rnd   = swl ? fract((n - per * floor(n / per)) * (31.0 / 80.0) + seed * 0.377 + 0.25) : fract(sin(n * 12.9898 + seed * 78.233) * 43758.5453);
-	float Hs    = amp * (0.55 + 0.9 * rnd) * env * pow(60.0 / max(h, 3.0), 0.25);
+	float crv   = 1.0;
+	float crd   = 0.0;
+	if (swl)
+	{
+		// HzmSwell_Crv: each wave's height goes up and down along its crest
+		float nn  = n - per * floor(n / per);
+		vec3  cph = 6.2831853 * fract(vec3(nn * (13.0 / 80.0) + seed * 0.7, nn * (27.0 / 80.0) + 0.3, nn * (51.0 / 80.0) + 0.6)) + x * vec3(1.0 / 97.0, 1.0 / 57.0, 1.0 / 33.0);
+		crv = 1.0 + 0.24 * sin(cph.x) + 0.16 * sin(cph.y) + 0.08 * sin(cph.z);
+		crd = 0.24 / 97.0 * cos(cph.x) + 0.16 / 57.0 * cos(cph.y) + 0.08 / 33.0 * cos(cph.z);
+	}
+	float Hs    = amp * (0.55 + 0.9 * rnd) * env * crv * pow(60.0 / max(h, 3.0), 0.25);
 	float Hb    = 0.78 * h + 1.0;
 	float r     = Hs / Hb;
 	float brk   = smoothstep(0.92, 1.12, r);
-	float H     = mix(Hs, 0.55 * h + 1.0, brk);
+	float H     = mix(Hs, (0.55 * h + 1.0) * (0.3 + 0.7 * crv), brk);
 	float stp   = clamp(r, 0.0, 1.1);
 	// crest at p = 0 / 1; p rises seaward, so the shoreward FRONT is p -> 1. Lean the crest forward as it steepens.
 	float q     = p + (0.10 + 0.10 * brk) * stp * sin(6.2831853 * p);
@@ -292,6 +306,8 @@ vec4 HzmSurfTrain(float d, float tau, float T, float amp, float seed, float t, f
 		float Hsm = amp * env * pow(60.0 / max(h, 3.0), 0.25);
 		hgt = H * f0 - 0.35 * mix(Hsm, 0.55 * h + 1.0, smoothstep(0.92, 1.12, Hsm / Hb));
 	}
+	hzmSwTr = vec4(a, brk, stp, rnd);
+	hzmSwDx = H * f0 * crd / crv;
 	return vec4(hgt, H * dfdd, max(lip * HzmDbgOff(1.0), front * HzmDbgOff(2.0)), white * HzmDbgOff(4.0));
 }
 
@@ -646,6 +662,13 @@ void main()
 			vec2  s4 = texture2D(u_HzmRippleMap, P.xy / 230.0 + vec2(0.021, 0.047) * t).xy * 2.0 - vec2(1.0);
 			vec2  s5 = texture2D(u_HzmRippleMap, vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660) / 97.0 - vec2(0.050, 0.031) * t).xy * 2.0 - vec2(1.0);
 			ch = ch * 2.3 + (s4 * 0.12 + s5 * 0.08) * nearB * mm;
+			if (u_HzmFx1.w != 0.0 && dist < 320.0)
+			{
+				// the swell lifts the water to within a yard of the eye: two finer layers there, or the face of a wave is a blur
+				vec2 s6 = texture2D(u_HzmRippleMap, vec2(P.x * 0.9396 + P.y * 0.3420, P.y * 0.9396 - P.x * 0.3420) / 41.0 + vec2(0.060, 0.110) * t).xy * 2.0 - vec2(1.0);
+				vec2 s7 = texture2D(u_HzmRippleMap, vec2(P.x * 0.7660 - P.y * 0.6428, P.x * 0.6428 + P.y * 0.7660) / 17.0 - vec2(0.130, 0.090) * t).xy * 2.0 - vec2(1.0);
+				ch += (s6 * 0.16 * (1.0 - smoothstep(120.0, 320.0, dist)) + s7 * 0.11 * (1.0 - smoothstep(50.0, 160.0, dist))) * mm;
+			}
 		}
 		float calmW  = 0.0;
 		if (u_HzmFx0.y > 0.5)
@@ -688,6 +711,8 @@ void main()
 		// no water: only the sand it wetted (darker, glossy while fresh) and the foam line the run-up left.
 		float surfF = 0.0;
 		float surfK = 0.0;
+		float swEta   = 0.0;      // the swell as real height: how high this water stands over its still level
+		float swShade = 1.0;      // ... light and dark in its foam
 		vec2  surfN = vec2(0.0);
 		bool  beach  = u_HzmFx2.x > 0.5;
 		float sd     = 1.0e5;     // seaward distance from the still-water edge
@@ -713,17 +738,20 @@ void main()
 				// (three more sines in place of the noise row): the foam sits on the crest the geometry raises
 				bool  swlM = u_HzmFx1.w != 0.0;
 				float tauX = P.x * 0.00025 + 0.9 * sin(P.x / 1300.0) + 0.5 * sin(P.x / 570.0)
-				           + (swlM ? 0.36 * sin(P.x / 431.0 + 1.3) + 0.24 * sin(P.x / 233.0 + 4.1) + 0.15 * sin(P.x / 127.0 + 2.2)
+				           + (swlM ? 0.36 * sin(P.x / 431.0 + 1.3) + 0.24 * sin(P.x / 233.0 + 4.1) + 0.15 * sin(P.x / 127.0 + 2.2) + 0.07 * sin(P.x / 61.0 + 0.7)
 				                   : 2.4 * (texture2D(u_HzmFloeMap, vec2(P.x / 2600.0, 0.47)).g - 0.5));
 				// (tauX bends the crest line over hundreds of units; over the 300 u a wading man sees, the white water of a
 				// bore had two dead-straight edges. In the shallows each stretch of some 100-250 u runs a little ahead or behind)
-				float tauS = (texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 230.0, 0.19 + P.y / 2100.0))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 97.0 + 0.4, 0.71 + P.y / 1300.0))).g - 0.8) * 3.2 * (1.0 - smoothstep(250.0, 900.0, sd)) * HzmDbgOff(512.0) * (swlM ? 0.3 : 1.0);     // the noise is mean 0.5 sd 0.11: x 3.2 = about 0.4 s either way, 16 u of travel in the shallows (x 0.55 moved the edge 3 u: seen, still ruled)
+				float tauS = (texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 230.0, 0.19 + P.y / 2100.0))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 97.0 + 0.4, 0.71 + P.y / 1300.0))).g - 0.8) * 3.2 * (1.0 - smoothstep(250.0, 900.0, sd)) * HzmDbgOff(512.0) * (swlM ? 0.0 : 1.0);     // the noise is mean 0.5 sd 0.11: x 3.2 = about 0.4 s either way, 16 u of travel in the shallows (x 0.55 moved the edge 3 u: seen, still ruled)
 				float tau = HzmSurfTau(sd, sl) + tauX + tauS;
 				float en1 = swlM ? 1.0 + 0.09 * sin(P.x / 489.7 + 0.0816814 * t) : 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 3100.0 + 0.013 * t, 0.31)).r;
 				float en2 = swlM ? 1.0 + 0.09 * sin(P.x / 367.0 - 0.0565487 * t + 2.0) : 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 2300.0 - 0.009 * t, 0.67)).g;
-				vec4  w1  = HzmSurfTrain(sd, tau, 6.25, 21.0, 0.0, t, sl, en1);
-				vec4  w2  = HzmSurfTrain(sd, tau, 12.5, 9.0, 0.0, t, sl, en2) * HzmDbgOff(2048.0);
-				vec4  w3  = HzmSurfTrain(sd, tau, 6.25, 6.0, 0.5, t, sl, 0.5 * (en1 + en2)) * HzmDbgOff(4096.0);
+				vec4  w1  = HzmSurfTrain(P.x, sd, tau, 6.25, 21.0, 0.0, t, sl, en1);
+				vec4  tr1 = hzmSwTr;
+				float dxS = hzmSwDx;
+				vec4  w2  = HzmSurfTrain(P.x, sd, tau, 12.5, 9.0, 0.0, t, sl, en2) * HzmDbgOff(2048.0);
+				dxS += hzmSwDx;
+				vec4  w3  = HzmSurfTrain(P.x, sd, tau, 6.25, 6.0, 0.5, t, sl, 0.5 * (en1 + en2)) * HzmDbgOff(4096.0);
 				float aaS = 1.0 - smoothstep(2.5, 6.0, max(myD, 1.0) / max(u_HzmCont4.x, 1.0));
 				surfK = 1.0 - smoothstep(farA, farB, sd);
 				float qh  = fract((t + tau) / 6.25);
@@ -804,6 +832,44 @@ void main()
 				// [omahawater] thick foam was solid white with hard-rimmed holes (flaking paint from straight above): it is mottled now,
 				// thinner where the cells open, and only the thickest of it leaves the lace behind
 				surfF = mix(surfF, surfF * mix(smoothstep(0.35, 1.0, 1.0 - abs(fd - 0.5) * 4.5) * 1.5, mix(0.42, 1.12, smoothstep(0.10, 0.90, fd + (surfF - 0.5) * 0.6)), smoothstep(0.38, 0.88, surfF)), fdK);
+				if (swlM)
+				{
+					// THE SWELL AS REAL HEIGHT. The slope in the lighting is the slope of the surface that is drawn: full height
+					// scale, along the shore too, and not faded out for a low eye (it was: the back of a crest was lit as flat
+					// water, a mirror at that angle - smooth pale sheets behind every wave)
+					float Ks  = (abs(u_HzmFx1.w) > 50.0) ? abs(u_HzmFx1.w) - 100.0 : abs(u_HzmFx1.w);
+					float cS  = sqrt(386.0 * (max(sd, 0.0) + 30.0) * sl);
+					float dTx = 0.00025 + 0.9 / 1300.0 * cos(P.x / 1300.0) + 0.5 / 570.0 * cos(P.x / 570.0) + 0.36 / 431.0 * cos(P.x / 431.0 + 1.3)
+					          + 0.24 / 233.0 * cos(P.x / 233.0 + 4.1) + 0.15 / 127.0 * cos(P.x / 127.0 + 2.2) + 0.07 / 61.0 * cos(P.x / 61.0 + 0.7);
+					float sD  = w1.y + w2.y + w3.y;
+					surfN = vec2(-(sD * cS * dTx + dxS + hzmSwDx), sD) * Ks * surfK * swThin * (1.0 - smoothstep(6.0, 16.0, max(myD, 1.0) / max(u_HzmCont4.x, 1.0))) * HzmDbgOff(32.0);
+					swEta = (w1.x + w2.x + w3.x) * Ks * surfK;
+					// FOAM BY COVERAGE. How much of the water is white is one smooth number: nearly all of it at the lip of a broken
+					// crest, falling away down the face, a long thinning trail behind, old patches in the wash. A torn noise
+					// is cut at that level, so dense foam is solid with holes and thin foam is scattered rags - no lines
+					float uS   = tr1.x * cS * 6.25;     // units behind the crest (< 0 = down the front)
+					float nT   = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 74.0, 0.37 + 0.05 * t))).r;     // how far each tongue of it has slid
+					float Lf   = (24.0 + 50.0 * tr1.y) * clamp(1.0 + (nT - 0.5) * 5.0, 0.35, 1.8);
+					float dnS  = -uS / Lf;
+					float lipS = smoothstep(0.76, 0.98, tr1.z) * (1.0 - tr1.y) * exp(-(uS + 3.0) * (uS + 3.0) / 170.0) * HzmDbgOff(1.0);
+					float facS = tr1.y * smoothstep(-0.55, -0.10, dnS) * (1.0 - smoothstep(0.25, 1.20, dnS)) * HzmDbgOff(2.0);
+					float bckS = tr1.y * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
+					float cov  = max(max(lipS * 0.84, facS * 1.06), max(bckS, 0.45 * (w2.w + w3.w))) * edgeK;
+					cov = max(cov, 0.21 * (1.0 - smoothstep(250.0, 1300.0, sd)) * smoothstep(20.0, 160.0, sd) * HzmDbgOff(4.0));
+					vec2  qA   = vec2(P.x / 88.0 + 0.37 * floor((t + tau) / 6.25 + 0.5), uS / 61.0 + 0.5 * t);     // on the face it slides down with the breaker, each wave its own
+					float nA1  = texture2D(u_HzmFloeMap, HzmSm(qA)).g;
+					float nFr  = 0.62 * nA1 + 0.38 * texture2D(u_HzmFloeMap, HzmSm(vec2(qA.y * 1.9 + nA1 * 0.5, qA.x * 2.3 - nA1 * 0.5))).r;
+					float nB1  = texture2D(u_HzmFloeMap, HzmSm(P.xy / vec2(205.0, 162.0) + vec2(0.003, 0.006) * t)).b;
+					float nB2  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 58.0 + nB1 * 0.6, P.y / 210.0 + 0.006 * t))).r;     // drawn out along the run of the water
+					float nBk  = 0.36 * nB1 + 0.32 * nB2 + 0.32 * texture2D(u_HzmFloeMap, HzmSm(qS / 71.0 + vec2(nB1, -nB1) * 0.7 + vec2(-0.004, 0.006) * t)).g;
+					float nzS  = clamp(0.5 + (mix(nFr, nBk, smoothstep(-10.0, 24.0, uS)) - 0.5) * 4.0, 0.0, 1.0);
+					nzS = mix(nzS, fd, 0.40 * fdK);
+					float wS   = 0.11 + 0.22 * smoothstep(300.0, 1600.0, dist);
+					float fmS  = smoothstep(1.0 - cov - wS, 1.0 - cov + wS, nzS) * smoothstep(0.0, 0.12, cov);
+					surfF = fmS * (0.52 + 0.48 * smoothstep(0.15, 0.80, cov)) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
+					surfF = max(surfF, swFoam) * mix(1.0, 0.42, smoothstep(500.0, 2600.0, dist));
+					swShade = mix(1.0, 0.70 + 0.42 * mix(0.5, fd, fdK) + 0.18 * nzS, smoothstep(0.05, 0.4, surfF));     // bubbles and hollows in it: never one flat white
+				}
 				surfF *= HzmDbgOff(64.0);
 			}
 		}
@@ -842,6 +908,14 @@ void main()
 		float faceK = 0.0;     // the beach: + = this face of the chop is turned up to the sky, - = turned to the eye
 		float Fc    = min(0.02 + 0.98 * pow(1.0 - ndvC, 5.0), beach ? 0.42 : 0.80);     // the beach: a rough sea is never the mirror a flat sheet is at a low eye (it went white from the waterline out)
 
+		if (beach && u_HzmFx1.w != 0.0)
+		{
+			// rough water at a low angle: the mirror share levels off softly, so every ripple and slope still shows in it (cut off
+			// at a cap, the whole sheet lay at the cap: one flat pale tone)
+			float m5 = pow(1.0 - max(dot(Nn, E) * 0.92 + 0.08, 0.02), 4.0);
+			Fc = 0.03 + 0.50 * m5 / (0.50 + 0.50 * m5);
+			Fc *= mix(0.62, 1.0, smoothstep(0.0, 0.30, E.z + 0.12));
+		}
 		// [2026-11-13, user decision 'rework water'] looking straight down shows the deep body colour, lifting only 35 % toward the lighter
 		// scattering one at grazing, so the middle distance does not turn grey (it was shallow straight down, deep at grazing). COLD preset only: Omaha keeps its presets exactly. The first
 		// pass also made steep views see-through and grazing a near-mirror (cap 0.92); both read lighter, not darker, and are gone.
@@ -862,7 +936,13 @@ void main()
 			bb *= 1.0 + 0.30 * pow(1.0 - ndvC, 1.5);
 			float farK = 1.0 - smoothstep(1500.0, 4200.0, dist);     // toward the horizon the rows of crests even out (they read as a ruled pattern from the bluff) and the haze takes them
 			bb *= mix(1.0, 0.62 + 0.76 * crest, (0.25 + 0.75 * farK) * (beach ? HzmDbgOff(16384.0) : 1.0));
-			float fce = dot(ch + sw, vec2(0.45, 0.80)) * 3.2;
+			if (u_HzmFx1.w != 0.0)
+			{
+				// light through the water: a crest is thin and glows green, a trough is deep and dark
+				bb *= 0.98 + 0.40 * smoothstep(-8.0, 30.0, swEta);
+				bb += vec3(0.008, 0.036, 0.030) * smoothstep(10.0, 34.0, swEta);
+			}
+			float fce = dot(ch + sw + surfN * 0.35, vec2(0.45, 0.80)) * 3.2;
 			faceK = clamp(fce, -0.38, 0.65) * (0.35 + 0.65 * farK);
 			bb *= 1.0 + faceK;     // the faces of the chop: lit toward the sky, dark toward the eye
 			bb += u_HzmWetSkyH.rgb * 0.085 * smoothstep(0.25, 0.75, fce) * farK;     // sky light on the faces turned up to it: a sea under cloud glints, it is not oil
@@ -1255,7 +1335,7 @@ void main()
 		vec3  wPre = wcol;
 		bool  bfOld = beach && HzmDbgOff(131072.0) < 0.5;
 		float bfK  = min(bldK * 1.2, 1.0);
-		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70 * mix(vec3(1.0), bfOld ? vec3(1.0, 0.74, 0.72) : vec3(0.62, 0.36, 0.34), bfK), clamp(surfF, 0.0, 0.86))
+		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70 * mix(vec3(1.0), bfOld ? vec3(1.0, 0.74, 0.72) : vec3(0.62, 0.36, 0.34), bfK) * swShade, clamp(surfF, 0.0, 0.86))
 		             : mix(wcol, mix(envc, vec3(0.80, 0.81, 0.80), 0.45) * 0.68, surfF * 0.65);
 		if (beach && !bfOld && bldK > 0.0 && wcol.r > wPre.r)
 		{

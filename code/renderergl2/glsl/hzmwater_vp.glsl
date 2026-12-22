@@ -90,20 +90,23 @@ float HzmSwStep(float a, float b, float x)
 	float t = clamp((x - a) / (b - a), 0.0, 1.0);
 	return t * t * (3.0 - 2.0 * t);
 }
-float HzmSwTrain(float sd, float tau, float T, float amp, float seed, float t, float env, float per)
+float HzmSwTrain(float x, float sd, float tau, float T, float amp, float seed, float t, float env, float per)
 {
 	float dd  = max(sd, 0.0) + 30.0;
 	float h   = dd * u_HzmFx2.z;
 	float ph  = (t + tau) / T + seed;
 	float n   = floor(ph + 0.5);
 	float p   = ph - floor(ph);
-	float rnd = fract((n - per * floor(n / per)) * (31.0 / 80.0) + seed * 0.377 + 0.25);
+	float nn  = n - per * floor(n / per);
+	float rnd = fract(nn * (31.0 / 80.0) + seed * 0.377 + 0.25);
+	vec3  cph = 6.2831853 * fract(vec3(nn * (13.0 / 80.0) + seed * 0.7, nn * (27.0 / 80.0) + 0.3, nn * (51.0 / 80.0) + 0.6));
+	float crv = 1.0 + 0.24 * sin(x / 97.0 + cph.x) + 0.16 * sin(x / 57.0 + cph.y) + 0.08 * sin(x / 33.0 + cph.z);     // HzmSwell_Crv: the height along the crest
 	float g   = pow(60.0 / max(h, 3.0), 0.25);
-	float Hs  = amp * (0.55 + 0.9 * rnd) * env * g;
+	float Hs  = amp * (0.55 + 0.9 * rnd) * env * g * crv;
 	float Hb  = 0.78 * h + 1.0;
 	float r   = Hs / Hb;
 	float brk = HzmSwStep(0.92, 1.12, r);
-	float H   = mix(Hs, 0.55 * h + 1.0, brk);
+	float H   = mix(Hs, (0.55 * h + 1.0) * (0.3 + 0.7 * crv), brk);
 	float stp = clamp(r, 0.0, 1.1);
 	float q   = p + (0.10 + 0.10 * brk) * stp * sin(6.2831853 * p);
 	float f0  = pow(0.5 + 0.5 * cos(6.2831853 * q), 1.0 + 3.0 * stp);
@@ -132,11 +135,11 @@ float HzmSwEta(vec2 w, float t)
 		}
 	}
 	float tau = 2.0 * sqrt((max(sd, 0.0) + 30.0) / (386.0 * u_HzmFx2.z))
-	          + w.x * 0.00025 + 0.9 * sin(w.x / 1300.0) + 0.5 * sin(w.x / 570.0) + 0.36 * sin(w.x / 431.0 + 1.3) + 0.24 * sin(w.x / 233.0 + 4.1) + 0.15 * sin(w.x / 127.0 + 2.2);
+	          + w.x * 0.00025 + 0.9 * sin(w.x / 1300.0) + 0.5 * sin(w.x / 570.0) + 0.36 * sin(w.x / 431.0 + 1.3) + 0.24 * sin(w.x / 233.0 + 4.1) + 0.15 * sin(w.x / 127.0 + 2.2) + 0.07 * sin(w.x / 61.0 + 0.7);
 	float e1  = 1.0 + 0.09 * sin(w.x / 489.7 + 0.0816814 * t);
 	float e2  = 1.0 + 0.09 * sin(w.x / 367.0 - 0.0565487 * t + 2.0);
-	float tr  = HzmSwTrain(sd, tau, 6.25, 21.0, 0.0, t, e1, 160.0) + HzmSwTrain(sd, tau, 12.5, 9.0, 0.0, t, e2, 80.0)
-	          + HzmSwTrain(sd, tau, 6.25, 6.0, 0.5, t, 0.5 * (e1 + e2), 160.0);
+	float tr  = HzmSwTrain(w.x, sd, tau, 6.25, 21.0, 0.0, t, e1, 160.0) + HzmSwTrain(w.x, sd, tau, 12.5, 9.0, 0.0, t, e2, 80.0)
+	          + HzmSwTrain(w.x, sd, tau, 6.25, 6.0, 0.5, t, 0.5 * (e1 + e2), 160.0);
 	return hh + tr * (1.0 - far) * HzmSwStep(-32.0, 40.0, sd);
 }
 
