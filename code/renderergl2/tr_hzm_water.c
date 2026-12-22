@@ -1412,9 +1412,13 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
 	dx = x - eye[0];
 	dy = y - eye[1];
 	nNew = 1.0f / ( 1.0f + ( dx * dx + dy * dy ) / ( 600.0f * 600.0f ) );
-	if ( bestW > 0.25f && bestS > 0.35f * 0.7f * nNew ) {
+	// [2026-12-22] 0.35 -> 0.8 of the new wound's own weight (it starts at 0.7). At 0.35 a man hit 200 u in front of
+	// the eye lost to every fed cloud nearer than 1400 u: on the landing that is all six, for the first half minute. At
+	// 0.8 he takes the cloud that counts least unless all six count for more than he will; men hit together still
+	// cannot steal one slot from each other (each would have to count a quarter more than the one before).
+	if ( bestW > 0.25f && bestS > 0.8f * 0.7f * nNew ) {
 		if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
-			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD no slot for %.0f %.0f (weakest %.2f, at the eye %.3f against %.3f)\n", x, y, bestW, bestS, 0.7f * nNew );
+			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD no slot for %.0f %.0f (weakest %.2f, at the eye %.3f against %.3f)\n", x, y, bestW, bestS, 0.8f * 0.7f * nNew );
 		}
 		return;
 	}
