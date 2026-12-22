@@ -246,7 +246,8 @@ float HzmSurfTau(float d, float sl)
 // 2 the white front of a broken one, 4 the white water trailing behind it, 8 the run-up foam (edge and lace), 16 the foam
 // line left on the sand, 32 the wave slope in the lighting, 64 all surf foam, 128 the whole surf zone, 256 the cell pattern
 // in the foam, 512 the stretches that run ahead or behind in the shallows, 1024 the breaking in staggered bands, 2048 the
-// second wave train (12.5 s), 4096 the third (6.25 s, half a period on)
+// second wave train (12.5 s), 4096 the third (6.25 s, half a period on). Outside the surf zone's own drawing: 8192 the
+// whitecaps on the swell crests, 16384 the light and dark of the swell on the water's body
 float HzmDbgOff(float bit)
 {
 	return (mod(floor(u_HzmFx1.z / bit), 2.0) >= 1.0) ? 0.0 : 1.0;
@@ -815,7 +816,7 @@ void main()
 			vec3  bb = mix(u_HzmCold2.rgb * vec3(0.90, 0.90, 0.75), u_HzmCold1.rgb * vec3(1.50, 1.72, 1.50), kd);     // offshore: deep grey-green, not black
 			bb *= 1.0 + 0.30 * pow(1.0 - ndvC, 1.5);
 			float farK = 1.0 - smoothstep(1500.0, 4200.0, dist);     // toward the horizon the rows of crests even out (they read as a ruled pattern from the bluff) and the haze takes them
-			bb *= mix(1.0, 0.62 + 0.76 * crest, 0.25 + 0.75 * farK);
+			bb *= mix(1.0, 0.62 + 0.76 * crest, (0.25 + 0.75 * farK) * (beach ? HzmDbgOff(16384.0) : 1.0));
 			float fce = dot(ch + sw, vec2(0.45, 0.80)) * 3.2;
 			faceK = clamp(fce, -0.38, 0.65) * (0.35 + 0.65 * farK);
 			bb *= 1.0 + faceK;     // the faces of the chop: lit toward the sky, dark toward the eye
@@ -1092,7 +1093,7 @@ void main()
 			float nW  = texture2D(u_HzmFloeMap, vec2(dot(P.xy, dpw) / 4200.0, dot(P.xy, d1) / 150.0) + vec2(0.19, 0.43)).b;
 			float nH  = texture2D(u_HzmFloeMap, vec2(dot(P.xy, dpw) / 900.0, dot(P.xy, d1) / 70.0) + vec2(0.71, 0.29)).g;     // fine breakup: thin broken lines, not blobs
 			wcap = 0.8 * smoothstep(0.86, 0.99, crest + (nW - 0.5) * 1.3) * smoothstep(0.42, 0.62, nH) * u_HzmCold5.x * clamp(u_HzmCold0.z / 1.8, 0.2, 1.0) * fadeC;
-			wcap *= beach ? 0.45 * smoothstep(500.0, 1400.0, sd) * (1.0 - 0.9 * smoothstep(1300.0, 3800.0, dist)) : 1.0;     // the beach has its own white water inshore; fewer white horses outside
+			wcap *= beach ? 0.45 * smoothstep(500.0, 1400.0, sd) * (1.0 - 0.9 * smoothstep(1300.0, 3800.0, dist)) * HzmDbgOff(8192.0) : 1.0;     // the beach has its own white water inshore; fewer white horses outside
 		}
 		if (u_HzmCold6.y > 0.0 && u_HzmCold5.w > 0.5)
 		{
