@@ -28,6 +28,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "g_spawn.h"
 #include "animationevent.h"
 #include <tiki.h>
+#include <map>
+#include <string>
 
 extern Event EV_Entity_Start;
 
@@ -290,6 +292,23 @@ void Animate::NewAnim(int animnum, int slot, float weight)
 
     edict->s.frameInfo[slot].index = animnum;
     m_iCoopAnimSeq[slot]           = ++m_iCoopAnimSeqNext; // HZM coop [fl-root-eng] the newest clip owns the root
+    if (newanim) {
+        // HZM coop [fl110 bug-13692 probe] which clips the disc men really play (g_hzmFlAnimLog 1; default off)
+        static cvar_t *pFlAnimLog = NULL;
+        if (!pFlAnimLog) {
+            pFlAnimLog = gi.Cvar_Get("g_hzmFlAnimLog", "0", 0);
+        }
+        if (pFlAnimLog->integer && edict->tiki && edict->tiki->name && IsSubclassOfActor() && strstr(edict->tiki->name, "_chr_")) {
+            static std::map<std::string, int> s_flAnimCount;
+            const char *pszA = gi.Anim_NameForNum(edict->tiki, animnum);
+            if (pszA) {
+                int n = ++s_flAnimCount[std::string(pszA)];
+                if (n == 1 || !(n % 200)) {
+                    gi.Printf("^~^~^ FLANIMUSE %s ent %d slot %d n %d\n", pszA, entnum, slot, n);
+                }
+            }
+        }
+    }
     m_fCoopSlotYaw[slot]           = angles[1];             // and moves him in the frame he had when it started
 
     animFlags[slot] = ANIM_LOOP | ANIM_NODELTA | ANIM_NOEXIT;
