@@ -93,6 +93,7 @@ uniform vec4      u_ViewInfo;
 uniform vec4      u_FogDistance;
 uniform vec4      u_FogColorMask;
 uniform vec4      u_HzmParams;
+uniform vec4      u_HzmBlood0;       // [omahawater] w = density of the blood cloud round the eye, 0..1 (0 = none); xyz unused here
 uniform vec2      u_InvTexRes;
 
 varying vec2      var_TexCoords;
@@ -257,6 +258,17 @@ void main()
 
 	c = clamp(c, 0.0, 1.0);
 	c = c * T + silt * (1.0 - T);
+
+	// ---- 6b. [omahawater] THE EYE INSIDE A BLOOD CLOUD (Omaha): a red-brown haze. The cloud is a thing round the eye, not
+	// the whole sea, so it is a veil of fixed depth rather than more murk with range: full on everything beyond the
+	// cloud's reach (about 60 u), thinner on what is nearer. At the core of a fresh cloud the scene keeps 0.79 / 0.50 /
+	// 0.46 of its red / green / blue: the sea bed and the men 150 u off stay readable. Shifting the silt colour alone
+	// (the first form) showed nothing: over a sand bed 30 u down there is next to no murk in view.
+	if (u_HzmBlood0.w > 0.0)
+	{
+		vec3 Tb = exp(-vec3(0.25, 0.75, 0.85) * (u_HzmBlood0.w * a * (1.0 - exp(-dist / 60.0))));
+		c = c * Tb + vec3(0.42, 0.10, 0.07) * (vec3(1.0) - Tb);
+	}
 
 	// ---- 7. motes. Two parallax layers: near ones larger, faster, with more drift; far ones
 	// small and slow. Both drift UP past a sinking camera - subtracting time from the lookup

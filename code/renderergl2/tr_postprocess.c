@@ -2725,15 +2725,6 @@ void RB_HZMExtraFx(FBO_t *srcFbo, ivec4_t srcBox)
 			s1 = 0.155f;
 			s2 = 0.135f;
 		}
-		{
-			// HZM [omahawater] under Omaha's surface inside a blood cloud the murk turns red (tr_hzm_water.c)
-			extern float RB_HZMWaterBloodNear( void );
-			float bk = 0.45f * RB_HZMWaterBloodNear();
-			s0 += ( 0.205f - s0 ) * bk;
-			s1 += ( 0.030f - s1 ) * bk;
-			s2 += ( 0.028f - s2 ) * bk;
-		}
-
 		// blur radius in TEXELS of the SOURCE FBO - which is the space u_InvTexRes is in
 		// (tr_fbo.c:601-602 divides by src->width/height), not the space glConfig.vidWidth is in.
 		// Normalised so the look is resolution-independent: 9 texels at 1080p and the same
@@ -2812,6 +2803,14 @@ void RB_HZMExtraFx(FBO_t *srcFbo, ivec4_t srcBox)
 		GLSL_SetUniformVec4(&tr.underwaterShader, UNIFORM_VIEWINFO,     viewInfo);
 		GLSL_SetUniformVec4(&tr.underwaterShader, UNIFORM_FOGDISTANCE,  absorb);
 		GLSL_SetUniformVec4(&tr.underwaterShader, UNIFORM_FOGCOLORMASK, silt);
+		{
+			// HZM [omahawater] under Omaha's surface inside a blood cloud: a red-brown haze by the cloud's density at the
+			// eye (tr_hzm_water.c RB_HZMWaterBloodNear, 0 off Omaha and with r_hzmWaterBlood 0; underwater_fp step 6b)
+			extern float RB_HZMWaterBloodNear( void );
+			vec4_t bloodEye;
+			VectorSet4(bloodEye, 0.0f, 0.0f, 0.0f, RB_HZMWaterBloodNear());
+			GLSL_SetUniformVec4(&tr.underwaterShader, UNIFORM_HZMBLOOD0, bloodEye);
+		}
 		FBO_SetHzmParams(params);
 
 		FBO_Blit(srcFbo, srcBox, NULL, uwDst, srcBox, &tr.underwaterShader, color, 0);

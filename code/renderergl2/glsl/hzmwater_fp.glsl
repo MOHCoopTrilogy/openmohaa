@@ -846,6 +846,16 @@ void main()
 						float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
 						bldK = smoothstep(0.46, 0.80, bcl) * (0.34 + 0.56 * smoothstep(0.36, 0.74, bn)) * bz;
 					}
+					else if (HzmDbgOff(65536.0) < 0.5)
+					{
+						// debug bit 65536: the form of session dc19 (the densest tops of two noise fields, any width), kept for
+						// a before/after pair inside one session - the water's time differs from session to session
+						float bcl = texture2D(u_HzmFloeMap, HzmSm(P.xy / 760.0 + vec2(0.31, 0.57) + vec2(0.0012, 0.0) * t)).b;
+						float bc2 = texture2D(u_HzmFloeMap, HzmSm(P.xy / 1900.0 + vec2(0.73, 0.18) + vec2(0.0005, 0.0002) * t)).g;
+						float bgr = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 2600.0 + 0.61, P.y / 5200.0 + 0.27))).r;
+						bldK = smoothstep(0.55, 0.67, 0.62 * bcl + 0.38 * bc2 + 0.10 * (bn - 0.5)) * (0.55 + 0.40 * smoothstep(0.36, 0.74, bn))
+						       * mix(0.25, 1.0, smoothstep(0.42, 0.58, bgr)) * bz * bAmt;
+					}
 					else
 					{
 						// [2026-12-22, coordinator] THE BLOOD OF THE WASH UNDER THE LIVE CLOUDS' RULES. It was the densest tops of
@@ -1108,16 +1118,25 @@ void main()
 		{
 			// crest lines: foam only on the swell crests, in streaks along the wave front (noise stretched along it)
 			vec2  dpw = vec2(-d1.y, d1.x);
-			float nW  = texture2D(u_HzmFloeMap, vec2(dot(P.xy, dpw) / 4200.0, dot(P.xy, d1) / 150.0) + vec2(0.19, 0.43)).b;
-			float nH  = texture2D(u_HzmFloeMap, vec2(dot(P.xy, dpw) / 900.0, dot(P.xy, d1) / 70.0) + vec2(0.71, 0.29)).g;     // fine breakup: thin broken lines, not blobs
+			// [2026-12-22, dc20] THE PALE STRIPS WERE THESE WHITECAPS (r_hzmWaterSurfDbg 8192 took every one of them away and
+			// nothing else did; r_hzmSurfProbe named only the water's own surfaces under them). Their noise was drawn out 28:1
+			// along the crest: ruler-straight pale stripes 10..17 u wide and up to 400 u long, beside the wading men and from
+			// above. On the beach now (wcNew): the noise is drawn out 5:1 and 4:1 only, a second gate and a ragged cut every
+			// 130 u break a crest into caps (offline, wcap_sim.py: median half a body length, 99% under 2, longest 2.3; the
+			// old form median 1.4, a third of them over 2, longest 5.9), and none lies within 350 u of the eye (all from
+			// 900 u). Debug bit 32768 = the old form. Other maps keep the old form.
+			bool  wcNew = beach && HzmDbgOff(32768.0) > 0.5;
+			float aC  = dot(P.xy, dpw);
+			float nW  = texture2D(u_HzmFloeMap, vec2(aC / (wcNew ? 700.0 : 4200.0), dot(P.xy, d1) / 150.0) + vec2(0.19, 0.43)).b;
+			vec3  nHv = texture2D(u_HzmFloeMap, vec2(aC / (wcNew ? 260.0 : 900.0), dot(P.xy, d1) / 70.0) + vec2(0.71, 0.29)).rgb;     // fine breakup: thin broken lines, not blobs
+			float nH  = nHv.g;
 			wcap = 0.8 * smoothstep(0.86, 0.99, crest + (nW - 0.5) * 1.3) * smoothstep(0.42, 0.62, nH) * u_HzmCold5.x * clamp(u_HzmCold0.z / 1.8, 0.2, 1.0) * fadeC;
-			// [2026-12-22, dc20] THE PALE STRIPS ARE THESE WHITECAPS (r_hzmWaterSurfDbg 8192 takes every one of them away and
-			// nothing else does; r_hzmSurfProbe names only the water's own two surfaces under them). Their noise is drawn out
-			// 28:1 along the crest: from a low eye far off a thin white crest line, but beside the eye, among the wading men,
-			// a hard pale stripe 10..17 u wide and over 200 u long. STAGED, not the default: with debug bit 32768 none
-			// within 350 u of the eye, all of them from 900 u (the pair has to be filmed before the default changes).
-			wcap *= beach ? 0.45 * smoothstep(500.0, 1400.0, sd) * (1.0 - 0.9 * smoothstep(1300.0, 3800.0, dist)) * HzmDbgOff(8192.0)
-			                * mix(smoothstep(350.0, 900.0, dist), 1.0, HzmDbgOff(32768.0)) : 1.0;     // the beach has its own white water inshore; fewer white horses outside
+			if (wcNew)
+			{
+				wcap *= 1.5 * smoothstep(0.40, 0.56, nHv.r) * smoothstep(0.10, 0.35, abs(sin(3.14159265 * (aC + (nHv.b - 0.5) * 150.0) / 130.0)))
+				        * smoothstep(350.0, 900.0, dist);
+			}
+			wcap *= beach ? 0.45 * smoothstep(500.0, 1400.0, sd) * (1.0 - 0.9 * smoothstep(1300.0, 3800.0, dist)) * HzmDbgOff(8192.0) : 1.0;     // the beach has its own white water inshore; fewer white horses outside
 		}
 		if (u_HzmCold6.y > 0.0 && u_HzmCold5.w > 0.5)
 		{
