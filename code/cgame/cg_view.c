@@ -10630,6 +10630,20 @@ static int CG_CalcViewValues(void)
             cg.currentViewPos[2] += up;
             cg.SoundOrg[2] += up;
         }
+        {   // cg_hzmSwellDbg 1: ten times a second, the clock, where he stands, the drawn surface there and at two fixed
+            // places (two clients' logs can be laid side by side), his lift and how far his eye is over the water
+            static cvar_t *pDbg = NULL;
+            static int     s_next = 0;
+            if (!pDbg) { pDbg = cgi.Cvar_Get("cg_hzmSwellDbg", "0", 0); }
+            if (pDbg->integer && CG_HzmSwellOn(NULL) && (cg.time >= s_next || cg.time < s_next - 1000)) {
+                float wz = HzmSwell_WaterZ(&s_swSheet, ps->origin[1]);
+                float et = CG_HzmSwellEta(ps->origin[0], ps->origin[1]);
+                s_next = cg.time - cg.time % 100 + 100;
+                cgi.Printf("^~^~^ SWELLDBG t=%d at %.0f %.0f feet %.1f eta %.2f lift %.2f eyeover %.1f ground %d fixed %.2f %.2f\n", cg.time,
+                           ps->origin[0], ps->origin[1], ps->origin[2], et, up, cg.refdef.vieworg[2] - wz - et, ps->groundEntityNum,
+                           CG_HzmSwellEta(300.0f, -1950.0f), CG_HzmSwellEta(-900.0f, -5000.0f));
+            }
+        }
     }
 
     if (cg.hyperspace) {
