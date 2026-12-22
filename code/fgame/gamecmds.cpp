@@ -147,7 +147,7 @@ static qboolean G_CoopEntDumpCmd(gentity_t *ent)
             continue;
         }
         gi.Printf(
-            "^~^~^ ENTDUMP ent=%d class=%s targetname=%s model=%s origin=%.0f %.0f %.0f angles=%.0f %.0f client=%d solid=%d nodraw=%d parent=%d\n",
+            "^~^~^ ENTDUMP ent=%d class=%s targetname=%s model=%s origin=%.0f %.0f %.0f angles=%.0f %.0f client=%d solid=%d nodraw=%d parent=%d health=%.0f\n",
             i,
             o->getClassname(),
             o->targetname.length() ? o->targetname.c_str() : "<none>",
@@ -160,7 +160,8 @@ static qboolean G_CoopEntDumpCmd(gentity_t *ent)
             e->client ? 1 : 0,
             (int)e->solid,
             (e->s.renderfx & RF_DONTDRAW) ? 1 : 0,
-            e->s.parent
+            e->s.parent,
+            o->health
         );
         n++;
     }
