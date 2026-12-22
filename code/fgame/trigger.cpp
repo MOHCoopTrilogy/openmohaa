@@ -1967,6 +1967,21 @@ CLASS_DECLARATION(Trigger, TriggerUse, "trigger_use") {
 
 TriggerUse::TriggerUse() {}
 
+/*
+===============
+TriggerUse::setContentsSolid
+
+HZM coop (player report 51C05C, m3l1a: "stuck in the dead radioman"): scripts make a spawned trigger_use `solid` so the
+use trace can end on it, and Entity::setContentsSolid then gave it CONTENTS_BBOX - an invisible block that locks in
+whoever stands where it appears. CONTENTS_WEAPONCLIP is in MASK_USE but in neither MASK_PLAYERSOLID nor
+MASK_MONSTERSOLID: the use key still finds it, players and AI walk through. Brush triggers (SOLID_BSP) are untouched.
+===============
+*/
+void TriggerUse::setContentsSolid(void)
+{
+    setContents(CONTENTS_WEAPONCLIP);
+}
+
 /*****************************************************************************/
 /*QUAKED trigger_sideduse (1 0 0) ? x x NOT_PLAYERS MONSTERS
 
