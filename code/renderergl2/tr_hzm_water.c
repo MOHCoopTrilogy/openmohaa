@@ -1114,7 +1114,7 @@ static struct { const void *tiki; int boat; } s_fxTikiCache[64];
 static int			s_fxTikiN;
 static double		s_fxDbgHitT;
 #define HZM_FX_BLOOD 6
-typedef struct { float x, y, amt; double t0; } hzmFxBlood_t;
+typedef struct { float x, y, amt; double t0; int ent; float tx, ty; double holdT; } hzmFxBlood_t;     // ent: the floating body it belongs to (-1 none); tx ty: where it is being held, until holdT + 6 s
 static hzmFxBlood_t	s_fxBlood[HZM_FX_BLOOD];
 static vec4_t		s_fxBloodU[HZM_FX_BLOOD];
 static double		s_fxDbgBloodT;
@@ -1336,10 +1336,10 @@ feeds the one already there: six clouds, each spreading, drifting along the shor
 (hzmwater_fp HzmBlood). Only hits at the water of the beach maps count: between the sea's outer bound and the land edge
 of the waterline sheet, and from wading depth below the surface to a standing man's chest above it.
 */
-static void HZM_WaterBloodAdd( float x, float y, float z, double now )
+static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
 {
-	int		i, best = 0, farI = -1;
-	float	wz, bestW = 1e30f, farD = 0.0f;
+	int		i, best = 0;
+	float	wz, bestS = 1e30f, bestW = 0.0f, nNew, dx, dy;
 	const float	*eye = backEnd.viewParms.or.origin;
 
 	if ( !s_surfMap || !HZM_WaterSurfOn() ) {
@@ -1355,101 +1355,132 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now )
 	}
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
 		hzmFxBlood_t	*b = &s_fxBlood[i];
-		float			age = (float)( now - b->t0 ), w;
+		float			age = (float)( now - b->t0 ), w, d2, n;
 		qboolean		live = ( b->amt > 0.0f && age >= 0.0f && age < HZM_BLOOD_LIFE );
-		if ( live && ( b->x + 1.4f * age - x ) * ( b->x + 1.4f * age - x ) + ( b->y - y ) * ( b->y - y ) < 90.0f * 90.0f ) {
-			// the same man, or the man next to him: one cloud, fed (and pulled a little toward the new wound)
-			float cx = b->x + 1.4f * age;     // where the cloud is now (it drifts 1.4 u/s along the shore)
-
+		dx = b->x + 1.4f * age - x;
+		dy = b->y - y;
+		d2 = dx * dx + dy * dy;
+		if ( live && ( d2 < 90.0f * 90.0f || ( ent >= 0 && b->ent == ent && d2 < 220.0f * 220.0f ) ) ) {
+			// the same man, or the man next to him: one cloud, fed
 			b->amt = MIN( b->amt + 0.35f, 2.0f );
-			cx += ( x - cx ) * 0.5f;
-			b->y += ( y - b->y ) * 0.5f;
 			// [2026-12-21] a fresh wound makes the cloud young again: the default cloud is gone from the picture at 55 s
 			// (hzmwater_fp HzmBlood), and a slot that was still being fed stayed invisible until it ran out at 80 s
 			if ( age > 8.0f ) {
+				float cx = b->x + 1.4f * age;
 				age = 8.0f;
 				b->t0 = now - 8.0;
+				b->x = cx - 1.4f * age;
 			}
-			b->x = cx - 1.4f * age;
+			// where it is held (HZM_WaterFxFrame eases it there, no jump): on its own body; a cloud no body owns is
+			// adopted by the first body that bleeds into it, or drawn a third of the way to a living man's wound
+			if ( ent >= 0 && ( b->ent < 0 || b->ent == ent ) ) {
+				b->ent = ent;
+				b->tx = x;
+				b->ty = y;
+				b->holdT = now;
+			} else if ( ent < 0 && b->ent < 0 ) {
+				float cx = b->x + 1.4f * age;
+				b->tx = cx + ( x - cx ) * 0.3f;
+				b->ty = b->y + ( y - b->y ) * 0.3f;
+				b->holdT = now;
+			}
 			if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
-				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD feed cloud %d amt %.2f at %.0f %.0f (water %.0f)\n", i, b->amt, cx, b->y, wz );
+				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD feed cloud %d amt %.2f at %.0f %.0f (water %.0f) ent %d\n", i, b->amt, b->x + 1.4f * age, b->y, wz, ent );
 			}
 			return;
 		}
-		// how much of this cloud is still in the picture (hzmwater_fp HzmBlood: it fades out between 28 and 55 s)
+		// how much of this cloud is in the picture: its strength the way the shader fades it (out between 28 and 55 s),
+		// and how near the eye it is
 		w = live ? MIN( b->amt, 1.4f ) * ( 1.0f - Com_Clamp( 0.0f, 1.0f, ( age - 28.0f ) / 27.0f ) ) : -1.0f;
-		if ( w < bestW ) {
+		dx = b->x + 1.4f * age - eye[0];
+		dy = b->y - eye[1];
+		n = 1.0f / ( 1.0f + ( dx * dx + dy * dy ) / ( 600.0f * 600.0f ) );
+		if ( w * n < bestS ) {
+			bestS = w * n;
 			bestW = w;
 			best = i;
 		}
-		if ( live ) {
-			float dx = b->x + 1.4f * age - eye[0], dy = b->y - eye[1], d = sqrtf( dx * dx + dy * dy );
-			if ( d > farD ) {
-				farD = d;
-				farI = i;
-			}
-		}
 	}
-	// [2026-12-21] a slot is taken only from a cloud that is spent or nearly gone from the picture. Taking the weakest
-	// one whatever its strength made men hit at the same time steal one slot from each other: six men hit every 4 s
-	// after the landing, and the newest cloud was replaced within the second, each time (session s14: 'new cloud 5' at
-	// five places in one second, no blood at the place filmed). The one exception: a wound much nearer the eye than the
-	// farthest cloud takes that far cloud's slot (a man hit in front of the player always bleeds).
-	if ( bestW > 0.25f ) {
-		float dx = x - eye[0], dy = y - eye[1], dNew = sqrtf( dx * dx + dy * dy );
-		if ( farI >= 0 && farD > 900.0f && dNew < 0.5f * farD ) {
-			best = farI;
-		} else {
-			if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
-				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD no slot for %.0f %.0f (weakest %.2f)\n", x, y, bestW );
-			}
-			return;
+	// [2026-12-21] which slot a new wound takes. A dead or nearly faded cloud (under 0.25) always; a cloud still in the
+	// picture only when it counts for far less at the eye than the new wound will (a man hit in front of the player
+	// bleeds, a cloud far down the beach goes). Otherwise the wound starts no cloud. Taking the weakest one whatever its
+	// strength made men hit at the same time steal one slot from each other (session s14: 'new cloud 5' at five places
+	// in one second, no blood at the place filmed); refusing every live cloud left the wading men without blood while
+	// six clouds far out held the slots (s15: 'no slot' sixteen times in four seconds).
+	dx = x - eye[0];
+	dy = y - eye[1];
+	nNew = 1.0f / ( 1.0f + ( dx * dx + dy * dy ) / ( 600.0f * 600.0f ) );
+	if ( bestW > 0.25f && bestS > 0.35f * 0.7f * nNew ) {
+		if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD no slot for %.0f %.0f (weakest %.2f, at the eye %.3f against %.3f)\n", x, y, bestW, bestS, 0.7f * nNew );
 		}
+		return;
 	}
 	if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
-		ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD new cloud %d at %.0f %.0f (hit z %.0f, water %.0f)\n", best, x, y, z, wz );
+		ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD new cloud %d at %.0f %.0f (hit z %.0f, water %.0f) ent %d, took strength %.2f\n", best, x, y, z, wz, ent, bestW );
 	}
 	s_fxBlood[best].x = x;
 	s_fxBlood[best].y = y;
 	s_fxBlood[best].amt = 0.7f;
 	s_fxBlood[best].t0 = now;
+	s_fxBlood[best].ent = ent;
+	s_fxBlood[best].tx = x;
+	s_fxBlood[best].ty = y;
+	s_fxBlood[best].holdT = now;
 }
 
 /*
 [omahawater] kind 3 (cgame, a floating body after its bleeding stopped): the cloud that came from this body stays on it.
-No blood is added; the nearest live cloud within 150 u has its centre pulled to the body (the drift would carry it
-1.4 u/s down the shore while the body stays where it lies).
+No blood is added; the body's own cloud is held where the body lies (the drift would carry it 1.4 u/s down the shore
+while the body stays). A body holds only its own cloud: with 'the nearest cloud' three bodies at one ramp pulled one
+cloud to and fro between them (s15: 35 u, then 108 u, two seconds apart).
 */
-static void HZM_WaterBloodAnchor( float x, float y, double now )
+static void HZM_WaterBloodAnchor( float x, float y, double now, int ent )
 {
-	int		i, best = -1;
-	float	bestD = 150.0f * 150.0f;
+	int		i;
 
-	if ( !s_surfMap || !HZM_WaterSurfOn() ) {
+	if ( !s_surfMap || !HZM_WaterSurfOn() || ent < 0 ) {
 		return;
 	}
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
-		const hzmFxBlood_t	*b = &s_fxBlood[i];
-		float				age = (float)( now - b->t0 ), dx, dy;
-		if ( b->amt <= 0.0f || age < 0.0f || age >= HZM_BLOOD_LIFE ) {
+		hzmFxBlood_t	*b = &s_fxBlood[i];
+		float			age = (float)( now - b->t0 );
+		if ( b->amt <= 0.0f || age < 0.0f || age >= HZM_BLOOD_LIFE || b->ent != ent ) {
 			continue;
 		}
-		dx = b->x + 1.4f * age - x;
-		dy = b->y - y;
-		if ( dx * dx + dy * dy < bestD ) {
-			bestD = dx * dx + dy * dy;
-			best = i;
-		}
-	}
-	if ( best >= 0 ) {
-		hzmFxBlood_t	*b = &s_fxBlood[best];
-		float			age = (float)( now - b->t0 ), cx = b->x + 1.4f * age;
-		cx += ( x - cx ) * 0.7f;
-		b->y += ( y - b->y ) * 0.7f;
-		b->x = cx - 1.4f * age;
 		if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
-			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD hold cloud %d on the body at %.0f %.0f (it was %.0f u off)\n", best, x, y, sqrtf( bestD ) );
+			float dx = b->x + 1.4f * age - x, dy = b->y - y;
+			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD hold cloud %d on body %d at %.0f %.0f (it is %.0f u off)\n", i, ent, x, y, sqrtf( dx * dx + dy * dy ) );
 		}
+		b->tx = x;
+		b->ty = y;
+		b->holdT = now;
+		return;
+	}
+}
+
+// once a frame: a held cloud glides to where it is held (time constant 1.5 s) and does not drift off it
+static void HZM_WaterBloodHoldFrame( double now )
+{
+	static double	s_last;
+	float			dt = (float)( now - s_last ), k;
+	int				i;
+
+	s_last = now;
+	if ( dt <= 0.0f || dt > 0.25f ) {
+		return;
+	}
+	k = 1.0f - expf( -dt / 1.5f );
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		hzmFxBlood_t	*b = &s_fxBlood[i];
+		float			age = (float)( now - b->t0 ), cx;
+		if ( b->amt <= 0.0f || age < 0.0f || age >= HZM_BLOOD_LIFE || now - b->holdT > 6.0 ) {
+			continue;
+		}
+		cx = b->x + 1.4f * age;
+		cx += ( b->tx - cx ) * k;
+		b->y += ( b->ty - b->y ) * k;
+		b->x = cx - 1.4f * age;
 	}
 }
 
@@ -1711,14 +1742,18 @@ static void HZM_WaterFxFrame( void )
 		int			maxId = s_fxHitLastId;
 		s_fxHitsMod = r_hzmWaterHits->modificationCount;
 		while ( s && *s ) {
-			int id, kind;
+			int id, kind, hent = -1, nf;
 			float x, y, z;
-			if ( sscanf( s, "%d %f %f %f %d", &id, &x, &y, &z, &kind ) == 5 ) {
+			nf = sscanf( s, "%d %f %f %f %d %d", &id, &x, &y, &z, &kind, &hent );
+			if ( nf >= 5 ) {
+				if ( nf < 6 ) {
+					hent = -1;
+				}
 				if ( s_fxHitLastId >= 0 && id > s_fxHitLastId && kind == 2 ) {
-					HZM_WaterBloodAdd( x, y, z, now );
+					HZM_WaterBloodAdd( x, y, z, now, hent );
 				} else if ( kind == 3 ) {
 					if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
-						HZM_WaterBloodAnchor( x, y, now );
+						HZM_WaterBloodAnchor( x, y, now, hent );
 					}
 				} else if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
 					hzmFxHit_t *hh = &s_fxHit[s_fxHitNext++ % HZM_FX_HITS];
@@ -1767,8 +1802,9 @@ static void HZM_WaterFxFrame( void )
 		float by = o[1] + f[1] / fl * 260.0f;
 		s_fxDbgBloodT = now;
 		HZM_WaterBloodAdd( o[0] + f[0] / fl * 260.0f, by,
-		                   ( by <= s_surfSeamY ) ? s_surfSeamZ : s_surfSeamZ + ( s_surfEdgeZ - s_surfSeamZ ) * ( by - s_surfSeamY ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f ), now );
+		                   ( by <= s_surfSeamY ) ? s_surfSeamZ : s_surfSeamZ + ( s_surfEdgeZ - s_surfSeamZ ) * ( by - s_surfSeamY ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f ), now, -1 );
 	}
+	HZM_WaterBloodHoldFrame( now );
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
 		const hzmFxBlood_t	*b = &s_fxBlood[i];
 		float				age = (float)( now - b->t0 );

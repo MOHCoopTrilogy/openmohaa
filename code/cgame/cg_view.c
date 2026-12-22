@@ -9136,7 +9136,15 @@ explosion (kind 1; the renderer keeps only water within 240 u under it). Publish
 several land in one frame. Omaha included since the user approved its water (2026-11-13).
 ===============
 */
+void CG_HZMWaterHitEnt(const vec3_t pos, int kind, int ent);
 void CG_HZMWaterHit(const vec3_t pos, int kind)
+{
+    CG_HZMWaterHitEnt(pos, kind, -1);
+}
+
+// [omahawater] kind 2 / 3 from a floating body carry its entity number as a sixth field (an older renderer reads five and
+// skips to the ';'): the cloud belongs to that body and only that body holds it in place
+void CG_HZMWaterHitEnt(const vec3_t pos, int kind, int ent)
 {
     static int  s_id;
     static int  s_n;
@@ -9145,7 +9153,7 @@ void CG_HZMWaterHit(const vec3_t pos, int kind)
     int         i, k;
 
     s_id++;     // [2026-11-13] Omaha's water rings too (user-approved); the renderer decides where water is
-    Com_sprintf(s_ring[s_n % 6], sizeof(s_ring[0]), "%d %.0f %.0f %.0f %d;", s_id, pos[0], pos[1], pos[2], kind == 2 ? 2 : (kind == 3 ? 3 : (kind ? 1 : 0)));     // 2 = a man hit (blood in the water, Omaha)
+    Com_sprintf(s_ring[s_n % 6], sizeof(s_ring[0]), "%d %.0f %.0f %.0f %d %d;", s_id, pos[0], pos[1], pos[2], kind == 2 ? 2 : (kind == 3 ? 3 : (kind ? 1 : 0)), ent);     // 2 = a man hit (blood in the water, Omaha)
     s_n++;
     out[0] = 0;
     k      = s_n < 6 ? s_n : 6;

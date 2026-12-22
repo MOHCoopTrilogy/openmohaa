@@ -5833,7 +5833,7 @@ coopOthersDone:;
                 }
             }
             bp[2] = hzmBleedZ;
-            CG_HZMWaterHit(bp, hzmBleedKind);
+            CG_HZMWaterHitEnt(bp, hzmBleedKind, s1->number);
         }
         cgi.R_AddRefEntityToScene(&model, s1->parent);
         if (bCoopHandGun && cg.snap && s1->parent == cg.snap->ps.clientNum && (model.renderfx & RF_FIRST_PERSON)) {

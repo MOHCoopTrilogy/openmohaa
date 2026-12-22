@@ -774,6 +774,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     qboolean CG_AdsShoulderWheelActive(void); // HZM coop - wheel steals ADS-stage events this frame (FALSE for scoped rifles)
     // HZM coop [user 2026-09-01] lens splash - raised by anything that throws water at the eye
     void  CG_CoopLensSplash(float amt);
+    void  CG_HZMWaterHitEnt(const vec3_t pos, int kind, int ent);
     void  CG_HZMWaterHit(const vec3_t pos, int kind);   // [2026-11-13] water extras: rings on the water (cg_view.c)
     float CG_CoopLensSplashLevel(float dt);
     // HZM coop - demo editor (cg_demoedit.c)
