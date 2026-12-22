@@ -1114,11 +1114,26 @@ static struct { const void *tiki; int boat; } s_fxTikiCache[64];
 static int			s_fxTikiN;
 static double		s_fxDbgHitT;
 #define HZM_FX_BLOOD 6
-typedef struct { float x, y, amt; double t0; int ent; float tx, ty; double holdT; } hzmFxBlood_t;     // ent: the floating body it belongs to (-1 none); tx ty: where it is being held, until holdT + 6 s
+typedef struct { float x, y, amt; double t0; int ent; float tx, ty; double holdT; double tf; } hzmFxBlood_t;     // ent: the floating body it belongs to (-1 none); tx ty: where it is being held, until holdT + 6 s
 static hzmFxBlood_t	s_fxBlood[HZM_FX_BLOOD];
 static vec4_t		s_fxBloodU[HZM_FX_BLOOD];
 static double		s_fxDbgBloodT;
 #define HZM_BLOOD_LIFE 80.0f
+// [2026-12-22, coordinator: 'far too much'] t0 = when the cloud began (its size and drift run from there and are capped in
+// hzmwater_fp HzmBloodB: 1 body length across at 3 s, 1.5 at 10 s, 2 from 25 s, wisps included), tf = when it was last fed.
+// A feed refreshes the core; it no longer makes the cloud young again (that popped its size back every 4 s). The cloud
+// thins from 6 s after its last feed and is gone at 36 s: for a body that bleeds for 20 s, as its 56 s hold ends.
+#define HZM_BLOOD_FADE0 6.0f
+#define HZM_BLOOD_FADE1 36.0f
+static qboolean HZM_BloodLive( const hzmFxBlood_t *b, double now )
+{
+	return ( b->amt > 0.0f && now >= b->t0 && now >= b->tf && now - b->tf < HZM_BLOOD_FADE1 ) ? qtrue : qfalse;
+}
+static float HZM_BloodFade( const hzmFxBlood_t *b, double now )
+{
+	float t = Com_Clamp( 0.0f, 1.0f, ( (float)( now - b->tf ) - HZM_BLOOD_FADE0 ) / ( HZM_BLOOD_FADE1 - HZM_BLOOD_FADE0 ) );
+	return 1.0f - t * t * ( 3.0f - 2.0f * t );
+}
 
 /*
 a water shader whose retail stages write depth (t1l3's canal_water) is already in the depth buffer - and so in the depth
@@ -1169,6 +1184,7 @@ water against the sand in one ruled line). With the pass off (r_hzmWater 0, gl1)
 */
 static cvar_t	*r_hzmWaterOmaha;
 static cvar_t	*r_hzmWaterBlood;         // the beach: blood in the water. 1 = on (dark, small clouds), 2 = the strong bright blood of the 2026-12-21 stills (kept for comparison), 0 = none
+static cvar_t	*r_hzmWaterSurfDbg;       // debug: bits switch parts of the surf zone off (hzmwater_fp HzmDbgOff), 0 = all on
 static cvar_t	*r_hzmWaterBelow;         // the beach: the pass draws the surface from below too (bright window overhead, dark mirror beyond it) and light patterns play on the bed while the eye is under water; 0 = the painted underside, as shipped
 static cvar_t	*r_hzmWaterReflect;       // the beach: screen-space reflections of what stands in the water: 0 off, 1 (5 steps), 2 (8 steps) - and off with the menu's Real Reflections row (r_hzmReflect 0)
 static qboolean	s_omahaAuto;              // m3l1a / m3l1b: r_hzmWaterOmaha -1 means on
@@ -1357,21 +1373,14 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
 		hzmFxBlood_t	*b = &s_fxBlood[i];
 		float			age = (float)( now - b->t0 ), w, d2, n;
-		qboolean		live = ( b->amt > 0.0f && age >= 0.0f && age < HZM_BLOOD_LIFE );
+		qboolean		live = HZM_BloodLive( b, now );
 		dx = b->x + 1.4f * age - x;
 		dy = b->y - y;
 		d2 = dx * dx + dy * dy;
 		if ( live && ( d2 < 90.0f * 90.0f || ( ent >= 0 && b->ent == ent && d2 < 220.0f * 220.0f ) ) ) {
 			// the same man, or the man next to him: one cloud, fed
 			b->amt = MIN( b->amt + 0.35f, 2.0f );
-			// [2026-12-21] a fresh wound makes the cloud young again: the default cloud is gone from the picture at 55 s
-			// (hzmwater_fp HzmBlood), and a slot that was still being fed stayed invisible until it ran out at 80 s
-			if ( age > 8.0f ) {
-				float cx = b->x + 1.4f * age;
-				age = 8.0f;
-				b->t0 = now - 8.0;
-				b->x = cx - 1.4f * age;
-			}
+			b->tf = now;     // the core is refreshed; the cloud keeps its age and its size
 			// where it is held (HZM_WaterFxFrame eases it there, no jump): on its own body; a cloud no body owns is
 			// adopted by the first body that bleeds into it, or drawn a third of the way to a living man's wound
 			if ( ent >= 0 && ( b->ent < 0 || b->ent == ent ) ) {
@@ -1393,7 +1402,7 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
 		}
 		// how much of this cloud is in the picture: its strength the way the shader fades it (out between 28 and 55 s),
 		// and how near the eye it is
-		w = live ? MIN( b->amt, 1.4f ) * ( 1.0f - Com_Clamp( 0.0f, 1.0f, ( age - 28.0f ) / 27.0f ) ) : -1.0f;
+		w = live ? MIN( b->amt, 1.4f ) * HZM_BloodFade( b, now ) : -1.0f;
 		dx = b->x + 1.4f * age - eye[0];
 		dy = b->y - eye[1];
 		n = 1.0f / ( 1.0f + ( dx * dx + dy * dy ) / ( 600.0f * 600.0f ) );
@@ -1429,6 +1438,7 @@ static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
 	s_fxBlood[best].y = y;
 	s_fxBlood[best].amt = 0.7f;
 	s_fxBlood[best].t0 = now;
+	s_fxBlood[best].tf = now;
 	s_fxBlood[best].ent = ent;
 	s_fxBlood[best].tx = x;
 	s_fxBlood[best].ty = y;
@@ -1451,7 +1461,7 @@ static void HZM_WaterBloodAnchor( float x, float y, double now, int ent )
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
 		hzmFxBlood_t	*b = &s_fxBlood[i];
 		float			age = (float)( now - b->t0 );
-		if ( b->amt <= 0.0f || age < 0.0f || age >= HZM_BLOOD_LIFE || b->ent != ent ) {
+		if ( !HZM_BloodLive( b, now ) || b->ent != ent ) {
 			continue;
 		}
 		if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
@@ -1480,7 +1490,7 @@ static void HZM_WaterBloodHoldFrame( double now )
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
 		hzmFxBlood_t	*b = &s_fxBlood[i];
 		float			age = (float)( now - b->t0 ), cx;
-		if ( b->amt <= 0.0f || age < 0.0f || age >= HZM_BLOOD_LIFE || now - b->holdT > 6.0 ) {
+		if ( !HZM_BloodLive( b, now ) || now - b->holdT > 6.0 ) {
 			continue;
 		}
 		cx = b->x + 1.4f * age;
@@ -1507,16 +1517,17 @@ float RB_HZMWaterBloodNear( void )
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
 		const hzmFxBlood_t	*b = &s_fxBlood[i];
 		float				age = (float)( now - b->t0 ), r, dx, dy, k;
-		if ( b->amt <= 0.0f || age < 0.0f || age >= HZM_BLOOD_LIFE ) {
+		if ( !HZM_BloodLive( b, now ) ) {
 			continue;
 		}
-		r = 20.0f + 30.0f * sqrtf( age );
-		dx = ( o[0] - b->x - 1.4f * age ) * 0.62f / r;
+		// the budgeted cloud of hzmwater_fp HzmBloodB: red only inside its dense middle
+		r = MIN( 17.0f + 11.0f * sqrtf( age ), 72.0f );
+		dx = ( o[0] - b->x - 1.4f * age ) / r;
 		dy = ( o[1] - b->y ) / r;
-		k = age > 50.0f ? 1.0f - ( age - 50.0f ) / 30.0f : 1.0f;
-		sum += b->amt * expf( -( dx * dx + dy * dy ) * 1.7f ) * k * powf( 20.0f / r, 0.42f ) * MIN( age * 1.5f, 1.0f );
+		k = HZM_BloodFade( b, now ) * expf( -( dx * dx + dy * dy ) / 0.19f ) * MIN( age * 1.5f, 1.0f );
+		sum = MAX( sum, k );
 	}
-	return Com_Clamp( 0.0f, 1.0f, sum * 1.6f );
+	return Com_Clamp( 0.0f, 1.0f, sum * 1.2f );
 }
 
 /*
@@ -1824,8 +1835,16 @@ static void HZM_WaterFxFrame( void )
 	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
 		const hzmFxBlood_t	*b = &s_fxBlood[i];
 		float				age = (float)( now - b->t0 );
-		if ( b->amt > 0.0f && age >= 0.0f && age < HZM_BLOOD_LIFE ) {
-			HZM_V4( s_fxBloodU[i], b->x, b->y, age, b->amt );
+		if ( HZM_BloodLive( b, now ) ) {
+			float fade = HZM_BloodFade( b, now );
+			if ( r_hzmWaterBlood && r_hzmWaterBlood->value > 1.5f ) {
+				// the strong comparison look keeps its own spread: the age it reads is young again at a feed, as before
+				float oa = ( b->tf > b->t0 ) ? MIN( age, 8.0f + (float)( now - b->tf ) ) : age;
+				HZM_V4( s_fxBloodU[i], b->x + 1.4f * ( age - oa ), b->y, oa, b->amt * fade );
+			} else {
+				// w: 0.7 for one wound, 1 for a body that has bled its fill, times the fade
+				HZM_V4( s_fxBloodU[i], b->x, b->y, age, ( 0.7f + 0.3f * Com_Clamp( 0.0f, 1.0f, ( b->amt - 0.7f ) / 1.3f ) ) * fade );
+			}
 		} else {
 			HZM_V4( s_fxBloodU[i], 0.0f, 0.0f, 0.0f, 0.0f );
 		}
@@ -2070,6 +2089,7 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterBlood = ri.Cvar_Get( "r_hzmWaterBlood", "1", 0 );
 	r_hzmWaterReflect = ri.Cvar_Get( "r_hzmWaterReflect", "1", 0 );
 	r_hzmWaterBelow = ri.Cvar_Get( "r_hzmWaterBelow", "1", 0 );
+	r_hzmWaterSurfDbg = ri.Cvar_Get( "r_hzmWaterSurfDbg", "0", 0 );
 	R_HZMWaterBeachBuild();
 	hzmSurfHideShader = NULL;
 	hzmSurfHideOn = qfalse;
@@ -2566,7 +2586,8 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 						if ( R_HZM_ReflectLevel() < 1 ) {
 							rq = 0;
 						}
-						HZM_V4( fx1, ( beach && beachSee && rq > 0 ) ? ( rq > 1 ? 8.0f : 5.0f ) : 0.0f, ( beach && r_hzmWaterBelow && r_hzmWaterBelow->integer ) ? 1.0f : 0.0f, 0.0f, 0.0f );
+						HZM_V4( fx1, ( beach && beachSee && rq > 0 ) ? ( rq > 1 ? 8.0f : 5.0f ) : 0.0f, ( beach && r_hzmWaterBelow && r_hzmWaterBelow->integer ) ? 1.0f : 0.0f,
+						        ( beach && r_hzmWaterSurfDbg ) ? (float)r_hzmWaterSurfDbg->integer : 0.0f, 0.0f );
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, fx1 );
 					}
 					for ( h = 0; h < HZM_FX_BLOOD; h++ ) {

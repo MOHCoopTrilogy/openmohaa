@@ -193,14 +193,28 @@ float HzmBlood(vec4 b, vec2 q, vec2 wsp, bool strong)
 		vec2  ds = (q - b.xy - vec2(1.4 * b.z, 0.0)) * vec2(0.62, 1.0) / rs;
 		return min(b.w, 1.5) * exp(-dot(ds, ds) * 1.7) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(50.0, 80.0, b.z)) * pow(20.0 / rs, 0.42);
 	}
-	// r: 36 u at 1 s, 51 at 5 s, 62 at 10 s. The first term is the dense middle (to about half r: under a body length
-	// across), the second the tint round it (gone by about 1.8 r: three body lengths across at 10 s); both thin as the
-	// cloud widens and ages. (Seen 2026-12-21 with r = 30 + 16 sqrt: a body hit every 4 s for half a minute lay in a
-	// dense cloud 200 u wide and 350 u long.) A cloud fed to the full is no denser in the middle, only its tint is.
-	float r  = 24.0 + 12.0 * sqrt(b.z);
-	vec2  d  = (q - b.xy - vec2(1.4 * b.z, 0.0)) * vec2(0.78, 1.0) / r;
-	float d2 = dot(d, d);
-	return (min(b.w, 1.0) * exp(-d2 * 1.7) + min(b.w, 1.4) * 0.34 * exp(-d2 * 0.22)) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(28.0, 55.0, b.z)) * pow(24.0 / r, 0.50);
+	return 0.0;     // the default cloud: HzmBloodB
+}
+
+// [2026-12-22, coordinator: 'far too much'] THE DEFAULT CLOUD, ON A BUDGET. Nothing of it lies further than R from its
+// centre, wisps included: R = 36 u at 3 s, 52 at 10 s, 72 from 25 s on (1 / 1.5 / 2 body lengths across at most), and it
+// does not grow when the body is hit again (b.z is the cloud's true age; b.w = 0.7 one wound .. 1 a body bled out,
+// times the fade, tr_hzm_water.c). Inside R the wash tears it (wA: sideways, wS: strips drawn out along the wash, sw:
+// the swell carries it to and fro), all in proportion to R, so a young cloud is torn no further than it is wide. A
+// dense middle beside the wound (to about 0.4 R) and a thin veil round it. Tuned on tools/blood_sim4.py: seen from
+// above about 0.7 / 1.1 / 1.6 body lengths across at 3 / 10 / 25 s.
+float HzmBloodB(vec4 b, vec2 p, vec2 wA, float wS, float sw)
+{
+	if (b.w <= 0.0)
+		return 0.0;
+	float R  = min(17.0 + 11.0 * sqrt(b.z), 72.0);
+	vec2  o  = p - b.xy - vec2(1.4 * b.z, 0.0);
+	float tr = dot(o, o) / (R * R);
+	if (tr >= 1.0)
+		return 0.0;
+	vec2  q  = o + wA * (1.8 * R) + vec2(0.0, (wS * 3.6 * min(0.35 + b.z / 12.0, 1.0) + sw * 0.125) * R);
+	float d2 = dot(q, q) / (R * R);
+	return b.w * (exp(-d2 / 0.19) + 0.30 * exp(-d2 / 0.72)) * min(b.z * 1.5, 1.0) * (1.0 - smoothstep(0.49, 1.0, tr));
 }
 
 // is q within reach of this cloud at all (its spread, the 85 u the wash tears it by)? No exp, no texture: the test that
@@ -209,7 +223,7 @@ bool HzmBloodNear(vec4 b, vec2 q, bool strong)
 {
 	if (b.w <= 0.0)
 		return false;
-	float r = strong ? 2.7 * (20.0 + 30.0 * sqrt(b.z)) + 90.0 : 3.0 * (24.0 + 12.0 * sqrt(b.z)) + 95.0;     // + the reach of the default cloud's warp (44 + 42 u)
+	float r = strong ? 2.7 * (20.0 + 30.0 * sqrt(b.z)) + 90.0 : 73.0;     // the default cloud ends at R <= 72 (HzmBloodB)
 	vec2  d = q - b.xy - vec2(1.4 * b.z, 0.0);
 	return dot(d, d) < r * r;
 }
@@ -226,6 +240,15 @@ bool HzmBloodNear(vec4 b, vec2 q, bool strong)
 float HzmSurfTau(float d, float sl)
 {
 	return 2.0 * sqrt((max(d, 0.0) + 30.0) / (386.0 * sl));
+}
+// debug (r_hzmWaterSurfDbg, u_HzmFx1.z): 1 = this part is drawn, 0 = its bit is set. 1 the lip of a crest about to break,
+// 2 the white front of a broken one, 4 the white water trailing behind it, 8 the run-up foam (edge and lace), 16 the foam
+// line left on the sand, 32 the wave slope in the lighting, 64 all surf foam, 128 the whole surf zone, 256 the cell pattern
+// in the foam, 512 the stretches that run ahead or behind in the shallows, 1024 the breaking in staggered bands, 2048 the
+// second wave train (12.5 s), 4096 the third (6.25 s, half a period on)
+float HzmDbgOff(float bit)
+{
+	return (mod(floor(u_HzmFx1.z / bit), 2.0) >= 1.0) ? 0.0 : 1.0;
 }
 vec4 HzmSurfTrain(float d, float tau, float T, float amp, float seed, float t, float sl, float env)
 {
@@ -254,7 +277,7 @@ vec4 HzmSurfTrain(float d, float tau, float T, float amp, float seed, float t, f
 	float lip   = smoothstep(0.80, 1.0, stp) * (1.0 - brk) * exp(-(a + 0.02) * (a + 0.02) / 0.0009);
 	float front = brk * smoothstep(-0.060, -0.02, a) * (1.0 - smoothstep(0.02, 0.17, a));
 	float white = brk * smoothstep(-0.07, -0.015, a) * exp(-max(a, 0.0) * (10.0 - 4.0 * rnd)) * (0.55 + 0.45 * rnd);     // dying away behind the crest
-	return vec4(H * (f0 - 0.35), H * dfdd, max(lip, front), white);
+	return vec4(H * (f0 - 0.35), H * dfdd, max(lip * HzmDbgOff(1.0), front * HzmDbgOff(2.0)), white * HzmDbgOff(4.0));
 }
 
 // [2026-11-13] rain rings: one drop per cell of a jittered grid, each on its own clock; the ring never leaves its cell
@@ -640,20 +663,20 @@ void main()
 		if (beach)
 		{
 			sd = (u_HzmFar0.x > 0.5) ? 1.0e5 : u_HzmFx2.y - P.y;     // the far plane is deep water
-			if (sd > -60.0 && sd < 2700.0)
+			if (sd > -60.0 && sd < 2700.0 && HzmDbgOff(128.0) > 0.5)
 			{
 				float sl  = u_HzmFx2.z;
 				// along the shore the crests arrive a little early or late: oblique, bowed, and never a ruled line
 				float tauX = P.x * 0.00025 + 0.9 * sin(P.x / 1300.0) + 0.5 * sin(P.x / 570.0) + 2.4 * (texture2D(u_HzmFloeMap, vec2(P.x / 2600.0, 0.47)).g - 0.5);
 				// (tauX bends the crest line over hundreds of units; over the 300 u a wading man sees, the white water of a
 				// bore had two dead-straight edges. In the shallows each stretch of some 100-250 u runs a little ahead or behind)
-				float tauS = (texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 230.0, 0.19 + P.y / 2100.0))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 97.0 + 0.4, 0.71 + P.y / 1300.0))).g - 0.8) * 3.2 * (1.0 - smoothstep(250.0, 900.0, sd));     // the noise is mean 0.5 sd 0.11: x 3.2 = about 0.4 s either way, 16 u of travel in the shallows (x 0.55 moved the edge 3 u: seen, still ruled)
+				float tauS = (texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 230.0, 0.19 + P.y / 2100.0))).r + 0.6 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 97.0 + 0.4, 0.71 + P.y / 1300.0))).g - 0.8) * 3.2 * (1.0 - smoothstep(250.0, 900.0, sd)) * HzmDbgOff(512.0);     // the noise is mean 0.5 sd 0.11: x 3.2 = about 0.4 s either way, 16 u of travel in the shallows (x 0.55 moved the edge 3 u: seen, still ruled)
 				float tau = HzmSurfTau(sd, sl) + tauX + tauS;
 				float en1 = 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 3100.0 + 0.013 * t, 0.31)).r;
 				float en2 = 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 2300.0 - 0.009 * t, 0.67)).g;
 				vec4  w1  = HzmSurfTrain(sd, tau, 6.25, 21.0, 0.0, t, sl, en1);
-				vec4  w2  = HzmSurfTrain(sd, tau, 12.5, 9.0, 0.0, t, sl, en2);
-				vec4  w3  = HzmSurfTrain(sd, tau, 6.25, 6.0, 0.5, t, sl, 0.5 * (en1 + en2));
+				vec4  w2  = HzmSurfTrain(sd, tau, 12.5, 9.0, 0.0, t, sl, en2) * HzmDbgOff(2048.0);
+				vec4  w3  = HzmSurfTrain(sd, tau, 6.25, 6.0, 0.5, t, sl, 0.5 * (en1 + en2)) * HzmDbgOff(4096.0);
 				float aaS = 1.0 - smoothstep(2.5, 6.0, max(myD, 1.0) / max(u_HzmCont4.x, 1.0));
 				surfK = 1.0 - smoothstep(1300.0, 2600.0, sd);
 				float qh  = fract((t + tau) / 6.25);
@@ -667,6 +690,7 @@ void main()
 				// each wave breaks in stretches, at other places than the one before it: staggered bands, not one line along the whole beach
 				// the ends of a stretch taper: the line thins, breaks up and fades over a long run, it does not stop like a brush stroke
 				float bandM = mix(smoothstep(0.29, 0.53, texture2D(u_HzmFloeMap, vec2(P.x / 1500.0 + 0.37 * floor((t + tau) / 6.25 + 0.5), 0.61)).r + 0.05 * (nW - 0.5)), 1.0, 1.0 - smoothstep(120.0, 420.0, sd));
+				bandM = mix(1.0, bandM, HzmDbgOff(1024.0));
 				edgeK *= bandM;
 				float core  = pow(clamp(w1.z + 0.5 * w2.z + 0.4 * w3.z, 0.0, 1.0), 1.0 + 2.5 * (1.0 - bandM)) * edgeK;
 				core *= smoothstep(0.0, 0.30, core + 1.60 * (nW - 0.5));     // the thin edges of it ragged, the body of it whole
@@ -708,7 +732,7 @@ void main()
 					float net  = max(smoothstep(0.45, 1.0, 1.0 - abs(nL - 0.5) * 8.0) * (1.0 - 0.85 * back), smoothstep(0.55, 1.0, 1.0 - abs(nA - 0.5) * 6.0) * (0.30 + 0.70 * back));
 					float lace = (1.0 - smoothstep(8.0, 40.0 + 50.0 * rnd, df)) * smoothstep(0.0, 6.0, df) * net
 					             * (0.14 + 0.40 * upK) * mix(smoothstep(0.34, 0.60, nW0), 1.0, upK);
-					swFoam = max(lip, lace) * (1.0 - smoothstep(1800.0, 3200.0, dist)) * mix(1.0, 0.55, smoothstep(250.0, 900.0, dist));
+					swFoam = max(lip, lace) * (1.0 - smoothstep(1800.0, 3200.0, dist)) * mix(1.0, 0.55, smoothstep(250.0, 900.0, dist)) * HzmDbgOff(8.0);
 					float dm   = f - max(Fb - R + nE, flN);          // from this wave's highest reach
 					float dry  = smoothstep(qu, 1.0, q);
 					float bw   = step(qu, q);
@@ -719,20 +743,21 @@ void main()
 					float endK = smoothstep(3.0, 14.0, f);     // the sheet ends on the sand: nothing of it may show there
 					swWet = (1.0 - swCov) * max(0.80 * wetN, wetR * (1.0 - 0.20 * dry)) * endK;
 					swShn = (1.0 - swCov) * wetR * (1.0 - dry) * endK;
-					swLeft *= endK;
+					swLeft *= endK * HzmDbgOff(16.0);
 					swCov *= endK;
 				}
-				surfN = vec2(0.0, (w1.y + w2.y + w3.y) * 0.9 * aaS * smoothstep(0.06, 0.40, E.z) * swThin * (1.0 - smoothstep(2100.0, 2700.0, sd)));
+				surfN = vec2(0.0, (w1.y + w2.y + w3.y) * 0.9 * aaS * smoothstep(0.06, 0.40, E.z) * swThin * (1.0 - smoothstep(2100.0, 2700.0, sd)) * HzmDbgOff(32.0));
 				surfF = max(core * (0.72 - 0.50 * (1.0 - bandM) + (0.28 + 0.50 * (1.0 - bandM)) * smoothstep(0.30, 0.60, nW)), trail * mix(max(smoothstep(0.45, 1.0, 1.0 - abs(nW - 0.5) * 7.0), 0.7 * smoothstep(0.55, 0.95, nW)), 1.0, 0.62 * smoothstep(0.40, 0.78, trail))) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
 				surfF = max(surfF, swFoam) * mix(1.0, 0.36, smoothstep(350.0, 2400.0, dist));     // far off the foam patches average out: no solid white band
 				// foam is bubbles, not cloud: a fine cell pattern eats it from its thin parts inward (near the eye only: far off it is one white)
-				float fdK = 1.0 - smoothstep(500.0, 1100.0, dist);
+				float fdK = (1.0 - smoothstep(500.0, 1100.0, dist)) * HzmDbgOff(256.0);
 				// [bug-13617] the two lookups repeated every 29 u and 11 u and were thresholded straight: thin foam came out as rows of
 				// scales. Larger, warped, smoothed; and thin foam is a net of filaments (the ridge), only thick foam is solid with holes
 				float fd  = clamp((texture2D(u_HzmFloeMap, HzmSm(P.xy / 67.0 + vec2(nW0, -nW0) * 0.6 + vec2(0.003, 0.006) * t)).r + texture2D(u_HzmFloeMap, HzmSm(qS / 26.0 - vec2(0.004, 0.002) * t)).b - 0.5 - 0.22) / 0.56, 0.0, 1.0);
 				// [omahawater] thick foam was solid white with hard-rimmed holes (flaking paint from straight above): it is mottled now,
 				// thinner where the cells open, and only the thickest of it leaves the lace behind
 				surfF = mix(surfF, surfF * mix(smoothstep(0.35, 1.0, 1.0 - abs(fd - 0.5) * 4.5) * 1.5, mix(0.42, 1.12, smoothstep(0.10, 0.90, fd + (surfF - 0.5) * 0.6)), smoothstep(0.38, 0.88, surfF)), fdK);
+				surfF *= HzmDbgOff(64.0);
 			}
 		}
 		// [omahawater] THE WATER STREAMING PAST what stands in it (a post, a hedgehog leg, a wreck, a wader): foam and stirred
@@ -847,25 +872,30 @@ void main()
 					}
 					else
 					{
-						// [2026-12-21, coordinator: 'an airbrushed round patch'] the default cloud has structure: a lumpy
-						// outline, wisps drawn out along the wash (y: strips of water 60 u wide slide past each other, and
-						// carry more or less of the blood), an edge eaten away unevenly so it thins out raggedly. Tuned on
-						// tools/blood_sim.py. (The noise has sd 0.11: the old 50 u warp moved the outline by 5 u, a disc.)
-						// [2026-12-22] the first version sheared the cloud with every octave of the noise (4-8 u columns): ruled
-						// streaks, a barcode. The strips now come from a low mip of the noise (lod 3: 16 u and wider) read at
-						// the WARPED place, so the wisps are few, soft and bent, and the density ramp is longer (a dense middle
-						// that thins out, not a flat fill). tools/blood_sim3.py set g.
-						qb   += clamp(nA.gb - vec2(0.5), -0.22, 0.22) * 130.0;
-						vec3 nS = texture2D(u_HzmFloeMap, vec2(qb.x / 130.0 + 0.004 * t, qb.y / 560.0 + 0.37 - 0.002 * t), 3.0).rgb;
-						wsp   = vec2(0.0, clamp(nS.r - 0.5, -0.14, 0.14) * 260.0);
+						// the default cloud has structure (2026-12-21: 'an airbrushed round patch'): a lumpy outline, a few soft bent
+						// wisps drawn out along the wash (from a low mip of the noise at the warped place: every octave of it
+						// sheared the cloud into a barcode), an edge eaten away unevenly. All of it inside the cloud's budget
+						// (HzmBloodB). Where clouds overlap the stronger one counts, they do not add up (2026-12-22: two bodies
+						// 200 u apart lay in one red sheet), and the density stops short of solid: the water's own colour and
+						// its ripples show through everywhere but in the middle beside the wound.
+						vec2  wA = clamp(nA.gb - vec2(0.5), -0.22, 0.22);
+						vec3  nS = texture2D(u_HzmFloeMap, vec2((P.x + wA.x * 130.0) / 130.0 + 0.004 * t, (P.y + wA.y * 130.0) / 560.0 + 0.37 - 0.002 * t), 3.0).rgb;
+						float wS = clamp(nS.r - 0.5, -0.14, 0.14);
+						float sw = sin(6.2832 * t / 6.25 + P.y / 110.0);
 						bW    = (0.50 + 0.80 * smoothstep(0.40, 0.60, nS.g)) / 0.95;
 						bE    = 0.035 * (1.0 + clamp(nA.r - 0.5, -0.22, 0.22) * 7.3);
+						float bm = max(max(max(HzmBloodB(u_HzmBlood0, P.xy, wA, wS, sw), HzmBloodB(u_HzmBlood1, P.xy, wA, wS, sw)),
+						                   max(HzmBloodB(u_HzmBlood2, P.xy, wA, wS, sw), HzmBloodB(u_HzmBlood3, P.xy, wA, wS, sw))),
+						               max(HzmBloodB(u_HzmBlood4, P.xy, wA, wS, sw), HzmBloodB(u_HzmBlood5, P.xy, wA, wS, sw)));
+						bldK = max(bldK, smoothstep(0.03, 1.15, bm * bW * (0.45 + bn) - bE) * 0.80);
 					}
-					qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
-					float bs = HzmBlood(u_HzmBlood0, qb, wsp, bStr) + HzmBlood(u_HzmBlood1, qb, wsp, bStr) + HzmBlood(u_HzmBlood2, qb, wsp, bStr)
-					         + HzmBlood(u_HzmBlood3, qb, wsp, bStr) + HzmBlood(u_HzmBlood4, qb, wsp, bStr) + HzmBlood(u_HzmBlood5, qb, wsp, bStr);
-					bldK = max(bldK, bStr ? smoothstep(0.08, 1.00, bs * (0.25 + 1.5 * bn)) * 0.80
-					                      : smoothstep(0.03, 0.92, bs * bW * (0.45 + bn) - bE) * 0.86);     // dense round the body it comes from, thinning out raggedly
+					if (bStr)
+					{
+						qb.y += 9.0 * sin(6.2832 * t / 6.25 + P.y / 110.0);
+						float bs = HzmBlood(u_HzmBlood0, qb, wsp, bStr) + HzmBlood(u_HzmBlood1, qb, wsp, bStr) + HzmBlood(u_HzmBlood2, qb, wsp, bStr)
+						         + HzmBlood(u_HzmBlood3, qb, wsp, bStr) + HzmBlood(u_HzmBlood4, qb, wsp, bStr) + HzmBlood(u_HzmBlood5, qb, wsp, bStr);
+						bldK = max(bldK, smoothstep(0.08, 1.00, bs * (0.25 + 1.5 * bn)) * 0.80);
+					}
 				}
 				// (its colour goes on after the see-through shallows, below: over the sand the bed showed through it and it was gone)
 			}
