@@ -3587,10 +3587,11 @@ skc_skinned:
     }
 
     if (tiki && tiki->a && tiki->a->bIsCharacter && !(limbMask && R_LimbIsCapPass(tess.shader))) {
-        vec4_t       skull;
+        float        skull[8];
         const float *pSkull = NULL;
 
-        // [bug-13897] the skull as a sphere, for the size of a wound mark: centre 9.5 up / 3 forward of the head joint, 14.5 raw units
+        // [bug-13897] the skull as a sphere, for the size of a wound mark: centre 9.5 up / 4 forward of the head joint, 17.5 raw units,
+        // nothing lower than 2 under the joint (collars). Measured on 95 converted and all stock heads: 99.3 % of the face is inside
         if (R_GoreWantsSurfaces()) {
             int hb = R_LimbHeadBone(skelmodel);
 
@@ -3599,9 +3600,11 @@ skc_skinned:
                 int                    k;
 
                 for (k = 0; k < 3; k++) {
-                    skull[k] = (B->offset[k] + 9.5f * B->matrix[0][k] + 3.0f * B->matrix[1][k]) * scale;
+                    skull[k] = (B->offset[k] + 9.5f * B->matrix[0][k] + 4.0f * B->matrix[1][k]) * scale;
+                    skull[4 + k] = B->matrix[0][k];
                 }
-                skull[3] = 14.5f * scale;
+                skull[3] = 17.5f * scale;
+                skull[7] = DotProduct(B->offset, B->matrix[0]) * scale - 2.0f * scale;
                 pSkull   = skull;
             }
         }

@@ -1283,11 +1283,11 @@ Everything else: at most r_goreClothMarkUnits, which is what a mark on a stock u
 size and a 2048 sheet or a coarse one gets the same mark. Sheets known as skin stay with the limit above.
 ================
 */
-static const float *s_goreHead; // the surface being tested: skull centre + radius in model space, NULL = no head bone
+static const float *s_goreHead; // the surface being tested: skull centre, radius, up axis, lowest height (model space); NULL = no head bone
 
 static qboolean R_GoreHeadPoint(const float *p)
 {
-    return s_goreHead && Distance(p, s_goreHead) < s_goreHead[3];
+    return s_goreHead && Distance(p, s_goreHead) < s_goreHead[3] && DotProduct(p, s_goreHead + 4) > s_goreHead[7];
 }
 
 static float R_GoreTriTexels(const image_t *image, int i0, int i1, int i2)
