@@ -123,9 +123,43 @@ static float s_lagPubY = 0.0f;
 // no frame stamp; a stamp would zero the gun mid-gesture on any frame the publish is skipped,
 // which reads as a strobe rather than a graceful degradation.
 static float    s_inspPubRoll = 0.0f;
-// Mirror of coop_inspectGrip, so the compensation-exempt edit ~1000 lines below does not have
-// to carry a second copy of the cvar pointer.
-static qboolean s_bInspGripOn = qfalse;
+#define INSPECT_MS        4800 // the whole look: out, left side, across, right side, home
+#define INSPECT_CANCEL_MS 180  // fire, aim, sprint, reload, a weapon switch or +use: back to rest
+
+static float CoopSmootherstep(float t)
+{
+    if (t <= 0.0f) { return 0.0f; }
+    if (t >= 1.0f) { return 1.0f; }
+    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+}
+
+// HZM coop [bug-13807] the idle inspect's sweep, p = 0..1 through the look. Returns the pose (+1 = left side shown, -1 = right side
+// shown) and, in *pfDip, how far of its dip the gun is lowered: 1 whenever it passes under the eye, going over and coming home.
+// Both start and end at 0 with no speed, so neither end can step.
+static float CoopInspectSweep(float p, float *pfDip)
+{
+    float fDip = 0.0f, u;
+
+    if (p >= 0.34f && p < 0.62f) {
+        fDip = CoopSmootherstep((p - 0.34f) / 0.10f) * (1.0f - CoopSmootherstep((p - 0.52f) / 0.10f));
+    } else if (p >= 0.79f) {
+        fDip = CoopSmootherstep((p - 0.79f) / 0.08f) * (1.0f - CoopSmootherstep((p - 0.92f) / 0.08f));
+    }
+    *pfDip = fDip;
+
+    if (p < 0.15f) {
+        u = CoopSmootherstep(p / 0.15f);
+    } else if (p < 0.34f) {
+        u = 1.0f;
+    } else if (p < 0.60f) {
+        u = 1.0f - 2.0f * CoopSmootherstep((p - 0.34f) / 0.26f);
+    } else if (p < 0.79f) {
+        u = -1.0f;
+    } else {
+        u = CoopSmootherstep((p - 0.79f) / 0.17f) - 1.0f;
+    }
+    return u;
+}
 
 static float s_dizzySev   = 0.0f;
 static int   s_dizzyStart = 0;
@@ -5430,21 +5464,17 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                 // it moves the gun, never the aim ray. None of them exists in third person, because
                 // this whole function is skipped there.
                 //
-                // NOTE ON ROTATION: an "inspect" that turns the weapon toward the camera is NOT
-                // possible here. The arms and the gun are SEPARATE render entities - every feel
-                // layer in this file writes pREnt->origin only, and the sole rotation in the
-                // pipeline (the ADS tune) is applied to the gun alone and capped near 12 degrees
-                // precisely because more visibly detaches it from the hand. Rotating at
-                // inspect-scale angles would pull the gun out of the player's grip. So the inspect
-                // is expressed as a raise, a pull toward the eye and a lateral drift - readable as
-                // "having a look at it" without ever desynchronising gun from hands.
                 {
                     static cvar_t *pInsp = NULL, *pS2F = NULL, *pLowA = NULL;
                     static int     s_actTime   = 0;     // last frame the player DID something
                     static int     s_inspNext  = 0;     // when the next inspect may fire
-                    static float   s_inspEnv   = 0.0f;  // 0..1 eased
-                    static int     s_inspEnd   = 0;     // when the current inspect stops holding
+                    static float   s_inspU     = 0.0f;  // the inspect pose: 0 rest, +1 left side shown, -1 right side shown
+                    static int     s_inspEnd   = 0;     // when the current inspect ends, 0 = none running
                     static int     s_inspStart = 0;     // when it began - phase source for the sweep
+                    static int     s_inspCancel  = 0;   // when it was cancelled
+                    static float   s_inspDip     = 0.0f; // 0..1 lowered, while the gun passes under the eye
+                    static float   s_inspCancelU = 0.0f, s_inspCancelDip = 0.0f; // the pose it was cancelled from
+                    static cvar_t *pInspNow = NULL, *pInspHold = NULL;
                     static unsigned s_inspSeed = 2463534242u;
                     static int     s_lastWpn2  = -2;
                     static float   s_spEnvPrev = 0.0f;
@@ -5493,7 +5523,8 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                     // round trip late (100-300 ms on a remote server). That is accepted rather than
                     // hidden - the inspect amplitude is small enough that a late cancel is a slight
                     // drift, not a gun across the face.
-                    bBusy = (qboolean)(bFiring || bAds || bScoped || fSpeed > 40.0f
+                    // [bug-12802] a held +use is not idle either
+                    bBusy = (qboolean)(bFiring || (icmd.buttons & BUTTON_USE) || bAds || bScoped || fSpeed > 40.0f
                                        || iWpn2 != s_lastWpn2
                                        || (cg.snap && cg.snap->ps.iViewModelAnim != VM_ANIM_IDLE
                                            && (cg.snap->ps.iViewModelAnim < VM_ANIM_IDLE_0
@@ -5501,6 +5532,11 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                     s_lastWpn2 = iWpn2;
 
                     if (bBusy || !bGround) {
+                        if (s_inspEnd != 0) {
+                            s_inspCancel  = cg.time;
+                            s_inspCancelU = s_inspU;
+                            s_inspCancelDip = s_inspDip;
+                        }
                         s_actTime  = cg.time;
                         s_inspEnd  = 0;
                         s_inspNext = 0;
@@ -5508,505 +5544,125 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
                     if (s_actTime == 0) { s_actTime = cg.time; }
 
                     // ---- IDLE INSPECT ------------------------------------------------------------
-                    // 15 s base, randomised so it is not metronomic. The interval is rolled ONCE when
-                    // the timer arms and then held: re-rolling per frame would make it jitter, and a
-                    // frame hitch would re-roll it.
+                    // [user 2026-12-22, bug-13807] "when the idle animation plays for any weapons, either the hand, arm or gun
+                    // collides with the camera. Should probably have the gun inspect stay at current height/position but have it
+                    // move left/right accordingly to inspect both sides clearly."
+                    //
+                    // The old gesture raised the gun, drew it toward the eye, centred it and rolled it: that carried the forearms
+                    // through the lens. Now the gun keeps its rest height and distance. A gun beside the eye shows the flank that
+                    // faces the eye, so it slides RIGHT (muzzle in, left side tipped up) for its left side, then LEFT across the
+                    // view (the mirror image) for its right side, and settles back.
+                    //
+                    // TWO NUMBERS are the whole pose. s_inspU: 0 = rest, +1 = left side shown, -1 = right side shown. s_inspDip: 0..1,
+                    // lowered while the gun passes under the eye. The end of the sweep and a cancel both bring them to 0, so there is
+                    // nothing left to snap home. The arms and the gun turn together about the grip; s_inspPubRoll is the gun's own
+                    // extra roll in the hand.
+                    if (cg.time < s_actTime || cg.time < s_inspStart || cg.time < s_inspCancel) { // a new map: the clock restarted
+                        s_actTime  = cg.time;
+                        s_inspNext = s_inspEnd = s_inspStart = s_inspCancel = 0;
+                        s_inspU    = s_inspDip = 0.0f;
+                    }
+                    if (!pInspNow) {
+                        pInspNow  = cgi.Cvar_Get("coop_inspectNow", "0", CVAR_CHEAT);   // tests: 1 = start one now
+                        pInspHold = cgi.Cvar_Get("coop_inspectHold", "-1", CVAR_CHEAT); // tests: 0..1 = hold the sweep there
+                    }
                     if (pInsp->integer && !bBusy && bGround) {
                         if (s_inspNext == 0) {
                             s_inspSeed ^= s_inspSeed << 13;
                             s_inspSeed ^= s_inspSeed >> 17;
                             s_inspSeed ^= s_inspSeed << 5;
-                            // 15 s, plus 0..14 s of spread
+                            // 15 s, plus 0..14 s of spread; rolled ONCE when the timer arms, or it would jitter
                             s_inspNext = s_actTime + 15000 + (int)(s_inspSeed % 14000u);
                         }
-                        if (s_inspEnd == 0 && cg.time > s_inspNext
-                            && CoopWFeelStress() < 0.25f) { // only when genuinely calm
-                            {
-                            // [user 2026-08-27] longer by default now that the gesture shows BOTH
-                            // flanks with a pause on each - 2200ms was sized for a single look.
-                            static cvar_t *pInspTime = NULL;
-                            if (!pInspTime) { pInspTime = cgi.Cvar_Get("coop_inspectTime", "3600", CVAR_ARCHIVE); }
-                            s_inspEnd   = cg.time + (int)pInspTime->value;
+                        if (s_inspEnd == 0 && s_inspU == 0.0f
+                            && (pInspNow->integer
+                                || (cg.time > s_inspNext && CoopWFeelStress() < 0.25f))) { // only when genuinely calm
                             s_inspStart = cg.time;
-                        }
+                            s_inspEnd   = cg.time + INSPECT_MS;
                             CoopGunFoley("magck", 500); // turning it over in the hands
                         }
                     }
-                    if (s_inspEnd != 0 && cg.time > s_inspEnd) {
+                    if (pInspNow->integer) { cgi.Cvar_Set("coop_inspectNow", "0"); }
+                    if (s_inspEnd != 0 && cg.time >= s_inspEnd) { // the sweep has already eased itself home
                         s_inspEnd  = 0;
                         s_inspNext = 0;
                         s_actTime  = cg.time;
+                        s_inspU    = s_inspDip = 0.0f;
                     }
-                    {
-                        float tgt = (s_inspEnd != 0) ? 1.0f : 0.0f;
-                        float k   = fDt2 * (tgt > s_inspEnv ? 3.2f : 6.0f); // in slow, out fast
-                        if (k > 1.0f) { k = 1.0f; }
-                        s_inspEnv += (tgt - s_inspEnv) * k;
-                        if (s_inspEnv < 0.001f && tgt == 0.0f) { s_inspEnv = 0.0f; }
+                    if (pInspHold->value >= 0.0f) {
+                        s_inspU = CoopInspectSweep(pInspHold->value, &s_inspDip);
+                    } else if (s_inspEnd != 0) {
+                        s_inspU = CoopInspectSweep((float)(cg.time - s_inspStart) / (float)INSPECT_MS, &s_inspDip);
+                    } else if (s_inspU != 0.0f || s_inspDip != 0.0f) { // cancelled: straight back to rest
+                        float t = (float)(cg.time - s_inspCancel) / (float)INSPECT_CANCEL_MS;
+                        t         = (t >= 1.0f || s_inspCancel == 0) ? 0.0f : 1.0f - CoopSmootherstep(t);
+                        s_inspU   = s_inspCancelU * t;
+                        s_inspDip = s_inspCancelDip * t;
                     }
 
-                    // [bug-2462] Clear the grip-roll mirror EVERY frame this path runs, before
-                    // the gesture's own gate. The rotation block below re-publishes it when it
-                    // fires, so cg_modelanim.c always reads a value computed this frame and a
-                    // cancelled or finished inspect leaves nothing latched on the weapon.
+                    // [bug-2462] cleared EVERY frame, before the gesture's own gate, so a finished inspect leaves nothing latched
                     s_inspPubRoll = 0.0f;
 
-                    if (s_inspEnv > 0.001f) {
-                        // raise, draw toward the eye, and drift laterally - a look-over, not a spin
-                        // [user 2026-08-21] "Gun inspection (at least for stg44) makes the back
-                        // of the gun (stock) clip into the camera so you see inside the gun."
-                        //
-                        // The first version pulled the weapon 2.2u TOWARD the eye, which is what
-                        // a real inspect does - but the view weapon already rests only a few
-                        // units ahead of the camera, and a long gun (StG 44, rifles, the BAR)
-                        // has its stock at the back of that. Any rearward travel puts the stock
-                        // through the near plane and you see the inside of the receiver.
-                        //
-                        // Moved AWAY from the eye instead. It cannot be a close inspection in a
-                        // first-person view this tight; raising and turning the weapon reads as
-                        // "having a look at it" and cannot clip. Scaled DOWN by class weight,
-                        // not up: the heavy guns are the long ones.
-                        float e = s_inspEnv * (1.15f - 0.25f * fClassKick);
-                        if (e < 0.0f) {
-                            e = 0.0f;
+                    if (s_inspU != 0.0f || s_inspDip != 0.0f) {
+                        static int    s_iWpnTag  = -2;
+                        static int    s_iWpnTiki = 0;
+                        vec3_t        vF, vL, vU, vTmp, vTagOfs, vBefore, vAfter, vMove;
+                        orientation_t oW;
+                        float         u, uu, fSlide, fYaw, fRoll, fDip;
+                        const char   *szWpn;
+                        int           r;
+
+                        // a very wide field of view sees round the end of the sleeve: turn less there
+                        u = s_inspU;
+                        if (cg.camera_fov > 130.0f) {
+                            u *= 1.0f - 0.4f * ((cg.camera_fov < 160.0f ? cg.camera_fov : 160.0f) - 130.0f) / 30.0f;
                         }
-                        // [user 2026-08-21] "when the inspection of gun happens its a little too low,
-                        // it should turn but be raised up closer to I guess where the eyes are."
-                        // The raise was 2.2u, which barely lifts it off the resting carry - the gun
-                        // rolled to show its side while still sitting at hip-ish height, so it read
-                        // as the gun twitching rather than being brought up for a look.
-                        // coop_inspectRaise is that lift, and the forward push scales with it so a
-                        // bigger raise does not bring the receiver back toward the near clip plane.
-                        {
-                            static cvar_t *pRaise = NULL;
-                            float          fUp;
+                        uu = u * u;
+                        // each channel is a parabola through rest and its two end values: no kink as the gun passes the middle
+#define INSPECT_CH(l, r) (u * ((l) - (r)) * 0.5f + uu * ((l) + (r)) * 0.5f)
+                        fSlide        = INSPECT_CH(-5.0f, 16.0f);  // units, + = left
+                        fYaw          = INSPECT_CH(22.0f, -14.0f); // degrees, + = muzzle left
+                        fRoll         = INSPECT_CH(8.0f, -14.0f);  // degrees, + = left side up
+                        s_inspPubRoll = INSPECT_CH(12.0f, -12.0f); // the same sense, the gun alone, at the grip
+#undef INSPECT_CH
+                        // Passing under the eye the gun dips 2 units, so a long stock or receiver comes no nearer the eye than it
+                        // rests. A shoulder tube reaches back past the eye, and Frontline's StG 44 rests 3.6 units from it: those go
+                        // 6 units under. The second term keeps a cancel from the right side clear too; it is 0 at rest and at -1.
+                        fDip = (u + 0.42f) / 0.42f;
+                        fDip = 1.0f - fDip * fDip;
+                        fDip = (fDip > 0.0f) ? fDip * fDip : 0.0f;
+                        if (fDip < s_inspDip) { fDip = s_inspDip; }
+                        szWpn = (iWpn2 >= 0) ? CG_ConfigString(CS_WEAPONS + iWpn2) : "";
+                        fDip *= (strstr(szWpn, "Bazooka") || strstr(szWpn, "Panzerschreck") || !Q_stricmp(szWpn, "StG 44 (Frontline)"))
+                                    ? 6.0f : 2.0f;
 
-                            if (!pRaise) {
-                                pRaise = cgi.Cvar_Get("coop_inspectRaise", "5.5", CVAR_ARCHIVE);
-                            }
-                            // [user 2026-08-21] "I think we should also have the gun come towards the
-                            // player too with that, almost like we are rolling it and bringing it
-                            // towards us to see the side of the gun better."
-                            //
-                            // HISTORY THAT MATTERS: an early version DID pull toward the eye and was
-                            // reverted, because on a long gun the stock came through the near clip
-                            // plane and you saw inside the receiver ("makes the back of the gun clip
-                            // into the camera"). It then pushed AWAY, which is safe but reads as
-                            // holding the gun out at arm's length rather than bringing it up to look.
-                            //
-                            // What changed is the RAISE. At the old 2.2u lift the weapon was still at
-                            // carry height and directly ahead, so any rearward travel met the camera.
-                            // Lifted to ~5-7u it sits above that line and can be drawn in without the
-                            // stock reaching the near plane. So the pull is back, as a TUNABLE with a
-                            // conservative default: coop_inspectPull, positive = toward the eye. If a
-                            // long gun clips again, lower it - the clipping is real, not hypothetical.
-                            static cvar_t *pPull = NULL;
-                            float          fPull;
+                        // the drawn view's axes, not mat[] (half the pitch): the slide stays level on screen at any look angle
+                        AngleVectorsLeft(cg.refdefViewAngles, vF, vL, vU);
 
-                            if (!pPull) {
-                                pPull = cgi.Cvar_Get("coop_inspectPull", "5.5", CVAR_ARCHIVE);
-                            }
-                            fUp   = pRaise->value;
-                            fPull = pPull->value;
-                            // heavier guns are the long ones - draw them in less, they clip sooner
-                            // Was scaled down hard by weapon weight, which pushed exactly the guns
-                            // the user inspects most (STG44 is in the MG class) furthest away. Keep a
-                            // mild reduction for clip safety on long guns, not a big one.
-                            fPull *= (1.05f - 0.10f * fClassKick);
-                            if (fPull < 0.0f) { fPull = 0.0f; }
-
-                            // [user 2026-08-28] NEAR-PLANE GUARD. "the hand gets too close to the
-                            // screen which causes it to clip with the camera". The pull was 5.5 units
-                            // toward the eye while r_znear is 4, so the model was allowed to cross the
-                            // near plane by construction - and the HANDS lead the weapon, so they cross
-                            // first and clip before the gun visibly does.
-                            //
-                            // Measure where the pull actually leaves the model along the view axis and
-                            // give up whatever part of it would breach a margin in front of the near
-                            // plane. Clamping the RESULT rather than lowering the cvar means the
-                            // inspect keeps its full travel wherever there is room for it, and only
-                            // gives ground on the long guns that genuinely run out.
-                            {
-                                static cvar_t *pMin = NULL;
-                                float fFwd, fLimit, fAllow;
-
-                                if (!pMin) { pMin = cgi.Cvar_Get("coop_inspectMinDist", "7", CVAR_ARCHIVE); }
-
-                                fFwd   = DotProduct(pREnt->origin, mat[0]) - DotProduct(cg.refdef.vieworg, mat[0]);
-                                fLimit = pMin->value;
-                                fAllow = fFwd - fLimit;            // how much pull there is room for
-                                if (fAllow < 0.0f) { fAllow = 0.0f; }
-                                if (e * fPull > fAllow) { fPull = fAllow / ((e > 0.001f) ? e : 1.0f); }
-                            }
-
-                            VectorMA(pREnt->origin, e * fUp,    mat[2], pREnt->origin); // raise toward the eyes
-                            VectorMA(pREnt->origin, e * -fPull, mat[0], pREnt->origin); // and IN toward the player
-
-                            // [user 2026-08-21, bug-2016] "no it still goes way off to the right side
-                            // ... you can barely see the gun when its being inspected. Which control
-                            // should I adjust" - and the answer was that NO control would fix it,
-                            // because the inspect was fighting the feel budget and losing.
-                            //
-                            // The budget clamps the summed viewmodel offset to 9u, UNIFORMLY scaling
-                            // every layer. The inspect alone asks ~9.4u (5.5 up, 5.5 back, 6.5 left)
-                            // and shares that 9u with breathing, sway, bob and mass lag. So raising
-                            // coop_inspectCentre raised the total LENGTH, which raised the scale-down
-                            // factor, which cancelled most of the gain: the control saturated. That is
-                            // exactly why turning it up did not move the gun.
-                            //
-                            // The fix is the one the budget already provides for deliberate large
-                            // poses: register as an AUTHORED STOW, like the medkit stow, the weapon
-                            // collision retract and the DBNO eye drop. Exempt offsets are subtracted
-                            // before the clamp and added back after, so they pass through intact.
-                            //
-                            // The RAISE and the CENTRE are exempted - they frame the shot and are the
-                            // two the user is asking for. The PULL is deliberately NOT: the 4u rearward
-                            // cap is the guard that stops a long gun's stock coming through the near
-                            // clip plane, and the history comment above records that clipping as real,
-                            // not hypothetical. Keeping the pull inside the budget keeps that guard.
-                            VectorMA(s_vFeelExempt, e * fUp, mat[2], s_vFeelExempt);
-                            // [user 2026-08-21, with a reference image] The target is the weapon held
-                            // CLOSE and CENTRED with its left flank toward the eye. The view weapon
-                            // rests to the RIGHT of screen centre, so bringing it into frame means
-                            // moving it LEFT - mat[1] is the left vector here (AngleVectorsLeft at the
-                            // basis build), so this is positive. The old fixed 1.4 was far too small
-                            // to centre anything; it is now the tunable that frames the shot.
-                            {
-                                static cvar_t *pCtr = NULL;
-                                if (!pCtr) { pCtr = cgi.Cvar_Get("coop_inspectCentre", "6.5", CVAR_ARCHIVE); }
-                                VectorMA(pREnt->origin, e * pCtr->value, mat[1], pREnt->origin);
-                                // authored stow - see the note on the raise above. Without this the
-                                // centring is the first thing the 9u clamp scales away.
-                                VectorMA(s_vFeelExempt, e * pCtr->value, mat[1], s_vFeelExempt);
-                            }
+                        // turn about the GRIP: read the tag's model-space offset once, turn the axes, move the rig so the tag stays
+                        if (s_iWpnTiki != (int)(size_t)pREnt->tiki) {
+                            s_iWpnTag  = cgi.Tag_NumForName(pREnt->tiki, "tag_weapon_right");
+                            s_iWpnTiki = (int)(size_t)pREnt->tiki;
                         }
-
-                        // [user 2026-08-21] "for gun idle animation maybe rotating the gun so you are
-                        // seeing the left side of it/showcasing it may be another anim we could do".
-                        //
-                        // The inspect only ever TRANSLATED - raise, push out, drift sideways - which
-                        // reads as the gun being moved rather than being looked at. Turning it is what
-                        // showcases it, and it costs nothing extra: this is the same eased envelope,
-                        // so the raise and the turn are one gesture.
-                        //
-                        // ROTATION IS FREE OF THE FEEL BUDGET, which clamps pREnt->origin only. It is
-                        // also free of the camera: this function derives the view angles from
-                        // pREnt->axis EARLY (AxisCopy near the top), so rotating it here - at the end,
-                        // after that read - moves the weapon and provably not the view. Same reason
-                        // the per-gun ADS sight rotation is safe.
-                        //
-                        // Yaw about the weapon's own up axis brings the LEFT flank toward the eye; a
-                        // little roll stops it looking like a turntable. Scaled by the same class
-                        // weight as the translation, so a long heavy gun turns less than a pistol.
-                        {
-                            static cvar_t *pInspRot = NULL;
-                            float          fYaw, fRoll;
-                            int            iRow;
-
-                            if (!pInspRot) {
-                                pInspRot = cgi.Cvar_Get("coop_inspectTurn", "1.25", CVAR_ARCHIVE);
-                            }
-                            // [user 2026-08-21] "thats not what I meant, I think I mean the gun would
-                            // ROLL to the right so that the left side of the gun is facing upward
-                            // more. Youre basically looking at the left side of the gun."
-                            //
-                            // First pass yawed about the weapon's UP axis, which swings the muzzle
-                            // across your view - the gun turns to point sideways. Wrong gesture. The
-                            // one asked for is a ROLL about the weapon's own FORWARD axis, which
-                            // keeps the barrel pointing where it was and rotates the receiver so the
-                            // left flank tips up into view. That is how you actually look at a gun
-                            // you are holding.
-                            //
-                            // Roll leads; a small yaw remains only to angle it slightly toward the
-                            // eye rather than presenting a flat side-on profile. NEGATIVE
-                            // coop_inspectTurn rolls the other way if the flank tips away instead of
-                            // toward you - the sign depends on the rig's handedness, which is not
-                            // something to guess at.
-                            // [user 2026-08-27] BOTH SIDES. The roll only ever went one way, so you
-                            // only ever saw the left flank - the right side of the weapon is modelled
-                            // and textured (the reload animations already swing these models through
-                            // every angle) and was simply never presented.
-                            //
-                            // The sign is now swept across the inspect window with a DWELL at each
-                            // extreme rather than a plain sine, which would race through both sides
-                            // without ever resting on either: hold left, roll through centre, hold
-                            // right, return. coop_inspectBothSides 0 restores the single-sided look.
-                            {
-                                static cvar_t *pBoth = NULL;
-                                // [bug-2462] the last sign the five-phase sweep actually
-                                // produced - see the release note on the else branch below.
-                                static float   s_sgnLast = 0.0f;
-                                float          p, sgn;
-
-                                if (!pBoth) { pBoth = cgi.Cvar_Get("coop_inspectBothSides", "1", CVAR_ARCHIVE); }
-                                sgn = 0.0f;
-                                if (pBoth->integer && s_inspEnd > s_inspStart) {
-                                    // [user 2026-08-27] "isn't very fluid between flipping sides...
-                                    // and it's really abrupt when it goes back to its base position".
-                                    //
-                                    // Both came from the same thing: the roll was still at FULL
-                                    // deflection when the window expired, so the envelope's fast
-                                    // release (6/s, correct for a cancel) yanked ~50 degrees of roll
-                                    // home in a sixth of a second. The gesture now returns itself to
-                                    // neutral before the window ends, so the release has nothing left
-                                    // to undo, and the side-to-side cross is given twice the time it
-                                    // had. Five phases: ease out to the left flank, hold, cross,
-                                    // hold, ease home - all smoothstepped, none of them linear.
-                                    p = (float)(cg.time - s_inspStart) / (float)(s_inspEnd - s_inspStart);
-                                    if (p < 0.0f) { p = 0.0f; } else if (p > 1.0f) { p = 1.0f; }
-                                    if (p < 0.12f) {
-                                        float t = p / 0.12f;
-                                        sgn = t * t * (3.0f - 2.0f * t);          // out to the left
-                                    } else if (p < 0.34f) {
-                                        sgn = 1.0f;                               // hold, left flank
-                                    } else if (p < 0.58f) {
-                                        float t = (p - 0.34f) / 0.24f;            // cross over
-                                        sgn = 1.0f - 2.0f * (t * t * (3.0f - 2.0f * t));
-                                    } else if (p < 0.80f) {
-                                        sgn = -1.0f;                              // hold, right flank
-                                    } else {
-                                        float t = (p - 0.80f) / 0.20f;            // ease home to level
-                                        sgn = -1.0f + (t * t * (3.0f - 2.0f * t));
-                                    }
-                                } else {
-                                    // [user 2026-09-04, bug-2462] THE RELEASE SNAP. This else is
-                                    // reached in TWO different situations and they need opposite
-                                    // answers, which is why it was wrong.
-                                    //
-                                    //   coop_inspectBothSides 0 -> deliberate single-sided look,
-                                    //   sgn = +1 constant. Correct, kept.
-                                    //
-                                    //   s_inspEnd == 0 -> the window just expired (:2745) or the
-                                    //   gesture was cancelled (:2714). Both zero s_inspEnd, the
-                                    //   gate `s_inspEnd > s_inspStart` then fails, and control
-                                    //   fell in HERE and forced sgn to +1 while s_inspEnv was
-                                    //   still ~0.9-1.0. The sweep had just eased sgn to 0, so the
-                                    //   roll jumped 0 -> +34 (rifle) / +47 (pistol) degrees in a
-                                    //   SINGLE frame and then unwound over the 167 ms release.
-                                    //   That fires at the end of EVERY inspect and on every fire,
-                                    //   ADS, sprint or weapon-switch cancel, always onto the +1
-                                    //   flank - the one the user names. The comment at :2946
-                                    //   claims the five-phase ease-home leaves the release
-                                    //   nothing to undo; this branch is why it did not.
-                                    //
-                                    // Hold the last swept sign instead, so the envelope's own
-                                    // release eases the roll home from wherever the sweep left
-                                    // it - which is what the five phases were written to do.
-                                    sgn = pBoth->integer ? s_sgnLast : 1.0f;
-                                }
-                                s_sgnLast = sgn;
-                                fRoll = e * 42.0f * pInspRot->value * sgn;
-                                fYaw  = e * 8.0f  * pInspRot->value * sgn;
-
-                                // [user 2026-09-04, bug-2462] THE BODY IS WHAT CLIPS. "you're
-                                // shoulder clips right through the camera... happens slightly on
-                                // the other side too."
-                                //
-                                // fRoll and fYaw above are applied to pREnt->axis - the
-                                // FIRST-PERSON PLAYER ENTITY. In first person this engine draws
-                                // the player's own model with its tiki swapped to <skin>_fps.tik
-                                // (cg_modelanim.c:2478), so the "viewmodel" is a body: hands,
-                                // forearms and shoulder caps, all of it rolling up to 52 degrees.
-                                // The compensation below keeps the GUN in place; nothing keeps
-                                // the arms in place, and the trigger hand already sits ~1.5 units
-                                // in front of the eye at rest against an r_znear of 4
-                                // (renderergl2/tr_init.c:1916, CVAR_CHEAT - it cannot be lowered).
-                                //
-                                // ROLLING THE BODY IS ALSO THE WRONG AXIS FOR THE JOB. The roll is
-                                // about mat[0], the VIEW forward - so it ORBITS the whole rig
-                                // around screen centre and only incidentally turns the weapon:
-                                // measured against the posed rig, 38 degrees of body roll turns
-                                // the gun's flank normal by only ~11. Rolling the gun about ITS
-                                // OWN forward axis turns the flank 1:1 and orbits nothing. So
-                                // moving the angle onto the weapon shows MORE of the flank while
-                                // moving LESS geometry near the lens - it is not a compromise.
-                                //
-                                // SOFT KNEE, not a hard clamp. `cap * tanh(x/cap)` has the same
-                                // ceiling but is smooth everywhere; a hard clamp would drop the
-                                // body's angular velocity to zero in one frame at four points in
-                                // every gesture, and "isn't very fluid between flipping sides"
-                                // is a complaint this gesture has already had (2026-08-27).
-                                //
-                                // THE YAW STAYS ON THE BODY ONLY, and shrinks with it. A roll
-                                // about the view axis changes NO depth (it preserves the
-                                // component along the axis exactly); the yaw about mat[2] is the
-                                // only depth-changing rotation in the gesture and it carries the
-                                // same sign as the roll - which is precisely why one flank is bad
-                                // and the other is "slightly". Capping the roll caps the yaw with
-                                // it at the authored 8/42 ratio. Nothing is yawed at the grip:
-                                // a yaw applied after a roll would have to use the ALREADY-ROLLED
-                                // up axis, which leaks roll*yaw into muzzle PITCH, asymmetrically
-                                // between the two flanks - a new asymmetry in the one gesture
-                                // whose reported bug is that the flanks differ.
-                                //
-                                // WHAT IT COSTS, stated plainly: the gun now turns relative to
-                                // the hands (rifle ~16 deg at peak, pistol ~24), so the grip
-                                // surface slides a few tenths of a unit under the fingers. It
-                                // cannot leave the hand - the pivot IS the contact point. A
-                                // client-side bone controller on the wrist was considered and
-                                // rejected: refEntity_t::bone_tag/bone_quat do exist and this
-                                // file's neighbour already drives 8 of them (CoopFingerLife,
-                                // cg_modelanim.c:1470), but tag_weapon_right hangs off the RIGHT
-                                // hand only, so a wrist roll moves the trigger hand and the gun
-                                // together and puts the ENTIRE relative rotation onto the SUPPORT
-                                // hand, which is fully on screen at ~19 units and would need real
-                                // IK to follow. The split spends the slip on the hand that is
-                                // nearest the lens and most self-occluded, which is the cheaper
-                                // half. coop_inspectGripGain trades the two against each other.
-                                {
-                                    static cvar_t *pGrip = NULL, *pBodyT = NULL, *pGain = NULL;
-
-                                    if (!pGrip) {
-                                        pGrip = cgi.Cvar_Get("coop_inspectGrip", "1", CVAR_ARCHIVE);
-                                    }
-                                    if (!pBodyT) {
-                                        pBodyT = cgi.Cvar_Get("coop_inspectBodyTurn", "12", 0);
-                                    }
-                                    if (!pGain) {
-                                        pGain = cgi.Cvar_Get("coop_inspectGripGain", "0.6", 0);
-                                    }
-
-                                    s_bInspGripOn = (qboolean)(pGrip->integer ? qtrue : qfalse);
-                                    if (s_bInspGripOn) {
-                                        float fCap = pBodyT->value;
-                                        float fBody;
-
-                                        if (fCap < 0.0f) { fCap = 0.0f; }
-                                        if (fCap < 0.01f) {
-                                            fBody = 0.0f;   // everything goes to the grip
-                                        } else {
-                                            fBody = fCap * (float)tanh((double)(fRoll / fCap));
-                                        }
-                                        s_inspPubRoll = (fRoll - fBody) * pGain->value;
-                                        fRoll         = fBody;
-                                        // keep the authored 8/42 roll:yaw coupling on what is left
-                                        fYaw          = fRoll * (8.0f / 42.0f);
-                                    }
-                                }
-                            }
-
-                            // [user 2026-08-21] "when the idle side gun view comes up its practically
-                            // off screen... all the way to the right. which is a problem with most of
-                            // the guns."
-                            //
-                            // Rotating pREnt->axis rotates the model about the ENTITY ORIGIN, which
-                            // sits at the player - not at the gun. The weapon hangs off
-                            // tag_weapon_right, well forward and to the right of that origin, so a
-                            // 42 degree roll swept it through a large arc and flung it off screen.
-                            // The further the tag is from the origin the worse the swing, which is
-                            // why it affected most weapons rather than one.
-                            //
-                            // Rotate about the WEAPON'S OWN POSITION instead: sample the tag's world
-                            // position before and after the rotation and translate the entity by the
-                            // difference, so the gun spins in place rather than orbiting the player.
-                            // TIKI_Orientation returns a MODEL-space offset, so it is unaffected by
-                            // the axis change - the two samples differ only through the axis, which
-                            // is exactly the correction needed.
-                            if (fRoll > 0.05f || fRoll < -0.05f) {
-                                static int    s_iWpnTag  = -2;
-                                static int    s_iWpnTiki = 0;
-                                vec3_t        vUp, vFwd, vTmp, vBefore, vAfter, vFix, vTagOfs;
-                                orientation_t oW;
-                                int           r;
-
-                                if (s_iWpnTiki != (int)(size_t)pREnt->tiki) {
-                                    s_iWpnTag  = cgi.Tag_NumForName(pREnt->tiki, "tag_weapon_right");
-                                    s_iWpnTiki = (int)(size_t)pREnt->tiki;
-                                }
-
-                                // Capture the tag's MODEL-space offset ONCE. It does not depend on
-                                // the axis, so the before/after difference must come from applying
-                                // the SAME offset through the old and new axis. Re-querying after the
-                                // rotation (as a first attempt did) risks a cached result and yields
-                                // a zero correction - which is exactly "the fix did nothing".
-                                VectorClear(vBefore);
-                                VectorClear(vTagOfs);
-                                if (s_iWpnTag >= 0) {
-                                    oW = cgi.TIKI_Orientation(pREnt, s_iWpnTag);
-                                    VectorCopy(oW.origin, vTagOfs);
-                                    for (r = 0; r < 3; r++) {
-                                        VectorMA(vBefore, vTagOfs[r], pREnt->axis[r], vBefore);
-                                    }
-                                }
-
-                                VectorCopy(mat[0], vFwd);
-                                for (iRow = 0; iRow < 3; iRow++) {
-                                    RotatePointAroundVector(vTmp, vFwd, pREnt->axis[iRow], fRoll);
-                                    VectorCopy(vTmp, pREnt->axis[iRow]);
-                                }
-                                VectorCopy(mat[2], vUp);
-                                for (iRow = 0; iRow < 3; iRow++) {
-                                    RotatePointAroundVector(vTmp, vUp, pREnt->axis[iRow], fYaw);
-                                    VectorCopy(vTmp, pREnt->axis[iRow]);
-                                }
-
-                                if (s_iWpnTag >= 0) {
-                                    VectorClear(vAfter);
-                                    for (r = 0; r < 3; r++) {
-                                        VectorMA(vAfter, vTagOfs[r], pREnt->axis[r], vAfter);
-                                    }
-                                    VectorSubtract(vBefore, vAfter, vFix);
-                                    VectorAdd(pREnt->origin, vFix, pREnt->origin);
-
-                                    // [user 2026-09-04, bug-2462] ...AND REGISTER IT AS AN
-                                    // AUTHORED POSE, BOUNDED. This VectorAdd is the whole reason
-                                    // the rotation pivots at the grip instead of at the player,
-                                    // but it was never mirrored into s_vFeelExempt - so the 9-unit
-                                    // feel-budget clamp ~900 lines below scales it along with
-                                    // breathing, sway, bob and lag. At the shipped roll |vFix| is
-                                    // 13-22 units against that 9, i.e. only 40-66 percent of the
-                                    // compensation is delivered and the rig is left 5-13 units
-                                    // from where this code intends. The residual carries sgn, so
-                                    // it does not cancel between the two flanks: it is itself a
-                                    // both-sides asymmetric artifact, and it is bug-2016's
-                                    // "way off to the right side" coming back by a second route.
-                                    //
-                                    // The exemption is BOUNDED AT THE BUDGET ITSELF. With the roll
-                                    // split above in force |vFix| is ~5 units and always passes.
-                                    // If the split is disabled by coop_inspectBodyTurn 999 the
-                                    // full-roll |vFix| exceeds 9 and the test fails, which leaves
-                                    // today's behaviour exactly - deliberate, because exempting a
-                                    // 22-unit shove while the body still rolls 52 degrees pushes
-                                    // MORE geometry through the near plane, not less. The two
-                                    // halves interlock; a compensation larger than the entire
-                                    // budget is not a compensation, it is a pose, and it stays in.
-                                    if (s_bInspGripOn && VectorLength(vFix) < 9.0f) {
-                                        VectorAdd(s_vFeelExempt, vFix, s_vFeelExempt);
-                                    }
-                                }
-
-                                // [2026-08-21] WHERE DOES THE GUN ACTUALLY END UP ON SCREEN?
-                                // Framing was being tuned by eye across a round trip each time. This
-                                // projects the weapon tag into normalised screen space, so the values
-                                // can be computed instead of guessed: sx/sy are -1..1 with 0,0 dead
-                                // centre. sx near +1 means it is off the right edge - the exact
-                                // complaint - and the correction is then arithmetic, not another try.
-                                {
-                                    static cvar_t *pTr2 = NULL;
-                                    if (!pTr2) { pTr2 = cgi.Cvar_Get("coop_adsTrace", "0", 0); }
-                                    if (pTr2->integer && s_iWpnTag >= 0) {
-                                        vec3_t vW, vRel, vF2, vR2, vU2;
-                                        float  fd, sx, sy;
-
-                                        VectorCopy(pREnt->origin, vW);
-                                        for (r = 0; r < 3; r++) {
-                                            VectorMA(vW, vTagOfs[r], pREnt->axis[r], vW);
-                                        }
-                                        VectorSubtract(vW, cg.refdef.vieworg, vRel);
-                                        AngleVectors(cg.refdefViewAngles, vF2, vR2, vU2);
-                                        fd = DotProduct(vRel, vF2);
-                                        if (fd > 0.5f) {
-                                            float ta = (float)tan(cg.refdef.fov_x * 0.5f * M_PI / 180.0);
-                                            float tb = (float)tan(cg.refdef.fov_y * 0.5f * M_PI / 180.0);
-                                            sx = DotProduct(vRel, vR2) / (fd * (ta > 0.001f ? ta : 1.0f));
-                                            sy = DotProduct(vRel, vU2) / (fd * (tb > 0.001f ? tb : 1.0f));
-                                            cgi.Printf("^~^~^ INSPECT e=%.2f sx=%.3f sy=%.3f dist=%.1f "
-                                                       "roll=%.1f\n", e, sx, sy, fd, fRoll);
-                                        }
-                                    }
-                                }
-                            }
+                        VectorClear(vTagOfs);
+                        VectorClear(vBefore);
+                        VectorClear(vAfter);
+                        if (s_iWpnTag >= 0) {
+                            oW = cgi.TIKI_Orientation(pREnt, s_iWpnTag);
+                            VectorCopy(oW.origin, vTagOfs);
                         }
+                        for (r = 0; r < 3; r++) {
+                            VectorMA(vBefore, vTagOfs[r], pREnt->axis[r], vBefore);
+                            RotatePointAroundVector(vTmp, vF, pREnt->axis[r], fRoll);
+                            RotatePointAroundVector(pREnt->axis[r], vU, vTmp, fYaw);
+                            VectorMA(vAfter, vTagOfs[r], pREnt->axis[r], vAfter);
+                        }
+                        VectorSubtract(vBefore, vAfter, vMove);
+                        VectorMA(vMove, fSlide, vL, vMove);
+                        VectorMA(vMove, -fDip, vU, vMove);
+                        VectorAdd(pREnt->origin, vMove, pREnt->origin);
+                        // an AUTHORED pose: the 9-unit feel budget must not scale it (bug-2016)
+                        VectorAdd(s_vFeelExempt, vMove, s_vFeelExempt);
                     }
 
                     // ---- SPRINT-TO-FIRE ----------------------------------------------------------
@@ -7494,7 +7150,7 @@ void CG_CoopLagAngles(float *pYaw, float *pPitch)
 //
 // No cg.time cache and no ADS scale here, unlike CG_CoopDroopAngle: this is a plain published
 // value rather than an integrator, and ADS already cancels the whole gesture (bAds is in bBusy),
-// so by the time the ADS pose is non-zero the mirror is on its way to 0 through the envelope.
+// so by the time the ADS pose is non-zero the mirror is on its way to 0 with the cancel.
 float CG_CoopInspectRoll(void)
 {
     return s_inspPubRoll;

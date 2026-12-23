@@ -4942,36 +4942,12 @@ coopOthersDone:;
                     }
                 }
 
-                // [weight 8, user 2026-09-04, bug-2462] IDLE INSPECT - THE FLANK ROLL, AT THE GRIP.
+                // [weight 8, bug-2462 / bug-13807] IDLE INSPECT - the gun's own share of the roll, at the grip.
                 //
-                //   "the idle inspect weapon animation is still bad, when the gun gets turned to
-                //    the left to observe the right side of the gun, you're shoulder clips right
-                //    through the camera. happens slightly on the other side too."
-                //
-                // The inspect used to express the whole flank turn as a roll of pREnt->axis - the
-                // FIRST-PERSON PLAYER ENTITY, whose tiki is the <skin>_fps.tik body swapped in at
-                // :2478. So up to 52 degrees of roll was applied to the arms and shoulder caps,
-                // and cg_view.c's tag-pivot compensation only ever put the GUN back; the body had
-                // nothing putting it back. The trigger hand sits ~1.5 units in front of the eye at
-                // rest against r_znear 4, so it does not have far to travel.
-                //
-                // cg_view.c now keeps only ~12 degrees on the body (coop_inspectBodyTurn, soft
-                // knee) and publishes the remainder here. THIS is the rotation that actually shows
-                // the flank: model.origin came from tag_weapon_right, and model.axis[0] is the
-                // weapon's own forward - measured at dot +0.99 with the view forward - so this
-                // spins the receiver about the barrel with the muzzle staying put, turning the
-                // flank normal 1:1 instead of the ~0.3:1 a body roll about the view axis manages.
-                // It also moves nothing toward the lens: a roll about an axis within 8 degrees of
-                // the view axis is depth-neutral to second order.
-                //
-                // Roll only - no yaw. A yaw applied here would have to use the already-rolled up
-                // axis and would leak roll*yaw into muzzle pitch, with the sign of the flank. The
-                // gesture's small yaw stays on the body, scaled down with the body roll.
-                //
-                // SAME PIVOT AND SAME BRANCH as the droop and the lag above, which means the same
-                // guarantees: this is inside `s1->parent == cg.snap->ps.clientNum && !bThirdPerson`
-                // (:1999), so it can never touch a teammate's weapon, and it writes only
-                // model.axis - no camera, no aim ray, no feel budget.
+                // cg_view.c slides and turns the arms and the gun together about the grip; this adds the last 12 degrees of roll
+                // to the gun alone. model.origin came from tag_weapon_right and model.axis[0] is the barrel, so the receiver
+                // turns in the hand and nothing moves toward the lens. Same pivot and same branch as the droop and the lag above:
+                // it can never touch a teammate's weapon and writes only model.axis.
                 {
                     float fInspRoll = CG_CoopInspectRoll();
                     if (fInspRoll > 0.01f || fInspRoll < -0.01f) {
