@@ -1533,7 +1533,25 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     }
 
     if (tiki && tiki->a && tiki->a->bIsCharacter) {
-        R_GoreSkelSurfaceCheck((int)baseVertex, (int)baseIndex);
+        vec4_t       skull;
+        const float *pSkull = NULL;
+
+        // [bug-13897] the skull as a sphere, for the size of a wound mark: centre 9.5 up / 3 forward of the head joint, 14.5 raw units
+        if (R_GoreWantsSurfaces()) {
+            int hb = R_LimbHeadBone(skelmodel);
+
+            if (hb >= 0) {
+                const skelBoneCache_t *B = &bones[mesh > 0 ? ri.TIKI_GetLocalChannel(tiki, skelmodel->pBones[hb].channel) : hb];
+                int                    k;
+
+                for (k = 0; k < 3; k++) {
+                    skull[k] = (B->offset[k] + 9.5f * B->matrix[0][k] + 3.0f * B->matrix[1][k]) * scale;
+                }
+                skull[3] = 14.5f * scale;
+                pSkull   = skull;
+            }
+        }
+        R_GoreSkelSurfaceCheck((int)baseVertex, (int)baseIndex, pSkull);
     }
 }
 
