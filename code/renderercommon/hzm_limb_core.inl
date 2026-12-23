@@ -223,7 +223,7 @@ typedef struct {
     int                numCEdges;
     int               *cEdge;      // [numCEdges * 3] split a, split b (<= -2: real vertex -2 - v), slot | 0x100 border
     struct {
-        int    zb, full;           // zone bone (skd index, -1 empty), 1 = this surface is the bowl's floor
+        int    zb, full, face;           // zone bone (skd index, -1 empty), 1 = this surface is the bowl's floor
         int    zi, size;           // zone index (s_zbName), 0 small .. 2 large
         vec3_t c, o0;              // bone frame: the centre on the skin, the axis point
         float  r;
@@ -748,6 +748,14 @@ static const limbFace_t *Limb_FaceFor(const skelHeaderGame_t *skel)
             }
             Limb_FaceMove(f, p, &f->xyz[i * 3]);
             kv = Limb_FaceAt(f->k, p);
+            {
+                // the jaws sit a lip's thickness behind the mouth: flush with where the lips were, the teeth stood out
+                // of the profile like a stub
+                float w = (p[1] - 6.5f) / 2.5f, u = (9.5f - p[0]) / 1.5f;
+                w = w < 0.0f ? 0.0f : (w > 1.0f ? 1.0f : w);
+                u = u < 0.0f ? 0.0f : (u > 1.0f ? 1.0f : u);
+                f->xyz[i * 3 + 1] -= (p[0] > 3.5f ? 1.3f : 0.7f) * w * u;
+            }
             lo = MIN(lo, kv);
             hi = MAX(hi, kv);
         }
@@ -1817,6 +1825,7 @@ static limbCut_t *Limb_BuildChunks(skelHeaderGame_t *skel, skelSurfaceGame_t *sf
         for (k = 0; k < LIMB_NUM_CH; k++) {
             const limbCrater_t *Z = &pl->z[k];
             c->crz[k].zb   = Z->zb;
+            c->crz[k].face = ((mask & LIMB_FACE) && Z->zi == 14) ? 1 : 0;
             c->crz[k].full = (Z->zb >= 0 && Z->floorSf == sf) ? 1 : 0;
             VectorCopy(Z->c, c->crz[k].c);
             VectorCopy(Z->o0, c->crz[k].o0);
@@ -2808,7 +2817,7 @@ static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int ba
         const limbCrFrame_t *f = &F[k];
         vec3_t               ax, ay, d, apexP;
         float                rz, depth, rhoM = 0.0f;
-        int                  cnt = 0, full = c->crz[k].full, nM = 0, ribs;
+        int                  cnt = 0, full = c->crz[k].full, nM = 0, ribs, face = c->crz[k].face;
 
         if (!f->ok) continue;
         for (i = 0; i < c->numCEdges; i++) {
@@ -2849,6 +2858,11 @@ static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int ba
                 VectorMA(Fr[j], -(0.22f + 0.08f * h) * rz, f->nrm, Fr[j]);
                 VectorMA(P[j], -(0.26f + 0.08f * h), la, M[j]);            // the meat wall
                 VectorMA(M[j], -(0.75f + 0.15f * h) * rz, f->nrm, M[j]);
+                if (face) {
+                    // [goreface] the skin's edge hangs down to the core behind it: short, and the dark gap between showed
+                    VectorMA(P[j], -(0.16f + 0.08f * h), la, M[j]);
+                    VectorMA(M[j], -(1.0f + 0.15f * h) * rz, f->nrm, M[j]);
+                }
                 if (full) {
                     VectorSubtract(M[j], apexP, w);
                     VectorMA(w, -DotProduct(w, f->nrm), f->nrm, w);
@@ -2881,6 +2895,22 @@ static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int ba
             tess.indexes[baseIndex + n++] = v0 + 1;
             tess.indexes[baseIndex + n++] = v0 + 2;
             tess.indexes[baseIndex + n++] = v0 + 3;
+            if (face) {
+                for (j = 0; j < 2; j++) {
+                    VectorSubtract(M[j], f->cz, d);
+                    VectorMA(d, -DotProduct(d, f->nrm), f->nrm, d);
+                    VectorNormalize(d);
+                    VectorMA(f->nrm, -0.6f, d, nn);
+                    VectorNormalize(nn);
+                    Limb_CapVertC(tess.numVertexes++, M[j], nn, uu[j], 0.55f, 0.55f);
+                }
+                tess.indexes[baseIndex + n++] = v0 + 3;
+                tess.indexes[baseIndex + n++] = v0 + 2;
+                tess.indexes[baseIndex + n++] = v0 + 4;
+                tess.indexes[baseIndex + n++] = v0 + 3;
+                tess.indexes[baseIndex + n++] = v0 + 4;
+                tess.indexes[baseIndex + n++] = v0 + 5;
+            }
             if (full) {
                 for (j = 0; j < 2; j++) {
                     VectorSubtract(M[j], f->cz, d);

@@ -6594,22 +6594,30 @@ bool Sentient::CoopGoreHeadStage(int stage, Entity *attacker, const Vector& dir,
     }
 
     if (headgear) {
-        if (WearingHelmet()) {
-            ProcessEvent(EV_Sentient_PopHelmet);
-        } else {
-            // headgear that is plain geometry on this model (CoopGoreTryDecapitate's list)
-            static const char *gear[] = {"outside", "inside", "us_helmet", "hat", "creasecap", "camocover", "helmet"};
-            int                ns     = gi.TIKI_NumSurfaces(edict->tiki), k;
+        if (!WearingHelmet()) {
+            // headgear that is plain geometry on this model, or registered under a surface name it does not have
+            // (german_elite_ss_officer: sethelmet "officercap", the mesh is "officerhat", so his cap never came off)
+            static const char *gear[] = {"outside", "us_helmet", "hat", "creasecap", "camocover", "helmet", "officerhat", "officercap",
+                                         "officer_hat", "ssncocap", "brit_beret", "bob_helmet_camo", "woolcap", "inside", "us_helmet_inside"};
+            int                k;
 
-            for (i = 0; i < ns && i < MAX_MODEL_SURFACES; i++) {
-                const char *sn = gi.Surface_NumToName(edict->tiki, i);
+            for (k = 0; k < (int)ARRAY_LEN(gear); k++) {
+                int sn = gi.Surface_NameToNum(edict->tiki, gear[k]);
 
-                for (k = 0; sn && k < (int)ARRAY_LEN(gear); k++) {
-                    if (!Q_stricmp(sn, gear[k])) {
-                        edict->s.surfaces[i] |= MDL_SURFACE_NODRAW;
+                if (sn >= 0 && !(edict->s.surfaces[sn] & MDL_SURFACE_NODRAW)) {
+                    m_sHelmetSurface1 = gear[k];
+                    m_sHelmetSurface2 = "";
+                    if (k == 0 && gi.Surface_NameToNum(edict->tiki, "inside") >= 0) {
+                        m_sHelmetSurface2 = "inside";
+                    } else if (k == 11 && gi.Surface_NameToNum(edict->tiki, "us_helmet_inside") >= 0) {
+                        m_sHelmetSurface2 = "us_helmet_inside";
                     }
+                    break;
                 }
             }
+        }
+        if (WearingHelmet()) {
+            ProcessEvent(EV_Sentient_PopHelmet);
         }
     }
     CoopGoreDisfigureHead(); // what is left of the skin: the mod's own bloodied face
