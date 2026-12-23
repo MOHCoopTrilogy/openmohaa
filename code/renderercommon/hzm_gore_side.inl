@@ -15,7 +15,8 @@ Included by both renderers' tr_gore.c after R_GoreApplyStamp.
 */
 
 #define GORE_MIRROR_NEAR   2.2f // a mark this close to the middle reaches over the nose line: its rest is painted on the other copy
-#define GORE_MIRROR_CENTRE 0.3f // on the line itself: both copies, no twin needed
+#define GORE_MIRROR_CENTRE 0.3f // on the line itself, where its place on the other copy cannot be worked out: the same mark on both
+#define GORE_MIRROR_REACH  1.2f // [bug-13930] how far a mark reaches around its middle (units), for the question whose sheet it touches
 
 static cvar_t      *r_goreMirrorFix;
 static int          s_goreMirrorMiss, s_goreMirrorDemoted, s_goreMirrorMade;
@@ -118,7 +119,7 @@ static void R_GoreApplySided(goreInstance_t *inst, goreStampRec_t *rec)
 
     s_goreMirror.on = qfalse;
     rec->only       = 0;
-    if (m.on && fabs(m.lat) >= GORE_MIRROR_CENTRE) {
+    if (m.on && (m.reflect || fabs(m.lat) >= GORE_MIRROR_CENTRE)) {
         if (!twin) {
             twin = R_GoreMakeTwin(inst);
             if (r_goreDebug && r_goreDebug->integer) {
@@ -168,14 +169,16 @@ static float R_GoreLateral(const float *p)
 }
 
 /*
-Is the texel (u,v) of this hit also worn at the mirrored place of the other side of the head? tri = the hit triangle's first
-index, at = the hit on the surface (model space).
+Is the texel (u,v) of this hit, or one its mark reaches, also worn at the mirrored place of the other side of the head? tri = the hit triangle's first
+index, at = the hit on the surface (model space). [bug-13930] The mark reaches further than its middle: the chin and mouth
+patch of the European Assault heads is a surface with texels of its own, but a mark on its edge paints the shared cheek too,
+so nine points are asked, in every surface of this man drawn so far (tess holds one entity only).
 */
-static void R_GoreMirrorTest(goreMirror_t *m, const image_t *image, int baseIndex, int tri, const float *at, float u, float v)
+static void R_GoreMirrorTest(goreMirror_t *m, const image_t *image, int tri, const float *at, float u, float v)
 {
     vec3_t mir, e1, e2;
-    float  lat, g11, g12, g22, z1, z2, det;
-    int    i;
+    float  lat, g11, g12, g22, z1, z2, det, pu[9], pv[9], texels;
+    int    i, k;
 
     Com_Memset(m, 0, sizeof(*m));
     if (!r_goreMirrorFix) {
@@ -186,7 +189,14 @@ static void R_GoreMirrorTest(goreMirror_t *m, const image_t *image, int baseInde
     }
     lat = R_GoreLateral(at);
     VectorMA(at, -2.0f * lat, s_goreHead + 8, mir);
-    for (i = baseIndex; i + 2 < tess.numIndexes; i += 3) {
+    texels = R_GoreTriTexels(image, tess.indexes[tri], tess.indexes[tri + 1], tess.indexes[tri + 2]);
+    for (k = 0; k < 9; k++) { // the middle first, then a ring around it
+        float a = (float)k * 0.785398f, reach = k ? GORE_MIRROR_REACH * texels : 0.0f;
+
+        pu[k] = u + (float)cos(a) * reach / (float)image->uploadWidth;
+        pv[k] = v + (float)sin(a) * reach / (float)image->uploadHeight;
+    }
+    for (i = 0; i + 2 < tess.numIndexes && !m->on; i += 3) {
         int          i0 = tess.indexes[i], i1 = tess.indexes[i + 1], i2 = tess.indexes[i + 2];
         const float *v0 = tess.xyz[i0], *v1 = tess.xyz[i1], *v2 = tess.xyz[i2];
         const float *t0 = GORE_TC(i0), *t1 = GORE_TC(i1), *t2 = GORE_TC(i2);
@@ -200,18 +210,20 @@ static void R_GoreMirrorTest(goreMirror_t *m, const image_t *image, int baseInde
         if (fabs(d) < 1e-9f) {
             continue;
         }
-        b = ((u - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (v - t0[1])) / d;
-        c = ((t1[0] - t0[0]) * (v - t0[1]) - (u - t0[0]) * (t1[1] - t0[1])) / d;
-        if (b < -0.1f || c < -0.1f || b + c > 1.1f) {
-            continue;
-        }
         VectorSubtract(v1, v0, e1);
         VectorSubtract(v2, v0, e2);
-        VectorMA(v0, b, e1, q);
-        VectorMA(q, c, e2, q);
-        if (Distance(q, mir) < 3.0f) {
-            m->on = qtrue;
-            break;
+        for (k = 0; k < 9; k++) {
+            b = ((pu[k] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (pv[k] - t0[1])) / d;
+            c = ((t1[0] - t0[0]) * (pv[k] - t0[1]) - (pu[k] - t0[0]) * (t1[1] - t0[1])) / d;
+            if (b < -0.1f || c < -0.1f || b + c > 1.1f) {
+                continue;
+            }
+            VectorMA(v0, b, e1, q);
+            VectorMA(q, c, e2, q);
+            if (Distance(q, mir) < (k ? 3.0f + GORE_MIRROR_REACH : 3.0f)) {
+                m->on = qtrue;
+                break;
+            }
         }
     }
     if (!m->on) {
