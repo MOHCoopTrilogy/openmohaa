@@ -1386,6 +1386,18 @@ Event EV_GetViewangles
     "get the angles of the entity.",
     EV_GETTER
 );
+// HZM coop [squadgun, v1.10.113] what else the Use key is for at this moment (coop_mod/leftgun.scr: a carried machine gun is
+// put down by holding Use, and only when the key has no other business)
+Event EV_GetCoopUseBusy
+(
+    "coopusebusy",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: 0 = Use would do nothing here. 1 something usable in front or a downed teammate, 2 loot, 4 braced, "
+    "8 vehicle or turret, 16 ladder, 32 prone, 64 may not move, 128 an attack button is held",
+    EV_GETTER
+);
 Event EV_GetUseHeld
 (
     "useheld",
@@ -2232,6 +2244,7 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_SetViewangles,                   &Player::SetViewangles                },
     {&EV_GetViewangles,                   &Player::GetViewangles                },
     {&EV_GetUseHeld,                      &Player::EventGetUseHeld              },
+    {&EV_GetCoopUseBusy,                  &Player::EventGetCoopUseBusy          },
     {&EV_GetFireHeld,                     &Player::EventGetFireHeld             },
     {&EV_GetPrimaryFireHeld,              &Player::EventGetPrimaryFireHeld      },
     {&EV_GetSecondaryFireHeld,            &Player::EventGetSecondaryFireHeld    },
@@ -14269,6 +14282,39 @@ void Player::SetViewangles(Event *ev)
 void Player::GetViewangles(Event *ev)
 {
     ev->AddVector(GetVAngles());
+}
+
+// HZM coop [squadgun] see EV_GetCoopUseBusy
+void Player::EventGetCoopUseBusy(Event *ev)
+{
+    int iBusy = 0;
+
+    if (CoopLootUseElsewhere()) {
+        iBusy |= 1;
+    }
+    if (m_iCoopLootKind || m_bCoopLootHeld) {
+        iBusy |= 2;
+    }
+    if (m_bCoopBraceMounted) {
+        iBusy |= 4;
+    }
+    if (m_pVehicle || m_pTurret) {
+        iBusy |= 8;
+    }
+    if (m_pLadder) {
+        iBusy |= 16;
+    }
+    if (m_bCoopProne) {
+        iBusy |= 32;
+    }
+    if (deadflag || m_bCoopDbno || level.playerfrozen || m_bFrozen || (flags & FL_IMMOBILE)
+        || (client->ps.pm_flags & (PMF_SPECTATING | PMF_FROZEN | PMF_NO_MOVE))) {
+        iBusy |= 64;
+    }
+    if (last_ucmd.buttons & (BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT)) {
+        iBusy |= 128;
+    }
+    ev->AddInteger(iBusy);
 }
 
 void Player::EventGetUseHeld(Event *ev)

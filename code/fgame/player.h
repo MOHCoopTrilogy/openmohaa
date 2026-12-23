@@ -1183,6 +1183,7 @@ public:
     //====
     void       EventIPrint(Event *ev);
     void       EventGetUseHeld(Event *ev);
+    void       EventGetCoopUseBusy(Event *ev); // HZM coop [squadgun]
     void       EventGetFireHeld(Event *ev);
     void       EventGetPrimaryFireHeld(Event *ev);
     void       EventGetSecondaryFireHeld(Event *ev);
