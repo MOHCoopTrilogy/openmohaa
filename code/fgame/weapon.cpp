@@ -4940,14 +4940,19 @@ void Weapon::CoopLootPickup(Sentient *pTaker)
 int Weapon::CoopLootTakeAmmo(Sentient *pTaker)
 {
     const str& sType = ammo_type[FIRE_PRIMARY];
-    int        iBefore, iGot;
+    int        iBefore, iGot, iGive;
     str        sMessage;
 
     if (!pTaker || !CoopLootCandidate() || CoopLootGrantPending(pTaker->entnum) || G_CoopLootAmmoFull(pTaker, sType)) {
         return -1;
     }
+    // HZM coop [squadgun] a counted gun has only what lies with it, and what is not taken stays with it
+    iGive = m_iCoopRounds >= 0 ? Q_min(m_iCoopRounds, ammo_clip_size[FIRE_PRIMARY]) : ammo_clip_size[FIRE_PRIMARY];
+    if (iGive <= 0) {
+        return -1;
+    }
     iBefore = pTaker->AmmoCount(sType);
-    pTaker->GiveAmmo(sType, ammo_clip_size[FIRE_PRIMARY]);
+    pTaker->GiveAmmo(sType, iGive);
     iGot = pTaker->AmmoCount(sType) - iBefore;
     {
         static cvar_t *s_probe = NULL;
@@ -4973,6 +4978,13 @@ int Weapon::CoopLootTakeAmmo(Sentient *pTaker)
     }
     // on the taker, not on this gun: it is removed before the next snapshot and its sound would go with it
     s_hzmPickupSound(pTaker, this, m_sAmmoPickupSound, "coop_snd_pickup_ammo");
+
+    if (m_iCoopRounds >= 0) {
+        m_iCoopRounds -= iGot;
+        if (m_iCoopRounds > 0) {
+            return iGot;
+        }
+    }
 
     setSolidType(SOLID_NOT);
     hideModel();
