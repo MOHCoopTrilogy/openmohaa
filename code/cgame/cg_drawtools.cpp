@@ -2626,7 +2626,20 @@ static void CG_DrawMGHeat(void)
         } else if (belt < 100) {
             cTxt[1] = 0.70f; cTxt[2] = 0.20f;
         }
-        Com_sprintf(beltStr, sizeof(beltStr), "BELT %i", belt);
+        // HZM coop [squadgun]: a gun an AI crew left behind has spare belts with it (coop_mod/leftgun.scr stuffs the number
+        // to the man on it, change-only, and 0 when he gets off)
+        {
+            static cvar_t *pSpare = NULL;
+
+            if (!pSpare) {
+                pSpare = cgi.Cvar_Get("coop_mgSpare", "0", 0);
+            }
+            if (pSpare->integer > 0 && pSpare->integer < 10) {
+                Com_sprintf(beltStr, sizeof(beltStr), "BELT %i +%i", belt, pSpare->integer);
+            } else {
+                Com_sprintf(beltStr, sizeof(beltStr), "BELT %i", belt);
+            }
+        }
         tw = (float)strlen(beltStr) * 10.0f * cgs.uiHiResScale[0];
         cgi.R_SetColor(cTxt);
         cgi.R_DrawString(cgs.media.objectiveFont,
@@ -2853,9 +2866,11 @@ static void CG_DrawAdsVignette(void)
 static void CG_DrawMagazines(void)
 {
     int    reserve, clipsize, mags;
-    char   txt[16];
+    char   txt[32];
     float  sx, sy;
     vec4_t col;
+
+    const char *pCaption = "MAGS";
 
     if (!cg.snap || !cg_hud->integer) {
         return;
@@ -2894,6 +2909,19 @@ static void CG_DrawMagazines(void)
 
     Com_sprintf(txt, sizeof(txt), "%i", mags);
 
+    // HZM coop [squadgun, user 2026-12-22]: a carried belt-fed gun shows what the gun on its mount shows (CG_DrawMGHeat):
+    // the rounds on the belt and the spare belts, a part belt counted as one
+    if (clipsize > 0) {
+        const char *wpnName = CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]);
+
+        if (wpnName && (!Q_stricmp(wpnName, "M1919 30cal") || !Q_stricmp(wpnName, "MG42"))) {
+            pCaption = "BELT";
+            Com_sprintf(
+                txt, sizeof(txt), "%i +%i", cg.snap->ps.stats[STAT_CLIPAMMO], (reserve + clipsize - 1) / clipsize
+            );
+        }
+    }
+
     // R_DrawString multiplies the passed position by cgs.uiHiResScale, so to land at an actual pixel we pass
     // (actualPixel / scale). Computing from the real vidWidth/vidHeight keeps it pinned to the bottom-right
     // corner on ANY aspect - a fixed virtual-640 x would land at screen centre on ultrawide (3440x1440).
@@ -2912,7 +2940,7 @@ static void CG_DrawMagazines(void)
     }
     cgi.R_SetColor(col);
     // small "MAGS" caption above the number (offsets are in virtual units, like sx/sy)
-    cgi.R_DrawString(cgs.media.objectiveFont, "MAGS", sx, sy - 14.0f, -1, cgs.uiHiResScale);
+    cgi.R_DrawString(cgs.media.objectiveFont, pCaption, sx, sy - 14.0f, -1, cgs.uiHiResScale);
     cgi.R_DrawString(cgs.media.objectiveFont, txt, sx + 2.0f, sy, -1, cgs.uiHiResScale);
     cgi.R_SetColor(NULL);
 }

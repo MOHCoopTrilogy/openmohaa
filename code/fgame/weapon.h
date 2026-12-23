@@ -377,6 +377,7 @@ public:
     int   m_iCoopHandHeatGun;    // -1 not yet decided, 0 no, 1 a carried MG42 / .30 cal
     bool  CoopHandHeatGun(void);
     void  CoopHandHeatDecay(void);
+    int   m_iCoopRounds;        // HZM coop [squadgun] script cooprounds: this gun's rounds are counted (-1 = no), see EventCoopRounds
     bool  m_bCoopKeepLoot;      // [v1.10.49] script coopuseloot: stays a press-Use gun whoever drops it (a player too)
     int   m_iCoopLootGrantTo;   // entnum of the player Player::TickCoopLoot let through, -1 = nobody
     float m_fCoopLootGrantTime; // level.time of that grant (the pickup itself runs from a posted event)
@@ -423,6 +424,9 @@ public:
     void       SetAmmoClipSize(Event *ev);
     void       SetAmmoInClip(Event *ev);
     void       EventCoopUseLoot(Event *ev); // [v1.10.47] script: press-Use pickup for a placed gun
+    void       EventCoopGetClip(Event *ev); // HZM coop [squadgun]
+    void       EventCoopRounds(Event *ev);
+    void       EventCoopGetRounds(Event *ev);
     void       SetShareClip(Event *ev);
     void       SetTagBarrel(const char *tagBarrel); // Added in 2.0
     str        GetTagBarrel() const;                // Added in 2.0

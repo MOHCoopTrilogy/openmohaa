@@ -126,6 +126,35 @@ Event EV_Weapon_CoopUseLoot
     "HZM coop: this gun is picked up with Use (like an enemy's dropped gun), never by walking over it",
     EV_NORMAL
 );
+// HZM coop [squadgun]: read back what ammo_in_clip sets (coop_mod/leftgun_eng.scr: a dismantled machine gun keeps its count)
+Event EV_Weapon_CoopGetClip
+(
+    "coopclip",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: rounds in the magazine now",
+    EV_GETTER
+);
+Event EV_Weapon_CoopRounds
+(
+    "cooprounds",
+    EV_DEFAULT,
+    "i",
+    "rounds",
+    "HZM coop: this gun has exactly so many rounds with it when it lies on the ground; whoever takes it with Use gets those and "
+    "no more, whoever drops it leaves his with it. -1 = an ordinary gun again",
+    EV_NORMAL
+);
+Event EV_Weapon_CoopGetRounds
+(
+    "cooprounds",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: what the cooprounds of this gun was last set to, -1 = not a counted gun",
+    EV_GETTER
+);
 Event EV_Weapon_SetAmmoInClip
 (
     "ammo_in_clip",
@@ -963,6 +992,9 @@ CLASS_DECLARATION(Item, Weapon, NULL) {
     {&EV_Weapon_SetAmmoClipSize,        &Weapon::SetAmmoClipSize        },
     {&EV_Weapon_SetAmmoInClip,          &Weapon::SetAmmoInClip          },
     {&EV_Weapon_CoopUseLoot,            &Weapon::EventCoopUseLoot       },
+    {&EV_Weapon_CoopGetClip,            &Weapon::EventCoopGetClip       },
+    {&EV_Weapon_CoopRounds,             &Weapon::EventCoopRounds        },
+    {&EV_Weapon_CoopGetRounds,          &Weapon::EventCoopGetRounds     },
     {&EV_Weapon_SetShareClip,           &Weapon::SetShareClip           },
     {&EV_Weapon_FillClip,               &Weapon::FillAmmoClip           },
     {&EV_Weapon_EmptyClip,              &Weapon::EmptyAmmoClip          },
@@ -1086,6 +1118,7 @@ Weapon::Weapon()
     // HZM coop [user 2026-10-05] use-to-loot: same rule - seeded before the savegame return, not archived
     m_bCoopUseLoot       = false;
     m_bCoopKeepLoot      = false;
+    m_iCoopRounds        = -1;
     m_fCoopHandHeat      = 0;
     m_fCoopHandHeatT     = 0;
     m_fCoopHandLock      = 0;
@@ -3828,6 +3861,12 @@ qboolean Weapon::Drop(void)
         return false;
     }
 
+    // HZM coop [squadgun] a counted gun of a dead player: the coop's own drop lays it at the body (itemhandler.scr
+    // coop_deathDropPickups). A second one from here would double it
+    if (m_iCoopRounds >= 0 && owner->isClient() && owner->deadflag) {
+        return false;
+    }
+
     if (attached) {
         Vector        vAng;
         orientation_t oTag;
@@ -3896,7 +3935,18 @@ qboolean Weapon::Drop(void)
     m_iCoopLootGrantTo = -1;
 
     if (owner && owner->isClient()) {
-        if (owner->deadflag && g_dropclips->integer > 0) {
+        if (m_iCoopRounds >= 0) {
+            // HZM coop [squadgun] a counted gun: its belt and up to two spare ones go with it, the rest of that
+            // ammunition (another gun of his may use it) stays his
+            const int iSpare = Q_min(AmmoAvailable(FIRE_PRIMARY), 2 * ammo_clip_size[FIRE_PRIMARY]);
+
+            m_iCoopRounds              = ammo_in_clip[FIRE_PRIMARY] + iSpare;
+            ammo_in_clip[FIRE_PRIMARY] = 0;
+            startammo[FIRE_PRIMARY]    = 0;
+            owner->UseAmmo(ammo_type[FIRE_PRIMARY], iSpare);
+            // itemhandler.scr makes every gun in a player's inventory nottriggerable; on the ground anybody may take it
+            triggerable = qtrue;
+        } else if (owner->deadflag && g_dropclips->integer > 0) {
             int ammo;
 
             if (ammo_clip_size[FIRE_PRIMARY]) {
@@ -4621,6 +4671,12 @@ void Weapon::PickupWeapon(Event *ev)
             iGiveAmmo                  = 0;
             bLootNew                   = true;
         }
+        if (m_iCoopRounds >= 0) {
+            // HZM coop [squadgun] a counted gun: what lay with it, no more
+            iGiveAmmo                  = Q_max(0, m_iCoopRounds - ammo_clip_size[FIRE_PRIMARY]);
+            ammo_in_clip[FIRE_PRIMARY] = m_iCoopRounds - iGiveAmmo;
+            bLootNew                   = iGiveAmmo == 0;
+        }
 
         s_hzmPickupSound(sen, this, sPickupSound, "snd_pickup");
     } else {
@@ -4659,6 +4715,12 @@ void Weapon::PickupWeapon(Event *ev)
             // one magazine, regardless of what the corpse's clip + dm stockpile added up to
             iGiveAmmo = ammo_clip_size[FIRE_PRIMARY];
         }
+        if (m_iCoopRounds >= 0) {
+            iGiveAmmo = m_iCoopRounds; // HZM coop [squadgun]
+            if (!iGiveAmmo) {
+                return;
+            }
+        }
 
         if (!iGiveAmmo && !startammo[FIRE_SECONDARY] && !bOneMag) {
             // Fixed in OPM
@@ -4689,7 +4751,7 @@ void Weapon::PickupWeapon(Event *ev)
     // bOneMag can legitimately reach here with startammo zeroed - the branch above clears it when
     // that firemode is already full - so gate on the amount actually being granted, or the weapon
     // would be consumed while handing over nothing.
-    if (!bLootNew && (startammo[FIRE_PRIMARY] || (bOneMag && iGiveAmmo)) && ammo_type[FIRE_PRIMARY].length()
+    if (!bLootNew && (startammo[FIRE_PRIMARY] || ((bOneMag || m_iCoopRounds >= 0) && iGiveAmmo)) && ammo_type[FIRE_PRIMARY].length()
         && other->isClient()) {
         str        sMessage;
         const str& sAmmoType = ammo_type[FIRE_PRIMARY];
@@ -5438,6 +5500,28 @@ qboolean Weapon::Pickupable(Entity *other)
 qboolean Weapon::AutoChange(void)
 {
     return true;
+}
+
+// HZM coop [squadgun, user 2026-12-22] A machine gun a player took from its dead crew never gains a round by changing hands: the
+// stock rules hand out a full magazine (a loot gun), a clip's worth of the pool, or a new gun's startammo. m_iCoopRounds is
+// the number that lies on the ground with it; Drop writes it, PickupWeapon gives it out.
+void Weapon::EventCoopRounds(Event *ev)
+{
+    m_iCoopRounds = ev->GetInteger(1);
+    if (m_iCoopRounds >= 0) {
+        m_bCoopKeepLoot = true;
+    }
+}
+
+void Weapon::EventCoopGetRounds(Event *ev)
+{
+    ev->AddInteger(m_iCoopRounds);
+}
+
+// HZM coop [squadgun]
+void Weapon::EventCoopGetClip(Event *ev)
+{
+    ev->AddInteger(ammo_in_clip[FIRE_PRIMARY]);
 }
 
 //======================
