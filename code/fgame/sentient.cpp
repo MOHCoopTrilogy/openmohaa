@@ -8426,6 +8426,19 @@ void Sentient::EventPopHelmet(Event *ev)
     obj->avelocity.x = fPitchVelocity;
     obj->avelocity.y = fYawVelocity;
     obj->avelocity.z = crandom() * 300.0;
+
+    // HZM coop [goreface] a man on the ground: the plain pop is a few units a second along the head and the cap came down
+    // on the face, its brim through the jaw. A body's headgear is knocked clear of the crown, a pace away.
+    if (IsDead() && oWorldTag.axis[2][2] < 0.6f) {
+        Vector away(oWorldTag.axis[2][0], oWorldTag.axis[2][1], 0);
+
+        if (away.length() < 0.3f) {
+            away = Vector(oWorldTag.axis[1][0], oWorldTag.axis[1][1], 0); // head down: off to the side
+        }
+        away.normalize();
+        obj->setOrigin(Vector(oWorldTag.origin) + away * 4.0f + Vector(0, 0, 3));
+        obj->velocity = away * (130.0f + crandom() * 30.0f) + Vector(0, 0, 120.0f);
+    }
 }
 
 // HZM coop [user 2026-09-04] MAGAZINE EJECT.
