@@ -10,6 +10,7 @@ int       R_LimbMaskFor(const trRefEntity_t *ent);
 shader_t *R_LimbCapShader(void);
 shader_t *R_LimbBloodShader(void);
 int       R_LimbPassOf(const shader_t *s);
+int       R_LimbHeadBone(skelHeaderGame_t *skel); // index of Bip01 Head in this .skd, -1 = it has none
 qboolean  R_LimbIsCapPass(const shader_t *s);
 qboolean  R_LimbSurfaceHasCap(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask);
 int       R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass, unsigned int baseVertex,

@@ -2397,7 +2397,8 @@ void RE_SetRagdollPose(int entityNumber, dtiki_t *tiki, int count, const float *
 void RE_ClearRagdoll(int entityNumber);
 void RE_ClearAllRagdolls(void);
 void RE_GoreKillSplash(int entityNumber);                   // exported to cgame (killing blow - bug-780)
-void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex); // RB_SkelMesh tail: ray-test skinned tris
+qboolean R_GoreWantsSurfaces(void);
+void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex, const float *head); // RB_SkelMesh tail: ray-test skinned tris
 image_t *R_GoreOverrideImage(image_t *image);               // R_BindAnimatedImage: swap in wound copy
 void R_GoreCommitPending(void);                             // RE_EndFrame: stamp + upload
 void R_GoreLevelReset(void);                                // RE_BeginRegistration
