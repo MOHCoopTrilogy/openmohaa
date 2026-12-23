@@ -400,6 +400,8 @@ public:
     CLASS_PROTOTYPE(TriggerUse);
 
     TriggerUse();
+
+    virtual void setContentsSolid(void) override;
 };
 
 //

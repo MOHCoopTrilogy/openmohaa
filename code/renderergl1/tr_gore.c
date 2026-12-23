@@ -116,10 +116,20 @@ typedef struct goreStampRec_s {
     // compositor lift the hole/splash texel clamps by the same factor so the enlargement is
     // not eaten on HD (2048) skin diffuses.  Stored in the record so tier-skin replays keep it.
     qboolean skin;
+    int      only; // [goremirror] 0 = on every copy, 1 / 2 = only the main / the other side's copy, 3 = the rest of a mark beyond the nose line
 } goreStampRec_t;
+
+// [goremirror] a mark on a head that wears one half-face sheet on both sides (hzm_gore_side.inl)
+typedef struct {
+    qboolean on, reflect;
+    int      side;   // 0 / 1
+    float    lat;    // distance from the middle of the head
+    float    ru, rv; // the same place seen from the other copy
+} goreMirror_t;
 
 typedef struct goreInstance_s {
     qboolean inuse;
+    int      side;          // [goremirror] 1 = second copy, for the other side of a mirrored head
     int      entityNumber;
     image_t *baseImage;     // shared diffuse this instance replaces
     image_t *instImage;     // reusable "*goreN" image slot (r_sequence -1)
@@ -150,10 +160,13 @@ typedef struct gorePending_s {
     // bug-829 ("more leaks where the bullet holes are"): the direction of world-DOWN projected
     // onto the hit surface, expressed as a stamp rotation so the baked trickle tail runs down-body.
     qboolean bestHasDown;   // true if bestDownAngle is valid (non-degenerate triangle mapping)
+    goreMirror_t bestMirror;
     float    bestDownAngle; // atan2(gx,gy) so R_GoreStampLayer aligns art +Y (the trickle) to gravity
     // HZM coop (bloodier skin): the best-hit surface is EXPOSED SKIN (face/head/hands),
     // resolved from the hit diffuse's image name in R_GoreSkelSurfaceCheck.
     qboolean bestSkin;
+    qboolean bestHead;   // [bug-13897] on the head, by the head bone
+    float    bestTexels; // texels of the full image per world unit at the hit
     // HZM coop (headshot feedback): the best-hit surface is WORN HEADGEAR (helmet/cap/hat).
     // The engine hides those surfaces when it pops the helmet on a killing head hit, taking the
     // stamp along - so a headgear hit ADDITIONALLY stamps the nearest skin vertex (see commit).
@@ -197,6 +210,17 @@ static int s_goreKillCount;
 
 static unsigned int s_goreSeed = 0x9e3779b9u;
 
+// [goremirror] hzm_gore_side.inl
+static int          s_goreTwinCount; // second copies in use
+static int          s_goreMakeSide;  // R_GoreAcquireInstance makes a second copy
+static int          s_goreDrawSide;  // which side of the head is being drawn
+static goreMirror_t s_goreMirror;    // the mark that is stamped next
+static goreInstance_t *R_GoreTwinOf(const goreInstance_t *inst);
+static goreInstance_t *R_GoreDemoteTwin(void);
+static void R_GoreTwinToMain(const goreStampRec_t *stamps, int num, goreInstance_t *main);
+static void R_GoreApplySided(goreInstance_t *inst, goreStampRec_t *rec);
+static void R_GoreMirrorTest(goreMirror_t *m, const image_t *image, int tri, const float *at, float u, float v);
+
 /*
 ================
 R_GoreRand01
@@ -219,6 +243,18 @@ shutdown/restart like every other image.
 */
 static void R_GoreFreeInstance(goreInstance_t *inst)
 {
+    if (inst->inuse && s_goreTwinCount) {
+        if (inst->side) {
+            s_goreTwinCount--;
+        } else {
+            goreInstance_t *twin = R_GoreTwinOf(inst);
+
+            if (twin) {
+                R_GoreFreeInstance(twin);
+            }
+        }
+    }
+    inst->side = 0;
     if (inst->pixels) {
         ri.Free(inst->pixels);
         inst->pixels = NULL;
@@ -374,6 +410,8 @@ typedef struct {
     float    u, v;
     image_t *image;
     qboolean skin, hasDown;
+    qboolean head; // [bug-13897] on the head, by the head bone
+    goreMirror_t mirror;
     float    downAngle, texels; // texels of the full image per world unit at the hit
     vec3_t   clothAt;           // r_goreDebug: world point of the surface nearest to the patch
 } goreCand_t;
@@ -570,6 +608,8 @@ static float R_GoreNearestOnTri(const vec3_t p, const vec3_t a, const vec3_t b, 
     return Distance(p, q);
 }
 
+static qboolean R_GoreHeadPoint(const float *p); // [bug-13897]
+
 // one freshly skinned surface of entityNumber against every prop that is looking for its cloth there
 static void R_GoreMarkSurface(const refEntity_t *e, int entityNumber, image_t *diffuse, qboolean isSkin, int baseIndex)
 {
@@ -579,12 +619,15 @@ static void R_GoreMarkSurface(const refEntity_t *e, int entityNumber, image_t *d
     for (k = 0; k < s_goreWantCount; k++) {
         goreWant_t *w = &s_goreWant[k];
         goreCand_t *cw;
+        int         bestTri;
+        vec3_t      bestAt;
 
         if (w->parent != entityNumber || w->frame != tr.frameCount) {
             continue;
         }
         w->tested = qtrue;
         cw        = isSkin ? &w->s : &w->c;
+        bestTri   = -1;
         VectorSubtract(w->centre, e->origin, tmp);
         local[0] = DotProduct(tmp, e->axis[0]);
         local[1] = DotProduct(tmp, e->axis[1]);
@@ -619,12 +662,14 @@ static void R_GoreMarkSurface(const refEntity_t *e, int entityNumber, image_t *d
                 continue;
             }
             cw->best  = d;
+            bestTri   = i;
             {
                 vec3_t q;
 
                 q[0] = v0[0] + bv * (v1[0] - v0[0]) + bw * (v2[0] - v0[0]);
                 q[1] = v0[1] + bv * (v1[1] - v0[1]) + bw * (v2[1] - v0[1]);
                 q[2] = v0[2] + bv * (v1[2] - v0[2]) + bw * (v2[2] - v0[2]);
+                VectorCopy(q, bestAt);
                 VectorCopy(e->origin, cw->clothAt);
                 VectorMA(cw->clothAt, q[0], e->axis[0], cw->clothAt);
                 VectorMA(cw->clothAt, q[1], e->axis[1], cw->clothAt);
@@ -634,6 +679,7 @@ static void R_GoreMarkSurface(const refEntity_t *e, int entityNumber, image_t *d
             cw->v     = sv;
             cw->image = diffuse;
             cw->skin  = isSkin;
+            cw->head  = R_GoreHeadPoint(local);
             uvArea   = fabs((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1]));
             cw->texels = sqrt(uvArea * diffuse->uploadWidth * diffuse->uploadHeight / area);
             // the trickle of the mark runs down the body (bug-829, same solve as the ray path)
@@ -662,6 +708,9 @@ static void R_GoreMarkSurface(const refEntity_t *e, int entityNumber, image_t *d
                     }
                 }
             }
+        }
+        if (bestTri >= 0) {
+            R_GoreMirrorTest(&cw->mirror, diffuse, bestTri, bestAt, cw->u, cw->v); // [goremirror]
         }
     }
 }
@@ -767,6 +816,7 @@ instead.  Must be extremely cheap in the common (no gore anywhere) case.
 */
 image_t *R_GoreOverrideImage(image_t *image)
 {
+    goreInstance_t *mainInst = NULL;
     int i;
     int entityNumber;
 
@@ -793,9 +843,19 @@ image_t *R_GoreOverrideImage(image_t *image)
 
         if (inst->inuse && inst->entityNumber == entityNumber && inst->baseImage == image
             && inst->instImage) {
+            if (inst->side != s_goreDrawSide) {
+                if (!inst->side) {
+                    mainInst = inst; // no second copy of this image: the one there is
+                }
+                continue;
+            }
             inst->lastUseFrame = tr.frameCount;
             return inst->instImage;
         }
+    }
+    if (mainInst) {
+        mainInst->lastUseFrame = tr.frameCount;
+        return mainInst->instImage;
     }
 
     // bug-754: no exact match - the surface may have TIER-SKIN-FLIPPED to a _bloodN variant
@@ -808,7 +868,7 @@ image_t *R_GoreOverrideImage(image_t *image)
         for (i = 0; i < GORE_MAX_INSTANCES; i++) {
             goreInstance_t *inst = &s_goreInstances[i];
 
-            if (inst->inuse && inst->entityNumber == entityNumber && inst->instImage
+            if (inst->inuse && !inst->side && inst->entityNumber == entityNumber && inst->instImage
                 && inst->numStamps && !Q_stricmp(inst->family, family)) {
                 inst->rebaseImage  = image;
                 s_goreRebasePending = qtrue;
@@ -1061,6 +1121,141 @@ static float R_GoreSkinCap(const image_t *image, float sizeFrac)
 
 /*
 ================
+R_GoreSizeAt
+
+[bug-13897] The limit above only knows sheets that are bare skin by NAME. A converted head (and any other unknown sheet)
+is judged by the surface itself: how many texels one world unit has at the hit, and whether the hit is on the head
+(R_GoreHeadPoint: the sphere round the skull, from the head bone). Head: the same r_goreSkinMarkUnits as a stock face.
+Everything else: at most r_goreClothMarkUnits, which is what a mark on a stock uniform is wide - so stock cloth keeps its
+size and a 2048 sheet or a coarse one gets the same mark. Sheets known as skin stay with the limit above.
+================
+*/
+static const float *s_goreHead; // the surface being tested: skull centre, radius, up axis, lowest height (model space); NULL = no head bone
+
+static qboolean R_GoreHeadPoint(const float *p)
+{
+    return s_goreHead && Distance(p, s_goreHead) < s_goreHead[3] && DotProduct(p, s_goreHead + 4) > s_goreHead[7];
+}
+
+static float R_GoreTriTexels(const image_t *image, int i0, int i1, int i2)
+{
+    const float *t0 = GORE_TC(i0), *t1 = GORE_TC(i1), *t2 = GORE_TC(i2);
+    vec3_t       e1, e2, cr;
+    float        area, uvArea;
+
+    VectorSubtract(tess.xyz[i1], tess.xyz[i0], e1);
+    VectorSubtract(tess.xyz[i2], tess.xyz[i0], e2);
+    CrossProduct(e1, e2, cr);
+    area   = VectorLength(cr);
+    uvArea = fabs((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1]));
+    return area > 0.0001f ? sqrt(uvArea * image->uploadWidth * image->uploadHeight / area) : 0;
+}
+
+static float R_GoreSizeAt(const image_t *image, float sizeFrac, float texels, qboolean head)
+{
+    static cvar_t *pSkin = NULL, *pCloth = NULL;
+    float          units, cap;
+
+    if (!pSkin) {
+        pSkin  = ri.Cvar_Get("r_goreSkinMarkUnits", "1.5", 0);
+        pCloth = ri.Cvar_Get("r_goreClothMarkUnits", "9", 0);
+    }
+    units = head ? pSkin->value : pCloth->value;
+    if (units <= 0 || texels <= 0 || !image || image->uploadWidth <= 0) {
+        return sizeFrac;
+    }
+    if (texels < 3.0f) {
+        texels = 3.0f; // a stretched sliver: never a mark of no size
+    }
+    cap = units * texels / image->uploadWidth;
+    return sizeFrac > cap ? cap * (0.85f + 0.15f * R_GoreRand01()) : sizeFrac;
+}
+
+/*
+Where the head lies on an unknown sheet, and its density there: the killing blow's splash lands at a random place of the
+sheet (R_GoreKillStampInstance), and on a sheet that holds the whole man that place may be the face.
+*/
+typedef struct {
+    const image_t *image;
+    float          mins[2], maxs[2], texels;
+} goreHeadPart_t;
+
+static goreHeadPart_t s_goreHeadPart[GORE_SKIN_DENSITIES];
+static int            s_goreHeadPartNext;
+
+static void R_GoreHeadPartMeasure(const image_t *image, int baseIndex)
+{
+    goreHeadPart_t part;
+    float          area = 0, uvArea = 0;
+    int            i, k, n = 0;
+
+    if (!s_goreHead) {
+        return;
+    }
+    for (i = 0; i < GORE_SKIN_DENSITIES; i++) {
+        if (s_goreHeadPart[i].image == image) {
+            return;
+        }
+    }
+    part.image   = image;
+    part.mins[0] = part.mins[1] = 99;
+    part.maxs[0] = part.maxs[1] = -99;
+    for (i = baseIndex; i + 2 < tess.numIndexes; i += 3) {
+        const float *t[3];
+        vec3_t       e1, e2, cr;
+        int          i0 = tess.indexes[i], i1 = tess.indexes[i + 1], i2 = tess.indexes[i + 2];
+
+        if (!R_GoreHeadPoint(tess.xyz[i0]) || !R_GoreHeadPoint(tess.xyz[i1]) || !R_GoreHeadPoint(tess.xyz[i2])) {
+            continue;
+        }
+        t[0] = GORE_TC(i0);
+        t[1] = GORE_TC(i1);
+        t[2] = GORE_TC(i2);
+        VectorSubtract(tess.xyz[i1], tess.xyz[i0], e1);
+        VectorSubtract(tess.xyz[i2], tess.xyz[i0], e2);
+        CrossProduct(e1, e2, cr);
+        area += VectorLength(cr);
+        uvArea += fabs((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]));
+        for (k = 0; k < 6; k++) {
+            float c = t[k / 2][k & 1];
+
+            if (c < part.mins[k & 1]) {
+                part.mins[k & 1] = c;
+            }
+            if (c > part.maxs[k & 1]) {
+                part.maxs[k & 1] = c;
+            }
+        }
+        n++;
+    }
+    if (n < 20 || area < 10.0f || uvArea <= 0) {
+        return; // a collar, a strap, or hidden this frame
+    }
+    part.texels = sqrt(uvArea * image->uploadWidth * image->uploadHeight / area);
+    s_goreHeadPart[s_goreHeadPartNext] = part;
+    s_goreHeadPartNext                 = (s_goreHeadPartNext + 1) % GORE_SKIN_DENSITIES;
+    if (r_goreDebug && r_goreDebug->integer) {
+        ri.Printf(PRINT_ALL, "^~^~^ GORE head part of %s: uv (%.2f %.2f)-(%.2f %.2f) %.1f texels/unit\n", image->imgName, part.mins[0],
+            part.mins[1], part.maxs[0], part.maxs[1], part.texels);
+    }
+}
+
+static float R_GoreSplashSize(const image_t *image, float u, float v, float sizeFrac)
+{
+    int i;
+
+    for (i = 0; i < GORE_SKIN_DENSITIES; i++) {
+        const goreHeadPart_t *h = &s_goreHeadPart[i];
+
+        if (image && h->image == image && u >= h->mins[0] && u <= h->maxs[0] && v >= h->mins[1] && v <= h->maxs[1]) {
+            return R_GoreSizeAt(image, sizeFrac, h->texels, qtrue);
+        }
+    }
+    return R_GoreSkinCap(image, sizeFrac);
+}
+
+/*
+================
 R_GoreSkelSurfaceCheck
 
 Called at the tail of RB_SkelMesh with the tess ranges the surface just
@@ -1072,7 +1267,13 @@ the pending impact; the stamp itself is applied later in
 R_GoreCommitPending once every surface of the frame had its chance.
 ================
 */
-void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex)
+// anything waiting for a surface this frame (RB_SkelMesh asks before it looks up the head bone)
+qboolean R_GoreWantsSurfaces(void)
+{
+    return (s_gorePendingCount || s_goreWantCount) ? qtrue : qfalse;
+}
+
+void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex, const float *head)
 {
     trRefEntity_t *ent;
     image_t       *diffuse;
@@ -1131,8 +1332,11 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex)
     isSkin = R_GoreDiffuseIsSkin(diffuse);
     // HZM coop (headshot feedback): skin classification wins (faces/adhelm stays skin)
     isHeadgear = !isSkin && R_GoreDiffuseIsHeadgear(diffuse);
+    s_goreHead = head;
     if (isSkin) {
         R_GoreSkinDensityMeasure(diffuse, baseIndex); // [gorehead]
+    } else {
+        R_GoreHeadPartMeasure(diffuse, baseIndex); // [bug-13897]
     }
     if (s_goreWantCount) {
         R_GoreMarkSurface(&ent->e, entityNumber, diffuse, isSkin, baseIndex); // [gorefloat]
@@ -1304,6 +1508,9 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex)
                 VectorMA(p->bestAt, hit[2], ent->e.axis[2], p->bestAt);
                 p->bestImage        = diffuse;
                 p->bestSkin         = isSkin;     // HZM coop (bloodier skin)
+                p->bestHead         = R_GoreHeadPoint(hit);
+                R_GoreMirrorTest(&p->bestMirror, diffuse, i, hit, su, sv); // [goremirror]
+                p->bestTexels       = R_GoreTriTexels(diffuse, tess.indexes[i], tess.indexes[i + 1], tess.indexes[i + 2]);
                 p->bestHeadgear     = isHeadgear; // HZM coop (headshot feedback)
 
                 // bug-829: gravity-orient the wound so its trickle tail runs DOWN the body. World-down
@@ -1517,7 +1724,7 @@ static goreInstance_t *R_GoreAcquireInstance(int entityNumber, image_t *baseImag
     // existing?
     for (i = 0; i < GORE_MAX_INSTANCES; i++) {
         if (s_goreInstances[i].inuse && s_goreInstances[i].entityNumber == entityNumber
-            && s_goreInstances[i].baseImage == baseImage) {
+            && s_goreInstances[i].side == s_goreMakeSide && s_goreInstances[i].baseImage == baseImage) {
             return &s_goreInstances[i];
         }
     }
@@ -1530,13 +1737,13 @@ static goreInstance_t *R_GoreAcquireInstance(int entityNumber, image_t *baseImag
     // DIFFERENT tier variant of the same diffuse (skin bits flipped between the two hits).
     // Rebase that instance onto the currently bound image instead of creating a duplicate,
     // so one instance carries the surface's whole wound history.
-    {
+    if (!s_goreMakeSide) {
         char family[MAX_QPATH];
 
         R_GoreImageFamily(baseImage->imgName, family, sizeof(family));
         for (i = 0; i < GORE_MAX_INSTANCES; i++) {
             inst = &s_goreInstances[i];
-            if (inst->inuse && inst->entityNumber == entityNumber && inst->instImage
+            if (inst->inuse && !inst->side && inst->entityNumber == entityNumber && inst->instImage
                 && !Q_stricmp(inst->family, family)) {
                 inst->rebaseImage = baseImage;
                 R_GoreRebaseInstance(inst); // frees the instance on failure
@@ -1563,6 +1770,12 @@ static goreInstance_t *R_GoreAcquireInstance(int entityNumber, image_t *baseImag
             inst = &s_goreInstances[i];
             break;
         }
+    }
+    if (!inst && s_goreMakeSide) {
+        return NULL; // [goremirror] a second copy never takes a used slot
+    }
+    if (!inst) {
+        inst = R_GoreDemoteTwin(); // [goremirror] second copies go before anybody's wounds do
     }
     if (!inst) {
         // bug-780: THE "existing holes disappear when I shoot new ones" wiper.  The old
@@ -1645,6 +1858,10 @@ static goreInstance_t *R_GoreAcquireInstance(int entityNumber, image_t *baseImag
     inst->width        = w;
     inst->height       = h;
     inst->lastUseFrame = tr.frameCount;
+    inst->side         = s_goreMakeSide;
+    if (inst->side) {
+        s_goreTwinCount++;
+    }
     s_goreActiveCount++;
     if (entityNumber >= 0 && entityNumber < GORE_MAX_ENTNUM) {
         s_goreEntityHas[entityNumber] = 1;
@@ -1862,6 +2079,8 @@ static void R_GoreApplyStamp(goreInstance_t *inst, const goreStampRec_t *rec)
     inst->lastUseFrame = tr.frameCount;
 }
 
+#include "../renderercommon/hzm_gore_side.inl"
+
 /*
 ================
 R_GoreStampInstance
@@ -1874,7 +2093,7 @@ upload (splash halo + hole core).
 // (a stamp with a caller-chosen size). R_GoreMarksCommit (wound marks, r_goreMarks) calls R_GoreStampInstance
 // with the stock size and skin flag; keep that call on the stock size when R_GoreStampSized lands.
 static void R_GoreStampInstance(
-    goreInstance_t *inst, float u, float v, qboolean hasDown, float downAngle, qboolean skin)
+    goreInstance_t *inst, float u, float v, qboolean hasDown, float downAngle, qboolean skin, float texels, qboolean head)
 {
     goreStampRec_t rec;
 
@@ -1893,11 +2112,18 @@ static void R_GoreStampInstance(
     // and - via R_GoreStampPixels - a proportionally bigger blood-splash halo.  Cloth/uniform
     // wounds keep skin=0 and the unchanged size.  The dark #150200 palette is untouched either way.
     rec.skin = skin;
+    rec.only = 0;
     if (skin) {
         rec.sizeFrac = R_GoreSkinCap(inst->baseImage, rec.sizeFrac * R_GoreSkinScale());
+    } else {
+        rec.sizeFrac = R_GoreSizeAt(inst->baseImage, rec.sizeFrac, texels, head); // [bug-13897]
+    }
+    if (r_goreDebug && r_goreDebug->integer && texels > 0) {
+        ri.Printf(PRINT_ALL, "^~^~^ GORE SIZE %s: %s, hole %.2f units (%.1f texels/unit)\n", inst->baseImage ? inst->baseImage->imgName : "?",
+            skin ? "skin" : head ? "head" : "cloth", rec.sizeFrac * (inst->baseImage ? inst->baseImage->uploadWidth : 0) / texels, texels);
     }
 
-    R_GoreApplyStamp(inst, &rec);
+    R_GoreApplySided(inst, &rec);
 }
 
 /*
@@ -1923,14 +2149,16 @@ static void R_GoreKillStampInstance(goreInstance_t *inst)
     rec.angle    = R_GoreRand01() * 6.2831853f;
     // bug-817 (user "dial the blood back"): restored to the pre-round-4 1.35-2.10x range
     // (bug-791 had cranked this to 1.7-2.7x for the "super messy" pass).
-    rec.sizeFrac = R_GoreSkinCap(inst->baseImage, GORE_STAMP_BASEFRAC * (1.35f + 0.75f * R_GoreRand01()));
+    rec.sizeFrac = R_GoreSplashSize(inst->baseImage, rec.u, rec.v, GORE_STAMP_BASEFRAC * (1.35f + 0.75f * R_GoreRand01()));
     rec.kind     = 1;
     // HZM coop (bloodier skin): killing-blow splashes are random-placement corpse spatter, not
     // tied to a skin surface, and the user dialed corpse blood DOWN (bug-817) - leave them at
     // the cloth size (skin=0), so this feature only enlarges the aimed skin wounds.
     rec.skin = qfalse;
+    rec.only = 0;
 
-    R_GoreApplyStamp(inst, &rec);
+    s_goreMirror.on = qfalse;
+    R_GoreApplySided(inst, &rec);
 }
 
 /*
@@ -1948,6 +2176,7 @@ current (called from R_GoreCommitPending / R_GoreAcquireInstance).
 static void R_GoreRebaseInstance(goreInstance_t *inst)
 {
     image_t *newImg = inst->rebaseImage;
+    goreInstance_t *twin = R_GoreTwinOf(inst); // [goremirror]
     int      w, h, i, py, half;
 
     inst->rebaseImage = NULL;
@@ -1999,6 +2228,17 @@ static void R_GoreRebaseInstance(goreInstance_t *inst)
             inst->entityNumber, newImg->imgName, w, h, inst->numStamps
         );
     }
+    if (twin) {
+        goreStampRec_t old[GORE_MAX_STAMPS];
+        int            num = twin->numStamps;
+
+        Com_Memcpy(old, twin->stamps, sizeof(old));
+        twin->rebaseImage = newImg;
+        R_GoreRebaseInstance(twin);
+        if (!twin->inuse) {
+            R_GoreTwinToMain(old, num, inst); // no second copy of the new skin: one mirrored copy, no mark lost
+        }
+    }
 }
 
 /*
@@ -2042,7 +2282,8 @@ static void R_GoreMarksCommit(void)
                 R_GoreLoadStamp();
                 inst = R_GoreAcquireInstance(w->parent, cw->image);
                 if (inst) {
-                    R_GoreStampInstance(inst, cw->u, cw->v, cw->hasDown, cw->downAngle, cw->skin);
+                    s_goreMirror = cw->mirror;
+                    R_GoreStampInstance(inst, cw->u, cw->v, cw->hasDown, cw->downAngle, cw->skin, cw->texels, cw->head);
                     painted++;
                 }
             }
@@ -2118,8 +2359,9 @@ void R_GoreCommitPending(void)
                     );
                 }
                 if (inst) {
+                    s_goreMirror = p->bestMirror;
                     R_GoreStampInstance(
-                        inst, p->bestU, p->bestV, p->bestHasDown, p->bestDownAngle, p->bestSkin
+                        inst, p->bestU, p->bestV, p->bestHasDown, p->bestDownAngle, p->bestSkin, p->bestTexels, p->bestHead
                     );
                     R_GoreMarkCredit(p->bestEntityNumber, p->bestAt);
                 }
@@ -2143,7 +2385,7 @@ void R_GoreCommitPending(void)
                     }
                     if (skinInst) {
                         R_GoreStampInstance(
-                            skinInst, p->snapU, p->snapV, p->snapHasDown, p->snapDownAngle, qtrue
+                            skinInst, p->snapU, p->snapV, p->snapHasDown, p->snapDownAngle, qtrue, 0, qtrue
                         );
                     }
                 }
@@ -2173,7 +2415,7 @@ void R_GoreCommitPending(void)
                 }
                 if (inst) {
                     R_GoreStampInstance(
-                        inst, p->snapU, p->snapV, p->snapHasDown, p->snapDownAngle, qtrue
+                        inst, p->snapU, p->snapV, p->snapHasDown, p->snapDownAngle, qtrue, 0, qtrue
                     );
                     R_GoreMarkCredit(p->snapEntityNumber, p->snapAt);
                 }
@@ -2221,7 +2463,7 @@ void R_GoreCommitPending(void)
             nOwned = 0;
             if (s_goreEntityHas[e]) {
                 for (i = 0; i < GORE_MAX_INSTANCES; i++) {
-                    if (s_goreInstances[i].inuse && s_goreInstances[i].entityNumber == e
+                    if (s_goreInstances[i].inuse && !s_goreInstances[i].side && s_goreInstances[i].entityNumber == e
                         && s_goreInstances[i].instImage) {
                         owned[nOwned++] = &s_goreInstances[i];
                     }

@@ -4333,6 +4333,43 @@ extern cvar_t *s_dialogscale;
 // Tuning lives in one cvar: s_cueDuck scales the whole effect (0 = off, 1 = as designed).
 static int   s_hzmCueDuckUntil = 0;   // cls.realtime ms
 static int   s_hzmCueDuckTier  = 0;
+
+// [user 2026-12-22] OBJECTIVE STINGS ARE NOW WHOLE MUSICAL ENDINGS (sound/coop_stings/, 7-16 s), not 4 s hits. Over a map's own
+// looping score two pieces of music would play in two keys at once, so while a sting sounds the MUSIC (only the music) steps
+// back, and swells back in when it has rung out. s_stingDuck 0 = off. coop_musicNoDuck (a scored set piece) wins.
+static int   s_hzmStingUntil = 0;     // cls.realtime ms; every live sting channel re-arms it each frame
+static int   s_hzmStingTime  = 0;
+static float s_hzmStingLevel = 0.f;   // 0 = music at full level, 1 = fully stepped back
+
+static float S_HZM_StingMusicScale(void)
+{
+    static cvar_t *s_stingDuck = NULL;
+    static cvar_t *s_noDuck    = NULL;
+    int            dt;
+    float          amt;
+
+    if (!s_stingDuck) {
+        s_stingDuck = Cvar_Get("s_stingDuck", "0.88", CVAR_ARCHIVE);
+        s_noDuck    = Cvar_Get("coop_musicNoDuck", "0", 0);
+    }
+    dt = cls.realtime - s_hzmStingTime;
+    if (dt != 0) {
+        // several music channels ask within one frame: only the first call moves the level
+        s_hzmStingTime = cls.realtime;
+        if (dt < 0 || dt > 250) {
+            dt = 250;
+        }
+        if (cls.realtime < s_hzmStingUntil) {
+            s_hzmStingLevel += (float)dt / 350.f;
+        } else {
+            s_hzmStingLevel -= (float)dt / 1800.f;
+        }
+        s_hzmStingLevel = s_hzmStingLevel < 0.f ? 0.f : (s_hzmStingLevel > 1.f ? 1.f : s_hzmStingLevel);
+    }
+    amt = s_noDuck->integer ? 0.f : s_stingDuck->value;
+    amt = amt < 0.f ? 0.f : (amt > 1.f ? 1.f : amt);
+    return 1.f - amt * s_hzmStingLevel;
+}
 static int   s_hzmVoxDuckUntil = 0;
 static cvar_t *s_cueDuck       = NULL;
 
@@ -4551,6 +4588,13 @@ void openal_channel::set_gain(float gain)
                 gain *= (1.0f - fVoxAmt);
             }
         }
+    }
+
+    // --- objective sting: the map's music steps back under it (see S_HZM_StingMusicScale) ---
+    if (bMusic) {
+        gain *= S_HZM_StingMusicScale();
+    } else if (pSfx && strstr(pSfx->name, "coop_stings/") && is_playing()) {
+        s_hzmStingUntil = cls.realtime + 300;
     }
 
     // --- cue sidechain (see S_HZM_CueTier above) ---

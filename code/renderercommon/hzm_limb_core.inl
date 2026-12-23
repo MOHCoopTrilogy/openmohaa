@@ -263,6 +263,13 @@ void R_LimbShutdown(void)
     s_skdNext = 0;
 }
 
+int R_LimbHeadBone(skelHeaderGame_t *skel)
+{
+    const limbSkd_t *sk = skel ? Limb_SkdFor(skel) : NULL;
+
+    return sk ? sk->zb[13] : -1;
+}
+
 static float Limb_VertChain(const skeletorVertex_t *v, const limbSkd_t *sk, int mask)
 {
     const skelWeight_t *w = (const skelWeight_t *)((const byte *)v + sizeof(skeletorVertex_t)

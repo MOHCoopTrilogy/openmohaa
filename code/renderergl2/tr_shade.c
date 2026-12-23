@@ -240,6 +240,7 @@ void RB_BeginSurface( shader_t *shader, int fogNum, int cubemapIndex ) {
 	tess.shader = state;
 	tess.fogNum = fogNum;
 	tess.cubemapIndex = cubemapIndex;
+	R_GoreSplitReset();	// [goremirror]
 	tess.dlightBits = 0;		// will be OR'd in by surface functions
 	tess.pshadowBits = 0;       // will be OR'd in by surface functions
 	tess.xstages = state->stages;
@@ -4250,7 +4251,9 @@ void RB_EndSurface( void ) {
 	//
 	// call off to shader specific tess end function
 	//
-	tess.currentStageIteratorFunc();
+	if ( !R_GoreSplitDraw() ) {	// [goremirror] a wounded head with one half-face sheet: two parts, two copies
+		tess.currentStageIteratorFunc();
+	}
 
 	//
 	// draw debugging stuff

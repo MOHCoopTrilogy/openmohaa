@@ -366,6 +366,7 @@ void RB_BeginSurface( shader_t *shader ) {
 	tess.numIndexes = 0;
 	tess.numVertexes = 0;
 	tess.shader = shader;
+	R_GoreSplitReset();	// [goremirror]
 	tess.dlightBits = 0;		// will be OR'd in by surface functions
 	tess.vertexColorValid = r_vertexLight->integer != 0;
 	tess.xstages = shader->unfoggedStages;
@@ -1969,7 +1970,9 @@ void RB_EndSurface( void ) {
 	//
 	// call off to shader specific tess end function
 	//
-	tess.currentStageIteratorFunc();
+	if ( !R_GoreSplitDraw() ) {	// [goremirror] a wounded head with one half-face sheet: two parts, two copies
+		tess.currentStageIteratorFunc();
+	}
 
 	if (!(tr.refdef.rdflags & RDF_NOWORLDMODEL) && !backEnd.in2D)
 	{

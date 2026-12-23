@@ -1538,7 +1538,33 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     }
 
     if (tiki && tiki->a && tiki->a->bIsCharacter) {
-        R_GoreSkelSurfaceCheck((int)baseVertex, (int)baseIndex);
+        float        skull[11];
+        qboolean     twin   = R_GoreHasTwin(backEnd.currentEntity->e.entityNumber); // [goremirror]
+        const float *pSkull = NULL;
+
+        // [bug-13897] the skull as a sphere, for the size of a wound mark: centre 9.5 up / 4 forward of the head joint, 17.5 raw units,
+        // nothing lower than 2 under the joint (collars). Measured on 95 converted and all stock heads: 99.3 % of the face is inside
+        if (twin || R_GoreWantsSurfaces()) {
+            int hb = R_LimbHeadBone(skelmodel);
+
+            if (hb >= 0) {
+                const skelBoneCache_t *B = &bones[mesh > 0 ? ri.TIKI_GetLocalChannel(tiki, skelmodel->pBones[hb].channel) : hb];
+                int                    k;
+
+                for (k = 0; k < 3; k++) {
+                    skull[k] = (B->offset[k] + 9.5f * B->matrix[0][k] + 4.0f * B->matrix[1][k]) * scale;
+                    skull[4 + k] = B->matrix[0][k];
+                    skull[8 + k] = B->matrix[2][k];
+                }
+                skull[3] = 17.5f * scale;
+                skull[7] = DotProduct(B->offset, B->matrix[0]) * scale - 2.0f * scale;
+                pSkull   = skull;
+            }
+        }
+        if (twin) {
+            R_GoreSideSurface(backEnd.currentEntity->e.entityNumber, (int)baseIndex, pSkull);
+        }
+        R_GoreSkelSurfaceCheck((int)baseVertex, (int)baseIndex, pSkull);
     }
 }
 

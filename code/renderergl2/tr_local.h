@@ -3999,7 +3999,12 @@ void RE_SetRagdollPose(int entityNumber, dtiki_t *tiki, int count, const float *
 void RE_ClearRagdoll(int entityNumber);
 void RE_ClearAllRagdolls(void);
 void RE_GoreKillSplash(int entityNumber);                   // exported to cgame (killing blow - bug-780)
-void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex); // RB_SkelMesh tail: ray-test skinned tris
+qboolean R_GoreWantsSurfaces(void);
+qboolean R_GoreHasTwin(int entityNumber);                                 // [goremirror] hzm_gore_side.inl
+void R_GoreSideSurface(int entityNumber, int baseIndex, const float *head);
+void R_GoreSplitReset(void);
+qboolean R_GoreSplitDraw(void);
+void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex, const float *head); // RB_SkelMesh tail: ray-test skinned tris
 image_t *R_GoreOverrideImage(image_t *image);               // R_BindAnimatedImageToTMU: swap in wound copy
 void R_GoreCommitPending(void);                             // RE_EndFrame: stamp + upload
 void R_GoreLevelReset(void);                                // RE_BeginRegistration
