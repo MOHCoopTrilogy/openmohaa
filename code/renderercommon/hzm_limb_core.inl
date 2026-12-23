@@ -586,7 +586,7 @@ static const struct {
     float c[3], o0[3], ra, r;
 } s_faceHole[3] = {
     {{9.2f, 12.0f, 0.8f}, {9.2f, 3.0f, 0.4f}, 6.4f, 5.6f}, // the face: brow to upper lip, one eye with it
-    {{17.0f, 8.4f, 3.0f}, {13.0f, 2.5f, 1.0f}, 5.2f, 5.4f}, // the vault over it
+    {{17.6f, 3.2f, 5.0f}, {10.0f, 1.0f, 0.5f}, 7.0f, 9.2f}, // the vault on that side: gone, the outline of the skull with it
     {{2.4f, 10.6f, 0.6f}, {4.0f, 2.5f, 0.3f}, 3.6f, 4.9f}, // the mouth and the chin
 };
 
@@ -2861,7 +2861,7 @@ static int Limb_CraterCaps(limbCut_t *c, skelHeaderGame_t *skel, unsigned int ba
                 if (face) {
                     // [goreface] the skin's edge hangs down to the core behind it: short, and the dark gap between showed
                     VectorMA(P[j], -(0.16f + 0.08f * h), la, M[j]);
-                    VectorMA(M[j], -(1.0f + 0.15f * h) * rz, f->nrm, M[j]);
+                    VectorMA(M[j], -(1.0f + 0.15f * h) * MIN(rz, 4.5f * f->rz / c->crz[k].r), f->nrm, M[j]);
                 }
                 if (full) {
                     VectorSubtract(M[j], apexP, w);
