@@ -570,6 +570,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     // HZM coop [discguns] data-driven sight rows of the bring-your-own-disc gun variants (cg_modelanim.c)
     const void  *CG_AdsByoSight(const char *tiki, const char *name, qboolean scopeHeld);
     const char  *CG_AdsByoAlias(const char *tiki, const char *name);
+    qboolean     CG_AdsByoFpModel(refEntity_t *model); // [flgerguns 2026-12-22] fpmodel rows
     qboolean     CG_AdsByoTwin(const char *a, const char *b);
     qboolean     CG_AdsByoIsScope(const void *s);
     const char  *CG_AdsByoBaseName(const char *name);

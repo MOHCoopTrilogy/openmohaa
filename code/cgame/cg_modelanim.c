@@ -2063,6 +2063,7 @@ in the search path once (the mod ships hzm_adssights_stub.txt: the stubs' aliase
 
   sight <tiki> "<weapon name>" Fx Fy Fz Rx Ry Rz delta Ux Uy Uz relief <iron|scope> "<twin base weapon name>"
   alias <tiki> <base tiki> "<weapon name>" "<base weapon name>"
+  fpmodel <tiki> <first-person tiki>
 
 A sight row beats every compiled row for its tiki / name (the converted mesh is not the base mesh). `twin` names the base gun
 whose hand-keyed aimed clips fit this mesh (the converter fitted it to that gun's grip): CG_AdsSightSameMesh treats the two
@@ -2076,7 +2077,8 @@ typedef struct {
     char       name[64];
     char       twin[64];     // sight rows: the base gun whose aimed clips fit; aliases: the base weapon name
     char       baseTiki[MAX_QPATH];
-    int        kind;         // 0 iron sight row, 1 scope sight row, 2 alias
+    int        kind;         // 0 iron sight row, 1 scope sight row, 2 alias, 3 fpmodel (baseTiki = the first-person tiki)
+    qhandle_t  hFp;          // fpmodel: the registered first-person model, -1 = failed (never retried)
     adsSight_t s;
 } adsByoRow_t;
 static adsByoRow_t s_adsByo[ADSBYO_MAX];
@@ -2104,6 +2106,17 @@ static void CG_AdsByoParse(const char *file, char *text)
             Q_strncpyz(r.name, COM_ParseExt(&p, qfalse), sizeof(r.name));
             Q_strncpyz(r.twin, COM_ParseExt(&p, qfalse), sizeof(r.twin));
             r.kind = 2;
+        } else if (!Q_stricmp(tok, "fpmodel")) {
+            // [flgerguns 2026-12-22, user "b is fine"] a converted disc gun draws the mod's stock mesh in its own
+            // first-person view (the disc model stays in third person and dropped): the converter writes the row
+            Q_strncpyz(r.tiki, COM_ParseExt(&p, qfalse), sizeof(r.tiki));
+            Q_strncpyz(r.baseTiki, COM_ParseExt(&p, qfalse), sizeof(r.baseTiki));
+            Q_strncpyz(r.name, r.baseTiki, sizeof(r.name));
+            r.kind = 3;
+            if (Q_stricmpn(r.baseTiki, "models/weapons/byo/", 19)) {
+                cgi.Printf("^~^~^ ADSBYO %s: fpmodel '%s' refused (only models/weapons/byo/ tikis)\n", file, r.baseTiki);
+                continue;
+            }
         } else if (!Q_stricmp(tok, "sight")) {
             Q_strncpyz(r.tiki, COM_ParseExt(&p, qfalse), sizeof(r.tiki));
             Q_strncpyz(r.name, COM_ParseExt(&p, qfalse), sizeof(r.name));
@@ -2221,6 +2234,56 @@ qboolean CG_AdsByoIsScope(const void *s)
     }
     i = (int)((p - b) / sizeof(s_adsByo[0]));
     return (i < s_adsByoN && (const void *)&s_adsByo[i].s == s && s_adsByo[i].kind == 1) ? qtrue : qfalse;
+}
+
+// [flgerguns 2026-12-22] the first-person stand-in of a converted gun (fpmodel row): swaps model->hModel / model->tiki
+// when the drawn tiki has one. Called only on the local player's first-person weapon attach (tag_weapon_right/left), so
+// third person, other players and the dropped gun keep the entity's own (disc) model. The stand-in includes the same
+// body as the gun (same anim list, client commands, tiki-local sound aliases), so frameInfo indices stay valid.
+qboolean CG_AdsByoFpModel(refEntity_t *model)
+{
+    const char  *name;
+    adsByoRow_t *r = NULL;
+    int          i;
+
+    if (!model || !model->tiki) {
+        return qfalse;
+    }
+    name = cgi.TIKI_Name(model->tiki);
+    if (!name || Q_stricmpn(name, "models/weapons/byo/", 19)) {
+        return qfalse;
+    }
+    CG_AdsByoLoad();
+    for (i = 0; i < s_adsByoN; i++) {
+        if (s_adsByo[i].kind == 3 && !Q_stricmp(name, s_adsByo[i].tiki)) {
+            r = &s_adsByo[i];
+            break;
+        }
+    }
+    if (!r || r->hFp < 0) {
+        return qfalse;
+    }
+    if (r->hFp) {
+        // a cached handle is only trusted while it still names the stand-in (a renderer restart / map change can hand
+        // the slot to another model): a string compare, then re-register
+        dtiki_t    *t  = cgi.R_Model_GetHandle(r->hFp);
+        const char *tn = t ? cgi.TIKI_Name(t) : NULL;
+        if (!tn || Q_stricmp(tn, r->baseTiki)) {
+            r->hFp = 0;
+        }
+    }
+    if (!r->hFp) {
+        r->hFp = cgi.R_RegisterModel(r->baseTiki);
+        if (!r->hFp || !cgi.R_Model_GetHandle(r->hFp)) {
+            cgi.Printf("^~^~^ ADSBYO fpmodel %s -> %s failed to load: the gun keeps its own model\n", r->tiki, r->baseTiki);
+            r->hFp = -1;
+            return qfalse;
+        }
+        cgi.Printf("^~^~^ ADSBYO fpmodel %s -> %s\n", r->tiki, r->baseTiki);
+    }
+    model->hModel = r->hFp;
+    model->tiki   = cgi.R_Model_GetHandle(r->hFp);
+    return qtrue;
 }
 
 // a stub's alias: its base tiki (tiki given) or base weapon name (name given), else NULL
@@ -4622,6 +4685,9 @@ coopOthersDone:;
                 CG_AttachEyeEntity(&model, parent, tiki, iTagNum & TAG_MASK, s1->attach_use_angles, s1->attach_offset);
             } else if (!Q_stricmp(szTagName, "tag_weapon_right") || !Q_stricmp(szTagName, "tag_weapon_left")) {
                 vec3_t vVmhAttAxis[3], vVmhAttOrg; // HZM coop [weaponview 2026-10-04] the gun as attached (probe)
+                if (parent->renderfx & RF_FIRST_PERSON) {
+                    CG_AdsByoFpModel(&model); // [flgerguns 2026-12-22] a disc gun's first-person stand-in (fpmodel row)
+                }
                 if (CG_VMAmmoPropEarly(model.tiki)) {
                     return; // HZM coop [adsprop 2026-10-05] not yet: the reload view clip has not taken over
                 }
