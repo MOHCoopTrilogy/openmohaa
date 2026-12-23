@@ -2015,9 +2015,11 @@ static int UI_HzmVerCmp(const char *a, const char *b)
 static void UI_HzmUpdateNotice(void)
 {
     static qboolean read    = qfalse;
-    static int      lastMod = -1;
+    static int      lastMod  = -1;
+    static int      lastAuto = -1;
     static char     latest[16];
     static cvar_t  *modVer;
+    static cvar_t  *autoUpd;
 
     if (!read) {
         void *buf = NULL;
@@ -2027,6 +2029,8 @@ static void UI_HzmUpdateNotice(void)
         latest[0] = 0;
         modVer    = Cvar_Get("coop_modVersion", "", 0);
         Cvar_Get("coop_updateNotice", "", 0);
+        // [user 2026-12-22] Coop Options > Automatic Updates. updater.ps1 reads the saved value before the game starts
+        autoUpd   = Cvar_Get("coop_autoUpdate", "1", CVAR_ARCHIVE);
         len = FS_ReadFileEx("coop_latest_seen.txt", &buf, qtrue);
         if (len > 0 && buf) {
             // digits and dots only, leading digit, at most 15 chars - anything else leaves the notice off
@@ -2047,12 +2051,18 @@ static void UI_HzmUpdateNotice(void)
         }
     }
 
-    if (!latest[0] || !modVer || modVer->modificationCount == lastMod) {
+    if (!latest[0] || !modVer || (modVer->modificationCount == lastMod && autoUpd->modificationCount == lastAuto)) {
         return;
     }
-    lastMod = modVer->modificationCount;
+    lastMod  = modVer->modificationCount;
+    lastAuto = autoUpd->modificationCount;
     if (modVer->string[0] && UI_HzmVerCmp(latest, modVer->string) > 0) {
-        Cvar_Set("coop_updateNotice", va("Update v%s available - restart via the MOH Coop Trilogy shortcut", latest));
+        Cvar_Set(
+            "coop_updateNotice",
+            va(autoUpd->integer ? "Update v%s available - restart via the MOH Coop Trilogy shortcut"
+                                : "Update v%s available - Automatic Updates is off in Coop Options",
+               latest)
+        );
     } else {
         Cvar_Set("coop_updateNotice", "");
     }

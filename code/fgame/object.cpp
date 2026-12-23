@@ -949,6 +949,66 @@ void CoopMagObject::MagPlace()
     setOrigin(m_vPos - Vector(ax[0]) * m_vLocMid[0] - Vector(ax[1]) * m_vLocMid[1] - Vector(ax[2]) * m_vLocMid[2]);
 }
 
+// [gorehead bug-13826] a trace that only stops on what the magazine can be SEEN to lie on: the world and brush models
+// (doors, lifts, a vehicle's collision model). A vehicle without one, a man or a player is a plain box to the server,
+// wider and taller than its mesh - a magazine at rest on that box hangs in the air, so it falls past it instead.
+trace_t CoopMagObject::MagTrace(const Vector& vFrom, const Vector& mn, const Vector& mx, const Vector& vTo, const char *szWhy)
+{
+    Entity *pSkip = this;
+    trace_t tr;
+    int     i;
+
+    for (i = 0; i < 4; i++) {
+        tr = G_Trace(vFrom, mn, mx, vTo, pSkip, edict->clipmask, qfalse, szWhy);
+        if (!tr.ent || tr.ent->s.number == ENTITYNUM_WORLD || !tr.ent->entity || tr.ent->solid == SOLID_BSP
+            || (tr.fraction >= 1.0f && !tr.startsolid)) {
+            break;
+        }
+        pSkip = tr.ent->entity;
+    }
+    return tr;
+}
+
+// lying on something that moves (a truck bed, a lift, a door): it goes along with it
+void CoopMagObject::MagRide()
+{
+    vec3_t ax[3], off[3], out[3], ang;
+    Vector d;
+    int    i, k, m;
+
+    if (!m_pRide || (m_pRide->origin == m_vRideOrg && m_pRide->angles == m_vRideAng)) {
+        return;
+    }
+    // offset and axes in the carrier's old frame -> the same in its new one
+    AnglesToAxis(m_vRideAng, off);
+    AnglesToAxis(m_pRide->angles, ax);
+    d = m_vPos - m_vRideOrg;
+    m_vPos = m_pRide->origin;
+    for (i = 0; i < 3; i++) {
+        m_vPos += Vector(ax[i]) * DotProduct(d, Vector(off[i]));
+    }
+    {
+        vec3_t me[3];
+
+        AnglesToAxis(angles, me);
+        for (k = 0; k < 3; k++) {
+            VectorClear(out[k]);
+            for (i = 0; i < 3; i++) {
+                float f = DotProduct(me[k], off[i]);
+
+                for (m = 0; m < 3; m++) {
+                    out[k][m] += f * ax[i][m];
+                }
+            }
+        }
+    }
+    MatrixToEulerAngles(out, ang);
+    setAngles(ang);
+    MagPlace();
+    m_vRideOrg = m_pRide->origin;
+    m_vRideAng = m_pRide->angles;
+}
+
 void CoopMagObject::CoopMagLaunch(const Vector& vAt, const Vector& vSafe)
 {
     static cvar_t *pNew = NULL;
@@ -1009,9 +1069,9 @@ void CoopMagObject::CoopMagLaunch(const Vector& vAt, const Vector& vSafe)
         setSize(Vector(-r, -r, -r), Vector(r, r, r));
     }
     m_vPos = vAt;
-    tr     = G_Trace(vSafe, Vector(-1, -1, -1), Vector(1, 1, 1), vAt, this, edict->clipmask, qfalse, "CoopMagLaunch");
+    tr     = MagTrace(vSafe, Vector(-1, -1, -1), Vector(1, 1, 1), vAt, "CoopMagLaunch");
     if (tr.startsolid) {
-        tr = G_Trace(vSafe, vec_zero, vec_zero, vAt, this, edict->clipmask, qfalse, "CoopMagLaunch2");
+        tr = MagTrace(vSafe, vec_zero, vec_zero, vAt, "CoopMagLaunch2");
     }
     if (!tr.startsolid && tr.fraction < 1.0f) {
         m_vPos = tr.endpos;
@@ -1036,7 +1096,7 @@ void CoopMagObject::CoopMagThink(Event *ev)
             if (m_fLast++ == 80) {
                 Vector c = MagCentre();
 
-                tr = G_Trace(c + Vector(0, 0, 2), vec_zero, vec_zero, c - Vector(0, 0, 400), this, edict->clipmask, qfalse, "MagDbg");
+                tr = MagTrace(c + Vector(0, 0, 2), vec_zero, vec_zero, c - Vector(0, 0, 400), "MagDbg");
                 gi.Printf("^~^~^ MAGREST old %s movetype %d spin %.0f centre (%.1f %.1f %.1f) ground %.2f under it, n.z %.2f ss %d\n",
                     model.c_str(), movetype, avelocity.length(), c[0], c[1], c[2], tr.fraction * 402.0f - 2.0f, tr.plane.normal[2],
                     tr.startsolid);
@@ -1050,14 +1110,22 @@ void CoopMagObject::CoopMagThink(Event *ev)
         return;
     }
     if (m_iRest == 2) {
+        MagRide();
         // lying on a door, a lift, a vehicle: when that goes, fall again instead of staying behind in the air
-        tr = G_Trace(m_vPos, vec_zero, vec_zero, m_vPos - Vector(0, 0, m_vLocHalf.length() + 1.5f), this, edict->clipmask,
-                     qfalse, "CoopMagRest");
+        tr = MagTrace(m_vPos, vec_zero, vec_zero, m_vPos - Vector(0, 0, m_vLocHalf.length() + 1.5f), "CoopMagRest");
         if (tr.startsolid || tr.fraction < 1.0f) {
-            PostEvent(EV_CoopMagThink, 0.2f);
+            if (pDbg->integer > 1 && m_pRide) {
+                Vector l = m_vPos - m_pRide->origin;
+
+                gi.Printf("^~^~^ MAGRIDE ent %d carrier %d %s at (%.1f %.1f %.1f) mag at (%.1f %.1f %.1f) off %.2f gap %.2f\n", entnum,
+                    m_pRide->entnum, m_pRide->getClassname(), m_pRide->origin[0], m_pRide->origin[1], m_pRide->origin[2],
+                    m_vPos[0], m_vPos[1], m_vPos[2], l.length(), tr.startsolid ? -99.0f : tr.fraction * (m_vLocHalf.length() + 1.5f));
+            }
+            PostEvent(EV_CoopMagThink, m_pRide ? level.frametime : 0.2f);
             return;
         }
         m_iRest    = 0;
+        m_pRide    = NULL;
         m_iBounces = 0;
         m_vVel     = vec_zero;
         m_vSpin    = Vector(G_CRandom(90), 0, G_CRandom(90));
@@ -1072,7 +1140,7 @@ void CoopMagObject::CoopMagThink(Event *ev)
     if (dt > 0) {
         m_vVel[2] -= sv_gravity->value * dt;
         vEnd = m_vPos + m_vVel * dt;
-        tr   = G_Trace(m_vPos, Vector(-0.75f, -0.75f, -0.75f), Vector(0.75f, 0.75f, 0.75f), vEnd, this, edict->clipmask, qfalse,
+        tr   = MagTrace(m_vPos, Vector(-0.75f, -0.75f, -0.75f), Vector(0.75f, 0.75f, 0.75f), vEnd,
                        "CoopMagFall");
         if (tr.startsolid) {
             MagSettle();
@@ -1138,7 +1206,7 @@ void CoopMagObject::MagSettle()
     // the ground under it; a magazine stuck in solid looks from a little higher, then from inside its owner
     start = m_vPos;
     for (pass = 0;; pass++) {
-        tr = G_Trace(start, vec_zero, vec_zero, start - Vector(0, 0, 4096), this, edict->clipmask, qfalse, "CoopMagSettle");
+        tr = MagTrace(start, vec_zero, vec_zero, start - Vector(0, 0, 4096), "CoopMagSettle");
         if (!tr.startsolid) {
             break;
         }
@@ -1191,9 +1259,9 @@ void CoopMagObject::MagSettle()
             float         len = k ? b : a;
             float         fp, fm;
 
-            te = G_Trace(C, wmin, wmax, C + d * len, this, edict->clipmask, qfalse, "CoopMagWall");
+            te = MagTrace(C, wmin, wmax, C + d * len, "CoopMagWall");
             fp = te.startsolid ? 1.0f : te.fraction;
-            te = G_Trace(C, wmin, wmax, C - d * len, this, edict->clipmask, qfalse, "CoopMagWall");
+            te = MagTrace(C, wmin, wmax, C - d * len, "CoopMagWall");
             fm = te.startsolid ? 1.0f : te.fraction;
             if (fp < 1.0f && fm < 1.0f) {
                 tight = true;
@@ -1203,9 +1271,9 @@ void CoopMagObject::MagSettle()
         if (!tight && shove.length() < 0.05f) {
             break;
         }
-        te = G_Trace(C, wmin, wmax, C + shove, this, edict->clipmask, qfalse, "CoopMagShove");
+        te = MagTrace(C, wmin, wmax, C + shove, "CoopMagShove");
         C  = te.endpos;
-        te = G_Trace(C, vec_zero, vec_zero, C - Vector(0, 0, 64), this, edict->clipmask, qfalse, "CoopMagShoveDown");
+        te = MagTrace(C, vec_zero, vec_zero, C - Vector(0, 0, 64), "CoopMagShoveDown");
         if (!te.startsolid && te.fraction < 1.0f && te.plane.normal[2] > 0.5f) {
             tr = te;
             H  = te.endpos;
@@ -1219,9 +1287,9 @@ void CoopMagObject::MagSettle()
     }
 
     // both ends over ground that is not in one plane with the middle (a dip, a crest): lie on the line through the ends
-    te = G_Trace(H + A * a + n * 3.0f, vec_zero, vec_zero, H + A * a - n * 3.0f, this, edict->clipmask, qfalse, "CoopMagEnd");
+    te = MagTrace(H + A * a + n * 3.0f, vec_zero, vec_zero, H + A * a - n * 3.0f, "CoopMagEnd");
     hp = (!te.startsolid && te.fraction < 1.0f) ? 3.0f - 6.0f * te.fraction : -99.0f;
-    te = G_Trace(H - A * a + n * 3.0f, vec_zero, vec_zero, H - A * a - n * 3.0f, this, edict->clipmask, qfalse, "CoopMagEnd");
+    te = MagTrace(H - A * a + n * 3.0f, vec_zero, vec_zero, H - A * a - n * 3.0f, "CoopMagEnd");
     hm = (!te.startsolid && te.fraction < 1.0f) ? 3.0f - 6.0f * te.fraction : -99.0f;
     if (hp > -90.0f && hm > -90.0f && a > 0.5f) {
         float s = (hp - hm) / (2.0f * a);
@@ -1250,8 +1318,14 @@ void CoopMagObject::MagSettle()
     m_vVel = m_vSpin = vec_zero;
 
     m_iRest = (tr.ent && tr.ent->s.number != ENTITYNUM_WORLD) ? 2 : 1;
+    m_pRide = NULL;
     if (m_iRest == 2) {
-        PostEvent(EV_CoopMagThink, 0.2f);
+        m_pRide = tr.ent->entity;
+        if (m_pRide) {
+            m_vRideOrg = m_pRide->origin;
+            m_vRideAng = m_pRide->angles;
+        }
+        PostEvent(EV_CoopMagThink, level.frametime);
     }
     if (!m_bLanded) {
         m_bLanded = true;
@@ -1265,7 +1339,7 @@ void CoopMagObject::MagSettle()
             Vector p = m_vPos - n * t + A * (a * 0.95f * i);
 
             // from inside the magazine's own thickness: -99 = that end of the magazine is in solid
-            te       = G_Trace(p + n * (t * 1.6f), vec_zero, vec_zero, p - n * 30.0f, this, edict->clipmask, qfalse, "MagDbg");
+            te       = MagTrace(p + n * (t * 1.6f), vec_zero, vec_zero, p - n * 30.0f, "MagDbg");
             g[i + 1] = te.startsolid ? -99.0f : te.fraction * (30.0f + t * 1.6f) - t * 1.6f;
         }
         gi.Printf("^~^~^ MAGREST new %s at (%.1f %.1f %.1f) n.z %.2f gap end/mid/end %.2f %.2f %.2f bounces %d t %.2f rest %d\n",

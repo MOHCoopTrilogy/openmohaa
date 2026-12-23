@@ -10932,12 +10932,56 @@ void Actor::FaceMotion(void)
 
 /*
 ===============
+Actor::CoopPlayerForAttackOrder
+
+[bug-13862] The player an "attack the player" order means. Client 0 whenever he is in the game: single player and a listen
+server (client 0 = the host) are unchanged. On a dedicated server slot 0 is empty once its player has left: then the
+nearest living player, else any player, else NULL.
+===============
+*/
+Sentient *Actor::CoopPlayerForAttackOrder(void)
+{
+    Entity   *pEnt  = G_GetEntity(0);
+    Sentient *pBest = NULL, *pAny = NULL;
+    float     fBest = 0;
+    int       i;
+
+    if (pEnt) {
+        return static_cast<Sentient *>(pEnt);
+    }
+
+    for (i = 1; i < game.maxclients; i++) {
+        pEnt = G_GetEntity(i);
+        if (!pEnt || !pEnt->IsSubclassOfPlayer()) {
+            continue;
+        }
+
+        Player *p = static_cast<Player *>(pEnt);
+        if (!pAny) {
+            pAny = p;
+        }
+        if (p->IsDead() || p->IsSpectator()) {
+            continue;
+        }
+
+        float fDist = Vector(p->origin - origin).lengthSquared();
+        if (!pBest || fDist < fBest) {
+            pBest = p;
+            fBest = fDist;
+        }
+    }
+
+    return pBest ? pBest : pAny;
+}
+
+/*
+===============
 Actor::ForceAttackPlayer
 ===============
 */
 void Actor::ForceAttackPlayer(void)
 {
-    m_PotentialEnemies.ConfirmEnemy(this, static_cast<Sentient *>(G_GetEntity(0)));
+    m_PotentialEnemies.ConfirmEnemy(this, CoopPlayerForAttackOrder());
     m_bForceAttackPlayer = true;
 }
 
@@ -10948,7 +10992,7 @@ Actor::EventAttackPlayer
 */
 void Actor::EventAttackPlayer(Event *ev)
 {
-    if (!G_GetEntity(0)) {
+    if (!CoopPlayerForAttackOrder()) {
         ScriptError("player doesn't exist");
     }
 

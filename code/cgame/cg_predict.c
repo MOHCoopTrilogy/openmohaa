@@ -154,6 +154,14 @@ void CG_ClipMoveToEntities(
             continue;
         }
 
+        // HZM coop (player report 51C05C): a dead actor is CONTENTS_WEAPONCLIP on the server (Actor::BecomeCorpse), but
+        // the snapshot only carries its box and every box is clipped as CONTENTS_BBOX here, so a joiner's prediction
+        // ran into bodies the server let him walk through. Same rule as the server's: only masks with weaponclip hit it.
+        if ((ent->eFlags & EF_DEAD) && ent->number >= MAX_CLIENTS && ent->solid != SOLID_BMODEL
+            && !(mask & CONTENTS_WEAPONCLIP)) {
+            continue;
+        }
+
         if (ent->solid == SOLID_BMODEL) {
             // special value for bmodel
             cmodel = cgi.CM_InlineModel(ent->modelindex);

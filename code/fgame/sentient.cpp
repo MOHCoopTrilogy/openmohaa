@@ -2009,7 +2009,11 @@ void Sentient::ArmorDamage(Event *ev)
         // fraction, because aihandler.scr fakes rank-and-file AI health at 5000 (real HP lives script-side).
         m_fCoopGoreDamage += damage;
         CoopGoreUpdateSkinTier(); // HZM coop - gore tier 1: bloody the uniform as damage accumulates
-        CoopGoreTryWoundProp(location, meansofdeath, position); // HZM coop - gore tier 3: wound prop at the hit point
+        if (damage < 100000.0f) {
+            // HZM coop - gore tier 3: wound prop at the hit point. [gorehead] Not for a scripted kill blow: aihandler.scr
+            // re-sends the killing bullet as 150000 damage at the same spot, so every kill left TWO wounds for one round.
+            CoopGoreTryWoundProp(location, meansofdeath, position);
+        }
         CoopGoreTryArtery(location, meansofdeath, position, attacker); // HZM coop [gore phase A] artery spurt + bleed-out
         CoopWallBloodFx(attacker, location, meansofdeath, position, direction, damage); // HZM coop [user 2026-11-29] wall spatter
         CoopLimbDamage(attacker, inflictor, damage, position, meansofdeath, location, qfalse); // HZM coop [dismember C1]
@@ -3612,6 +3616,8 @@ void Sentient::CoopGoreHeadshotExtras(const Vector &pos, const Vector &dir)
 // death anims tolerate entity velocity). (2) explosion deaths spray meat, and a slice of them
 // DECAPITATE - the bug-866 SAFE pattern verbatim: hard per-frame budget, one rigid prop set,
 // tracked stump slot only, precached in SetBloodModel, dead-only, players never.
+int CoopGoreTier(void); // defined with the limb cuts below
+
 void Sentient::CoopGoreDeathKinetics(const Vector &pos, const Vector &dir, float fDamage, int mod, Entity *inflictor)
 {
     static cvar_t *pImp = NULL, *pDec = NULL, *pChance = NULL, *pBudget = NULL;
@@ -3648,6 +3654,9 @@ void Sentient::CoopGoreDeathKinetics(const Vector &pos, const Vector &dir, float
         return;
     }
     CoopGoreThrowChunks(pos, dir, 2, "models/fx/coop_gorechunk.tik", 1.1f);
+    if (CoopGoreTier() <= 0) {
+        return; // [gore112] Gore Off keeps the head on (the same rule as CoopGoreTryDecapitate)
+    }
     if (!pDec->integer || G_Random(100.0f) >= pChance->value) {
         return;
     }
@@ -3666,6 +3675,15 @@ void Sentient::CoopGoreDeathKinetics(const Vector &pos, const Vector &dir, float
         return; // no separately-skinned head on this model - skip silently
     }
     s_iDecaps++;
+    {
+        static cvar_t *pDbgK = NULL;
+        if (!pDbgK) {
+            pDbgK = gi.Cvar_Get("coop_goreDebug", "0", 0);
+        }
+        if (pDbgK->integer) {
+            gi.Printf("^~^~^ DECAPKIN ent=%d mod=%d\n", entnum, mod);
+        }
+    }
     edict->s.surfaces[surf] |= MDL_SURFACE_NODRAW;
     for (i = 0; i < 12; i++) {
         if (!m_pCoopWoundProp[i]) {
@@ -4428,6 +4446,15 @@ void Sentient::CoopGoreTryDecapitate(int meansofdeath, Entity *inflictor, int lo
     bForced = (m_bCoopGoreDecapForce && level.time <= m_fCoopGoreDecapForceTime) ? qtrue : qfalse;
     m_bCoopGoreDecapForce = qfalse;
 
+    // [gore112] Gore Off (coop_gore 0): no head comes off, whatever the cause - blast, shotgun, bullet or a script's forced
+    // decap. The other route is the blast branch of CoopGoreDeathKinetics, gated the same way. coop_decap keeps its own switch and saved value.
+    if (CoopGoreTier() <= 0) {
+        if (bForced) {
+            gi.Printf("^~^~^ DECAPFORCE skipped ent=%d - coop_gore is 0 (Gore Off)\n", entnum);
+        }
+        return;
+    }
+
     if (!pOn->integer) {
         if (bForced) {
             // [user 2026-09-03] coop_decap is CVAR_ARCHIVE and seeded in coop_defaults.cfg:336, so a
@@ -4499,7 +4526,7 @@ void Sentient::CoopGoreTryDecapitate(int meansofdeath, Entity *inflictor, int lo
 
     {
         // [C3 decap, user 2026-12-18 "the heads look clean"] Full gore: the head comes off as limb cut 13 - torn and
-        // bloody at both ends. Low / Off and coop_limbNeck 0 (the rollback) keep the head gib below exactly as it was.
+        // bloody at both ends. Low and coop_limbNeck 0 (the rollback) keep the head gib below exactly as it was (Off: no head at all).
         static cvar_t *pNeck = NULL;
         if (!pNeck) {
             pNeck = gi.Cvar_Get("coop_limbNeck", "1", CVAR_ARCHIVE);

@@ -1634,6 +1634,7 @@ public:
     void           EventCoopPathLen(Event *ev); // HZM coop [squadghost]
     void           EventCoopCountAsDead(Event *ev); // HZM coop: release waittill-death waiters without killing (bug-2091)
     void           ForceAttackPlayer(void);
+    Sentient *CoopPlayerForAttackOrder(void);
     void           EventSetAlarmNode(Event *ev);
     void           EventGetAlarmNode(Event *ev);
     void           EventSetPreAlarmThread(Event *ev); // Added in 2.30

@@ -15,6 +15,7 @@ theme / leftover score so nothing stacks.
 
 #include <ctype.h>
 #include <string.h>
+#include <time.h>
 
 qboolean S_LoadMusic_Start(const char *path, int fadeInMs, int logMs);
 void     S_LoadMusic_Stop(int fadeOutMs);
@@ -24,6 +25,8 @@ qboolean S_LoadMusic_Active(void);
 static cvar_t *cl_loadMusic;
 static cvar_t *cl_loadMusicFadeMs;  // fade in at the start, fade out at the end
 static cvar_t *cl_loadMusicDefault; // track for maps with no Frontline mission of their own (basename, no extension)
+static cvar_t *cl_loadMusicRandom;  // 1 = a random piece for every campaign load, 0 = the old fixed one per map
+static cvar_t *cl_loadMusicRecent;  // the pieces played last (short hashes), kept over a restart so none comes back soon
 static cvar_t *cl_loadMusicLog;     // ms between "stream position" proof lines (0 = off)
 
 void CL_LoadMusic_Init(void)
@@ -31,6 +34,8 @@ void CL_LoadMusic_Init(void)
     cl_loadMusic        = Cvar_Get("cl_loadMusic", "1", CVAR_ARCHIVE);
     cl_loadMusicFadeMs  = Cvar_Get("cl_loadMusicFadeMs", "1500", 0);
     cl_loadMusicDefault = Cvar_Get("cl_loadMusicDefault", "frontline_m5l1_crossroads", 0);
+    cl_loadMusicRandom  = Cvar_Get("cl_loadMusicRandom", "1", CVAR_ARCHIVE);
+    cl_loadMusicRecent  = Cvar_Get("cl_loadMusicRecent", "", CVAR_ARCHIVE);
     cl_loadMusicLog     = Cvar_Get("cl_loadMusicLog", "0", 0);
 }
 
@@ -101,6 +106,97 @@ static qboolean LM_Pick(const char *mapname, char *out, int size)
     return out[0] ? qtrue : qfalse;
 }
 
+// [user 2026-12-22] "i want all coop missions to have randomized load music, using what we have from frontline and what we are
+// already using": the shipped frontline_*.mp3 plus the Frontline score pieces the mod already plays elsewhere.
+#define LM_MAX_POOL   64
+#define LM_MAX_RECENT 10
+
+static const char *lm_extra[] = {
+    "AfterTheDrop", "BorderTown", "Emmerich", "Gotha", "Halftrack", "Kleveburg", "ManorHouseRally", "Sturmgeist", "Thuringer", NULL
+};
+
+// the same recording is shipped under two names: count it once, or it would come up twice as often
+static const char *lm_twins[] = {
+    "frontline_m1l4_rolling_thunder", "frontline_m4l3_destroy_all_panzers", "frontline_m6l2_the_horten_factory", NULL
+};
+
+static unsigned LM_Hash(const char *m)
+{
+    unsigned h = 2166136261u;
+
+    for (; *m; m++) {
+        h = (h ^ (unsigned)tolower((unsigned char)*m)) * 16777619u;
+    }
+    return (h ^ (h >> 16)) & 0xffff;
+}
+
+// multiplayer maps (dm/, obj/, lib/ ...) keep their fixed piece; briefings and lobbies belong to the campaign
+static qboolean LM_IsCampaign(const char *mapname)
+{
+    return (mapname && mapname[0] && (!strchr(mapname, '/') || !Q_stricmpn(mapname, "briefing/", 9))) ? qtrue : qfalse;
+}
+
+static qboolean LM_PickRandom(char *out, int size)
+{
+    static unsigned seed;
+    static char     pool[LM_MAX_POOL][MAX_QPATH];
+    int             fresh[LM_MAX_POOL];
+    char            recent[MAX_CVAR_VALUE_STRING], tag[8], *p;
+    char          **list;
+    int             n = 0, count = 0, nFresh = 0, i, j, pick;
+
+    list = FS_ListFilteredFiles("sound/music", "mp3", NULL, qfalse, &n, qfalse);
+    for (i = 0; list && i < n && count < LM_MAX_POOL; i++) {
+        qboolean skip = Q_stricmpn(list[i], "frontline_", 10) ? qtrue : qfalse;
+
+        for (j = 0; !skip && lm_twins[j]; j++) {
+            skip = Q_stricmpn(list[i], lm_twins[j], (int)strlen(lm_twins[j])) ? qfalse : qtrue;
+        }
+        Com_sprintf(pool[count], sizeof(pool[0]), "sound/music/%s", list[i]);
+        // the same file can be listed once per pak or folder that holds it
+        for (j = 0; !skip && j < count; j++) {
+            skip = Q_stricmp(pool[j], pool[count]) ? qfalse : qtrue;
+        }
+        if (!skip) {
+            count++;
+        }
+    }
+    if (list) {
+        FS_FreeFileList(list);
+    }
+    for (i = 0; lm_extra[i] && count < LM_MAX_POOL; i++) {
+        if (LM_FileExists(lm_extra[i], pool[count], sizeof(pool[0]))) {
+            count++;
+        }
+    }
+    if (count < 1) {
+        return qfalse;
+    }
+
+    Q_strncpyz(recent, cl_loadMusicRecent ? cl_loadMusicRecent->string : "", sizeof(recent));
+    for (i = 0; i < count; i++) {
+        Com_sprintf(tag, sizeof(tag), "%04x", LM_Hash(pool[i]));
+        if (!strstr(recent, tag)) {
+            fresh[nFresh++] = i;
+        }
+    }
+
+    if (!seed) {
+        seed = (unsigned)time(NULL) ^ ((unsigned)Sys_Milliseconds() << 8);
+    }
+    seed = seed * 1664525u + 1013904223u + (unsigned)Sys_Milliseconds();
+    pick = nFresh > 0 ? fresh[(seed >> 8) % (unsigned)nFresh] : (int)((seed >> 8) % (unsigned)count);
+    Q_strncpyz(out, pool[pick], size);
+
+    // newest first, "xxxx." each
+    if ((int)strlen(recent) > (LM_MAX_RECENT - 1) * 5) {
+        p = recent + (LM_MAX_RECENT - 1) * 5;
+        *p = 0;
+    }
+    Cvar_Set("cl_loadMusicRecent", va("%04x.%s", LM_Hash(out), recent));
+    return qtrue;
+}
+
 void CL_LoadMusic_Begin(const char *mapname)
 {
     char track[MAX_QPATH];
@@ -108,7 +204,11 @@ void CL_LoadMusic_Begin(const char *mapname)
     if (!cl_loadMusic || !cl_loadMusic->integer) {
         return;
     }
-    if (!LM_Pick(mapname, track, sizeof(track))) {
+    track[0] = 0;
+    if (cl_loadMusicRandom && cl_loadMusicRandom->integer && LM_IsCampaign(mapname)) {
+        LM_PickRandom(track, sizeof(track));
+    }
+    if (!track[0] && !LM_Pick(mapname, track, sizeof(track))) {
         Com_Printf("^~^~^ LOADMUS skip map=%s why=no track\n", mapname ? mapname : "");
         return;
     }

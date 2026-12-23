@@ -448,10 +448,10 @@ qboolean R_GoreWoundProp(const refEntity_t *ent, int parentEntityNumber)
         r_goreMarkSnap = ri.Cvar_Get("r_goreMarkSnap", "12", 0);
         r_goreMarkSkinBias = ri.Cvar_Get("r_goreMarkSkinBias", "3", 0);
     }
-    if (!r_goreMarks->integer) {
-        return qfalse;
+    if (!r_goreMarks->integer || !r_goreUV || !r_goreUV->integer) {
+        return qfalse; // painting is off (r_goreUV is a saved setting): the old patches, never a man with no wound at all
     }
-    if (!r_goreUV || !r_goreUV->integer || parentEntityNumber < 0 || parentEntityNumber >= GORE_MAX_ENTNUM
+    if (parentEntityNumber < 0 || parentEntityNumber >= GORE_MAX_ENTNUM
         || ent->entityNumber < 0 || ent->entityNumber >= GORE_MAX_ENTNUM) {
         return qtrue;
     }
@@ -987,6 +987,80 @@ static float R_GoreSkinScale(void)
 
 /*
 ================
+R_GoreSkinDensity / R_GoreSkinCap
+
+[gorehead bug-13792] A mark's size is a fraction of the TEXTURE (GORE_STAMP_BASEFRAC, 56/512). A uniform sheet is
+stretched over a whole body, a face sheet over one head: at 33-45 texels per unit the same fraction is a hole 4-5 units
+wide with a 10 unit halo, on a head 9 units wide - every face hit blacked out most of the face. On bare skin the hole is
+now at most r_goreSkinMarkUnits world units across (its halo GORE_SPLASH_SCALE times that), whatever the sheet. The
+density is measured once per skin sheet, over the surface that wears it. 0 = the old size.
+================
+*/
+#define GORE_SKIN_DENSITIES 64
+
+typedef struct {
+    const image_t *image;
+    float          texels; // texels of the full image per world unit
+} goreDensity_t;
+
+static goreDensity_t s_goreDensity[GORE_SKIN_DENSITIES];
+static int           s_goreDensityNext;
+
+static void R_GoreSkinDensityMeasure(const image_t *image, int baseIndex)
+{
+    float area = 0, uvArea = 0;
+    int   i;
+
+    for (i = 0; i < GORE_SKIN_DENSITIES; i++) {
+        if (s_goreDensity[i].image == image) {
+            return;
+        }
+    }
+    for (i = baseIndex; i + 2 < tess.numIndexes; i += 3) {
+        int          i0 = tess.indexes[i], i1 = tess.indexes[i + 1], i2 = tess.indexes[i + 2];
+        const float *t0 = GORE_TC(i0), *t1 = GORE_TC(i1), *t2 = GORE_TC(i2);
+        vec3_t       e1, e2, cr;
+
+        VectorSubtract(tess.xyz[i1], tess.xyz[i0], e1);
+        VectorSubtract(tess.xyz[i2], tess.xyz[i0], e2);
+        CrossProduct(e1, e2, cr);
+        area += VectorLength(cr);
+        uvArea += fabs((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1]));
+    }
+    if (area < 1.0f || uvArea <= 0) {
+        return; // hidden or cut away this frame: measure it another time
+    }
+    s_goreDensity[s_goreDensityNext].image  = image;
+    s_goreDensity[s_goreDensityNext].texels = sqrt(uvArea * image->uploadWidth * image->uploadHeight / area);
+    if (r_goreDebug && r_goreDebug->integer) {
+        ri.Printf(PRINT_ALL, "^~^~^ GORE density %s %.1f texels/unit\n", image->imgName, s_goreDensity[s_goreDensityNext].texels);
+    }
+    s_goreDensityNext = (s_goreDensityNext + 1) % GORE_SKIN_DENSITIES;
+}
+
+static float R_GoreSkinCap(const image_t *image, float sizeFrac)
+{
+    static cvar_t *pUnits = NULL;
+    int            i;
+
+    if (!pUnits) {
+        pUnits = ri.Cvar_Get("r_goreSkinMarkUnits", "1.5", 0);
+    }
+    if (pUnits->value <= 0 || !image || image->uploadWidth <= 0) {
+        return sizeFrac;
+    }
+    for (i = 0; i < GORE_SKIN_DENSITIES; i++) {
+        if (s_goreDensity[i].image == image) {
+            float cap = pUnits->value * s_goreDensity[i].texels / image->uploadWidth;
+
+            return sizeFrac > cap ? cap * (0.85f + 0.15f * R_GoreRand01()) : sizeFrac;
+        }
+    }
+    return sizeFrac;
+}
+
+/*
+================
 R_GoreSkelSurfaceCheck
 
 Called at the tail of RB_SkelMesh with the tess ranges the surface just
@@ -1057,6 +1131,9 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex)
     isSkin = R_GoreDiffuseIsSkin(diffuse);
     // HZM coop (headshot feedback): skin classification wins (faces/adhelm stays skin)
     isHeadgear = !isSkin && R_GoreDiffuseIsHeadgear(diffuse);
+    if (isSkin) {
+        R_GoreSkinDensityMeasure(diffuse, baseIndex); // [gorehead]
+    }
     if (s_goreWantCount) {
         R_GoreMarkSurface(&ent->e, entityNumber, diffuse, isSkin, baseIndex); // [gorefloat]
     }
@@ -1817,7 +1894,7 @@ static void R_GoreStampInstance(
     // wounds keep skin=0 and the unchanged size.  The dark #150200 palette is untouched either way.
     rec.skin = skin;
     if (skin) {
-        rec.sizeFrac *= R_GoreSkinScale();
+        rec.sizeFrac = R_GoreSkinCap(inst->baseImage, rec.sizeFrac * R_GoreSkinScale());
     }
 
     R_GoreApplyStamp(inst, &rec);
@@ -1846,7 +1923,7 @@ static void R_GoreKillStampInstance(goreInstance_t *inst)
     rec.angle    = R_GoreRand01() * 6.2831853f;
     // bug-817 (user "dial the blood back"): restored to the pre-round-4 1.35-2.10x range
     // (bug-791 had cranked this to 1.7-2.7x for the "super messy" pass).
-    rec.sizeFrac = GORE_STAMP_BASEFRAC * (1.35f + 0.75f * R_GoreRand01());
+    rec.sizeFrac = R_GoreSkinCap(inst->baseImage, GORE_STAMP_BASEFRAC * (1.35f + 0.75f * R_GoreRand01()));
     rec.kind     = 1;
     // HZM coop (bloodier skin): killing-blow splashes are random-placement corpse spatter, not
     // tied to a skin surface, and the user dialed corpse blood DOWN (bug-817) - leave them at
@@ -2186,6 +2263,8 @@ GL image slots stay allocated for reuse (they are r_sequence -1 builtins).
 void R_GoreLevelReset(void)
 {
     int i;
+
+    Com_Memset(s_goreDensity, 0, sizeof(s_goreDensity)); // [gorehead] the image slots may hold other pictures now
 
     for (i = 0; i < GORE_MAX_INSTANCES; i++) {
         R_GoreFreeInstance(&s_goreInstances[i]);
