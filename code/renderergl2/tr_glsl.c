@@ -707,7 +707,7 @@ static qboolean GLSL_VerboseDump(void)
 
 // HZM [2026-09-28, bug-3179] the per-stage shader text buffer of GLSL_InitGPUShader (header + source + NUL must fit).
 // glsl_variant_lint.py parses this define: keep it a plain decimal literal.
-#define HZM_GLSL_TEXT_MAX 98304
+#define HZM_GLSL_TEXT_MAX 131072
 
 static int GLSL_LoadGPUShaderText(const char *name, const char *fallback,
 	GLenum shaderType, char *dest, int destSize)
