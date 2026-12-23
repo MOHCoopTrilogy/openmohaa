@@ -2753,10 +2753,14 @@ float BulletAttack(
 
                     if (d < rad) {
                         pl->CoopAddSuppression((1.0f - (d / rad)) * 0.75f);
+                        pl->CoopCoverDangerFrom(owner, MOD_BULLET); // [covaware] auto cover: he is being shot at
                     }
                 }
             }
         }
+    }
+    if (owner && owner->IsSubclassOfPlayer()) {
+        static_cast<Player *>(owner)->CoopCoverOwnShot(); // [covaware] auto cover: he is shooting
     }
     // HZM coop - REACTIVE SUPPRESSION: when a PLAYER's shot lands near ENEMY AI, briefly degrade their aim
     // (sets m_fSuppressTime; the penalty is applied in actor.cpp's aim code) so they keep their head down /

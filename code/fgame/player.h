@@ -677,6 +677,19 @@ public:
     float m_fCoopCoverAutoDwell; // HZM coop [user 2026-08-09] AUTO COVER: seconds spent crouched+still while uncovered
     float m_fCoopCoverAutoRetry; // HZM coop [user 2026-08-09] AUTO COVER: earliest level.time for the next auto attempt
     float m_fCoopCoverAutoLast;  // HZM coop [bug-3560] level.time of the last dwell step (ClientThink is per-usercmd)
+    // HZM coop [covaware 2026-12-22] what auto cover knows about the fight (CoopCoverAutoJudge). Not archived.
+    float  m_fCoopCovDangerT;    // level.time a hostile last hit him or put a round past him
+    Vector m_vCoopCovDangerPos;  // ...and where that came from
+    bool   m_bCoopCovDangerDir;  // m_vCoopCovDangerPos is real (a shell has no direction)
+    SafePtr<Sentient> m_pCoopCovDanger;
+    float  m_fCoopCovFireT;      // level.time of his own last shot
+    float  m_fCoopCovSeenT;      // level.time he last had a living enemy in view (the glance)...
+    SafePtr<Sentient> m_pCoopCovSeen;
+    float  m_fCoopCovGlanceT;    // next glance
+    int    m_iCoopCovGlance;     // round robin over the enemies in front of him
+    float  m_fCoopCovUseT;       // level.time the Use key was last down
+    bool   m_bCoopCovLeft;       // he left cover at m_vCoopCovLeft and has not moved away from it yet
+    Vector m_vCoopCovLeft;
     bool  m_bHasJumped;
     float m_fLastInvulnerableTime;
     int   m_iInvulnerableTimeRemaining;
@@ -1361,6 +1374,12 @@ public:
     char  m_szCoopFireLast[512];
     void  TickCoopCover();
     void  CoopCoverClear(float fRetryDelay); // HZM coop cover v3 - drop every cover flag + the pack
+    // HZM coop [covaware 2026-12-22] AUTO cover only where a person would take it (coop_coverAutoAware)
+    bool  CoopCoverHostile(Sentient *pSent);
+    void  CoopCoverDangerFrom(Entity *pFrom, int mod); // a hit or a near miss (ArmorDamage, BulletAttack)
+    void  CoopCoverOwnShot() { m_fCoopCovFireT = level.time; }
+    void  CoopCoverGlance();
+    bool  CoopCoverAutoJudge(bool bWall, const Vector& vN, trace_t& face);
     void  CoopCoverBodyYaw(vec3_t vAngles);  // HZM coop cover v3 - body to the wall, view stays free
     void  CoopCoverOffhandTick();            // HZM coop cover v3 - right-corner blind fire: gun to the left hand and back
     bool  CoopCoverHasOffhandTag();
