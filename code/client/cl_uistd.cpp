@@ -2130,7 +2130,7 @@ void UIFakkLabel::Draw(void)
         attachTag2,
         NULL,
         fitBoxAspect,
-        m_rendermodelfit ? true : false
+        m_rendermodelfit || m_animcvar.length() > 0 // guns, and the soldier (he has an anim cvar, no fit)
     );
     cl_uiDragSpin = 0.0f;
 
