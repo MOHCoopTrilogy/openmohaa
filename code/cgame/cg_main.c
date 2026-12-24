@@ -752,6 +752,7 @@ void CG_PrepRefresh(void)
     cgs.media.hudDrawFont              = cgi.R_LoadFont("verdana-14");
     cgs.media.attackerFont             = cgi.R_LoadFont("facfont-20");
     cgs.media.objectiveFont            = cgi.R_LoadFont("facfont-20"); // was courier-16 before 2.0
+    cgs.media.hudFontsLoaded           = qtrue; // HZM coop [bug-14051]
     cgs.media.objectivesBackShader     = cgi.R_RegisterShaderNoMip("textures/hud/objectives_backdrop");
     cgs.media.checkedBoxShader         = cgi.R_RegisterShaderNoMip("textures/objectives/filledbox");
     cgs.media.uncheckedBoxShader       = cgi.R_RegisterShaderNoMip("textures/objectives/emptybox");
@@ -790,6 +791,36 @@ void CG_GetRendererConfig(void)
 
 /*
 ======================
+CG_CoopPromptReset
+
+HZM coop [bug-14051] The server sends these only when they change, so a gun mounted (or a mount offered) when the map
+changed stayed on into the next one. The new map's server sends its own values once the player is in. A vid_restart keeps
+the level, and the server does not send them again: there they stay (cg_promptLevel, the key of the grade keep).
+coop_lootT / coop_act / coop_lbKeys and the item row are cleared in CG_Init already; CL_Disconnect clears these too.
+======================
+*/
+static void CG_HZM_GradeKeepKey(char *out, int size);
+
+static void CG_CoopPromptReset(void)
+{
+    static const char *const names[] = {
+        "coop_braceAvail", "coop_braceView", "coop_braceMounted", "coop_braceTop", "coop_braceRest", "coop_mgSpare"
+    };
+    char   key[MAX_QPATH + 96];
+    size_t i;
+
+    CG_HZM_GradeKeepKey(key, sizeof(key));
+    if (key[0] && !strcmp(key, cgi.Cvar_Get("cg_promptLevel", "", 0)->string)) {
+        return;
+    }
+    cgi.Cvar_Set("cg_promptLevel", key);
+    for (i = 0; i < ARRAY_LEN(names); i++) {
+        cgi.Cvar_Set(names[i], "0");
+    }
+}
+
+/*
+======================
 CG_GameStateReceived
 
 Displays the info screen while loading media
@@ -823,6 +854,7 @@ void CG_GameStateReceived(void)
     cgs.levelStartTime = atoi(s);
 
     CG_ParseServerinfo();
+    CG_CoopPromptReset(); // HZM coop [bug-14051] before CM_LoadMap: the client refreshes the screen in there
 
     // load the new map
     cgi.CM_LoadMap(cgs.mapname, &checksum);
@@ -1118,6 +1150,7 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
     cgi.Cvar_Set("coop_hudMed", ""); // [bug-3495] the item readout: same rule
     cgi.Cvar_Set("coop_hudCov", "");
     cgi.Cvar_Set("coop_hudAmmo", "");
+    cgi.Cvar_Set("coop_hudPlank", ""); // [bug-14051] the plank slot: was the only one of the row left out
     cgi.Cvar_Set("coop_hudBinoc", ""); // [user 2026-10-12] the two officer rewards in the same row
     cgi.Cvar_Set("coop_hudSmoke", "");
     // HZM-MP-END(mp_armory_session)

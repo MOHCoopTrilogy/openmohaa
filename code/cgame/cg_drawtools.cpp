@@ -4940,6 +4940,13 @@ static void CG_DrawBracePip(void)
 
 void CG_Draw2D(void)
 {
+    // HZM coop [bug-14051] CG_Init loads the map BEFORE CG_PrepRefresh loads the HUD's fonts and shaders, and the client
+    // refreshes the screen while it loads (CM_LoadMap -> UI_TestUpdateScreen). Anything still switched on from the last
+    // map (the MOUNT prompt: coop_braceAvail) was then drawn with a NULL font, and the game crashed on the next map.
+    if (!cgs.media.hudFontsLoaded) {
+        return;
+    }
+
     // HZM coop - demo editor / clean HUD (cleanhud, KP Minus - live play too): with the HUD hidden only the
     // eye's own view effects are drawn (scope reticle, zoom and ADS overlays: they are the picture, not HUD),
     // and none of those under the demo free camera. Names-only mode adds the name tags.

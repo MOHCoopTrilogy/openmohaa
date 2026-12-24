@@ -1289,6 +1289,18 @@ void CL_Disconnect() {
 	SCR_StopCinematic ();
 	S_ClearSoundBuffer();
 
+	// HZM coop [bug-14051] prompts the server switched on do not outlive the connection (cg_main.c CG_CoopPromptReset)
+	{
+		static const char *const names[] = {
+			"coop_braceAvail", "coop_braceView", "coop_braceMounted", "coop_mgSpare",
+			"coop_lootT", "coop_lootH", "coop_act", "coop_actH", "coop_lbKeys"
+		};
+
+		for ( size_t i = 0; i < ARRAY_LEN( names ); i++ ) {
+			Cvar_Set( names[i], "0" );
+		}
+	}
+
 	// send a disconnect message to the server
 	// send it a few times in case one is dropped
 	if ( clc.state >= CA_CONNECTED ) {
