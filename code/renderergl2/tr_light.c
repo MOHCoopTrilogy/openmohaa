@@ -675,7 +675,8 @@ flash frame the directed share came out several times 1 (white); in the frames a
 each for itself and the split is taken from the eased parts, so it always adds up.
 
 amb / dirc: grid and map lights, at the r_entLightSmooth pace. dyn: this frame's dlights - quick up, so a muzzle flash
-of a frame or two still shows on him, and down at the normal pace. All parts are 0..255 (the caller clamps).
+of a frame or two still shows on him, and down at the normal pace. A sudden strong one (a shot, a blast) takes at least
+60 % at once: its light may live for a single frame, and that frame can be 1 ms after the last. All parts are 0..255 (the caller clamps).
 Same key, once-per-frame rule and snap as R_CoopSmoothEntityLight.
 ===============
 */
@@ -700,6 +701,9 @@ void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dy
 		if ( dtms > 0 ) {
 			a  = 1.0f - exp( -( (float)dtms * 0.001f ) / tau );
 			up = 1.0f - exp( -( (float)dtms * 0.001f ) / ( tau * 0.25f ) );
+			if ( up < 0.6f && ( dyn[0] - st->dyn[0] > 48.0f || dyn[1] - st->dyn[1] > 48.0f || dyn[2] - st->dyn[2] > 48.0f ) ) {
+				up = 0.6f;
+			}
 			for ( i = 0; i < 3; i++ ) {
 				st->amb[i]  += ( amb[i] - st->amb[i] ) * a;
 				st->dirc[i] += ( dirc[i] - st->dirc[i] ) * a;
