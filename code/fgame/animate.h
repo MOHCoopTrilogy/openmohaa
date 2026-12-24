@@ -85,6 +85,10 @@ public:
     float  m_fCoopAnimRate;
     void   EventCoopAnimRate(Event *ev);
     virtual bool CoopRootSlotOk(int slot) const { return true; }
+    /* [HZM coop bug-14048] does his path set the way (the clips give only the pace), and which slots play as one clip */
+    virtual bool CoopRootOnPath(void) const { return false; }
+    virtual bool CoopRootSameClip(int slot, int newest) const { return slot == newest; }
+    virtual bool CoopRootLegs(int slot) const { return true; }
 
 public:
     CLASS_PROTOTYPE(Animate);

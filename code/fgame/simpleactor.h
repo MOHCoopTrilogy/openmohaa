@@ -207,6 +207,9 @@ public:
     bool                CoopDiscRootGate(void);
     float               CoopCrossblendTime(void);
     bool                CoopRootSlotOk(int slot) const override;
+    bool                CoopRootOnPath(void) const override;
+    bool                CoopRootSameClip(int slot, int newest) const override;
+    bool                CoopRootLegs(int slot) const override;
     dtiki_t            *m_pCoopRootTiki;
     int                 m_iCoopRootCvarMod;
     void                EventSetAnimLength(Event *ev);

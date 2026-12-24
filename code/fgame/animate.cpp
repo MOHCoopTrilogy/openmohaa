@@ -701,10 +701,32 @@ void Animate::PostAnimate(void)
     total_angular_delta = 0;
 
     // HZM coop [fl-root-eng] the disc's root rule: only the newest playing clip moves the entity
-    int iCoopRootSlot = -1;
+    // [bug-14048 2026-12-24] (g_hzmDiscRoot 2 = the rule as it was without these three) MOHAA starts the walk / run clip of
+    // a man on a path again every 0.2 s, as a forward and a side-step clip in two slots:
+    //  - the slots started together are one clip and move him by their weights (the last one started was mostly the
+    //    side-step, which nobody sees: half pace)
+    //  - a looping clip on the actor's common clock (ANIM_SYNC) goes on where the outgoing one is, so its first frame
+    //    moves him too (he stood still for that frame, five times a second)
+    //  - on a path the legs' clip sets the pace, not a newer upper body clip
+    int   iCoopRootSlot = -1;
+    bool  bCoopRootLegs = false;
+    bool  bCoopRootOld  = false;
     if (m_bCoopDiscRoot) {
+        static cvar_t *s_discRoot = NULL;
+        if (!s_discRoot) {
+            s_discRoot = gi.Cvar_Get("g_hzmDiscRoot", "1", 0);
+        }
+        bCoopRootOld = s_discRoot->integer == 2;
+        if (!bCoopRootOld && CoopRootOnPath()) {
+            for (int i = 0; i < MAX_FRAMEINFOS; i++) {
+                if (edict->s.frameInfo[i].weight > 0.0f && CoopRootLegs(i)
+                    && gi.Anim_HasDelta(edict->tiki, edict->s.frameInfo[i].index)) {
+                    bCoopRootLegs = true;
+                }
+            }
+        }
         for (int i = 0; i < MAX_FRAMEINFOS; i++) {
-            if (edict->s.frameInfo[i].weight <= 0.0f || !CoopRootSlotOk(i)) {
+            if (edict->s.frameInfo[i].weight <= 0.0f || !CoopRootSlotOk(i) || (bCoopRootLegs && !CoopRootLegs(i))) {
                 continue;
             }
             if (iCoopRootSlot < 0 || m_iCoopAnimSeq[i] > m_iCoopAnimSeq[iCoopRootSlot]) {
@@ -739,17 +761,26 @@ void Animate::PostAnimate(void)
                 // HZM coop [fl-root-eng] the newest clip's root delta, unweighted, from its first frame (the disc's
                 // fresh slot starts at root 0); a one-shot stops at its end (no wrap into frame 0); others add nothing.
                 // A slot changed without a restart (NODELTA with a stale time) gives no first-frame delta, as stock
-                if (i == iCoopRootSlot && !((animFlags[i] & ANIM_NODELTA) && startTime > 0.0f)
+                bool bRoot = i == iCoopRootSlot;
+                bool bNoDelta = (animFlags[i] & ANIM_NODELTA) && startTime > 0.0f;
+
+                if (!bCoopRootOld) {
+                    bRoot = iCoopRootSlot >= 0 && edict->s.frameInfo[i].weight > 0.0f && CoopRootSameClip(i, iCoopRootSlot);
+                    bNoDelta = bNoDelta && !(animFlags[i] & ANIM_SYNC);
+                }
+                if (bRoot && !bNoDelta
                     && gi.Anim_HasDelta(edict->tiki, edict->s.frameInfo[i].index)) {
                     float  t2 = edict->s.frameInfo[i].time;
                     vec3_t vDelta;
                     float  angleDelta = 0;
+                    float  fShare     = bCoopRootOld ? 1.0f : edict->s.frameInfo[i].weight;
 
                     if (!IsRepeatType(i) && t2 > animtimes[i]) {
                         t2 = animtimes[i];
                     }
                     if (t2 > startTime) {
                         gi.Anim_DeltaOverTime(edict->tiki, edict->s.frameInfo[i].index, startTime, t2, vDelta);
+                        VectorScale(vDelta, fShare, vDelta);
                         vFrameDelta += vDelta;
                         // the turn as A(0, t2) - A(0, t1): stock AngularDeltaOverTime gives a frame's whole turn
                         // when both times fall inside that frame (skeletor.cpp; the xy delta scales it)
@@ -758,10 +789,10 @@ void Animate::PostAnimate(void)
                         if (startTime > 0.0f) {
                             gi.Anim_AngularDeltaOverTime(edict->tiki, edict->s.frameInfo[i].index, 0, startTime, &a1);
                         }
-                        angleDelta = a2 - a1;
+                        angleDelta = (a2 - a1) * fShare;
                         total_angular_delta += angleDelta;
                     }
-                    total_weight = 1.0f;
+                    total_weight += fShare;
                 }
             } else
             // HZM coop [animgaps-8] an ended one-shot clip blending out carries no motion: with the flag it adds no
