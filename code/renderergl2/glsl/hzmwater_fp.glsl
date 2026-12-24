@@ -863,8 +863,8 @@ void main()
 					// crest, falling away down the face, a long thinning trail behind, old patches in the wash. A torn noise
 					// is cut at that level, so dense foam is solid with holes and thin foam is scattered rags - no lines
 					float uS   = tr1.x * cS * 6.25;     // units behind the crest (< 0 = down the front)
-					float nT   = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 74.0, 0.37 + 0.05 * t))).r;     // how far each tongue of it has slid
-					float Lf   = (24.0 + 50.0 * tr1.y) * clamp(1.0 + (nT - 0.5) * 5.0, 0.35, 1.8);
+					float nT   = 0.55 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 74.0, 0.37 + 0.05 * t))).r + 0.45 * texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 187.0 + 0.31, 0.71 - 0.03 * t))).g;     // how far each tongue of it has slid
+					float Lf   = (24.0 + 50.0 * tr1.y) * clamp(1.0 + (nT - 0.5) * 6.5, 0.35, 1.9);
 					float dnS  = -uS / Lf;
 					float lipS = smoothstep(0.76, 0.98, tr1.z) * (1.0 - tr1.y) * exp(-(uS + 3.0) * (uS + 3.0) / 170.0) * HzmDbgOff(1.0);
 					float facS = tr1.y * smoothstep(-0.55, -0.10, dnS) * (1.0 - smoothstep(0.25, 1.20, dnS)) * HzmDbgOff(2.0);
@@ -885,13 +885,23 @@ void main()
 					float nB1  = texture2D(u_HzmFloeMap, HzmSm(P.xy / vec2(205.0, 162.0) + vec2(0.003, 0.006) * t)).b;
 					float nB2  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 58.0 + nB1 * 0.6, P.y / 210.0 + 0.006 * t))).r;     // drawn out along the run of the water
 					float nBk  = 0.36 * nB1 + 0.32 * nB2 + 0.32 * texture2D(u_HzmFloeMap, HzmSm(qS / 71.0 + vec2(nB1, -nB1) * 0.7 + vec2(-0.004, 0.006) * t)).g;
-					float nzS  = clamp(0.5 + (mix(nFr, nBk, smoothstep(-10.0, 24.0, uS)) - 0.5) * 4.0, 0.0, 1.0);
-					nzS = mix(nzS, fd, 0.40 * fdK);
-					float wS   = 0.11 + 0.22 * smoothstep(300.0, 1600.0, dist);
+					// the fast pattern belongs to the broken face alone: foam round a post in front of the wave flickered with it
+					float fcK  = (1.0 - smoothstep(-10.0, 24.0, uS)) * smoothstep(0.02, 0.30, facS + lipS);
+					float nzS  = clamp(0.5 + (mix(nBk, nFr, fcK) - 0.5) * 4.0, 0.0, 1.0);
+					float nN   = 0.0, kN = 0.0;
+					if (dist < 420.0)
+					{
+						// close to the eye: small holes and clots, or a patch of foam is a ball of cotton
+						kN = 1.0 - smoothstep(140.0, 420.0, dist);
+						vec2 qN = qS / 23.0 + vec2(nB1, -nB2) * 0.6 - vec2(0.010, 0.013) * t;
+						nN = (0.55 * texture2D(u_HzmFloeMap, HzmSm(qN)).g + 0.45 * texture2D(u_HzmFloeMap, HzmSm(qN.yx * 2.63 + vec2(0.17, 0.59))).r - 0.5) * kN;
+					}
+					nzS = clamp(mix(nzS, fd, 0.40 * fdK) + nN * 1.5, 0.0, 1.0);
+					float wS   = 0.11 - 0.045 * kN + 0.22 * smoothstep(300.0, 1600.0, dist);
 					float fmS  = smoothstep(1.0 - cov - wS, 1.0 - cov + wS, nzS) * smoothstep(0.0, 0.12, cov);
 					surfF = fmS * (0.52 + 0.48 * smoothstep(0.15, 0.80, cov)) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
 					surfF = max(surfF, swFoam) * mix(1.0, 0.42, smoothstep(500.0, 2600.0, dist));
-					swShade = mix(1.0, 0.70 + 0.42 * mix(0.5, fd, fdK) + 0.18 * nzS, smoothstep(0.05, 0.4, surfF));     // bubbles and hollows in it: never one flat white
+					swShade = mix(1.0, 0.70 + 0.42 * mix(0.5, fd, fdK) + 0.18 * nzS + 1.0 * nN, smoothstep(0.05, 0.4, surfF));     // bubbles and hollows in it: never one flat white
 				}
 				surfF *= HzmDbgOff(64.0);
 			}
