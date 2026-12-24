@@ -2045,8 +2045,28 @@ void RB_HZMScreenFx(FBO_t *srcFbo, ivec4_t srcBox)
 			// HZM [omahawater] Omaha: it never rains there, the view is wetted by shells that burst in the water, again and
 			// again. The rain's beads creep a hundredth of the picture a second and all fade as one: they stood in the sky as
 			// a fixed pattern of round spots. 2 = drops of their own that run, tear and dry one by one (raindrops_fp)
-			if (tr.world && HZM_WaterWetOmahaMap(tr.world->baseName)) {
-				color[3] = 2.0f;
+			// The rain itself draws the same drops now: its beads lit up a dark map as a dotted screen that hardly moved (t1l2).
+			// Rain falls into an upturned face: few drops when looking level, three times as many when looking up, hardly any
+			// looking down (more than that costs more than the beads did). Eased, so a quick look up lets them come instead of switching them on.
+			color[3] = 2.0f;     // 3 = the same with a stronger lens (raindrops_fp)
+			if (!(tr.world && HZM_WaterWetOmahaMap(tr.world->baseName))) {
+				static float s_look = 0.22f, s_time = 0.0f;
+				float        up     = backEnd.refdef.viewaxis[0][2];     // the sine of the pitch, up > 0
+				float        want   = (up > 0.0f) ? 0.22f + 0.38f * Q_min(up / 0.60f, 1.0f) : Q_max(0.22f + 0.30f * up, 0.04f);
+				float        dt     = backEnd.refdef.floatTime - s_time;
+
+				if (dt < 0.0f || dt > 1.0f) {
+					s_look = want;     // a new map, a demo that jumped
+				} else {
+					s_look += (want - s_look) * Q_min(dt * 2.5f, 1.0f);
+				}
+				s_time    = backEnd.refdef.floatTime;
+				if (r_ppRainDrops->integer == 2) {
+					color[3] = 1.0f;     // the old beads, to compare
+				} else {
+					color[0] *= s_look;
+					color[3] = 3.0f;
+				}
 			}
 
 			FBO_Blit(srcFbo, srcBox, NULL, tr.screenScratchFbo, srcBox, &tr.rainDropsShader, color, 0);

@@ -12,7 +12,7 @@
 // string literal without escaping, so a quote even inside a comment breaks the build.
 
 uniform sampler2D u_TextureMap;
-uniform vec4      u_Color;      // (wet 0..1, time in seconds, aspect w/h, 1 = rain, 2 = spray thrown on the view)
+uniform vec4      u_Color;      // (wet 0..1, time in seconds, aspect w/h, 1 = the old beads, 2 = spray thrown on the view, 3 = rain on it)
 
 varying vec2      var_TexCoords;
 
@@ -104,11 +104,63 @@ vec3 sprayLayer(vec2 uv, float cells, float seed, float wet, float t, float aspe
 	return sum;
 }
 
+// RAIN ON THE VIEW (u_Color.w = 3), for every map where it rains. The old beads were lit up by a fixed amount and crept along
+// together: on a dark map a dotted screen. These only bend what is behind them, and each lives its own short life. One drop
+// to a cell and one cell to a pixel, or the pass costs more than the beads did: the big ones have a cell three times as tall
+// as wide and run down inside it, the small ones cling where they land.
+// returns (refraction dir .xy, water .z)
+float hd1(vec2 p)
+{
+	vec3 q = fract(vec3(p.xyx) * 0.1031);
+	q += dot(q, q.yzx + 33.33);
+	return fract((q.x + q.y) * q.z);
+}
+
+vec3 rainLayer(vec2 g, float tall, float seed, float wet, float t)
+{
+	float cx  = floor(g.x);
+	g.y += tall * hd1(vec2(cx, seed));                         // the columns do not share their rows
+	vec2  id  = vec2(cx, floor(g.y / tall));
+	float h0  = hd1(id + seed);
+	float ph  = t / (0.8 + 0.4 * tall * (0.5 + h0)) + h0 * 17.0;
+	float n   = mod(floor(ph), 512.0);
+	float amt = 0.62 * wet - hd1(id + vec2(n * 0.37 + seed, n * 0.71));     // how wet the view is decides how many there are
+	if (amt <= 0.0)
+		return vec3(0.0);
+	amt = min(amt * 12.0, 1.0);
+	float a   = fract(ph);
+	float h2  = hd1(id + vec2(n * 0.53 + 3.1, seed + n * 0.19));
+	float h3  = hd1(id + vec2(seed + n * 0.29, n * 0.43 + 7.7));
+	float go  = (tall > 1.5) ? smoothstep(0.05 + 0.25 * h3, 1.0, a) : 0.0;
+	float run = go * go * tall * (0.30 + 0.30 * h2);
+	float dry = 1.0 - smoothstep(0.60, 1.0, a);
+	float r   = (0.07 + 0.11 * h2 * h2) * (1.0 - 0.45 * go) * sqrt(dry * amt);
+	float x   = g.x - cx - (0.24 + 0.52 * h3) - 0.05 * sin(run * 9.0 + h2 * 40.0) * min(run * 2.0, 1.0);
+	float y   = g.y - id.y * tall - ((tall > 1.5) ? tall * (0.70 + 0.20 * h2) : 0.25 + 0.50 * h2) + run;     // > 0 above the drop
+	vec2  d   = vec2(x * (1.0 + 0.16 * sin(y * 23.0 + h3 * 30.0)), (y > 0.0) ? y / (1.0 + 1.2 * min(run, 1.0)) : y);
+	float m   = 1.0 - smoothstep(0.55 * r, r + 0.004, length(d));
+	// the wet track behind a drop that runs: thinner than it, dry at its top first
+	float tl  = run * (1.0 - 0.75 * smoothstep(0.35, 1.0, a));
+	float tk  = (y > 0.0 && y < tl) ? (1.0 - smoothstep(0.25 * r, 0.62 * r + 0.004, abs(x))) * (1.0 - y / tl) * 0.45 * dry : 0.0;
+	return vec3((d * m + vec2(x * tk, 0.0)) / max(r, 0.02), m + tk);
+}
+
 void main()
 {
 	float wet    = clamp(u_Color.x, 0.0, 1.0);
 	float t      = u_Color.y;
 	float aspect = u_Color.z;
+
+	if (u_Color.w > 2.5)
+	{
+		vec2  uv = vec2(var_TexCoords.x * aspect, var_TexCoords.y);
+		vec3  s  = rainLayer(uv * 5.0, 3.0, 11.3, wet, t) + rainLayer(uv * 9.0 + vec2(0.37, 0.21), 1.0, 47.9, wet, t + 19.0);
+		float m  = clamp(s.z, 0.0, 1.0);
+		// a strong small lens: a drop before the dark ground holds a bit of the sky above it, upside down. Upper rim dark
+		vec3  c1 = texture2D(u_TextureMap, var_TexCoords - s.xy * vec2(1.0 / aspect, 1.0) * 0.150 * m).rgb;
+		gl_FragColor = vec4(c1 * (1.0 - 0.12 * s.y * m), 1.0);
+		return;
+	}
 
 	if (u_Color.w > 1.5)
 	{
