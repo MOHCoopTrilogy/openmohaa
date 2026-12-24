@@ -4387,9 +4387,12 @@ bool Weapon::CoopDiscHoldModel(bool bDisc)
     szModel = model.c_str();
     n       = strlen(szModel);
     if (!m_iCoopDiscHold) {
-        if (n < 7 || Q_stricmp(szModel + n - 6, "_d.tik") || Q_stricmpn(attachToTag_main.c_str(), "Bip01", 5)) {
+        if (n && (n < 7 || Q_stricmp(szModel + n - 6, "_d.tik"))) {
             m_iCoopDiscHold = -1;
             return false;
+        }
+        if (!n || Q_stricmpn(attachToTag_main.c_str(), "Bip01", 5)) {
+            return false; // its tik's init commands have not run yet: look again
         }
         m_iCoopDiscHold    = 1;
         m_sCoopDiscTagMain = attachToTag_main;
