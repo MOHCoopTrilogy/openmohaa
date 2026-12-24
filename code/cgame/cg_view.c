@@ -9452,7 +9452,7 @@ void CG_HzmSurfSpray(void)
             if (sd > 1500.0f) {
                 break;
             }
-            lip = HzmSwell_Lip(x0, sd, n, t);
+            lip = HzmSwell_Step(0.45f, 1.0f, HzmSwell_Lip(x0, sd, n, t));     // off a crest that is white, not one that is only steep
             if (lip < 0.05f) {
                 continue;
             }
@@ -9480,7 +9480,7 @@ void CG_HzmSurfSpray(void)
                     continue;
                 }
                 al = 0.46f * lip * (float)pow(sin(3.14159265 * a), 0.7) * (1.0f - 0.35f * a) * pOn->value;
-                al *= HzmSwell_Step(30.0f, 150.0f, dist) * (1.0f - HzmSwell_Step(900.0f, 1500.0f, dist));
+                al *= HzmSwell_Step(70.0f, 240.0f, dist) * (1.0f - HzmSwell_Step(900.0f, 1500.0f, dist));
                 if (al < 0.01f) {
                     continue;
                 }
