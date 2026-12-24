@@ -138,7 +138,7 @@ vec3 rainLayer(vec2 g, float tall, float seed, float wet, float t)
 	float x   = g.x - cx - (0.24 + 0.52 * h3) - 0.05 * sin(run * 9.0 + h2 * 40.0) * min(run * 2.0, 1.0);
 	float y   = g.y - id.y * tall - ((tall > 1.5) ? tall * (0.70 + 0.20 * h2) : 0.25 + 0.50 * h2) + run;     // > 0 above the drop
 	vec2  d   = vec2(x * (1.0 + 0.16 * sin(y * 23.0 + h3 * 30.0)), (y > 0.0) ? y / (1.0 + 1.2 * min(run, 1.0)) : y);
-	float m   = 1.0 - smoothstep(0.55 * r, r + 0.004, length(d));
+	float m   = 1.0 - smoothstep(0.78 * r, r + 0.004, length(d));
 	// the wet track behind a drop that runs: thinner than it, dry at its top first
 	float tl  = run * (1.0 - 0.75 * smoothstep(0.35, 1.0, a));
 	float tk  = (y > 0.0 && y < tl) ? (1.0 - smoothstep(0.25 * r, 0.62 * r + 0.004, abs(x))) * (1.0 - y / tl) * 0.45 * dry : 0.0;
@@ -156,9 +156,14 @@ void main()
 		vec2  uv = vec2(var_TexCoords.x * aspect, var_TexCoords.y);
 		vec3  s  = rainLayer(uv * 5.0, 3.0, 11.3, wet, t) + rainLayer(uv * 9.0 + vec2(0.37, 0.21), 1.0, 47.9, wet, t + 19.0);
 		float m  = clamp(s.z, 0.0, 1.0);
-		// a strong small lens: a drop before the dark ground holds a bit of the sky above it, upside down. Upper rim dark
+		// a strong small lens: a drop before the dark ground holds a bit of the sky above it, upside down
 		vec3  c1 = texture2D(u_TextureMap, var_TexCoords - s.xy * vec2(1.0 / aspect, 1.0) * 0.150 * m).rgb;
-		gl_FragColor = vec4(c1 * (1.0 - 0.12 * s.y * m), 1.0);
+		// before an even sky a lens alone cannot be seen: its rim is dark, darkest above, its lower half gathers light and it
+		// carries a small light spot. All in proportion to what is behind it, so that no drop glows on a dark map
+		float q  = length(s.xy) / max(m, 0.10);
+		float hl = 1.0 - smoothstep(0.10, 0.34, length(s.xy / max(m, 0.10) - vec2(-0.30, 0.38)));
+		float k  = m * (0.10 - 0.42 * smoothstep(0.40, 0.95, q) * (0.75 + 0.25 * s.y) + 0.16 * clamp(-s.y, 0.0, 1.0) * (1.0 - q) + 0.55 * hl);
+		gl_FragColor = vec4(c1 * max(1.0 + k, 0.0), 1.0);
 		return;
 	}
 
