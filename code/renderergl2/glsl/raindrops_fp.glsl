@@ -155,6 +155,11 @@ void main()
 	{
 		vec2  uv = vec2(var_TexCoords.x * aspect, var_TexCoords.y);
 		vec3  s  = rainLayer(uv * 5.0, 3.0, 11.3, wet, t) + rainLayer(uv * 9.0 + vec2(0.37, 0.21), 1.0, 47.9, wet, t + 19.0);
+		if (s.z <= 0.0)
+		{
+			gl_FragColor = vec4(texture2D(u_TextureMap, var_TexCoords).rgb, 1.0);     // nearly all of the picture
+			return;
+		}
 		float m  = clamp(s.z, 0.0, 1.0);
 		// a strong small lens: a drop before the dark ground holds a bit of the sky above it, upside down
 		vec3  c1 = texture2D(u_TextureMap, var_TexCoords - s.xy * vec2(1.0 / aspect, 1.0) * 0.150 * m).rgb;
