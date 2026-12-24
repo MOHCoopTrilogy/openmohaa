@@ -747,6 +747,8 @@ static void ClientCleanName(const char *in, char *out, int outSize)
     }
 }
 
+static char s_coopFinOff[MAX_CLIENTS][28]; // HZM coop [bug-14037] per client: finish emblems taken off (u_finoff)
+
 /*
 ===========
 ClientUserInfoChanged
@@ -801,6 +803,21 @@ void G_ClientUserinfoChanged(gentity_t *ent, const char *u)
     }
 
     Q_strncpyz(client->pers.dm_playergermanmodel, s, sizeof(client->pers.dm_playergermanmodel));
+
+    {
+        // HZM coop [bug-14037] guns whose finish emblem the player took off (cg_engrave.c): hex digits only
+        const char *fe = Info_ValueForKey(u, "u_finoff");
+        int         k  = 0;
+        if (clientnum >= 0 && clientnum < MAX_CLIENTS) {
+            for (; fe && fe[k] && k < (int)sizeof(s_coopFinOff[0]) - 1; k++) {
+                if (!((fe[k] >= '0' && fe[k] <= '9') || (fe[k] >= 'a' && fe[k] <= 'f'))) {
+                    break;
+                }
+                s_coopFinOff[clientnum][k] = fe[k];
+            }
+            s_coopFinOff[clientnum][k] = 0;
+        }
+    }
 
     G_SetClientConfigString(ent);
 
@@ -1111,6 +1128,10 @@ void G_SetClientConfigString(gentity_t *ent)
     } else {
         // No team
         string = va("name\\%s\\team\\0", ent->client->pers.netname);
+    }
+
+    if (num >= 0 && num < MAX_CLIENTS && s_coopFinOff[num][0]) {
+        string = va("%s\\fe\\%s", string, s_coopFinOff[num]); // HZM coop [bug-14037]
     }
 
     gi.setConfigstring(CS_PLAYERS + num, string);

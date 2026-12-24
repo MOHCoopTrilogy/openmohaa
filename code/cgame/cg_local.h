@@ -170,6 +170,7 @@ extern "C" {
     typedef struct {
         int  team;
         char name[64];
+        char finOff[28]; // [bug-14037] guns whose finish emblem this player took off (hex, HZE_FinishGunIndex order)
     } clientInfo_t;
 
     typedef struct cobjective_s {

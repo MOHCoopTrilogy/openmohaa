@@ -11,6 +11,9 @@ Inputs (all text, read by the caller and handed in as buffers):
       use <tiki> <key>
   scripts/hzm_decals.txt           (GENERATED, docs/tools/engrave/gen_engrave_decals.py)
       decalinfo <name> <quad aspect w:h> <long side units> <category> <need image path | -> <label words...>
+  scripts/hzm_finish_spots.txt     (GENERATED, docs/tools/engrave/gen_finish_spots.py)
+      spot / face lines as above for the emblem that comes with a finish: fin_v in sight from the hip, fin_r / fin_l the
+      biggest flat place on the right / left side
   scripts/hzm_finish_decals.txt    (finishes agent, gen_skins.py)
       decal <finish> <decal> <spot> <size|-> [du dv rot mirror]   - consecutive lines with the same finish + decal are
                                                                      alternatives: the first spot the gun has wins
@@ -693,7 +696,102 @@ static const char *HZE_FinishOf(const char *tiki, const char *key)
         tmp[n] = 0;
         if (hze_stricmp(tmp, key) || b[n] != '_') return "";
     }
-    return b + n + 1; // "<finish>.tik"
+    b += n + 1; // "<finish>.tik"
+    // [bug-14037] the second finish set's files are <gun>_fs2_<finish>.tik, hzm_finish_decals.txt lists <finish>
+    if (!strncmp(b, "fs2_", 4)) b += 4;
+    return b;
+}
+
+// [bug-14037] do two pieces on faces looking the same way touch? (a hair of room between them counts as touching)
+static int HZE_QuadsTouch(const hzeQuad_t *a, const hzeQuad_t *b)
+{
+    const float gap = 0.12f;
+    int         k, i;
+    if (a->n[0] * b->n[0] + a->n[1] * b->n[1] + a->n[2] * b->n[2] < 0.5f) return 0;
+    for (k = 0; k < 4; k++) {
+        // separating axes: the two sides of each rectangle
+        const hzeQuad_t *q = k < 2 ? a : b;
+        const float     *x = (k & 1) ? q->v : q->u;
+        float            d = 0, ra = 0, rb = 0, au = 0, av = 0, bu = 0, bv = 0;
+        for (i = 0; i < 3; i++) {
+            d += (b->o[i] - a->o[i]) * x[i];
+            au += a->u[i] * x[i], av += a->v[i] * x[i], bu += b->u[i] * x[i], bv += b->v[i] * x[i];
+        }
+        ra = 0.5f * a->width * (fabsf(au) + fabsf(av) / a->aspect);
+        rb = 0.5f * b->width * (fabsf(bu) + fabsf(bv) / b->aspect);
+        if (fabsf(d) > ra + rb + gap) return 0;
+    }
+    return 1;
+}
+
+static int HZE_TouchesAny(const hzeQuad_t *q, const hzeQuad_t *placed, int numPlaced)
+{
+    int j;
+    for (j = 0; j < numPlaced; j++) {
+        if (HZE_QuadsTouch(q, &placed[j])) return 1;
+    }
+    return 0;
+}
+
+// [bug-14037] the emblem that comes with a finish: 'scale' x its own size on this spot's face, at the spot's centre or the
+// nearest place where all of it lies on the face and clear of the player's words and emblems; 0 = no such place
+static int HZE_PlaceFinish(const hzeTables_t *t, const hzeSpot_t *s, int decal, float size, float scale, const hzeItem_t *it,
+                           const hzeQuad_t *placed, int numPlaced, hzeQuad_t *q)
+{
+    const hzeDecal_t *d = &t->decals[decal];
+    float             L = (size > 0 ? size : d->size) * scale, w = d->aspect >= 1.0f ? L : L * d->aspect, h = w / d->aspect;
+    float             best = 1e9f;
+    int               i, j;
+    if (s->fnu <= 0) return 0; // no face grid: nothing says where the flat part ends
+    if (HZE_Fits(s, it->du, it->dv, w * 0.5f, h * 0.5f, it->rot * 0.01745329f)) {
+        HZE_Place(s, w, d->aspect, it, q);
+        if (!HZE_TouchesAny(q, placed, numPlaced)) best = 0;
+    }
+    for (j = 0; j < s->fnv && best > 0; j++) {
+        for (i = 0; i < s->fnu; i++) {
+            hzeQuad_t c;
+            hzeItem_t m = *it;
+            float     e;
+            m.du = s->fu0 + (i + 0.5f) * s->fcu, m.dv = s->fv0 + (j + 0.5f) * s->fcv;
+            e    = (m.du - it->du) * (m.du - it->du) + (m.dv - it->dv) * (m.dv - it->dv) + 1e-6f;
+            if (e >= best || !HZE_Fits(s, m.du, m.dv, w * 0.5f, h * 0.5f, m.rot * 0.01745329f)) continue;
+            HZE_Place(s, w, d->aspect, &m, &c);
+            if (HZE_TouchesAny(&c, placed, numPlaced)) continue;
+            best = e, *q = c;
+        }
+    }
+    if (best >= 1e9f) return 0;
+    q->kind  = 2;
+    q->decal = decal;
+    return 1;
+}
+
+// [bug-14037] the number of this gun among those with finish emblems (the bit order of the u_finoff userinfo string that
+// tells the other players whose emblem is taken off), -1 = none. The order is the table's own: the same files, the same order.
+static int HZE_FinishGunIndex(const hzeTables_t *t, const char *key)
+{
+    int i, n = 0;
+    for (i = 0; i < t->numUses; i++) {
+        const char *e = t->uses[i].tiki + strlen(t->uses[i].tiki);
+        if (e - t->uses[i].tiki <= 17 || hze_stricmp(e - 17, "_fs2_airborne.tik")) continue;
+        if (!hze_stricmp(t->uses[i].key, key)) return n;
+        n++;
+    }
+    return -1;
+}
+
+// does this finish bring an emblem?
+static int HZE_FinishHasEmblem(const hzeTables_t *t, const char *tiki, const char *key)
+{
+    char finish[32];
+    int  i;
+    hze_cpy(finish, HZE_FinishOf(tiki, key), sizeof(finish));
+    if (strlen(finish) <= 4) return 0;
+    finish[strlen(finish) - 4] = 0;
+    for (i = 0; i < t->numFDecals; i++) {
+        if (!hze_stricmp(t->fdecals[i].finish, finish)) return 1;
+    }
+    return 0;
 }
 
 // every quad for this gun: the engraving, the finish's decals, the player's emblems
@@ -836,25 +934,29 @@ static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr
     if (!c.nofinish) {
         for (g = 0, i = 0; i < t->numFDecals && nq < maxq; i++) {
             const hzeFDecal_t *f = &t->fdecals[i];
-            const hzeSpot_t   *s = NULL;
-            int                j, d;
+            int                j, d, k, done = 0;
             hzeItem_t          it;
             if (f->group == g) continue; // this group is already placed (or failed)
             if (!(f->finish[0] == '*' || (finish[0] && !hze_stricmp(f->finish, finish)))) continue;
             d = HZE_FindDecal(t, f->decal);
             if (d < 0 || t->decals[d].missing) continue;
-            // the first spot of this group the gun has that is still free, then the general fallback order
-            for (j = i; j < t->numFDecals && t->fdecals[j].group == f->group && !s; j++) {
-                const hzeSpot_t *c2 = hze_spot((hzeTables_t *)t, key, t->fdecals[j].spot);
-                if (c2 && !HZE_Taken(c2, out, nq)) s = c2, f = &t->fdecals[j];
+            // [bug-14037] a side face the player sees in first person when it holds the emblem at a readable size, else the
+            // big flat place on the gun's right (the side the Armory shows), else on its left (hzm_finish_spots.txt), else the same again smaller; a gun
+            // without room beside the player's own pieces shows none
+            for (k = 0; k < 11 && !done; k++) {
+                static const char *const where[3][2] = {{"fin_v", NULL}, {"fin_r", NULL}, {"fin_l", NULL}};
+                static const struct { int where; float scale; } step[11] = {
+                    {0, 1.0f}, {0, 0.8f}, {0, 0.65f}, {1, 1.0f}, {1, 0.8f}, {2, 1.0f}, {2, 0.8f}, {1, 0.6f}, {2, 0.6f}, {1, 0.45f}, {2, 0.45f}};
+                for (j = 0; where[step[k].where][j] && !done; j++) {
+                    const hzeSpot_t *s = hze_spot((hzeTables_t *)t, key, where[step[k].where][j]);
+                    if (!s) continue;
+                    HZE_ItemDefaults(&it, d);
+                    it.du = f->du, it.dv = f->dv, it.rot = f->rot, it.mirror = f->mirror;
+                    done = HZE_PlaceFinish(t, s, d, f->size, step[k].scale, &it, out, nq, &out[nq]);
+                }
             }
-            if (!s) s = HZE_PickSpot(t, key, NULL, 1, out, nq);
             g = f->group;
-            if (!s) continue;
-            HZE_ItemDefaults(&it, d);
-            it.du = f->du, it.dv = f->dv, it.rot = f->rot, it.mirror = f->mirror;
-            HZE_PlaceDecal(t, s, d, f->size, &it, &out[nq]);
-            nq++;
+            nq += done;
         }
     }
     return nq;
