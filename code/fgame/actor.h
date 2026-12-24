@@ -1131,6 +1131,9 @@ public:
     void                UpdateSayAnim(void);
     void                UpdateUpperAnim(void);
     void                UpdateAnim(void);
+    void                CoopUpdateDiscHold(void); // HZM coop [sofix 2026-12-23]
+    float               m_fCoopHoldSince;         // HZM coop [sofix 2026-12-23] the arms' clip changed its kind then
+    bool                m_bCoopHoldDisc;
     virtual void        StoppedWaitFor(const_str name, bool bDeleting) override;
     static void         InitTurret(GlobalFuncs_t *func);
     void                Begin_Turret(void);

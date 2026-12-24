@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "g_local.h"
 #include "g_spawn.h"
+#include "g_hzmdiag.h" // HZM coop [sofix] sv_hzmHitchLog
 #include "g_phys.h"
 #include "debuglines.h"
 #include "entity.h"
@@ -778,6 +779,7 @@ void G_RunFrame(int levelTime, int frameTime)
     unsigned long long end;
     static int         processed[MAX_GENTITIES] = {0};
     static int         processedFrameID         = 0;
+    G_HzmHitchFrame    hitch; // HZM coop [sofix 2026-12-23] sv_hzmHitchLog
 
     try {
         g_iInThinks = 0;

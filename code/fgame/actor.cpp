@@ -3340,6 +3340,8 @@ Actor::Actor()
 
     // HZM coop [bug-3052] script-holster hold. Seeded ahead of the savegame return: Actor memory is not
     // zeroed, and these are deliberately not archived (a loaded actor simply starts unheld).
+    m_bCoopHoldDisc           = true; // HZM coop [sofix 2026-12-23]
+    m_fCoopHoldSince          = 0;
     m_bCoopScriptHolster      = false;
     m_bCoopScriptHolsterHad   = false;
     m_fCoopScriptHolsterTime  = 0;
@@ -9143,6 +9145,43 @@ void Actor::CheckUnregister(void)
 
 /*
 ===============
+Actor::CoopUpdateDiscHold
+
+HZM coop [sofix 2026-12-23] bug-14004: a disc soldier's gun is pinned to his hand while a disc clip ("fl_...") moves his
+arms, and rides tag_weapon_right while a stock clip does. The change waits for the middle of the cross-blend.
+coop_flHoldSwap 0 = the pinned gun in every clip.
+===============
+*/
+void Actor::CoopUpdateDiscHold(void)
+{
+    static cvar_t *pSwap = gi.Cvar_Get("coop_flHoldSwap", "1", 0);
+    Weapon        *weap  = GetActiveWeapon(WEAPON_MAIN);
+    int            slot  = m_iMotionSlot;
+    bool           bDisc;
+
+    if (!weap || !weap->CoopHasDiscHold()) {
+        return;
+    }
+
+    if (m_iActionSlot >= 0 && edict->s.actionWeight > 0.5f && CurrentAnim(m_iActionSlot) >= 0) {
+        slot = m_iActionSlot;
+    }
+    if (slot < 0 || CurrentAnim(slot) < 0) {
+        return;
+    }
+
+    bDisc = !pSwap->integer || !Q_stricmpn(AnimName(slot), "fl_", 3);
+    if (bDisc != m_bCoopHoldDisc) {
+        m_bCoopHoldDisc  = bDisc;
+        m_fCoopHoldSince = level.time;
+    }
+    if (level.time - m_fCoopHoldSince >= 0.07f) {
+        weap->CoopDiscHold(bDisc);
+    }
+}
+
+/*
+===============
 Actor::PostThink
 
 Called after think is finished.
@@ -9162,6 +9201,7 @@ void Actor::PostThink(bool bDontFaceWall)
 
     UpdateAngles();
     UpdateAnim();
+    CoopUpdateDiscHold(); // HZM coop [sofix 2026-12-23]
     DoMove();
     UpdateBoneControllers();
     UpdateFootsteps();

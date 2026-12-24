@@ -15,3 +15,15 @@ void G_HzmScriptErrorPos(const char *file, int line, const char *sourceLine);
 void G_HzmScriptError(const char *kind, const char *text);
 // HZM coop [sofix 2026-12-23] sv_hzmHitchLog <ms> (0 = off): a script compiled or a model loaded that took that long
 void G_HzmHitchNote(const char *kind, const char *name, int ms);
+
+// HZM coop [sofix 2026-12-23] sv_hzmHitchLog: one server frame that took 100 ms or more, with the CPU time this thread
+// really used in it (a stop with little CPU time is the PC being busy elsewhere, not the game), and the time since the last
+class G_HzmHitchFrame
+{
+    int  iStart;
+    long long iCpu;
+
+public:
+    G_HzmHitchFrame();
+    ~G_HzmHitchFrame();
+};

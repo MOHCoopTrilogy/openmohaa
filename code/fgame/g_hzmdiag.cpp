@@ -459,3 +459,42 @@ void G_HzmHitchNote(const char *kind, const char *name, int ms)
         gi.Printf("^~^~^ HITCHSRC %s %s %d ms t %.3f\n", kind, name, ms, level.time);
     }
 }
+
+#ifdef _WIN32
+extern "C" __declspec(dllimport) void *__stdcall GetCurrentThread(void);
+extern "C" __declspec(dllimport) int __stdcall
+GetThreadTimes(void *hThread, void *pCreated, void *pExit, void *pKernel, void *pUser);
+#endif
+
+static long long HzmThreadCpuMs(void)
+{
+#ifdef _WIN32
+    unsigned long long c = 0, e = 0, k = 0, u = 0;
+
+    if (GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) {
+        return (long long)((k + u) / 10000);
+    }
+#endif
+    return -1;
+}
+
+static int       iHzmLastFrameEnd;
+static long long iHzmLastFrameCpu;
+
+G_HzmHitchFrame::G_HzmHitchFrame()
+{
+    iStart = gi.Milliseconds();
+    iCpu   = HzmThreadCpuMs();
+    if (iHzmLastFrameEnd && iStart - iHzmLastFrameEnd >= 400) {
+        G_HzmHitchNote("between-frames cpu", va("%d", (int)(iCpu - iHzmLastFrameCpu)), iStart - iHzmLastFrameEnd);
+    }
+}
+
+G_HzmHitchFrame::~G_HzmHitchFrame()
+{
+    iHzmLastFrameEnd = gi.Milliseconds();
+    iHzmLastFrameCpu = HzmThreadCpuMs();
+    if (iHzmLastFrameEnd - iStart >= 100) {
+        G_HzmHitchNote("frame cpu", va("%d", (int)(iHzmLastFrameCpu - iCpu)), iHzmLastFrameEnd - iStart);
+    }
+}
