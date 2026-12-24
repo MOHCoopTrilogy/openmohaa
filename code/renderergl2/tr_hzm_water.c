@@ -1250,6 +1250,99 @@ qboolean RB_HZMSwellHideStage( const shader_t *sh, int stage )
 }
 
 /*
+THE APRON. The open-sea mesh (docs/tools/gen_coop_sea.py: 124 u columns, 123.9 u rows, from the seam out) is far too coarse
+for the breakers that stand on the bar where the landing craft stop: a crest cut across by its long triangles met the sheet's
+fine grid in a step of 15 to 25 u along the whole seam line (y -2160). So the first HZM_APRON_ROWS rows of it are drawn from
+this grid instead: the sheet grid's own columns (three to one of the mesh's), four rows to one. Its shore edge has the sheet's
+vertices, its sea edge the mesh's own (the last strip is stitched three cells to one), so neither edge can open; the mesh's
+rows under it are sunk below the bed in hzmwater_vp (u_HzmFar0.y). Drawn with the mesh's first batch of a view, and only if
+that batch really lies on this lattice (HZM_ApronFits): a regenerated mesh of another pitch falls back to the plain draw.
+*/
+#define HZM_APRON_ROWS    8             // rows of the open-sea mesh it stands for (to y -3151: beyond, a wave is 11 rows long)
+#define HZM_APRON_SUBY    4
+#define HZM_APRON_COLS    128           // the mesh's columns ...
+#define HZM_APRON_SUBX    3             // ... and the sheet grid's per column
+#define HZM_APRON_X0      ( -7872.0f )
+#define HZM_APRON_DX      124.0f
+#define HZM_APRON_DY      ( 11152.0f / 90.0f )
+static vao_t	*s_apronVao;
+static int		s_apronIdx;
+static int		s_apronView = -1;
+
+static void HZM_ApronBuild( void )
+{
+	const int	cx = HZM_APRON_COLS * HZM_APRON_SUBX, cy = HZM_APRON_ROWS * HZM_APRON_SUBY;
+	const int	maxV = ( cx + 1 ) * ( cy + 1 ) + 2 * ( HZM_APRON_COLS + 1 );
+	const int	maxI = cx * ( cy - 1 ) * 6 + HZM_APRON_COLS * ( HZM_APRON_SUBX + 1 ) * 3 + HZM_APRON_COLS * 6;
+	srfVert_t	*verts = ri.Hunk_AllocateTempMemory( maxV * sizeof( *verts ) );
+	glIndex_t	*idx = ri.Hunk_AllocateTempMemory( maxI * sizeof( *idx ) );
+	vec3_t		up = { 0.0f, 0.0f, 1.0f };
+	int			nv = 0, ni = 0, i, j, k;
+
+	Com_Memset( verts, 0, maxV * sizeof( *verts ) );
+	for ( j = 0; j <= cy + 1; j++ ) {     // the last one is a skirt under the mesh's edge: 60 u on, 3 u down
+		int step = ( j >= cy ) ? HZM_APRON_SUBX : 1;
+		for ( i = 0; i <= cx; i += step ) {
+			srfVert_t *o = &verts[nv++];
+			o->xyz[0] = HZM_APRON_X0 + i * ( HZM_APRON_DX / HZM_APRON_SUBX );
+			o->xyz[1] = s_surfSeamY - MIN( j, cy ) * ( HZM_APRON_DY / HZM_APRON_SUBY ) - ( j > cy ? 60.0f : 0.0f );
+			o->xyz[2] = s_surfSeamZ - ( j > cy ? 3.0f : 0.0f );
+			R_VaoPackNormal( o->normal, up );
+		}
+	}
+	for ( j = 0; j < cy - 1; j++ ) {
+		for ( i = 0; i < cx; i++ ) {
+			int a = j * ( cx + 1 ) + i, b = a + 1, e = a + cx + 1, g = e + 1;
+			idx[ni++] = a; idx[ni++] = b; idx[ni++] = g;
+			idx[ni++] = a; idx[ni++] = g; idx[ni++] = e;
+		}
+	}
+	for ( i = 0; i < HZM_APRON_COLS; i++ ) {
+		int a = ( cy - 1 ) * ( cx + 1 ) + i * HZM_APRON_SUBX, e = cy * ( cx + 1 ) + i, s = e + HZM_APRON_COLS + 1;
+		for ( k = 0; k < HZM_APRON_SUBX; k++ ) {     // a fan: the fine cells of a column share the mesh's vertex nearer them
+			idx[ni++] = a + k; idx[ni++] = a + k + 1; idx[ni++] = ( k < 2 ) ? e : e + 1;
+		}
+		idx[ni++] = a + 2; idx[ni++] = e + 1; idx[ni++] = e;
+		idx[ni++] = e; idx[ni++] = e + 1; idx[ni++] = s + 1;
+		idx[ni++] = e; idx[ni++] = s + 1; idx[ni++] = s;
+	}
+	s_apronVao = R_CreateVao2( "hzmSwellApron", nv, verts, ni, idx );
+	s_apronIdx = ni;
+	s_apronView = -1;
+	ri.Hunk_FreeTempMemory( idx );
+	ri.Hunk_FreeTempMemory( verts );
+	ri.Printf( PRINT_ALL, "^~^~^ HZMSWELL apron: %d of %d verts, %d of %d indexes, y %.0f to %.0f\n", nv, maxV, ni, maxI, s_surfSeamY, s_surfSeamY - HZM_APRON_ROWS * HZM_APRON_DY );
+}
+
+// does the batch in tess (the open-sea mesh, in its entity's space) lie on the apron's lattice
+static qboolean HZM_ApronFits( void )
+{
+	int		n, k;
+
+	if ( !s_apronVao || tess.numVertexes < 2 || fabs( backEnd.or.origin[2] - s_surfSeamZ ) > 0.25f ) {
+		return qfalse;
+	}
+	for ( n = 0; n < 2; n++ ) {
+		const float	*v = tess.xyz[n ? tess.numVertexes - 1 : 0];
+		float		w[2], c, r;
+		for ( k = 0; k < 2; k++ ) {
+			w[k] = backEnd.or.origin[k] + v[0] * backEnd.or.axis[0][k] + v[1] * backEnd.or.axis[1][k];
+		}
+		c = ( w[0] - HZM_APRON_X0 ) / HZM_APRON_DX;
+		r = ( s_surfSeamY - w[1] ) / HZM_APRON_DY;
+		if ( fabs( c - floor( c + 0.5f ) ) > 0.01f || fabs( r - floor( r + 0.5f ) ) > 0.01f ) {
+			static qboolean said = qfalse;
+			if ( !said ) {
+				ri.Printf( PRINT_ALL, "^~^~^ HZMSWELL apron off: the sea mesh is not on its lattice (%.1f %.1f)\n", w[0], w[1] );
+				said = qtrue;
+			}
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
+/*
 HZM_SwellGridBuild - map load: the waterline sheet's faces, each cut into HZM_SWELL_CX x HZM_SWELL_CY cells with every
 attribute interpolated (so the lightmap and the texture ramp stay the sheet's own), grouped by shader, plus a skirt that
 runs 48 u out under the open-sea mesh along the seam (the two grids do not share their vertices there). One static VAO.
@@ -1266,6 +1359,7 @@ static void HZM_SwellGridBuild( void )
 	vec3_t					up = { 0.0f, 0.0f, 1.0f };
 
 	s_swellVao = NULL;
+	s_apronVao = NULL;
 	s_swellGrpN = 0;
 	if ( !s_surfMap || !tr.world ) {
 		return;
@@ -1392,6 +1486,7 @@ static void HZM_SwellGridBuild( void )
 		s_swellGrp[s_swellGrpN - 1].numIndexes = ni - s_swellGrp[s_swellGrpN - 1].firstIndex;
 	}
 	s_swellVao = R_CreateVao2( "hzmSwellGrid", nv, verts, ni, idx );
+	HZM_ApronBuild();
 	ri.Hunk_FreeTempMemory( idx );
 	ri.Hunk_FreeTempMemory( verts );
 	ri.Printf( PRINT_ALL, "^~^~^ HZMSWELL grid: %d faces, %d shaders, %d verts, %d tris\n", nf, s_swellGrpN, nv, ni / 3 );
@@ -1728,6 +1823,7 @@ static void R_HZMWaterBeachBuild( void )
 	s_omahaAuto = ( tr.world && HZM_WaterMapIn( tr.world->baseName, maps, 2 ) ) ? qtrue : qfalse;
 	s_surfMap = qfalse;
 	s_swellVao = NULL;
+	s_apronVao = NULL;
 	s_swellGrpN = 0;
 	s_obsImage = NULL;
 	if ( !s_omahaAuto ) {
@@ -2833,7 +2929,8 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	vec4_t			water, occz;
 	float			fade;
 	image_t			*lm = NULL;
-	qboolean		contactOn, coldFx, swellGrid, swellDisp;
+	qboolean		contactOn, coldFx, swellGrid, swellDisp, apron = qfalse;
+	vec4_t			swellFx1;
 
 	if ( r_hzmWaterDbg && ( r_hzmWaterDbg->integer & 4 ) ) {
 		return;     // instant retail bypass for before/after captures (no 1.5 s fade)
@@ -2887,6 +2984,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 			}
 		} else if ( tess.shader->hzmBeachHide & HZM_BEACH_SEAMESH ) {
 			swellDisp = qtrue;
+			apron = HZM_ApronFits();
 		}
 	}
 	// real water only: the far plane (s_farDraw) is drawn behind everything once any water shows and must not keep the
@@ -3106,6 +3204,7 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 						        ( beach && r_hzmWaterSurfDbg ) ? (float)r_hzmWaterSurfDbg->integer : 0.0f,
 						        ( beach && HZM_WaterSwellOn() ) ? ( swellDisp ? r_hzmWaterSwellK->value + ( swellGrid ? 0.0f : 100.0f ) : -r_hzmWaterSwellK->value ) : 0.0f );
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, fx1 );
+						VectorCopy4( fx1, swellFx1 );
 					}
 					for ( h = 0; h < HZM_FX_BLOOD; h++ ) {
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMBLOOD0 + h, ( beach && r_hzmWaterBlood && r_hzmWaterBlood->value > 0.0f ) ? s_fxBloodU[h] : zero );
@@ -3158,7 +3257,8 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		vec4_t far0;
 		// z, w: the height the mirrored view was rendered for, and 1 = test it per fragment (one water shader can lie at two
 		// heights in one batch, so the test cannot be made per draw)
-		HZM_V4( far0, s_farDraw ? 1.0f : 0.0f, backEnd.viewParms.zFar, s_planarZ, ( s_farDraw && tr.hzmOmahaWorld ) ? 2.0f : ( backEnd.currentEntity == &tr.worldEntity ) ? 1.0f : 0.0f );     // w 2: Omaha's far sea only beyond the map (never over the beach, the surf or the shoreline ramp)
+		// y on the open-sea mesh: its rows shoreward of this are sunk, the apron is drawn there (1e9 = none)
+		HZM_V4( far0, s_farDraw ? 1.0f : 0.0f, s_farDraw ? backEnd.viewParms.zFar : apron ? s_surfSeamY - HZM_APRON_ROWS * HZM_APRON_DY + 10.0f : 1.0e9f, s_planarZ, ( s_farDraw && tr.hzmOmahaWorld ) ? 2.0f : ( backEnd.currentEntity == &tr.worldEntity ) ? 1.0f : 0.0f );     // w 2: Omaha's far sea only beyond the map (never over the beach, the surf or the shoreline ramp)
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMFAR0, far0 );
 	}
 	if ( s_farDraw ) {
@@ -3197,6 +3297,31 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	if ( swellGrid && HZM_SwellDrawGrid( tess.shader ) ) {
 		s_wqPending = 0;
 		return;
+	}
+	if ( apron && s_apronView != hzmSwellView ) {
+		// world coordinates (the mesh hangs on an entity): the same batch with the world's matrices and the plain K
+		static const float	identity[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+		mat4_t				mvp;
+		vec4_t				f;
+		vao_t				*old = glState.currentVao;
+
+		s_apronView = hzmSwellView;
+		Mat4Multiply( glState.projection, backEnd.viewParms.world.modelMatrix, mvp );
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELVIEWPROJECTIONMATRIX, mvp );
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELMATRIX, identity );
+		VectorCopy4( swellFx1, f );
+		f[3] -= 100.0f;
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, f );
+		R_BindVao( s_apronVao );
+		GL_Cull( CT_TWO_SIDED );
+		hzmPerf.glDraws++;
+		qglDrawElements( GL_TRIANGLES, s_apronIdx, GL_INDEX_TYPE, BUFFER_OFFSET( 0 ) );
+		if ( old ) {
+			R_BindVao( old );
+		}
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELVIEWPROJECTIONMATRIX, glState.modelviewProjection );
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELMATRIX, backEnd.or.transformMatrix );
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, swellFx1 );
 	}
 	if ( s_wqPending && glRefConfig.occlusionQuery ) {
 		int slot = tr.frameCount % HZM_WQ_SLOTS;

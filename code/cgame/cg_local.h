@@ -623,6 +623,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     qboolean CG_HzmInHull(const vec3_t p);
     void     CG_HzmSurfStrikes(void);
     float    CG_HzmSwellRide(int num, const vec3_t feet, qboolean can, float headZ);
+    extern float cg_hzmOwnLift;
     // HZM coop [user 2026-09-04] true for another player's 2D "local" loop sound, which
     // this client must not emit. Defined in cg_ents.c.
     qboolean CG_LoopSoundIsForeignLocal(const entityState_t *s1);

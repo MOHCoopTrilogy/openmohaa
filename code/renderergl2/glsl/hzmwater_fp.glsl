@@ -256,6 +256,7 @@ float HzmDbgOff(float bit)
 // y = broken 0..1, z = how near to breaking, w = its random number; hzmSwDx = the slope of its height along the shore
 vec4  hzmSwTr;
 float hzmSwDx;
+vec4  hzmSwBr;     // the phases of its height along the crest, and its nearness to breaking without that height (> 1 = broken)
 vec4 HzmSurfTrain(float x, float d, float tau, float T, float amp, float seed, float t, float sl, float env)
 {
 	float dd    = max(d, 0.0) + 30.0;
@@ -273,17 +274,20 @@ vec4 HzmSurfTrain(float x, float d, float tau, float T, float amp, float seed, f
 	float rnd   = swl ? fract((n - per * floor(n / per)) * (31.0 / 80.0) + seed * 0.377 + 0.25) : fract(sin(n * 12.9898 + seed * 78.233) * 43758.5453);
 	float crv   = 1.0;
 	float crd   = 0.0;
+	hzmSwBr = vec4(0.0);
 	if (swl)
 	{
 		// HzmSwell_Crv: each wave's height goes up and down along its crest
 		float nn  = n - per * floor(n / per);
 		vec3  cph = 6.2831853 * fract(vec3(nn * (13.0 / 80.0) + seed * 0.7, nn * (27.0 / 80.0) + 0.3, nn * (51.0 / 80.0) + 0.6)) + x * vec3(1.0 / 97.0, 1.0 / 57.0, 1.0 / 33.0);
+		hzmSwBr.xyz = cph;
 		crv = 1.0 + 0.24 * sin(cph.x) + 0.16 * sin(cph.y) + 0.08 * sin(cph.z);
 		crd = 0.24 / 97.0 * cos(cph.x) + 0.16 / 57.0 * cos(cph.y) + 0.08 / 33.0 * cos(cph.z);
 	}
 	float Hs    = amp * (0.55 + 0.9 * rnd) * env * crv * pow(60.0 / max(h, 3.0), 0.25);
 	float Hb    = 0.78 * h + 1.0;
 	float r     = Hs / Hb;
+	hzmSwBr.w = r / crv;
 	float brk   = smoothstep(0.92, 1.12, r);
 	float H     = mix(Hs, (0.55 * h + 1.0) * (0.3 + 0.7 * crv), brk);
 	float stp   = clamp(r, 0.0, 1.1);
@@ -762,6 +766,7 @@ void main()
 				float en2 = swlM ? 1.0 + 0.09 * sin(P.x / 367.0 - 0.0565487 * t + 2.0) : 0.70 + 0.60 * texture2D(u_HzmFloeMap, vec2(P.x / 2300.0 - 0.009 * t, 0.67)).g;
 				vec4  w1  = HzmSurfTrain(P.x, sd, tau, 6.25, 21.0, 0.0, t, sl, en1);
 				vec4  tr1 = hzmSwTr;
+				vec4  br1 = hzmSwBr;
 				float dxS = hzmSwDx;
 				vec4  w2  = HzmSurfTrain(P.x, sd, tau, 12.5, 9.0, 0.0, t, sl, en2) * HzmDbgOff(2048.0);
 				dxS += hzmSwDx;
@@ -868,7 +873,16 @@ void main()
 					float dnS  = -uS / Lf;
 					float lipS = smoothstep(0.76, 0.98, tr1.z) * (1.0 - tr1.y) * exp(-(uS + 3.0) * (uS + 3.0) / 170.0) * HzmDbgOff(1.0);
 					float facS = tr1.y * smoothstep(-0.55, -0.10, dnS) * (1.0 - smoothstep(0.25, 1.20, dnS)) * HzmDbgOff(2.0);
-					float bckS = tr1.y * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
+					float nB1  = texture2D(u_HzmFloeMap, HzmSm(P.xy / vec2(205.0, 162.0) + vec2(0.003, 0.006) * t)).b;
+					float nB2  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 58.0 + nB1 * 0.6, P.y / 210.0 + 0.006 * t))).r;     // drawn out along the run of the water
+					float nB3  = texture2D(u_HzmFloeMap, HzmSm(qS / 71.0 + vec2(nB1, -nB1) * 0.7 + vec2(-0.004, 0.006) * t)).g;
+					// THE ENDS OF THE WHITE WATER A WAVE LEAVES. A wave breaks where its crest is high, the same stretch of beach all the
+					// way in, so its trail was cut off along a straight line running out to sea (and along the depth where it first
+					// broke). Left behind, foam wanders: the older it is, the further sideways the place is that it came from
+					float shS  = clamp((0.6 * nB2 + 0.4 * nB3 - nB1) * 4.0, -1.0, 1.0) * (16.0 + 0.40 * clamp(uS, 0.0, 200.0));
+					vec3  phB  = br1.xyz + shS * vec3(1.0 / 97.0, 1.0 / 57.0, 1.0 / 33.0);
+					float rB   = br1.w * (1.0 + 0.24 * sin(phB.x) + 0.16 * sin(phB.y) + 0.08 * sin(phB.z)) * (1.0 + 1.1 * (nB3 - 0.5));
+					float bckS = smoothstep(0.88, 1.20, rB) * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
 					float cov  = max(max(lipS * 0.84, facS * 1.06), max(bckS, 0.45 * (w2.w + w3.w))) * edgeK;
 					cov = max(cov, 0.21 * (1.0 - smoothstep(250.0, 1300.0, sd)) * smoothstep(20.0, 160.0, sd) * HzmDbgOff(4.0));
 					// round what stands in the water: a collar of foam that is always there and jumps up as the crest strikes, and
@@ -882,26 +896,26 @@ void main()
 					vec2  qA   = vec2(P.x / 88.0 + 0.37 * floor((t + tau) / 6.25 + 0.5), uS / 61.0 + 0.5 * t);     // on the face it slides down with the breaker, each wave its own
 					float nA1  = texture2D(u_HzmFloeMap, HzmSm(qA)).g;
 					float nFr  = 0.62 * nA1 + 0.38 * texture2D(u_HzmFloeMap, HzmSm(vec2(qA.y * 1.9 + nA1 * 0.5, qA.x * 2.3 - nA1 * 0.5))).r;
-					float nB1  = texture2D(u_HzmFloeMap, HzmSm(P.xy / vec2(205.0, 162.0) + vec2(0.003, 0.006) * t)).b;
-					float nB2  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 58.0 + nB1 * 0.6, P.y / 210.0 + 0.006 * t))).r;     // drawn out along the run of the water
-					float nBk  = 0.36 * nB1 + 0.32 * nB2 + 0.32 * texture2D(u_HzmFloeMap, HzmSm(qS / 71.0 + vec2(nB1, -nB1) * 0.7 + vec2(-0.004, 0.006) * t)).g;
+					float nBk  = 0.36 * nB1 + 0.32 * nB2 + 0.32 * nB3;
 					// the fast pattern belongs to the broken face alone: foam round a post in front of the wave flickered with it
 					float fcK  = (1.0 - smoothstep(-10.0, 24.0, uS)) * smoothstep(0.02, 0.30, facS + lipS);
 					float nzS  = clamp(0.5 + (mix(nBk, nFr, fcK) - 0.5) * 4.0, 0.0, 1.0);
-					float nN   = 0.0, kN = 0.0;
+					float nN   = 0.0, kN = 0.0, nU = 0.0;
 					if (dist < 420.0)
 					{
 						// close to the eye: small holes and clots, or a patch of foam is a ball of cotton
 						kN = 1.0 - smoothstep(140.0, 420.0, dist);
 						vec2 qN = qS / 23.0 + vec2(nB1, -nB2) * 0.6 - vec2(0.010, 0.013) * t;
 						nN = (0.55 * texture2D(u_HzmFloeMap, HzmSm(qN)).g + 0.45 * texture2D(u_HzmFloeMap, HzmSm(qN.yx * 2.63 + vec2(0.17, 0.59))).r - 0.5) * kN;
+						if (dist < 260.0)     // the bubbles themselves
+							nU = (texture2D(u_HzmFloeMap, HzmSm(qN * 6.1 + vec2(nN, -nN) * 0.5)).b + texture2D(u_HzmFloeMap, HzmSm(qN.yx * 13.7 + vec2(0.43, 0.29))).g - 1.0) * (1.0 - smoothstep(90.0, 260.0, dist));
 					}
 					nzS = clamp(mix(nzS, fd, 0.40 * fdK) + nN * 1.5, 0.0, 1.0);
-					float wS   = 0.11 - 0.045 * kN + 0.22 * smoothstep(300.0, 1600.0, dist);
+					float wS   = max(0.11 - 0.045 * kN + 0.22 * smoothstep(300.0, 1600.0, dist), min(0.055 * fwY, 0.40));     // never thinner than a pixel is long: seen flat, the edges were rows of dots
 					float fmS  = smoothstep(1.0 - cov - wS, 1.0 - cov + wS, nzS) * smoothstep(0.0, 0.12, cov);
 					surfF = fmS * (0.52 + 0.48 * smoothstep(0.15, 0.80, cov)) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
 					surfF = max(surfF, swFoam) * mix(1.0, 0.42, smoothstep(500.0, 2600.0, dist));
-					swShade = mix(1.0, 0.70 + 0.42 * mix(0.5, fd, fdK) + 0.18 * nzS + 1.0 * nN, smoothstep(0.05, 0.4, surfF));     // bubbles and hollows in it: never one flat white
+					swShade = mix(1.0, 0.70 + 0.42 * mix(0.5, fd, fdK * (1.0 - 0.55 * kN)) + 0.18 * nzS + 0.8 * nN + 0.55 * nU, smoothstep(0.05, 0.4, surfF));     // bubbles and hollows in it: never one flat white
 				}
 				surfF *= HzmDbgOff(64.0);
 			}

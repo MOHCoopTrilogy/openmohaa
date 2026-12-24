@@ -162,7 +162,7 @@ void main()
 		if (kS > 50.0)
 		{
 			kS -= 100.0;
-			z0  = 0.0;
+			z0  = (wp.y > u_HzmFar0.y) ? -400.0 : 0.0;     // these rows of the mesh are the apron's (tr_hzm_water.c)
 		}
 		position.z = z0 + kS * HzmSwEta(wp.xy, u_HzmWater.y);
 	}

@@ -3913,7 +3913,11 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     // HZM [omahawater 2026-12-22] THE RIDE: a living man standing in deep enough water is drawn up with the crest that
     // passes him (cg_view.c CG_HzmSwellRide; drawn only). Players and soldiers; not what is bound to something (a man in
     // a boat, a gunner), and whatever he carries follows him (attachments are placed from the drawn parent).
-    if (s1->number >= 0 && s1->number < MAX_GENTITIES && !(s1->eFlags & EF_DEAD) && s1->parent == ENTITYNUM_NONE
+    // A man who dies on a crest sinks back with it instead of dropping in one frame (the lift eases out).
+    if (s1->number == cg.snap->ps.clientNum) {
+        cg_hzmOwnLift = 0.0f;
+    }
+    if (s1->number >= 0 && s1->number < MAX_GENTITIES && s1->parent == ENTITYNUM_NONE
         && (s1->eType == ET_PLAYER || s1->eType == ET_MODELANIM || s1->eType == ET_MODELANIM_SKEL) && CG_HzmSwellOn(NULL)) {
         qboolean man = (s1->eType == ET_PLAYER) ? qtrue : qfalse;
 
@@ -3922,7 +3926,10 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
             man = (tk && tk->name && strstr(tk->name, "models/human/")) ? qtrue : qfalse;
         }
         if (man) {
-            float up = CG_HzmSwellRide(s1->number, model.origin, qtrue, model.origin[2] + 94.0f);
+            float up = CG_HzmSwellRide(s1->number, model.origin, (s1->eFlags & EF_DEAD) ? qfalse : qtrue, model.origin[2] + 94.0f);
+            if (s1->number == cg.snap->ps.clientNum) {
+                cg_hzmOwnLift = up;     // CG_OffsetFirstPersonView puts his eye there too
+            }
             if (up > 0.0f) {
                 model.origin[2] += up;
                 model.oldorigin[2] += up;

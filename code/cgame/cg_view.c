@@ -4148,6 +4148,9 @@ static void CG_StanceEyeProbe(float fTarg, float fPrev)
 static float CG_CoopBipodEyeDrop(void);
 static float s_fRcpGunRecoil = 0.0f; // HZM coop [mg-recoil] coop_recoilProbe: gun-model punch (units) and its climb (deg)
 static float s_fRcpGunDeg    = 0.0f;
+// HZM [omahawater] how far the local player's own model was drawn up by the swell this frame (cg_modelanim.c sets it)
+float cg_hzmOwnLift = 0.0f;
+
 void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
 {
     // HZM coop [user 2026-08-02] bug-1291 - eased 0..1 low-health limp envelope, driven by the
@@ -4239,6 +4242,10 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
     // [v1.10.53] braced with a bipod: the eye settles to the cover so the bipod rests flush on it (camera and gun move
     // together, so the sights stay aligned) - CG_CoopBipodEyeDrop
     origin[2] -= CG_CoopBipodEyeDrop();
+    // HZM [omahawater] the ride: this function builds the eye anew from the player state, so the lift CG_CalcViewValues gave
+    // it was lost here - the eye went under every crest while the model (and the gun in its hands) rose. Eye and model get
+    // the same lift: gun, sights and the shots' own eye (cg.playerHeadPos) stand to each other as on dry land
+    origin[2] += cg_hzmOwnLift;
     VectorCopy(origin, vOldOrigin);
 
     if (!cg.predicted_player_state.walking || (!(cg.predicted_player_state.pm_flags & PMF_FROZEN) && !(cg.predicted_player_state.pm_flags & PMF_NO_MOVE))) {
@@ -4290,7 +4297,7 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
         }
         CG_StanceEyeProbe(fTargHeight, fPrevH);
 
-        origin[2]      = cg.fCurrentViewHeight;
+        origin[2]      = cg.fCurrentViewHeight + cg_hzmOwnLift;
         vPivotPoint[0] = cg.refdefViewAngles[0];
         vPivotPoint[1] = cg.refdefViewAngles[1];
         vPivotPoint[2] = 0.0;
@@ -4579,6 +4586,8 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
         // the eye, which is the one thing that must never be smeared. Never low-pass a pose-alignment term.
         VectorSubtract(origin, pCent->lerpOrigin, vCam);     // the camera, relative to the player entity
         VectorSubtract(vOldOrigin, pCent->lerpOrigin, vEye); // this pose's eyes bone, relative to the entity
+        vCam[2] -= cg_hzmOwnLift;     // the swell's lift is the whole man's, not the head's: nothing for the gun to trail
+        vEye[2] -= cg_hzmOwnLift;
         // re-seed after any gap (third person, cutscene, death, map load): a stale state must not lurch the gun
         if (s_iMassLast == 0 || cg.time < s_iMassLast || cg.time - s_iMassLast > 250) {
             VectorCopy(vCam, s_vMassLag);
@@ -10749,20 +10758,6 @@ static int CG_CalcViewValues(void)
             cg.playerHeadPos[2] += up;     // what CG_EyeOffset sends: his shots leave the lifted eye, where the crosshair is
             cg.SoundOrg[2] += up;
         }
-        {   // cg_hzmSwellDbg 1: ten times a second, the clock, where he stands, the drawn surface there and at two fixed
-            // places (two clients' logs can be laid side by side), his lift and how far his eye is over the water
-            static cvar_t *pDbg = NULL;
-            static int     s_next = 0;
-            if (!pDbg) { pDbg = cgi.Cvar_Get("cg_hzmSwellDbg", "0", 0); }
-            if (pDbg->integer && CG_HzmSwellOn(NULL) && (cg.time >= s_next || cg.time < s_next - 1000)) {
-                float wz = HzmSwell_WaterZ(&s_swSheet, ps->origin[1]);
-                float et = CG_HzmSwellEta(ps->origin[0], ps->origin[1]);
-                s_next = cg.time - cg.time % 100 + 100;
-                cgi.Printf("^~^~^ SWELLDBG t=%d at %.0f %.0f feet %.1f eta %.2f lift %.2f eyeover %.1f ground %d fixed %.2f %.2f\n", cg.time,
-                           ps->origin[0], ps->origin[1], ps->origin[2], et, up, cg.refdef.vieworg[2] - wz - et, ps->groundEntityNum,
-                           CG_HzmSwellEta(300.0f, -1950.0f), CG_HzmSwellEta(-900.0f, -5000.0f));
-            }
-        }
     }
 
     if (cg.hyperspace) {
@@ -12068,6 +12063,25 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         CG_HzmSurfSpray();  // HZM Omaha swell: spray off the breaking crests
         CG_HzmSurfStrikes(); // ... and where they strike a hull or a post
         CG_CoopSquadAddScene(); // HZM coop [squad commands 2026-11-16] the placement marker on the ground
+    }
+
+    // HZM [omahawater] cg_hzmSwellDbg 1: ten times a second, the clock, where he stands, the drawn surface there and at two
+    // fixed places (two clients' logs can be laid side by side), the lift his model got and how far the eye that is DRAWN is
+    // over the water. Here, not in CG_CalcViewValues: CG_OffsetFirstPersonView rebuilds the eye in between (bug: the log said
+    // 15 u clear while the picture was under water)
+    {
+        static cvar_t *pDbg = NULL;
+        static int     s_next = 0;
+        if (!pDbg) { pDbg = cgi.Cvar_Get("cg_hzmSwellDbg", "0", 0); }
+        if (pDbg->integer && cg.snap && CG_HzmSwellOn(NULL) && (cg.time >= s_next || cg.time < s_next - 1000)) {
+            const playerState_t *ps = &cg.predicted_player_state;
+            float                wz = HzmSwell_WaterZ(&s_swSheet, cg.refdef.vieworg[1]);
+            float                et = CG_HzmSwellEta(cg.refdef.vieworg[0], cg.refdef.vieworg[1]);
+            s_next = cg.time - cg.time % 100 + 100;
+            cgi.Printf("^~^~^ SWELLDBG t=%d at %.0f %.0f feet %.1f eta %.2f lift %.2f eyeover %.1f ground %d fixed %.2f %.2f eye %.1f\n", cg.time,
+                       ps->origin[0], ps->origin[1], ps->origin[2], et, cg_hzmOwnLift, cg.refdef.vieworg[2] - wz - et, ps->groundEntityNum,
+                       CG_HzmSwellEta(300.0f, -1950.0f), CG_HzmSwellEta(-900.0f, -5000.0f), cg.refdef.vieworg[2] - ps->origin[2]);
+        }
     }
 
     // finish up the rest of the refdef
