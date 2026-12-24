@@ -91,7 +91,7 @@ static void HullMotion(hzmHull_t *h, hzmHullState_t *st)
     k = st->k * st->k * (3.0f - 2.0f * st->k);
     if (h->org[1] < -2816.0f) {
         // lying to in deep water: she rides it, slowly
-        float bow = 0.0f, stern = 0.0f, port = 0.0f, stbd = 0.0f, heavy = h->wreck ? 0.35f : 0.8f;
+        float bow = 0.0f, stern = 0.0f, port = 0.0f, stbd = 0.0f, heavy = h->wreck ? 0.22f : 0.8f;
 
         for (i = 0; i < 3; i++) {
             float q = 90.0f + 90.0f * i;
