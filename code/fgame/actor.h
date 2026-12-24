@@ -1417,6 +1417,13 @@ public:
     float        CoopRescueWay(const Vector& vFrom, const Vector& vTo);
     bool         CoopRescueGround(const Vector& vAt, float fRise, Vector& vOut);
     bool         CoopRescueSpot(const Vector& vDest, Vector& vSpot);
+    // the rule round it, bug-13985 and bug-14044 - see actor_noclip.cpp
+    bool         CoopRescueOn(void);
+    Sentient    *CoopRescueBodyAt(const Vector& vAt);
+    Sentient    *CoopRescueInWay(const Vector& vFrom, const Vector& vTo);
+    bool         CoopRescueNear(const Vector& vAt, float fMax, Vector& vOut);
+    bool         CoopRescueStart(const Vector& vDest, Vector& vSpot);
+    bool         CoopRescueWait(const Vector& vTo);
     bool         CoopSeenByPlayer(void);
     void         CoopSolidWatch(void);
     void         TouchStuff(mmove_t *mm);

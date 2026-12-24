@@ -3914,7 +3914,7 @@ the shortest way over a spot from which the rest is clear too. If there is none,
 If there is no free spot at all he stays where he is and it is tried again half a second later.
 A man who is already inside something may leave it: only his target spot has to be free then.
 
-coop_rescueClear: -1 (default) = m3l1a only, 1 = every map, 0 = as before.
+Where it is on: Actor::CoopRescueOn (actor_noclip.cpp).
 ===============
 */
 static const float COOP_RESCUE_LIFT = 19.0f; // a step above the ground, as a walking man clears it
@@ -4005,13 +4005,16 @@ bool Actor::CoopRescueSpot(const Vector& vDest, Vector& vSpot)
                 continue;
             }
 
-            if (!CoopRescueFits(p) || (!bInside && CoopRescueWay(origin, p) < 1.0f)) {
+            if (!CoopRescueFits(p) || (!bInside && CoopRescueWay(origin, p) < 1.0f) || CoopRescueBodyAt(p)) {
                 continue;
             }
 
             // what is left from there; a part he cannot see a clear way through counts three times
             fLen  = (vEnd - p).length();
             fWay  = CoopRescueWay(p, vEnd);
+            if (!bInside && fWay < 1.0f && fLen > (vEnd - origin).length() - 8.0f) {
+                continue; // brings him nothing: he would walk to and fro between two such spots
+            }
             fCost = dists[j] + fLen * (fWay + (1.0f - fWay) * 3.0f);
 
             if (fCost < fBest) {
@@ -4237,40 +4240,10 @@ void Actor::DoFailSafeMove(vec3_t dest)
 
     Vector vSpot(dest);
 
-    // HZM [bug-13985] never through or into anything solid - see Actor::CoopRescueSpot above
-    static cvar_t *coop_rescueClear = NULL;
-    if (!coop_rescueClear) {
-        coop_rescueClear = gi.Cvar_Get("coop_rescueClear", "-1", 0);
-    }
-    int iClear = coop_rescueClear->integer;
-    if (iClear < 0) {
-        iClear = !Q_stricmp(level.mapname.c_str(), "m3l1a");
-    }
-
-    if (iClear) {
-        static int iNextTry[MAX_GENTITIES]; // a held man asks again every half second, not every frame
-
-        if (level.inttime < iNextTry[entnum] && iNextTry[entnum] - level.inttime <= 500) {
-            return;
-        }
-
-        if (!CoopRescueSpot(Vector(dest), vSpot)) {
-            iNextTry[entnum] = level.inttime + 500;
-            Com_Printf(
-                "^~^~^ RESCUE HOLD ent=%d '%s' at %.0f %.0f %.0f: no free way to %.0f %.0f %.0f\n",
-                entnum, targetname.c_str(), origin[0], origin[1], origin[2], dest[0], dest[1], dest[2]
-            );
-            VectorClear(velocity);
-            return;
-        }
-
-        if (vSpot != Vector(dest)) {
-            Com_Printf(
-                "^~^~^ RESCUE ROUND ent=%d '%s' from %.0f %.0f %.0f over %.0f %.0f %.0f to %.0f %.0f %.0f\n",
-                entnum, targetname.c_str(), origin[0], origin[1], origin[2], vSpot[0], vSpot[1], vSpot[2], dest[0],
-                dest[1], dest[2]
-            );
-        }
+    // HZM [bug-13985, bug-14044] never into anybody, never into anything solid - see actor_noclip.cpp
+    if (!CoopRescueStart(Vector(dest), vSpot)) {
+        VectorClear(velocity);
+        return;
     }
 
     Com_Printf("(entnum %d, radnum %d) blocked, doing failsafe\n", entnum, radnum);

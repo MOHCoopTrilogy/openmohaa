@@ -26,52 +26,260 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 /*
 ===============
-CoopNoClipPlayerInWay
+The rescue ("failsafe") move, one rule for bug-14044 / bug-14099 (a man set down inside a player), bug-13985 (men through
+the beach obstacles)
 
-[bug-14044] This move has no collision, so it could set a man down inside a player; a player who starts in a solid gets
-no move at all and stands there until one of them dies. True when the step from vFrom to vTo brings the man's box into
-(or deeper into) the box of a living player. A step that leads out of him is always allowed. g_hzmNoClipPlayer 0 = as before.
+The move itself has no collision. So:
+- before it starts his way is swept against everything solid, and he goes round (Actor::CoopRescueSpot);
+- on the way he never steps into a living player, nor into a man who stands where he wants to end. Other men he passes,
+  as in stock: two men in a corridor would hold each other for ever otherwise;
+- when he has to wait he leaves the move after a second and it is tried again; he never hangs in it;
+- somebody keeps standing where he wants to end: after four tries he goes to the nearest free spot beside him;
+- no free way at all: after a while (4 s unseen, 12 s in a player's view) he takes the old straight move, but only to a
+  spot that is free. A rule that refused for good stranded men (559 refusals for one man on 1_11). Never on m3l1a: there
+  nobody passes through an obstacle, however long he waits (bug-13985).
+
+coop_rescueClear: -1 (default) = the converted disc maps and m3l1a, 1 = every map, 0 = stock.
 ===============
 */
-static bool CoopNoClipPlayerInWay(Actor *self, const Vector& vFrom, const Vector& vTo)
-{
-    static cvar_t *s_on = NULL;
-    int            i;
+struct coopRescue_t {
+    float spawn;
+    int   nextTry;            // no new move before this
+    int   heldSince, heldLast; // no free way
+    int   waitSince, waitLast; // somebody in the way during the move
+    int   gaveWay, gaveWayLast; // moves in a row that ended in waiting for a man
+    int   printLast;
+};
 
-    if (!s_on) {
-        s_on = gi.Cvar_Get("g_hzmNoClipPlayer", "1", 0);
+static coopRescue_t s_rescue[MAX_GENTITIES];
+
+static coopRescue_t& CoopRescueState(const Actor *self)
+{
+    coopRescue_t& r = s_rescue[self->entnum];
+
+    // another man in this slot, or another map
+    if (r.spawn != self->edict->spawntime || r.heldLast > level.inttime || r.waitLast > level.inttime
+        || r.gaveWayLast > level.inttime || r.printLast > level.inttime || r.nextTry > level.inttime + 5000) {
+        memset(&r, 0, sizeof(r));
+        r.spawn = self->edict->spawntime;
     }
-    if (!s_on->integer) {
+
+    return r;
+}
+
+bool Actor::CoopRescueOn(void)
+{
+    static cvar_t *pOn = NULL;
+    const char    *mn;
+
+    if (!pOn) {
+        pOn = gi.Cvar_Get("coop_rescueClear", "-1", 0);
+    }
+    if (pOn->integer >= 0) {
+        return pOn->integer != 0;
+    }
+
+    mn = level.mapname.c_str();
+    return !Q_stricmpn(mn, "coop_ea_", 8) || !Q_stricmpn(mn, "coop_fl_", 8) || !Q_stricmp(mn, "m3l1a");
+}
+
+// does his body box at vAt meet the box of that one? One unit of air, so that he is not left touching either
+static bool CoopBoxesMeet(const Actor *self, const Vector& vAt, const Entity *ent)
+{
+    return vAt[0] + self->mins[0] - 1 < ent->origin[0] + ent->maxs[0] && vAt[0] + self->maxs[0] + 1 > ent->origin[0] + ent->mins[0]
+        && vAt[1] + self->mins[1] - 1 < ent->origin[1] + ent->maxs[1] && vAt[1] + self->maxs[1] + 1 > ent->origin[1] + ent->mins[1]
+        && vAt[2] + self->mins[2] < ent->origin[2] + ent->maxs[2] && vAt[2] + self->maxs[2] > ent->origin[2] + ent->mins[2];
+}
+
+// a living player or man whose body is really there
+static bool CoopIsBody(const Actor *self, Sentient *who)
+{
+    return who && who != self && !who->IsDead() && who->getSolidType() != SOLID_NOT && !who->edict->s.parent;
+}
+
+Sentient *Actor::CoopRescueBodyAt(const Vector& vAt)
+{
+    for (int i = 1; i <= SentientList.NumObjects(); i++) {
+        Sentient *who = SentientList.ObjectAt(i);
+
+        if (CoopIsBody(this, who) && CoopBoxesMeet(this, vAt, who)) {
+            return who;
+        }
+    }
+
+    return NULL;
+}
+
+// who stops the step from vFrom to vTo. A step that leads out of somebody is always allowed
+Sentient *Actor::CoopRescueInWay(const Vector& vFrom, const Vector& vTo)
+{
+    for (int i = 1; i <= SentientList.NumObjects(); i++) {
+        Sentient *who = SentientList.ObjectAt(i);
+
+        if (!CoopIsBody(this, who) || !CoopBoxesMeet(this, vTo, who)) {
+            continue;
+        }
+        if (!who->IsSubclassOfPlayer() && !CoopBoxesMeet(this, Vector(m_NoClipDest), who)) {
+            continue; // a man on the way, not at its end
+        }
+        if ((vTo - who->origin).lengthXYSquared() > (vFrom - who->origin).lengthXYSquared()) {
+            continue;
+        }
+        return who;
+    }
+
+    return NULL;
+}
+
+// the free spot nearest to vAt, at most fMax from it: room for his body, ground below, nobody there
+bool Actor::CoopRescueNear(const Vector& vAt, float fMax, Vector& vOut)
+{
+    Vector p;
+
+    if (CoopRescueGround(vAt, 32, p) && CoopRescueFits(p) && !CoopRescueBodyAt(p)) {
+        vOut = p;
+        return true;
+    }
+
+    for (float d = 16; d <= fMax; d += 16) {
+        for (int i = 0; i < 12; i++) {
+            const float a = DEG2RAD(angles[1] + 30.0f * i);
+
+            if (CoopRescueGround(vAt + Vector(cos(a), sin(a), 0) * d, 32, p) && CoopRescueFits(p) && !CoopRescueBodyAt(p)) {
+                vOut = p;
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/*
+===============
+Actor::CoopRescueStart
+
+May he start a rescue move to vDest now, and where does it lead? False = he stays, it is asked again.
+===============
+*/
+bool Actor::CoopRescueStart(const Vector& vDest, Vector& vSpot)
+{
+    coopRescue_t& r = CoopRescueState(this);
+    bool          bBeach;
+    int           limit;
+
+    vSpot = vDest;
+    if (!CoopRescueOn()) {
+        return true;
+    }
+    if (level.inttime < r.nextTry) {
         return false;
     }
 
-    for (i = 0; i < game.maxclients; i++) {
-        gentity_t *ed = &g_entities[i];
-        Entity    *ent;
-        Vector     vOld, vNew;
+    if (r.gaveWay >= 4 && level.inttime - r.gaveWayLast < 5000 && CoopRescueNear(vDest, 64, vSpot)
+        && CoopRescueWay(origin, vSpot) >= 1.0f) {
+        r.gaveWay = 0;
+        return true;
+    }
 
-        if (!ed->inuse || !ed->entity || !ed->client) {
-            continue;
-        }
-        ent = ed->entity;
-        if (ent->deadflag || ent->getSolidType() == SOLID_NOT) {
-            continue; // dead, or watching
-        }
-        // one unit of air, so that he is not left touching either
-        if (vTo[0] + self->mins[0] - 1 >= ent->origin[0] + ent->maxs[0] || vTo[0] + self->maxs[0] + 1 <= ent->origin[0] + ent->mins[0]
-            || vTo[1] + self->mins[1] - 1 >= ent->origin[1] + ent->maxs[1] || vTo[1] + self->maxs[1] + 1 <= ent->origin[1] + ent->mins[1]
-            || vTo[2] + self->mins[2] >= ent->origin[2] + ent->maxs[2] || vTo[2] + self->maxs[2] <= ent->origin[2] + ent->mins[2]) {
-            continue;
-        }
-        vOld = vFrom - ent->origin;
-        vNew = vTo - ent->origin;
-        if (vNew.lengthXYSquared() > vOld.lengthXYSquared()) {
-            continue; // on his way out
+    if (CoopRescueSpot(vDest, vSpot)) {
+        r.heldSince = 0;
+        if (vSpot != vDest) {
+            Com_Printf(
+                "^~^~^ RESCUE ROUND ent=%d '%s' from %.0f %.0f %.0f over %.0f %.0f %.0f to %.0f %.0f %.0f\n", entnum,
+                targetname.c_str(), origin[0], origin[1], origin[2], vSpot[0], vSpot[1], vSpot[2], vDest[0], vDest[1], vDest[2]
+            );
         }
         return true;
     }
 
+    if (!r.heldSince || level.inttime - r.heldLast > 2000) {
+        r.heldSince = level.inttime;
+    }
+    r.heldLast = level.inttime;
+    r.nextTry  = level.inttime + 500;
+
+    bBeach = !Q_stricmp(level.mapname.c_str(), "m3l1a");
+    limit  = 4000;
+    if (!bBeach && level.inttime - r.heldSince >= limit && CoopSeenByPlayer()) {
+        limit = 12000;
+    }
+    if (!bBeach && level.inttime - r.heldSince >= limit && CoopRescueNear(vDest, 64, vSpot)) {
+        gi.Printf(
+            "^~^~^ RESCUE THROUGH ent=%d '%s' from %.0f %.0f %.0f to %.0f %.0f %.0f after %d ms\n", entnum, targetname.c_str(),
+            origin[0], origin[1], origin[2], vSpot[0], vSpot[1], vSpot[2], level.inttime - r.heldSince
+        );
+        r.heldSince = 0;
+        return true;
+    }
+
+    // every try with the test aid on, else once in 10 s for each man
+    if (!r.printLast || level.inttime - r.printLast >= 10000 || gi.Cvar_Get("coop_actorSolidDebug", "0", 0)->integer) {
+        r.printLast = level.inttime;
+        Com_Printf(
+            "^~^~^ RESCUE HOLD ent=%d '%s' at %.0f %.0f %.0f: no free way to %.0f %.0f %.0f\n", entnum, targetname.c_str(),
+            origin[0], origin[1], origin[2], vDest[0], vDest[1], vDest[2]
+        );
+    }
+
     return false;
+}
+
+/*
+===============
+Actor::CoopRescueWait
+
+Called for each step of the move. True = he does not take it.
+===============
+*/
+bool Actor::CoopRescueWait(const Vector& vTo)
+{
+    coopRescue_t& r = CoopRescueState(this);
+    Sentient     *who;
+    Vector        vFree;
+    int           waited;
+
+    if (!CoopRescueOn()) {
+        return false;
+    }
+
+    who = CoopRescueInWay(origin, vTo);
+    if (!who) {
+        return false;
+    }
+
+    if (!r.waitSince || level.inttime - r.waitLast > 500) {
+        r.waitSince = level.inttime;
+    }
+    r.waitLast = level.inttime;
+    waited     = level.inttime - r.waitSince;
+
+    VectorClear(velocity);
+
+    if (waited < 1000) {
+        return true;
+    }
+
+    if (CoopRescueFits(origin) && !CoopRescueBodyAt(origin)) {
+        // there is room where he is: out of the move, on his own feet, and again a little later
+        if (!who->IsSubclassOfPlayer()) {
+            r.gaveWay     = level.inttime - r.gaveWayLast < 5000 ? r.gaveWay + 1 : 1;
+            r.gaveWayLast = level.inttime;
+        }
+        r.waitSince = 0;
+        r.nextTry   = level.inttime + 500;
+        Com_Printf("(entnum %d, radnum %d) failsafe waits for entnum %d\n", entnum, radnum, who->entnum);
+        EndCurrentThinkState();
+        return true;
+    }
+
+    // he stands in something here: to the nearest free spot instead
+    if (CoopRescueNear(origin, 96, vFree)) {
+        VectorCopy(vFree, m_NoClipDest);
+    }
+    r.waitSince = 0;
+
+    return true;
 }
 
 void Actor::InitNoClip(GlobalFuncs_t *func)
@@ -113,9 +321,7 @@ void Actor::Think_NoClip(void)
         done = true;
     }
 
-    if (CoopNoClipPlayerInWay(this, origin, newOrigin)) {
-        // he waits where he is; the player is free to walk on
-        VectorClear(velocity);
+    if (CoopRescueWait(newOrigin)) {
         UpdateBoneControllers();
         return;
     }
