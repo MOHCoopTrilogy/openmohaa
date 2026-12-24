@@ -258,6 +258,15 @@ vec4  hzmSwTr;
 float hzmSwDx;
 vec4  hzmSwBr;     // the phases of its height along the crest, and its nearness to breaking without that height (> 1 = broken)
 float hzmSwBq;     // ... the fourth of the phases
+// the three patterns the foam a wave leaves is torn with (1: bent, its cells have straight borders; 2: drawn out along the run
+// of the water; 3: small and round)
+vec3 HzmTear(vec2 P, float t)
+{
+	float nB1  = texture2D(u_HzmFloeMap, HzmSm(P / vec2(205.0, 162.0) + vec2(0.003, 0.006) * t + vec2(0.085 * sin(P.y / 19.0 + 0.7 * sin(P.x / 31.0)), 0.085 * sin(P.x / 23.0 + 1.9)))).b;
+	float nB2  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 58.0 + nB1 * 2.2, P.y / 210.0 + 0.006 * t))).r;
+	float nB3  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x * 0.8660 - P.y * 0.5, P.x * 0.5 + P.y * 0.8660) / 71.0 + vec2(nB1, -nB1) * 0.7 + vec2(-0.004, 0.006) * t)).g;
+	return vec3(nB1, nB2, nB3);
+}
 vec4 HzmSurfTrain(float x, float d, float tau, float T, float amp, float seed, float t, float sl, float env)
 {
 	float dd    = max(d, 0.0) + 30.0;
@@ -902,17 +911,26 @@ void main()
 					float dnS  = -uS / Lf;
 					float lipS = smoothstep(0.76, 0.98, tr1.z) * (1.0 - tr1.y) * exp(-(uS + 3.0) * (uS + 3.0) / 170.0) * HzmDbgOff(1.0);
 					float facS = tr1.y * smoothstep(-0.55, -0.10, dnS) * (1.0 - smoothstep(0.25, 1.20, dnS)) * HzmDbgOff(2.0);
-					float nB1  = texture2D(u_HzmFloeMap, HzmSm(P.xy / vec2(205.0, 162.0) + vec2(0.003, 0.006) * t + vec2(0.085 * sin(P.y / 19.0 + 0.7 * sin(P.x / 31.0)), 0.085 * sin(P.x / 23.0 + 1.9)))).b;     // bent: its cells have straight borders, and the foam was torn off along one of them, at the same place in every wave
-					float nB2  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 58.0 + nB1 * 2.2, P.y / 210.0 + 0.006 * t))).r;     // drawn out along the run of the water
-					float nB3  = texture2D(u_HzmFloeMap, HzmSm(qS / 71.0 + vec2(nB1, -nB1) * 0.7 + vec2(-0.004, 0.006) * t)).g;
+					// where the foam a wave leaves is torn and ends is this wave's own affair: its pattern is taken from another place for each
+					// wave (with one standing pattern every wave left its foam on the same spots and ended at the same line, a seam). The
+					// number of the wave changes in the trough: there, and ahead of the crest, the standing pattern is back, nothing jumps.
+					float nwS  = floor((t + tau) / 6.25 + 0.5);
+					nwS -= 160.0 * floor(nwS / 160.0);
+					float kwS  = smoothstep(-0.10, -0.03, tr1.x) * (1.0 - smoothstep(0.26, 0.44, tr1.x));
+					vec3  nBv  = vec3(0.0);
+					if (kwS < 1.0) nBv = HzmTear(P.xy, t) * (1.0 - kwS);
+					vec2  pwS  = P.xy + vec2(3000.0 * fract(nwS * 0.38197), 1700.0 * fract(nwS * 0.61803 + 0.37));
+					if (kwS > 0.0) nBv += HzmTear(pwS, t) * kwS;
+					float nB1  = nBv.x, nB2 = nBv.y, nB3 = nBv.z;
 					// THE ENDS OF THE WHITE WATER A WAVE LEAVES. A wave breaks where its crest is high, the same stretch of beach all the
 					// way in, so its trail was cut off along a straight line running out to sea (and along the depth where it first
 					// broke). Left behind, foam wanders: the older it is, the further sideways the place is that it came from
 					// (by the two round patterns alone: nB2 is drawn out along the run of the water and made straight edges itself)
 					float shS  = clamp((nB3 - nB1) * 3.2, -1.0, 1.0) * (26.0 + 0.55 * clamp(uS, 0.0, 200.0));
 					vec3  phB  = br1.xyz + shS * vec3(1.0 / 97.0, 1.0 / 57.0, 1.0 / 33.0);
-					float rB   = br1.w * (1.0 + 0.22 * sin(phB.x) + 0.17 * sin(phB.y) + 0.10 * sin(phB.z) + 0.18 * sin(bq1 + shS / 211.0)) * (1.0 + 1.1 * (nB3 - 0.5));
-					float bckS = smoothstep(0.66, 1.46, rB) * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
+					// (only the long ups and downs of the crest, and slowly: it ends over some 200 units)
+					float rB   = br1.w * (1.0 + 0.22 * sin(phB.x + 2.4 * (fract(nwS * 0.38197) - 0.5) * kwS) + 0.06 * sin(phB.y) + 0.18 * sin(bq1 + shS / 211.0)) * (1.0 + 0.8 * (nB3 - 0.5));
+					float bckS = smoothstep(0.60, 1.60, rB) * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
 					float cov  = max(max(lipS * 0.84, facS * 1.06), max(bckS, 0.45 * (w2.w + w3.w))) * edgeK;
 					cov = max(cov, 0.21 * (1.0 - smoothstep(250.0, 1300.0, sd)) * smoothstep(20.0, 160.0, sd) * HzmDbgOff(4.0));
 					// round what stands in the water: a collar of foam that is always there and jumps up as the crest strikes, and
@@ -962,6 +980,7 @@ void main()
 					float hol  = 0.62 * fd + 0.38 * (0.5 + nN * 1.6) + 0.10 * nU;
 					float lcS  = mix(smoothstep(0.30, 0.62, hol + 0.34 * bdy), 1.0, frsh);
 					lcS = mix(0.72, lcS, fdK);
+					lcS *= mix(0.35 + 0.65 * smoothstep(0.12, 0.62, cov), 1.0, frsh);     // and where there is less of it, it is thinner too
 					surfF = fmS * mix(mix(0.30, 0.74, bdy), mix(0.55, 1.0, bdy), frsh) * lcS * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
 					surfF = max(surfF, swFoam) * mix(1.0, 0.42, smoothstep(500.0, 2600.0, dist));
 					// brighter where it is thick and new, greyer in the old thin trail; hollows and heaps, bubbles close by
