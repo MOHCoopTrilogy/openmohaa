@@ -902,13 +902,14 @@ void main()
 					float dnS  = -uS / Lf;
 					float lipS = smoothstep(0.76, 0.98, tr1.z) * (1.0 - tr1.y) * exp(-(uS + 3.0) * (uS + 3.0) / 170.0) * HzmDbgOff(1.0);
 					float facS = tr1.y * smoothstep(-0.55, -0.10, dnS) * (1.0 - smoothstep(0.25, 1.20, dnS)) * HzmDbgOff(2.0);
-					float nB1  = texture2D(u_HzmFloeMap, HzmSm(P.xy / vec2(205.0, 162.0) + vec2(0.003, 0.006) * t)).b;
-					float nB2  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 58.0 + nB1 * 0.6, P.y / 210.0 + 0.006 * t))).r;     // drawn out along the run of the water
+					float nB1  = texture2D(u_HzmFloeMap, HzmSm(P.xy / vec2(205.0, 162.0) + vec2(0.003, 0.006) * t + vec2(0.085 * sin(P.y / 19.0 + 0.7 * sin(P.x / 31.0)), 0.085 * sin(P.x / 23.0 + 1.9)))).b;     // bent: its cells have straight borders, and the foam was torn off along one of them, at the same place in every wave
+					float nB2  = texture2D(u_HzmFloeMap, HzmSm(vec2(P.x / 58.0 + nB1 * 2.2, P.y / 210.0 + 0.006 * t))).r;     // drawn out along the run of the water
 					float nB3  = texture2D(u_HzmFloeMap, HzmSm(qS / 71.0 + vec2(nB1, -nB1) * 0.7 + vec2(-0.004, 0.006) * t)).g;
 					// THE ENDS OF THE WHITE WATER A WAVE LEAVES. A wave breaks where its crest is high, the same stretch of beach all the
 					// way in, so its trail was cut off along a straight line running out to sea (and along the depth where it first
 					// broke). Left behind, foam wanders: the older it is, the further sideways the place is that it came from
-					float shS  = clamp((0.6 * nB2 + 0.4 * nB3 - nB1) * 4.0, -1.0, 1.0) * (26.0 + 0.55 * clamp(uS, 0.0, 200.0));
+					// (by the two round patterns alone: nB2 is drawn out along the run of the water and made straight edges itself)
+					float shS  = clamp((nB3 - nB1) * 3.2, -1.0, 1.0) * (26.0 + 0.55 * clamp(uS, 0.0, 200.0));
 					vec3  phB  = br1.xyz + shS * vec3(1.0 / 97.0, 1.0 / 57.0, 1.0 / 33.0);
 					float rB   = br1.w * (1.0 + 0.22 * sin(phB.x) + 0.17 * sin(phB.y) + 0.10 * sin(phB.z) + 0.18 * sin(bq1 + shS / 211.0)) * (1.0 + 1.1 * (nB3 - 0.5));
 					float bckS = smoothstep(0.66, 1.46, rB) * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
@@ -925,7 +926,7 @@ void main()
 					vec2  qA   = vec2(P.x / 88.0 + 0.37 * floor((t + tau) / 6.25 + 0.5), uS / 61.0 + 0.5 * t);     // on the face it slides down with the breaker, each wave its own
 					float nA1  = texture2D(u_HzmFloeMap, HzmSm(qA)).g;
 					float nFr  = 0.62 * nA1 + 0.38 * texture2D(u_HzmFloeMap, HzmSm(vec2(qA.y * 1.9 + nA1 * 0.5, qA.x * 2.3 - nA1 * 0.5))).r;
-					float nBk  = 0.36 * nB1 + 0.32 * nB2 + 0.32 * nB3;
+					float nBk  = 0.20 * nB1 + 0.38 * nB2 + 0.42 * nB3;
 					// the fast pattern belongs to the broken face alone: foam round a post in front of the wave flickered with it
 					float fcK  = (1.0 - smoothstep(-10.0, 24.0, uS)) * smoothstep(0.02, 0.30, facS + lipS);
 					float nzS  = clamp(0.5 + (mix(nBk, nFr, fcK) - 0.5) * 4.0, 0.0, 1.0);
