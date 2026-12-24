@@ -257,6 +257,7 @@ float HzmDbgOff(float bit)
 vec4  hzmSwTr;
 float hzmSwDx;
 vec4  hzmSwBr;     // the phases of its height along the crest, and its nearness to breaking without that height (> 1 = broken)
+float hzmSwBq;     // ... the fourth of the phases
 vec4 HzmSurfTrain(float x, float d, float tau, float T, float amp, float seed, float t, float sl, float env)
 {
 	float dd    = max(d, 0.0) + 30.0;
@@ -275,21 +276,27 @@ vec4 HzmSurfTrain(float x, float d, float tau, float T, float amp, float seed, f
 	float crv   = 1.0;
 	float crd   = 0.0;
 	hzmSwBr = vec4(0.0);
+	hzmSwBq = 0.0;
+	vec2  offS  = vec2(0.0);     // HzmSwell_Off: how far this wave's crest runs behind its own place here, and its slope along x
 	if (swl)
 	{
 		// HzmSwell_Crv: each wave's height goes up and down along its crest
 		float nn  = n - per * floor(n / per);
 		vec3  cph = 6.2831853 * fract(vec3(nn * (13.0 / 80.0) + seed * 0.7, nn * (27.0 / 80.0) + 0.3, nn * (51.0 / 80.0) + 0.6)) + x * vec3(1.0 / 97.0, 1.0 / 57.0, 1.0 / 33.0);
 		hzmSwBr.xyz = cph;
-		crv = 1.0 + 0.24 * sin(cph.x) + 0.16 * sin(cph.y) + 0.08 * sin(cph.z);
-		crd = 0.24 / 97.0 * cos(cph.x) + 0.16 / 57.0 * cos(cph.y) + 0.08 / 33.0 * cos(cph.z);
+		vec3  oph = 6.2831853 * fract(vec3(nn * (33.0 / 80.0) + 0.1, nn * (19.0 / 80.0) + seed * 0.7 + 0.15, nn * (37.0 / 80.0) + 0.45)) + x * vec3(1.0 / 211.0, 1.0 / 83.0, 1.0 / 41.0);
+		hzmSwBq = oph.x;
+		crv = 1.0 + 0.22 * sin(cph.x) + 0.17 * sin(cph.y) + 0.10 * sin(cph.z) + 0.18 * sin(oph.x);
+		crd = 0.22 / 97.0 * cos(cph.x) + 0.17 / 57.0 * cos(cph.y) + 0.10 / 33.0 * cos(cph.z) + 0.18 / 211.0 * cos(oph.x);
+		offS = 6.25 / T * vec2(0.034 * sin(oph.y) + 0.018 * sin(oph.z), 0.034 / 83.0 * cos(oph.y) + 0.018 / 41.0 * cos(oph.z));
 	}
 	float Hs    = amp * (0.55 + 0.9 * rnd) * env * crv * pow(60.0 / max(h, 3.0), 0.25);
 	float Hb    = 0.78 * h + 1.0;
 	float r     = Hs / Hb;
 	hzmSwBr.w = r / crv;
 	float brk   = smoothstep(0.92, 1.12, r);
-	float H     = mix(Hs, (0.55 * h + 1.0) * (0.3 + 0.7 * crv), brk);
+	float brkH  = swl ? smoothstep(0.86, 1.50, r) : brk;     // the height gives way over a longer run than the foam
+	float H     = mix(Hs, (0.55 * h + 1.0) * (0.3 + 0.7 * crv), brkH);
 	float stp   = clamp(r, 0.0, 1.1);
 	// crest at p = 0 / 1; p rises seaward, so the shoreward FRONT is p -> 1. Lean the crest forward as it steepens.
 	float q     = p + (0.10 + 0.10 * brk) * stp * sin(6.2831853 * p);
@@ -300,6 +307,22 @@ vec4 HzmSurfTrain(float x, float d, float tau, float T, float amp, float seed, f
 	float fb    = pow(0.5 + 0.5 * cos(6.2831853 * (q - e)), sh);
 	float dfdd  = (fa - fb) / (2.0 * e) / (c * T);
 	float a     = (p > 0.5) ? p - 1.0 : p;     // signed distance from the crest in wave fractions; < 0 = in front of it
+	float shX   = 0.0;
+	if (swl)
+	{
+		// HzmSwell_Shape: a steep front and a long round back, and its slope
+		float wO = 1.0 - 4.0 * a * a;
+		float dO = 1.0 - 8.0 * a * offS.x;
+		a += offS.x * wO;
+		float A = (a < 0.0) ? 1.0 + 6.5 * stp : 1.0 + 2.0 * stp;
+		float X = min(2.0 * abs(a), 1.0);
+		float D = 1.0 + (A - 1.0) * X;
+		float Y = X * A / D;
+		f0   = 0.5 + 0.5 * cos(3.14159265 * Y);
+		float dF = ((a < 0.0) ? 3.14159265 : -3.14159265) * sin(3.14159265 * Y) * A / (D * D);
+		dfdd = dF * dO / (c * T);
+		shX  = dF * wO * offS.y;
+	}
 	float lip   = smoothstep(0.80, 1.0, stp) * (1.0 - brk) * exp(-(a + 0.02) * (a + 0.02) / 0.0009);
 	float front = brk * smoothstep(-0.060, -0.02, a) * (1.0 - smoothstep(0.02, 0.17, a));
 	float white = brk * smoothstep(-0.07, -0.015, a) * exp(-max(a, 0.0) * (10.0 - 4.0 * rnd)) * (0.55 + 0.45 * rnd);     // dying away behind the crest
@@ -311,7 +334,7 @@ vec4 HzmSurfTrain(float x, float d, float tau, float T, float amp, float seed, f
 		hgt = H * f0 - 0.35 * mix(Hsm, 0.55 * h + 1.0, smoothstep(0.92, 1.12, Hsm / Hb));
 	}
 	hzmSwTr = vec4(a, brk, stp, rnd);
-	hzmSwDx = H * f0 * crd / crv;
+	hzmSwDx = H * (f0 * crd * mix(1.0 / crv, 0.7 / (0.3 + 0.7 * crv), brkH) + shX);
 	return vec4(hgt, H * dfdd, max(lip * HzmDbgOff(1.0), front * HzmDbgOff(2.0)), white * HzmDbgOff(4.0));
 }
 
@@ -674,6 +697,7 @@ void main()
 		vec2  ch    = chopv * 0.10 * u_HzmCold0.w * fadeC * mm * (1.0 - ((u_HzmCold0.x < 1.5) ? 0.6 : 0.0) * calm);     // oily slicks only in the cold harbour
 		// [2026-11-13] water extras, item 5: impact rings, boat wakes, rain rings (u_HzmFx0.y = 0 leaves the water as it was)
 		vec2  fxN    = vec2(0.0);
+		vec2  chN    = vec2(0.0);     // the part of the chop that is only there close to the eye
 		float fxFoam = 0.0;
 		if (u_HzmFx2.x > 0.5)
 		{
@@ -688,7 +712,8 @@ void main()
 				// the swell lifts the water to within a yard of the eye: two finer layers there, or the face of a wave is a blur
 				vec2 s6 = texture2D(u_HzmRippleMap, vec2(P.x * 0.9396 + P.y * 0.3420, P.y * 0.9396 - P.x * 0.3420) / 41.0 + vec2(0.060, 0.110) * t).xy * 2.0 - vec2(1.0);
 				vec2 s7 = texture2D(u_HzmRippleMap, vec2(P.x * 0.7660 - P.y * 0.6428, P.x * 0.6428 + P.y * 0.7660) / 17.0 - vec2(0.130, 0.090) * t).xy * 2.0 - vec2(1.0);
-				ch += (s6 * 0.16 * (1.0 - smoothstep(120.0, 320.0, dist)) + s7 * 0.11 * (1.0 - smoothstep(50.0, 160.0, dist))) * mm;
+				chN = (s6 * 0.12 * (1.0 - smoothstep(120.0, 320.0, dist)) + s7 * 0.08 * (1.0 - smoothstep(50.0, 160.0, dist))) * mm;
+				ch += chN;
 			}
 		}
 		float calmW  = 0.0;
@@ -770,6 +795,7 @@ void main()
 				vec4  w1  = HzmSurfTrain(P.x, sd, tau, 6.25, 21.0, 0.0, t, sl, en1);
 				vec4  tr1 = hzmSwTr;
 				vec4  br1 = hzmSwBr;
+				float bq1 = hzmSwBq;
 				float dxS = hzmSwDx;
 				vec4  w2  = HzmSurfTrain(P.x, sd, tau, 12.5, 9.0, 0.0, t, sl, en2) * HzmDbgOff(2048.0);
 				dxS += hzmSwDx;
@@ -884,7 +910,7 @@ void main()
 					// broke). Left behind, foam wanders: the older it is, the further sideways the place is that it came from
 					float shS  = clamp((0.6 * nB2 + 0.4 * nB3 - nB1) * 4.0, -1.0, 1.0) * (26.0 + 0.55 * clamp(uS, 0.0, 200.0));
 					vec3  phB  = br1.xyz + shS * vec3(1.0 / 97.0, 1.0 / 57.0, 1.0 / 33.0);
-					float rB   = br1.w * (1.0 + 0.24 * sin(phB.x) + 0.16 * sin(phB.y) + 0.08 * sin(phB.z)) * (1.0 + 1.1 * (nB3 - 0.5));
+					float rB   = br1.w * (1.0 + 0.22 * sin(phB.x) + 0.17 * sin(phB.y) + 0.10 * sin(phB.z) + 0.18 * sin(bq1 + shS / 211.0)) * (1.0 + 1.1 * (nB3 - 0.5));
 					float bckS = smoothstep(0.66, 1.46, rB) * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
 					float cov  = max(max(lipS * 0.84, facS * 1.06), max(bckS, 0.45 * (w2.w + w3.w))) * edgeK;
 					cov = max(cov, 0.21 * (1.0 - smoothstep(250.0, 1300.0, sd)) * smoothstep(20.0, 160.0, sd) * HzmDbgOff(4.0));
@@ -903,7 +929,17 @@ void main()
 					// the fast pattern belongs to the broken face alone: foam round a post in front of the wave flickered with it
 					float fcK  = (1.0 - smoothstep(-10.0, 24.0, uS)) * smoothstep(0.02, 0.30, facS + lipS);
 					float nzS  = clamp(0.5 + (mix(nBk, nFr, fcK) - 0.5) * 4.0, 0.0, 1.0);
-					float nN   = 0.0, kN = 0.0, nU = 0.0;
+					float nN   = 0.0, kN = 0.0, nU = 0.0, rlf = 0.0;
+					// how fresh this foam is: 1 on the lip and the face of the breaker, dying to 0 along its trail
+					float frsh = clamp(max(max(lipS, facS) * 1.2, exp(-max(uS, 0.0) / 60.0) * smoothstep(0.80, 1.25, rB)), 0.0, 1.0);
+					if (dist < 700.0)
+					{
+						// its surface: heaps and hollows a hand to a yard across, lit from the sky side (one more lookup of the same
+						// cells a step to the side gives the slope)
+						vec2  qL = qS / 47.0 + vec2(nB1, -nB2) * 0.7 - vec2(0.006, 0.009) * t;
+						float hL = texture2D(u_HzmFloeMap, HzmSm(qL)).g;
+						rlf = (hL - texture2D(u_HzmFloeMap, HzmSm(qL + vec2(0.085, 0.050))).g) * (1.0 - smoothstep(350.0, 700.0, dist));
+					}
 					if (dist < 420.0)
 					{
 						// close to the eye: small holes and clots, or a patch of foam is a ball of cotton
@@ -914,11 +950,23 @@ void main()
 							nU = (texture2D(u_HzmFloeMap, HzmSm(qN * 6.1 + vec2(nN, -nN) * 0.5)).b + texture2D(u_HzmFloeMap, HzmSm(qN.yx * 13.7 + vec2(0.43, 0.29))).g - 1.0) * (1.0 - smoothstep(90.0, 260.0, dist));
 					}
 					nzS = clamp(mix(nzS, fd, 0.40 * fdK) + nN * 1.5, 0.0, 1.0);
-					float wS   = max(0.11 - 0.045 * kN + 0.22 * smoothstep(300.0, 1600.0, dist), min(0.055 * fwY, 0.40));     // never thinner than a pixel is long: seen flat, the edges were rows of dots
-					float fmS  = smoothstep(1.0 - cov - wS, 1.0 - cov + wS, nzS) * smoothstep(0.0, 0.12, cov);
-					surfF = fmS * (0.52 + 0.48 * smoothstep(0.15, 0.80, cov)) * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
+					// FOAM HAS BODY. in = how far inside its edge this point lies: a film the water shows through at the edge, closing
+					// over a good way in - no paper cut-out. The edge itself is eaten by the bubbles.
+					float inS  = nzS - (1.0 - cov);
+					inS += (nU * 0.34 + nN * 0.45) * (1.0 - smoothstep(0.0, 0.40, abs(inS)));
+					float wS   = max(0.07 + 0.22 * smoothstep(300.0, 1600.0, dist), min(0.055 * fwY, 0.40));     // never thinner than a pixel is long: seen flat, the edges were rows of dots
+					float fmS  = smoothstep(-wS, wS, inS) * smoothstep(0.0, 0.12, cov);
+					float bdy  = smoothstep(0.0, mix(0.62, 0.34, frsh), inS);
+					// the trail is lace: foam that has stood a while is full of holes, small ones in the thick of it, wide ones where it thins
+					float hol  = 0.62 * fd + 0.38 * (0.5 + nN * 1.6) + 0.10 * nU;
+					float lcS  = mix(smoothstep(0.30, 0.62, hol + 0.34 * bdy), 1.0, frsh);
+					lcS = mix(0.72, lcS, fdK);
+					surfF = fmS * mix(mix(0.30, 0.74, bdy), mix(0.55, 1.0, bdy), frsh) * lcS * clamp(1.0 - dist / 5000.0, 0.0, 1.0) * smoothstep(0.0, 0.25, swThin) * (0.15 + 0.85 * swThin);
 					surfF = max(surfF, swFoam) * mix(1.0, 0.42, smoothstep(500.0, 2600.0, dist));
-					swShade = mix(1.0, 0.70 + 0.42 * mix(0.5, fd, fdK * (1.0 - 0.55 * kN)) + 0.18 * nzS + 0.8 * nN + 0.55 * nU, smoothstep(0.05, 0.4, surfF));     // bubbles and hollows in it: never one flat white
+					// brighter where it is thick and new, greyer in the old thin trail; hollows and heaps, bubbles close by
+					swShade = mix(mix(0.72, 0.86, bdy), mix(0.86, 1.10, bdy), frsh);
+					swShade += (2.3 * rlf + 0.42 * (fd - 0.5) * fdK + 0.80 * nN + 0.80 * nU) * mix(0.75, 1.0, bdy);
+					swShade = mix(1.0, clamp(swShade, 0.42, 1.36), smoothstep(0.05, 0.4, surfF));
 				}
 				surfF *= HzmDbgOff(64.0);
 			}
@@ -992,7 +1040,10 @@ void main()
 				bb *= 0.98 + 0.40 * smoothstep(-8.0, 30.0, swEta);
 				bb += vec3(0.008, 0.036, 0.030) * smoothstep(10.0, 34.0, swEta);
 			}
-			float fce = dot(ch + sw + surfN * ((u_HzmFx1.w != 0.0) ? 0.35 : 0.0), vec2(0.45, 0.80)) * 3.2;
+			// (with the swell on: close to the eye the light and dark of the chop is taken back to what the smooth sea behind it
+			// shows, and the finest ripples have no part in it - the shallows in front of a wading man were dark noise)
+			float ncK = (u_HzmFx1.w != 0.0) ? mix(0.34, 1.0, smoothstep(90.0, 900.0, dist)) : 1.0;
+			float fce = dot((ch - chN) * ncK + sw + surfN * ((u_HzmFx1.w != 0.0) ? 0.35 : 0.0), vec2(0.45, 0.80)) * 3.2;
 			faceK = clamp(fce, -0.38, 0.65) * (0.35 + 0.65 * farK);
 			bb *= 1.0 + faceK;     // the faces of the chop: lit toward the sky, dark toward the eye
 			bb += u_HzmWetSkyH.rgb * 0.085 * smoothstep(0.25, 0.75, fce) * farK;     // sky light on the faces turned up to it: a sea under cloud glints, it is not oil
@@ -1386,7 +1437,7 @@ void main()
 		vec3  wPre = wcol;
 		bool  bfOld = beach && HzmDbgOff(131072.0) < 0.5;
 		float bfK  = min(bldK * 1.2, 1.0);
-		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70 * mix(vec3(1.0), bfOld ? vec3(1.0, 0.74, 0.72) : vec3(0.62, 0.36, 0.34), bfK) * swShade, clamp(surfF, 0.0, 0.86))
+		wcol = beach ? mix(wcol, mix(envc, vec3(0.84, 0.86, 0.85), 0.62) * 0.70 * mix(vec3(1.0), bfOld ? vec3(1.0, 0.74, 0.72) : vec3(0.62, 0.36, 0.34), bfK) * (vec3(swShade) + max(1.0 - swShade, 0.0) * vec3(-0.14, 0.12, 0.09)), clamp(surfF, 0.0, (u_HzmFx1.w != 0.0) ? 0.95 : 0.86))     // the hollows in the foam take the water's colour, not soot
 		             : mix(wcol, mix(envc, vec3(0.80, 0.81, 0.80), 0.45) * 0.68, surfF * 0.65);
 		if (beach && !bfOld && bldK > 0.0 && wcol.r > wPre.r)
 		{

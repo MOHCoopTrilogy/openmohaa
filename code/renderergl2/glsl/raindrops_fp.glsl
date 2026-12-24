@@ -12,7 +12,7 @@
 // string literal without escaping, so a quote even inside a comment breaks the build.
 
 uniform sampler2D u_TextureMap;
-uniform vec4      u_Color;      // (wet 0..1, time in seconds, aspect w/h, unused)
+uniform vec4      u_Color;      // (wet 0..1, time in seconds, aspect w/h, 1 = rain, 2 = spray thrown on the view)
 
 varying vec2      var_TexCoords;
 
@@ -57,11 +57,70 @@ vec3 trickleLayer(vec2 uv, float cols, float t, float aspect)
 	return vec3(-dx * 0.5 * amt, head * 0.6 * amt, amt);
 }
 
+// [omahawater] SPRAY ON THE VIEW (u_Color.w = 2). A drop lands at a place of its own, clings for a moment, then most of them
+// let go and run down, faster and faster and a little crooked, losing water on the way: the head shrinks, the wet track
+// behind it dries from the top. Each lives its own 1.6 to 3.4 s and never comes back at the same place. How wet the view is
+// decides how many there are, not how faint they all look, so they go one by one.
+// returns (refraction dir .xy, water .z)
+vec3 sprayLayer(vec2 uv, float cells, float seed, float wet, float t, float aspect)
+{
+	vec2  g   = vec2(uv.x * aspect, uv.y) * cells;
+	vec3  sum = vec3(0.0);
+	float cx  = floor(g.x);
+	// a drop may run up to two and a half cells down out of its own: this cell and the three above it
+	for (int k = 0; k < 4; k++)
+	{
+		vec2  id  = vec2(cx, floor(g.y) + float(k));
+		float h0  = h21(id + seed);
+		float lf  = 1.6 + 1.8 * h0;
+		float ph  = t / lf + h0 * 17.0;
+		float n   = mod(floor(ph), 512.0);
+		float a   = fract(ph);
+		float h1  = h21(id + vec2(n * 0.37 + seed, n * 0.71));
+		float h2  = h21(id + vec2(n * 0.53 + 3.1, seed + n * 0.19));
+		float h3  = h21(id + vec2(seed + n * 0.29, n * 0.43 + 7.7));
+		float amt = smoothstep(0.0, 0.10, 0.62 * wet - h1);     // it shrinks away as the view dries, it does not blink out
+		if (amt <= 0.0)
+			continue;
+		float rad = 0.055 + 0.11 * h2 * h2;
+		float go  = smoothstep(0.12 + 0.30 * h3, 1.0, a);
+		float run = (h3 > 0.30) ? go * go * (0.7 + 1.7 * h2) : 0.0;
+		vec2  c   = id + vec2(0.22 + 0.56 * h2, 0.25 + 0.5 * h3);
+		c.x += 0.05 * sin(run * 9.0 + h1 * 40.0) * min(run * 2.0, 1.0);
+		float dry = 1.0 - smoothstep(0.62, 1.0, a);
+		float r   = rad * (1.0 - 0.45 * go) * sqrt(dry * amt);
+		vec2  d   = g - vec2(c.x, c.y - run);
+		d.y *= (d.y > 0.0) ? 1.0 / (1.0 + 1.2 * min(run, 1.0)) : 1.0;     // a running drop is drawn out upward
+		d.x *= 1.0 + 0.16 * sin(d.y * 23.0 + h1 * 30.0);                   // and no true circle
+		float m   = 1.0 - smoothstep(0.55 * r, r + 0.004, length(d));
+		// the track: thinner than the drop, broken, dry at its top first
+		float up  = g.y - (c.y - run);
+		float tl  = run * (1.0 - 0.75 * smoothstep(0.35, 1.0, a));
+		float tx  = g.x - c.x - 0.03 * sin(up * 7.0 + h2 * 20.0);
+		float tk  = (1.0 - smoothstep(0.25 * r, 0.62 * r + 0.004, abs(tx))) * step(0.0, up) * (1.0 - smoothstep(0.6 * tl, tl + 0.01, up))
+		            * smoothstep(0.25, 0.65, h21(floor(vec2(id.x, g.y * 7.0)) + n)) * 0.40 * dry;
+		sum += vec3(d / max(r, 0.02) * m, m) + vec3(tx / max(r, 0.02) * tk, 0.0, tk);
+	}
+	return sum;
+}
+
 void main()
 {
 	float wet    = clamp(u_Color.x, 0.0, 1.0);
 	float t      = u_Color.y;
 	float aspect = u_Color.z;
+
+	if (u_Color.w > 1.5)
+	{
+		vec3  s  = sprayLayer(var_TexCoords, 5.0, 11.3, wet, t, aspect) + sprayLayer(var_TexCoords + vec2(0.37, 0.21), 9.0, 47.9, wet, t + 19.0, aspect);
+		float m  = clamp(s.z, 0.0, 1.0);
+		// a drop is a small lens: what is behind it shows upside down and close to its middle; its upper rim is dark, its
+		// lower rim catches the sky. No veil over it
+		vec3  c0 = texture2D(u_TextureMap, var_TexCoords - s.xy * vec2(1.0 / aspect, 1.0) * 0.040 * m).rgb;
+		c0 *= 1.0 - (0.10 * clamp(s.y, 0.0, 1.0) - 0.07 * clamp(-s.y, 0.0, 1.0)) * m;
+		gl_FragColor = vec4(c0, 1.0);
+		return;
+	}
 
 	vec3 a = dropLayer(var_TexCoords,  8.0, 0.06, t,        aspect);
 	vec3 b = dropLayer(var_TexCoords, 14.0, 0.10, t + 27.0, aspect);

@@ -9442,7 +9442,7 @@ void CG_HzmSurfSpray(void)
 
         for (w = 0; w < 4; w++) {
             float n    = n0 + w;
-            float half = (n - base) * 6.25f * 0.5f;     // the crest of wave n is where the travel time has run up to it
+            float half = (n - HzmSwell_Off(x0, n - 160.0f * (float)floor(n / 160.0f), 0.0f, 6.25f) - base) * 6.25f * 0.5f;     // the crest of wave n is where the travel time has run up to it
             float sd   = half * half * 386.0f * HZM_SWELL_SLOPE - 30.0f;
             float lip;
 

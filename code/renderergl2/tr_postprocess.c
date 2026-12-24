@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "tr_local.h"
 #include "../renderercommon/hzm_storm.h" // HZM coop [2026-09-28] storm darkness
+#include "../renderercommon/hzm_waterwet.h" // HZM_WaterWetOmahaMap
 #include "tr_fbo.h"   // HZM smoke&fire fire mask: FBO_Create / R_CheckFBO
 #include "tr_dsa.h"   // HZM smoke&fire fire mask: GL_BindFramebuffer
 #ifdef USE_INTERNAL_SDL_HEADERS
@@ -2041,6 +2042,12 @@ void RB_HZMScreenFx(FBO_t *srcFbo, ivec4_t srcBox)
 			color[1] = backEnd.refdef.floatTime;      // seconds; gl1 feeds the same clock
 			color[2] = (h > 0.0f) ? (w / h) : 1.0f;   // aspect
 			color[3] = 1.0f;
+			// HZM [omahawater] Omaha: it never rains there, the view is wetted by shells that burst in the water, again and
+			// again. The rain's beads creep a hundredth of the picture a second and all fade as one: they stood in the sky as
+			// a fixed pattern of round spots. 2 = drops of their own that run, tear and dry one by one (raindrops_fp)
+			if (tr.world && HZM_WaterWetOmahaMap(tr.world->baseName)) {
+				color[3] = 2.0f;
+			}
 
 			FBO_Blit(srcFbo, srcBox, NULL, tr.screenScratchFbo, srcBox, &tr.rainDropsShader, color, 0);
 			FBO_FastBlit(tr.screenScratchFbo, srcBox, srcFbo, srcBox, GL_COLOR_BUFFER_BIT, GL_NEAREST);

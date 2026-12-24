@@ -18,8 +18,8 @@ Everything is periodic in 1000 s (the water pass wraps its clock there): every t
   sd    seaward distance from the still-water edge (the land edge of the waterline sheet, 32 u seaward)
   tau   travel time to the edge over a bed of slope sl (shallow water: crests slow and bunch up), plus an along-shore
         delay so no crest is a ruled line
-  per train: a height that shoals (Green's law), breaks at 0.78 of the depth and runs on as a bore of 0.55 of it; a crest
-        that sharpens and leans as it steepens. The wave index changes in the TROUGH and the trough level does not depend
+  per train: a height that shoals (Green's law), breaks at 0.78 of the depth and runs on as a bore of 0.55 of it; a front
+        that steepens while the back stays long and round (HzmSwell_Shape). The wave index changes in the TROUGH and the trough level does not depend
         on the wave's own height, so the surface is continuous everywhere (the lighting-only form stepped at the crest).
   farther out than HZM_SWELL_FAR0 the trains hand over to the open sea's long swell: the three waves the coop sea mesh
         used to heave by (scripts/zz_coop_sea.shader deformVertexes: periods 6.25, 4 and 4.17 s, up to 32 u), here as
@@ -78,17 +78,46 @@ static float HzmSwell_TauD( float sd )
 	return 2.0f * (float)sqrt( ( ( sd > 0.0f ? sd : 0.0f ) + 30.0f ) / ( 386.0f * HZM_SWELL_SLOPE ) );
 }
 
-// a crest is not a ruled edge: the height of each wave goes up and down along its length, in hummocks of 210 to 610 u that
+// a crest is not a ruled edge: the height of each wave goes up and down along its length, in hummocks of 210 to 1300 u that
 // are its own (their places come from the wave's index), before it breaks and, a little less, while it runs on as a bore
 static float HzmSwell_Crv( float x, float nn, float seed )
 {
 	float a = nn * ( 13.0f / 80.0f ) + seed * 0.7f, b = nn * ( 27.0f / 80.0f ) + 0.3f, c = nn * ( 51.0f / 80.0f ) + 0.6f;
+	float d = nn * ( 33.0f / 80.0f ) + 0.1f;
 
 	a -= (float)floor( a );
 	b -= (float)floor( b );
 	c -= (float)floor( c );
-	return 1.0f + 0.24f * (float)sin( x / 97.0 + 6.2831853 * a ) + 0.16f * (float)sin( x / 57.0 + 6.2831853 * b )
-	       + 0.08f * (float)sin( x / 33.0 + 6.2831853 * c );
+	d -= (float)floor( d );
+	return 1.0f + 0.22f * (float)sin( x / 97.0 + 6.2831853 * a ) + 0.17f * (float)sin( x / 57.0 + 6.2831853 * b )
+	       + 0.10f * (float)sin( x / 33.0 + 6.2831853 * c ) + 0.18f * (float)sin( x / 211.0 + 6.2831853 * d );
+}
+
+// ... nor does it lie on a ruled line: how far (in periods) this wave's crest runs behind its own place here. The trough,
+// where the wave's index changes, stays where it is
+static float HzmSwell_Off( float x, float nn, float seed, float T )
+{
+	float a = nn * ( 19.0f / 80.0f ) + seed * 0.7f + 0.15f, b = nn * ( 37.0f / 80.0f ) + 0.45f;
+
+	a -= (float)floor( a );
+	b -= (float)floor( b );
+	return 6.25f / T * ( 0.034f * (float)sin( x / 83.0 + 6.2831853 * a ) + 0.018f * (float)sin( x / 41.0 + 6.2831853 * b ) );
+}
+
+// the profile of one wave, 0 in the troughs and 1 at the crest; p = its phase 0..1 (just above 0 = behind the crest, just
+// under 1 = in front). A swell far out is a sine. As it steepens (stp 0..1.1) the front draws together and
+// the back stays long and round: the two halves are a cosine each over a stretched phase, flat at the
+// crest and in the trough, so there is no kink anywhere. (It was one narrow peak, the same on both sides: a tent roof.)
+static float HzmSwell_Shape( float p, float off, float stp )
+{
+	float s = p > 0.5f ? p - 1.0f : p, A, X;
+
+	s += off * ( 1.0f - 4.0f * s * s );
+	A  = s < 0.0f ? 1.0f + 6.5f * stp : 1.0f + 2.0f * stp;
+	X  = 2.0f * (float)fabs( s );
+	X  = X > 1.0f ? 1.0f : X;
+	X  = X * A / ( 1.0f + ( A - 1.0f ) * X );
+	return 0.5f + 0.5f * (float)cos( 3.14159265 * X );
 }
 
 static float HzmSwell_Train( float x, float sd, float tau, float T, float amp, float seed, float t, float env, float per )
@@ -101,17 +130,16 @@ static float HzmSwell_Train( float x, float sd, float tau, float T, float amp, f
 	float nn  = n - per * (float)floor( n / per );
 	float rnd = nn * ( 31.0f / 80.0f ) + seed * 0.377f + 0.25f;
 	float g   = (float)pow( 60.0f / ( h > 3.0f ? h : 3.0f ), 0.25f );
-	float Hs, Hb, r, brk, H, stp, q, f0, Hsm, Hm, crv = HzmSwell_Crv( x, nn, seed );
+	float Hs, Hb, r, brk, H, stp, f0, Hsm, Hm, crv = HzmSwell_Crv( x, nn, seed );
 
 	rnd -= (float)floor( rnd );
 	Hs  = amp * ( 0.55f + 0.9f * rnd ) * env * g * crv;
 	Hb  = 0.78f * h + 1.0f;
 	r   = Hs / Hb;
-	brk = HzmSwell_Step( 0.92f, 1.12f, r );
+	brk = HzmSwell_Step( 0.86f, 1.50f, r );     // a broken stretch passes into a whole one over a long run of the crest: no notch in it
 	H   = Hs + ( ( 0.55f * h + 1.0f ) * ( 0.3f + 0.7f * crv ) - Hs ) * brk;
 	stp = r < 0.0f ? 0.0f : ( r > 1.1f ? 1.1f : r );
-	q   = p + ( 0.10f + 0.10f * brk ) * stp * (float)sin( 6.2831853 * p );
-	f0  = (float)pow( 0.5f + 0.5f * (float)cos( 6.2831853 * q ), 1.0f + 3.0f * stp );
+	f0  = HzmSwell_Shape( p, HzmSwell_Off( x, nn, seed, T ), stp );
 	Hsm = amp * env * g;
 	Hm  = Hsm + ( 0.55f * h + 1.0f - Hsm ) * HzmSwell_Step( 0.92f, 1.12f, Hsm / Hb );
 	return H * f0 - 0.35f * Hm;

@@ -100,16 +100,23 @@ float HzmSwTrain(float x, float sd, float tau, float T, float amp, float seed, f
 	float nn  = n - per * floor(n / per);
 	float rnd = fract(nn * (31.0 / 80.0) + seed * 0.377 + 0.25);
 	vec3  cph = 6.2831853 * fract(vec3(nn * (13.0 / 80.0) + seed * 0.7, nn * (27.0 / 80.0) + 0.3, nn * (51.0 / 80.0) + 0.6));
-	float crv = 1.0 + 0.24 * sin(x / 97.0 + cph.x) + 0.16 * sin(x / 57.0 + cph.y) + 0.08 * sin(x / 33.0 + cph.z);     // HzmSwell_Crv: the height along the crest
+	vec3  oph = 6.2831853 * fract(vec3(nn * (33.0 / 80.0) + 0.1, nn * (19.0 / 80.0) + seed * 0.7 + 0.15, nn * (37.0 / 80.0) + 0.45));
+	float crv = 1.0 + 0.22 * sin(x / 97.0 + cph.x) + 0.17 * sin(x / 57.0 + cph.y) + 0.10 * sin(x / 33.0 + cph.z) + 0.18 * sin(x / 211.0 + oph.x);     // HzmSwell_Crv: the height along the crest
+	float off = 6.25 / T * (0.034 * sin(x / 83.0 + oph.y) + 0.018 * sin(x / 41.0 + oph.z));     // HzmSwell_Off: the crest is no ruled line
 	float g   = pow(60.0 / max(h, 3.0), 0.25);
 	float Hs  = amp * (0.55 + 0.9 * rnd) * env * g * crv;
 	float Hb  = 0.78 * h + 1.0;
 	float r   = Hs / Hb;
-	float brk = HzmSwStep(0.92, 1.12, r);
+	float brk = HzmSwStep(0.86, 1.50, r);
 	float H   = mix(Hs, (0.55 * h + 1.0) * (0.3 + 0.7 * crv), brk);
 	float stp = clamp(r, 0.0, 1.1);
-	float q   = p + (0.10 + 0.10 * brk) * stp * sin(6.2831853 * p);
-	float f0  = pow(0.5 + 0.5 * cos(6.2831853 * q), 1.0 + 3.0 * stp);
+	// HzmSwell_Shape: a steep front, a long round back
+	float s   = (p > 0.5) ? p - 1.0 : p;
+	s += off * (1.0 - 4.0 * s * s);
+	float A   = (s < 0.0) ? 1.0 + 6.5 * stp : 1.0 + 2.0 * stp;
+	float X   = min(2.0 * abs(s), 1.0);
+	X = X * A / (1.0 + (A - 1.0) * X);
+	float f0  = 0.5 + 0.5 * cos(3.14159265 * X);
 	float Hsm = amp * env * g;
 	float Hm  = mix(Hsm, 0.55 * h + 1.0, HzmSwStep(0.92, 1.12, Hsm / Hb));
 	return H * f0 - 0.35 * Hm;
