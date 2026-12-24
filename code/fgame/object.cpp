@@ -1625,10 +1625,23 @@ void CoopLimbGib::Launch(
             pSide = gi.Cvar_Get("coop_headDamageSide", "-1", 0);
             pSize = gi.Cvar_Get("coop_headDamageSize", "-1", 0);
         }
+        byte     face[5]; // [goreface] what was done to the head before it came off stays on it
+        int      nFace = 0;
+
+        for (i = 25; i < 30; i++) {
+            int z = victim->edict->s.surfaces[i] & 63;
+            if (z >= 57 && z <= 62) {
+                face[nFace++] = victim->edict->s.surfaces[i];
+            }
+        }
         for (i = 25; i < 30; i++) {
             edict->s.surfaces[i] = 0;
         }
-        if (pHD->integer) {
+        if (nFace) {
+            for (i = 0; i < nFace; i++) {
+                edict->s.surfaces[25 + i] = face[i];
+            }
+        } else if (pHD->integer) {
             v = pHD->integer == 2 ? 0 : (pHD->integer == 3 ? 1 : (G_Random() < 0.5f ? 0 : 1));
             if (v == 0) {
                 side = pSide->integer >= 0 ? (pSide->integer & 3) : (int)G_Random(4.0f) & 3;

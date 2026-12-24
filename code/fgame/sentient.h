@@ -158,6 +158,14 @@ protected:
     void             CoopAuditHeldWeapon(void); // HZM coop - bug-2546: an active weapon must be in a hand
     void             DropBloodPool(void);     // HZM coop - persistent blood pool under a killed sentient
     const char      *CoopGoreKeepsAliveWhy(void);
+    // [goreface, user 2026-12-22 "obliterates their face"] the head stages; 4 = the face destroyed. See the script event
+    // "coop_headstage". headgear: 1 = the helmet or cap comes off first, 0 = it stays on. Returns true if the head took it.
+    bool             CoopGoreHeadStage(int stage, Entity *attacker, const Vector& dir, int headgear);
+    void             EventCoopHeadStage(Event *ev);
+    int              CoopGoreHeadPlace(const Vector& at); // 0 jaw, 1 / 2 cheeks, 3 brow, 4 crown, 5 back of the skull
+    void             CoopGoreHeadOpen(int place, int depth); // one place opened to depth 0 skin, 1 bone, 2 broken open
+    void             CoopGoreHeadHit(Entity *attacker, float dist, const Vector& position, int meansofdeath, int location,
+                                     qboolean corpse); // the progressive head damage: one round
     bool             CoopGoreKeepsAlive(void); // [gore109 ally parity] a mission NPC that must not die / a German boss
     void             DropBloodPoolNow(bool settled); // [gore109 pools] the pool itself (settled = from the lying torso)
     void             CoopGoreTryDripAttach(qboolean corpse); // HZM coop - gore tier 2: attach looping drip FX
@@ -337,6 +345,8 @@ public:
     int               m_iCoopArteryNext;       // HZM coop [gore phase A] stage entered when this one ends
     int               m_iCoopArteryFlip;       // HZM coop [gore phase A] a/b anim toggle - one flip per heartbeat
     float             m_fCoopArteryStageEnd;   // HZM coop [gore phase A] level.time the current stage ends
+    int               m_iCoopHeadScore;         // HZM coop [goreface] how much this head has taken (CoopGoreHeadHit)
+    int               m_iCoopHeadShotFrame;     // HZM coop [goreface] a shotgun blast counts once
     float             m_fCoopLimbPool[12];      // HZM coop [dismember C1] per-joint damage pool (decays; a cut at coop_limbPool)
     float             m_fCoopLimbPoolTime[12];  // HZM coop [dismember C1] level.time the pool was last touched
     qboolean          m_bCoopLimbDying;        // HZM coop [dismember C1] the DYING state runs (coop_mod/dismember.scr::dying)

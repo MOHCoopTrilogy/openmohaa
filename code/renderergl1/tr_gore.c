@@ -219,7 +219,7 @@ static goreInstance_t *R_GoreTwinOf(const goreInstance_t *inst);
 static goreInstance_t *R_GoreDemoteTwin(void);
 static void R_GoreTwinToMain(const goreStampRec_t *stamps, int num, goreInstance_t *main);
 static void R_GoreApplySided(goreInstance_t *inst, goreStampRec_t *rec);
-static void R_GoreMirrorTest(goreMirror_t *m, const image_t *image, int baseIndex, int tri, const float *at, float u, float v);
+static void R_GoreMirrorTest(goreMirror_t *m, const image_t *image, int tri, const float *at, float u, float v);
 
 /*
 ================
@@ -710,7 +710,7 @@ static void R_GoreMarkSurface(const refEntity_t *e, int entityNumber, image_t *d
             }
         }
         if (bestTri >= 0) {
-            R_GoreMirrorTest(&cw->mirror, diffuse, baseIndex, bestTri, bestAt, cw->u, cw->v); // [goremirror]
+            R_GoreMirrorTest(&cw->mirror, diffuse, bestTri, bestAt, cw->u, cw->v); // [goremirror]
         }
     }
 }
@@ -1509,7 +1509,7 @@ void R_GoreSkelSurfaceCheck(int baseVertex, int baseIndex, const float *head)
                 p->bestImage        = diffuse;
                 p->bestSkin         = isSkin;     // HZM coop (bloodier skin)
                 p->bestHead         = R_GoreHeadPoint(hit);
-                R_GoreMirrorTest(&p->bestMirror, diffuse, baseIndex, i, hit, su, sv); // [goremirror]
+                R_GoreMirrorTest(&p->bestMirror, diffuse, i, hit, su, sv); // [goremirror]
                 p->bestTexels       = R_GoreTriTexels(diffuse, tess.indexes[i], tess.indexes[i + 1], tess.indexes[i + 2]);
                 p->bestHeadgear     = isHeadgear; // HZM coop (headshot feedback)
 
