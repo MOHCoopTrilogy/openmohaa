@@ -109,6 +109,16 @@ Event EV_Actor_TestAnim
     "",
     EV_NORMAL
 );
+Event EV_Actor_GetGunOff
+(
+    "gunoff",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "Get the angle in degrees between the barrel of the gun the Actor holds and the line to his target, -1 without a gun "
+    "or a target",
+    EV_GETTER
+);
 Event EV_Actor_DistToEnemy
 (
     "distancetoenemy",
@@ -2974,6 +2984,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_SetFov,                        &Actor::EventSetFov                       },
     {&EV_Actor_SetFov2,                       &Actor::EventSetFov                       },
     {&EV_Actor_GetFov,                        &Actor::EventGetFov                       },
+    {&EV_Actor_GetGunOff,                     &Actor::EventGetGunOff                 },
     {&EV_Actor_DistToEnemy,                   &Actor::EventDistToEnemy                  },
     {&EV_Actor_SetPatrolPath,                 &Actor::EventSetPatrolPath                },
     {&EV_Actor_SetPatrolPath2,                &Actor::EventSetPatrolPath                },
@@ -7756,6 +7767,50 @@ void Actor::EventDistToEnemy(Event *ev)
     }
 
     ev->AddFloat((origin - m_Enemy->origin).length());
+}
+
+/*
+===============
+Actor::EventGetGunOff
+
+HZM coop [sofix 2026-12-23] bug-14004: how far, in degrees, the barrel points beside the target - the test GunTarget makes
+(over g_aimaxdeviation the round follows the barrel). Read by anim/fl_walk.scr::aimup, which brings a lowered gun up first.
+===============
+*/
+void Actor::EventGetGunOff(Event *ev)
+{
+    Weapon       *weap = GetActiveWeapon(WEAPON_MAIN);
+    orientation_t hand, barrel;
+    vec3_t        axis[3];
+    Vector        vGun, vTarget;
+    int           tagnum, i;
+
+    if (!weap || !m_Enemy || mTargetPos == vec_zero) {
+        ev->AddFloat(-1);
+        return;
+    }
+
+    tagnum = gi.Tag_NumForName(edict->tiki, weap->GetCurrentAttachToTag().c_str());
+    if (tagnum < 0) {
+        ev->AddFloat(-1);
+        return;
+    }
+
+    AnglesToAxis(angles, orientation);
+    hand = G_TIKI_Orientation(edict, tagnum);
+    MatrixMultiply(hand.axis, orientation, axis);
+    vGun = axis[0];
+
+    if (!Q_stricmpn(weap->GetCurrentAttachToTag().c_str(), "Bip01", 5) && weap->GetRawTag(weap->GetTagBarrel(), &barrel)) {
+        vGun = vec_zero;
+        for (i = 0; i < 3; i++) {
+            vGun += Vector(axis[i]) * barrel.axis[0][i];
+        }
+    }
+
+    vTarget = mTargetPos - EyePosition();
+    vTarget.normalize();
+    ev->AddFloat(RAD2DEG(acos(Q_clamp_float(DotProduct(vGun, vTarget), -1.0f, 1.0f))));
 }
 
 /*

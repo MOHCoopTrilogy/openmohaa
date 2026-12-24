@@ -1615,6 +1615,7 @@ public:
     void           EventGetInterval(Event *ev);
     void           EventSetInterval(Event *ev);
     void           EventDistToEnemy(Event *ev);
+    void           EventGetGunOff(Event *ev); // HZM coop [sofix] bug-14004
     void           EventGetRunAnim(Event *ev);
     void           EventGetWalkAnim(Event *ev);
     void           EventGetAnimName(Event *ev);
