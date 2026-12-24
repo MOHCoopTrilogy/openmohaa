@@ -3912,7 +3912,8 @@ Now the way is swept with his whole body box first, against everything that stop
 people. If the straight way is blocked he goes round: free spots at eleven bearings and four distances round him,
 the shortest way over a spot from which the rest is clear too. If there is none, the spot that brings him nearest.
 If there is no free spot at all he stays where he is and it is tried again half a second later.
-A man who is already inside something may leave it: only his target spot has to be free then.
+A man who is already inside something may leave it: only his target spot has to be free then. He takes the shortest way
+out and asks again from there; straight to the point he wants to reach only when that is within 96 units.
 
 Where it is on: Actor::CoopRescueOn (actor_noclip.cpp).
 ===============
@@ -3986,7 +3987,7 @@ bool Actor::CoopRescueSpot(const Vector& vDest, Vector& vSpot)
     CoopRescueGround(vDest, 32, vEnd);
     bInside = !CoopRescueFits(origin);
 
-    if (CoopRescueFits(vEnd) && (bInside || CoopRescueWay(origin, vEnd) >= 1.0f)) {
+    if (CoopRescueFits(vEnd) && (bInside ? (vEnd - origin).length() <= 96.0f : CoopRescueWay(origin, vEnd) >= 1.0f)) {
         // nothing in the way but people: exactly as before
         vSpot = vDest;
         return true;
