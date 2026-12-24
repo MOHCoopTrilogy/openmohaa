@@ -33,6 +33,9 @@ The move itself has no collision. So:
 - before it starts his way is swept against everything solid, and he goes round (Actor::CoopRescueSpot);
 - on the way he never steps into a living player, nor into a man who stands where he wants to end. Other men he passes,
   as in stock: two men in a corridor would hold each other for ever otherwise;
+- a comrade who has waited for the same player three times (about 5 s) changes places with him: he passes, and only to a
+  spot that is free. Without it a partisan on the lowest cellar step and a player who wants to go up held each other for
+  a minute (bug-14099). An enemy never does;
 - when he has to wait he leaves the move after a second and it is tried again; he never hangs in it;
 - somebody keeps standing where he wants to end: after four tries he goes to the nearest free spot beside him;
 - no free way at all: after a while (4 s unseen, 12 s in a player's view) he takes the old straight move, but only to a
@@ -48,6 +51,8 @@ struct coopRescue_t {
     int   heldSince, heldLast; // no free way
     int   waitSince, waitLast; // somebody in the way during the move
     int   gaveWay, gaveWayLast; // moves in a row that ended in waiting for a man
+    int   gavePlayer, gavePlayerLast; // the same for a player of his own side
+    int   pass, passUntil;     // the player he may pass, and how long
     int   printLast;
 };
 
@@ -59,7 +64,8 @@ static coopRescue_t& CoopRescueState(const Actor *self)
 
     // another man in this slot, or another map
     if (r.spawn != self->edict->spawntime || r.heldLast > level.inttime || r.waitLast > level.inttime
-        || r.gaveWayLast > level.inttime || r.printLast > level.inttime || r.nextTry > level.inttime + 5000) {
+        || r.gaveWayLast > level.inttime || r.gavePlayerLast > level.inttime || r.printLast > level.inttime
+        || r.passUntil > level.inttime + 5000 || r.nextTry > level.inttime + 5000) {
         memset(&r, 0, sizeof(r));
         r.spawn = self->edict->spawntime;
     }
@@ -182,6 +188,17 @@ bool Actor::CoopRescueStart(const Vector& vDest, Vector& vSpot)
         return true;
     }
 
+    if (r.gavePlayer >= 3 && level.inttime - r.gavePlayerLast < 5000 && CoopRescueNear(vDest, 64, vSpot)
+        && CoopRescueWay(origin, vSpot) >= 1.0f) {
+        r.gavePlayer = 0;
+        r.passUntil  = level.inttime + 4000;
+        Com_Printf(
+            "^~^~^ RESCUE PASS ent=%d '%s' at %.0f %.0f %.0f changes places with entnum %d, to %.0f %.0f %.0f\n", entnum,
+            targetname.c_str(), origin[0], origin[1], origin[2], r.pass, vSpot[0], vSpot[1], vSpot[2]
+        );
+        return true;
+    }
+
     if (CoopRescueSpot(vDest, vSpot)) {
         r.heldSince = 0;
         if (vSpot != vDest) {
@@ -247,6 +264,9 @@ bool Actor::CoopRescueWait(const Vector& vTo)
     if (!who) {
         return false;
     }
+    if (who->entnum == r.pass && level.inttime < r.passUntil && !CoopBoxesMeet(this, Vector(m_NoClipDest), who)) {
+        return false; // changes places with him; the end of the way is clear of him
+    }
 
     if (!r.waitSince || level.inttime - r.waitLast > 500) {
         r.waitSince = level.inttime;
@@ -265,6 +285,10 @@ bool Actor::CoopRescueWait(const Vector& vTo)
         if (!who->IsSubclassOfPlayer()) {
             r.gaveWay     = level.inttime - r.gaveWayLast < 5000 ? r.gaveWay + 1 : 1;
             r.gaveWayLast = level.inttime;
+        } else if (who->m_Team == m_Team) {
+            r.gavePlayer     = r.pass == who->entnum && level.inttime - r.gavePlayerLast < 5000 ? r.gavePlayer + 1 : 1;
+            r.gavePlayerLast = level.inttime;
+            r.pass           = who->entnum;
         }
         r.waitSince = 0;
         r.nextTry   = level.inttime + 500;
