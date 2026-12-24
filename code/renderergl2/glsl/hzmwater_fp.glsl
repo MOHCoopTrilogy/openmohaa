@@ -640,6 +640,9 @@ void main()
 		// shallow water over a hull, a hedgehog, the seabed becomes see-through instead of a milky sheet over it
 		vec2  suv    = gl_FragCoord.xy * u_HzmCont3.zw;
 		float myD    = dot(P - u_ViewOrigin, u_HzmCont0.xyz);
+		// the gun in the player's hands is in the depth picture too, squeezed into its first 30 % (nothing of the world is that
+		// near). On a crest the water is under 30 u from the eye: the barrel read as a post and white blocks stood beside it
+		float zGun   = (u_HzmFx1.w != 0.0) ? 0.301 : -1.0;
 		float gapOwn = 1.0e4;
 		float shallowK = 1.0;
 		if (u_HzmCont2.w > 0.5)
@@ -879,10 +882,10 @@ void main()
 					// THE ENDS OF THE WHITE WATER A WAVE LEAVES. A wave breaks where its crest is high, the same stretch of beach all the
 					// way in, so its trail was cut off along a straight line running out to sea (and along the depth where it first
 					// broke). Left behind, foam wanders: the older it is, the further sideways the place is that it came from
-					float shS  = clamp((0.6 * nB2 + 0.4 * nB3 - nB1) * 4.0, -1.0, 1.0) * (16.0 + 0.40 * clamp(uS, 0.0, 200.0));
+					float shS  = clamp((0.6 * nB2 + 0.4 * nB3 - nB1) * 4.0, -1.0, 1.0) * (26.0 + 0.55 * clamp(uS, 0.0, 200.0));
 					vec3  phB  = br1.xyz + shS * vec3(1.0 / 97.0, 1.0 / 57.0, 1.0 / 33.0);
 					float rB   = br1.w * (1.0 + 0.24 * sin(phB.x) + 0.16 * sin(phB.y) + 0.08 * sin(phB.z)) * (1.0 + 1.1 * (nB3 - 0.5));
-					float bckS = smoothstep(0.88, 1.20, rB) * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
+					float bckS = smoothstep(0.66, 1.46, rB) * smoothstep(-8.0, 6.0, uS) * exp(-max(uS, 0.0) / (90.0 + 130.0 * tr1.w)) * 0.88 * HzmDbgOff(4.0);
 					float cov  = max(max(lipS * 0.84, facS * 1.06), max(bckS, 0.45 * (w2.w + w3.w))) * edgeK;
 					cov = max(cov, 0.21 * (1.0 - smoothstep(250.0, 1300.0, sd)) * smoothstep(20.0, 160.0, sd) * HzmDbgOff(4.0));
 					// round what stands in the water: a collar of foam that is always there and jumps up as the crest strikes, and
@@ -939,7 +942,7 @@ void main()
 				{
 					float zq  = texelFetch(u_HzmDepthMap, ivec2((nq * 0.5 + vec2(0.5)) / u_HzmCont3.zw), 0).r;
 					float dnq = u_HzmCont3.y / (u_HzmCont3.x + (2.0 * zq - 1.0));
-					if (zq < 0.9999 && dnq < dq - 3.0)
+					if (zq < 0.9999 && zq > zGun && dnq < dq - 3.0)
 					{
 						vec3 Wq = u_ViewOrigin + (u_HzmCont0.xyz + u_HzmCont1.xyz * nq.x * u_HzmCont0.w + u_HzmCont2.xyz * nq.y * u_HzmCont1.w) * dnq;
 						wkF += (1.0 - smoothstep(18.0, 30.0, abs(Wq.z - P.z - 24.0))) * (1.0 - smoothstep(0.5, 1.0, length(Wq.xy - (vq.xy + u_ViewOrigin.xy)) / (10.0 + 0.22 * kk))) * (1.0 - kk / 130.0) * 1.3;
@@ -1214,8 +1217,9 @@ void main()
 				if (max(abs(nq.x), abs(nq.y)) > 1.0)
 					break;
 				ivec2 iq  = ivec2((nq * 0.5 + vec2(0.5)) / u_HzmCont3.zw);
-				float dnq = u_HzmCont3.y / (u_HzmCont3.x + (2.0 * texelFetch(u_HzmDepthMap, iq, 0).r - 1.0));
-				if (dnq < dq && dq - dnq < 26.0 + 0.7 * sr)
+				float zqR = texelFetch(u_HzmDepthMap, iq, 0).r;
+				float dnq = u_HzmCont3.y / (u_HzmCont3.x + (2.0 * zqR - 1.0));
+				if (zqR > zGun && dnq < dq && dq - dnq < 26.0 + 0.7 * sr)
 				{
 					// [bug: far reflections were a stipple] past ~500 u a step is longer than a post or a low wreck is tall, so the jittered ray
 					// found it in one pixel and missed it in the next: dots under every far object. Mirrors are for the water near the eye.
@@ -1353,7 +1357,7 @@ void main()
 				}
 				float zn  = texelFetch(u_HzmDepthMap, ivec2(nuv / u_HzmCont3.zw), 0).r;
 				float dn  = u_HzmCont3.y / (u_HzmCont3.x + (2.0 * zn - 1.0));
-				if (zn < 0.9999 && dn < myD - 24.0)
+				if (zn < 0.9999 && zn > zGun && dn < myD - 24.0)
 				{
 					vec2 ndc = nuv * 2.0 - vec2(1.0);
 					vec3 Wp  = u_ViewOrigin + (u_HzmCont0.xyz + u_HzmCont1.xyz * ndc.x * u_HzmCont0.w + u_HzmCont2.xyz * ndc.y * u_HzmCont1.w) * dn;
