@@ -4767,6 +4767,26 @@ void Actor::UpdateAngles(void)
 
 /*
 ===============
+Actor::CoopPerchHold
+
+HZM coop [bug-13692] a man with a fixed leash of 16u or less (a sniper on a roof sliver) is meant to stay on his spot. The
+leash only turned down goals outside it: sniper nodes, cover and "near the enemy" paths still sent him off the roof, and
+from a perch whose drawn floor lies under the collision floor the path failsafe carried him through the roof (1_1 bridge
+snipers: 60-111u off, the watcher put them back, over and over). He gets no path. g_hzmPerchHold 0 = as before
+===============
+*/
+bool Actor::CoopPerchHold(void)
+{
+    static cvar_t *pHold = NULL;
+
+    if (!pHold) {
+        pHold = gi.Cvar_Get("g_hzmPerchHold", "1", 0);
+    }
+    return pHold->integer && m_bFixedLeash && m_fLeash <= 16.0f;
+}
+
+/*
+===============
 Actor::SetLeashHome
 
 Set leash home.
@@ -13299,6 +13319,10 @@ Actor::FindPathAwayWithLeash
 */
 void Actor::FindPathAwayWithLeash(vec3_t vAwayFrom, vec3_t vDirPreferred, float fMinSafeDist)
 {
+    if (CoopPerchHold()) {
+        ClearPath();
+        return;
+    }
     m_Path.FindPathAway(origin, vAwayFrom, vDirPreferred, this, fMinSafeDist, m_vHome, m_fLeashSquared);
     ShortenPathToAvoidSquadMates();
 }
@@ -13325,6 +13349,10 @@ void Actor::FindPathNearWithLeash(vec3_t vNearbyTo, float fCloseDistSquared)
         return;
     }
 
+    if (CoopPerchHold()) {
+        ClearPath();
+        return;
+    }
     m_Path.FindPathNear(origin, vNearbyTo, this, 0, fCloseDistSquared, m_vHome, m_fLeashSquared);
     ShortenPathToAvoidSquadMates();
 }
@@ -15500,6 +15528,14 @@ Actor::BecomeTurretGuy
 */
 void Actor::BecomeTurretGuy(void)
 {
+    // HZM coop [bug-13817] who takes a gunner off his gun's think (sv_hzmMgHandLog 3)
+    if (gi.Cvar_Get("sv_hzmMgHandLog", "0", 0)->integer >= 3) {
+        Com_Printf(
+            "^~^~^ MGTHINK actor %d becomes turret guy t %.3f gun %d owner %d nocoll %d state %d\n", entnum, level.time,
+            m_pTurret ? m_pTurret->entnum : -1, m_pTurret && m_pTurret->GetOwner() ? m_pTurret->GetOwner()->entnum : -1,
+            (int)m_bNoPlayerCollision, (int)m_ThinkState
+        );
+    }
     SetThinkIdle(THINK_IDLE);
 
     SetThink(THINKSTATE_ATTACK, THINK_TURRET);

@@ -2500,6 +2500,15 @@ void TurretGun::Think(void)
     if (m_bCoopHand) {
         m_vCoopHandAim    = angles;
         m_bCoopHandAimSet = true;
+        if (m_bCoopHandRest) {
+            // [bug-13817] the disc gunner leaves the gun for a man more than 30 deg off it; until he does (he looks every
+            // 0.5 s) the gun must not swing after that man - it turned up to 90 deg, through its own sandbags
+            float fOff = AngleSubtract(m_vCoopHandAim[1], m_vCoopHandRestAngles[1]);
+
+            if (fOff > 30.0f || fOff < -30.0f) {
+                m_vCoopHandAim[1] = m_vCoopHandRestAngles[1] + (fOff > 0 ? 30.0f : -30.0f);
+            }
+        }
         CoopHandThink();
     } else if (m_fCoopHandSettle >= 0) {
         CoopHandSettle();

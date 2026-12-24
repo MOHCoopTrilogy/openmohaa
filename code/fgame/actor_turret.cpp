@@ -80,7 +80,7 @@ void Actor::Turret_SelectState(void)
         if (PathExists() && !PathComplete()) {
             return;
         }
-    } else if (fDistSquared <= m_fLeashSquared * 1.21 + 256.0) {
+    } else if (CoopPerchHold() || fDistSquared <= m_fLeashSquared * 1.21 + 256.0) {
         m_iRunHomeTime = 0;
     } else if (!m_iRunHomeTime) {
         m_iRunHomeTime = level.inttime + (rand() & 0xFFF) + 1000;

@@ -174,6 +174,11 @@ void SimpleActor::SetPath(
     Vector vDestPos, const char *description, int iMaxDirtyTime, float *vLeashHome, float fLeashDistSquared
 )
 {
+    if (static_cast<Actor *>(this)->CoopPerchHold()) {
+        ClearPath(); // HZM coop [bug-13692] he stays on his perch
+        return;
+    }
+
     if (PathExists()) {
         if (level.inttime < iMaxDirtyTime + m_Path.Time() && !m_Path.Complete(origin)) {
             // Too soon
@@ -251,6 +256,11 @@ void SimpleActor::SetPath(SimpleEntity *pDestNode, const char *description, int 
 
 void SimpleActor::SetPathWithinDistance(Vector vDestPos, char *description, float fMaxPath, int iMaxDirtyTime)
 {
+    if (static_cast<Actor *>(this)->CoopPerchHold()) {
+        ClearPath(); // HZM coop [bug-13692] he stays on his perch
+        return;
+    }
+
     if (PathExists()) {
         if (level.inttime < iMaxDirtyTime + m_Path.Time()) {
             // Too soon

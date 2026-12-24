@@ -1317,6 +1317,7 @@ public:
     // Guards every BecomeTurretGuy() call site, because that function rewrites the think map and
     // one call from anywhere permanently ends the machinegunner behaviour.
     bool        CoopMannedTurretHold(void);
+    bool CoopPerchHold(void); // [sofix] a fixed leash of at most 16u: he stays on his spot, no path at all
     // [user 2026-08-10] E2: resolve the player actually collided with (mm->touchents), not client 0;
     // and hold BecomeTurretGuy for an actor running a scripted animation.
     Player     *CoopBumpPlayer(mmove_t *mm);

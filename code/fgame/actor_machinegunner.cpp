@@ -65,6 +65,13 @@ void Actor::Begin_MachineGunner(void)
     m_csMood     = STRING_ALERT;
     m_csIdleMood = STRING_NERVOUS;
 
+    if (gi.Cvar_Get("sv_hzmMgHandLog", "0", 0)->integer >= 3) {
+        Com_Printf(
+            "^~^~^ MGTHINK actor %d gunner think begins t %.3f gun %d owner %d\n", entnum, level.time,
+            m_pTurret ? m_pTurret->entnum : -1, m_pTurret && m_pTurret->GetOwner() ? m_pTurret->GetOwner()->entnum : -1
+        );
+    }
+
     if (!m_pTurret) {
         Com_Printf(
             "^~^~^ Actor (entnum %d, radnum %d, targetname '%s') has no turret specified\n",

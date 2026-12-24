@@ -78,6 +78,10 @@ void Actor::FinishedAnimation_Anim(void)
         m_csAnimScript = STRING_ANIM_CONTINUE_LAST_ANIM_SCR;
     } else {
         SetThinkIdle(THINK_IDLE);
+        // HZM coop [bug-13817] a scripted clip's end put the idle think in (sv_hzmMgHandLog 3)
+        if (gi.Cvar_Get("sv_hzmMgHandLog", "0", 0)->integer >= 3) {
+            Com_Printf("^~^~^ MGTHINK actor %d clip end -> idle think t %.3f\n", entnum, level.time);
+        }
     }
 
     Unregister(STRING_ANIMDONE);
