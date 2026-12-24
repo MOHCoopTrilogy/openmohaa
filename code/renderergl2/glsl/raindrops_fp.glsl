@@ -162,7 +162,9 @@ void main()
 		}
 		float m  = clamp(s.z, 0.0, 1.0);
 		// a strong small lens: a drop before the dark ground holds a bit of the sky above it, upside down
-		vec3  c1 = texture2D(u_TextureMap, var_TexCoords - s.xy * vec2(1.0 / aspect, 1.0) * 0.150 * m).rgb;
+		vec3  c1 = texture2D(u_TextureMap, var_TexCoords - s.xy * vec2(1.0 / aspect, 1.0) * 0.080 * m).rgb;
+		// a drop on a lamp catches its light: what it bends in from the dark beside it must not punch a hole into the lamp
+		c1 = max(c1, texture2D(u_TextureMap, var_TexCoords).rgb * (1.0 - 0.15 * m));
 		// before an even sky a lens alone cannot be seen: its rim is dark, darkest above, its lower half gathers light and it
 		// carries a small light spot. All in proportion to what is behind it, so that no drop glows on a dark map
 		float q  = length(s.xy) / max(m, 0.10);
