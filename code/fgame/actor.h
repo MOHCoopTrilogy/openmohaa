@@ -1758,7 +1758,6 @@ public:
     void             EventSetNoFaceWall(Event *ev); // HZM coop [flgroups]
     void             EventCoopMgHand(Event *ev);    // HZM coop [eng102-mg]
     void             EventCoopMgHandGun(Event *ev); // HZM coop [eng102-mg]
-    bool             CoopHandHoldsGun(void);        // HZM coop [fl110 bug-13817]
     void             EventCoopFaceAnim(Event *ev); // HZM coop [flface]
     void             CoopFaceUpdate(void);         // HZM coop [flface]
     void             EventGetBalconyHeight(Event *ev);

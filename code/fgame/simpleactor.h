@@ -206,7 +206,6 @@ public:
     // HZM coop [fl-root-eng] converted disc soldier on a disc map: the disc's root rule + its 10-tick linear crossfade
     bool                CoopDiscRootGate(void);
     float               CoopCrossblendTime(void);
-    virtual bool        CoopHandHoldsGun(void) { return false; } // HZM coop [fl110 bug-13817] Actor overrides
     bool                CoopRootSlotOk(int slot) const override;
     dtiki_t            *m_pCoopRootTiki;
     int                 m_iCoopRootCvarMod;

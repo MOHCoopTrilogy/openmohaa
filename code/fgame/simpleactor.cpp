@@ -856,11 +856,7 @@ bool SimpleActor::CoopDiscRootGate(void)
 
 float SimpleActor::CoopCrossblendTime(void)
 {
-    if (!CoopDiscRootGate()) {
-        return m_fCrossblendTime;
-    }
-    // HZM coop [fl110 bug-13817] no blend while his hand holds a mounted gun (Actor::CoopHandHoldsGun)
-    return CoopHandHoldsGun() ? 0.0f : 10.0f / 60.0f;
+    return CoopDiscRootGate() ? 10.0f / 60.0f : m_fCrossblendTime;
 }
 
 bool SimpleActor::CoopRootSlotOk(int slot) const
