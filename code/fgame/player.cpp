@@ -3384,14 +3384,6 @@ void Player::Respawn(Event *ev)
 
         FreeInventory();
 
-        // HZM [bug-13968] - Init only ends the spectating through InitDeathmatch, which it skips while the live g_gametype
-        // is 0 (the coop changeGameType window above). Every engine respawn path calls EndSpectator before it posts this
-        // event; the script 'respawn' command does not, so a player deployed by script while the man before him got his
-        // kit had a body and a kit but stayed a spectator for good. Same condition as InitDeathmatch.
-        if (g_gametype->integer == GT_SINGLE_PLAYER && m_bSpectator && AllowTeamRespawn()) {
-            EndSpectator();
-        }
-
         // Save the previous vote value
         bOldVoted = client->ps.voted;
         Init();
