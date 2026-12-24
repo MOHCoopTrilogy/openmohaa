@@ -2549,7 +2549,9 @@ void TurretGun::AI_TurretBeginUsed(Sentient *pEnt)
     edict->r.ownerNum = pEnt->entnum;
     m_bHadOwner       = true;
 
-    Sound(sPickupSound);
+    if (sPickupSound.length()) { // HZM coop [sofix 2026-12-23] a gun without one (the disc guns) is no missing sound
+        Sound(sPickupSound);
+    }
 
     current_attachToTag = "";
     ForceIdle();
@@ -2569,7 +2571,9 @@ void TurretGun::P_TurretBeginUsed(Player *pEnt)
     m_bHadOwner       = true;
     m_bCoopDryLatch   = false;   // HZM coop [left gun]
 
-    Sound(sPickupSound);
+    if (sPickupSound.length()) { // HZM coop [sofix 2026-12-23] a gun without one (the disc guns) is no missing sound
+        Sound(sPickupSound);
+    }
     // HZM coop [sndhooks101] the player's own mount sound (European Assault WpnMount_PC_MG42): "<model>_mount", the
     // player only - the original has no mount sound for an AI gunner
     {
