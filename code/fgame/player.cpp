@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "entity.h"
 #include "consoleevent.h"
 #include "player.h"
+#include "g_hzmdiag.h" // HZM coop [sofix] sv_hzmHitchLog
 #include "huddraw.h" // HZM coop - grenade-kick hud icon
 #include "worldspawn.h"
 #include "weapon.h"
@@ -22618,7 +22619,12 @@ void Player::InitModelFps(void)
 
     Q_strncpyz(model_replace, "_fps.tik", sizeof(model_name) - (model_replace - model_name));
 
-    m_fpsTiki = gi.modeltiki(model_name);
+    {
+        int iStart = gi.Milliseconds(); // HZM coop [sofix] sv_hzmHitchLog
+
+        m_fpsTiki = gi.modeltiki(model_name);
+        G_HzmHitchNote("fps", model_name, gi.Milliseconds() - iStart);
+    }
 }
 
 void Player::ThinkFPS(void)
