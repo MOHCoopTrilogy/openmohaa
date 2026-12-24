@@ -1834,7 +1834,20 @@ void Weapon::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec3_t forwar
                 VectorCopy(position, vBarrelPos);
             }
 
-            delta      = owner->GunTarget(false, position, weap_or.axis[0]) - position;
+            // HZM coop [sofix 2026-12-23] bug-14004: a stock gun hangs on tag_weapon_right, whose x axis IS the barrel.
+            // The disc-hold copies hang on the hand bone itself (Bip01 L / R Hand), whose x axis lies 14 to 34 degrees
+            // beside the barrel, so GunTarget took the barrel for off target and sent the round along the hand. There
+            // the barrel's direction is the gun's own tag_barrel, drawn through the hand.
+            Vector vBarrelDir = weap_or.axis[0];
+
+            if (!Q_stricmpn(current_attachToTag.c_str(), "Bip01", 5) && this->GetRawTag(GetTagBarrel(), &barrel_or)) {
+                vBarrelDir = vec_zero;
+                for (i = 0; i < 3; i++) {
+                    vBarrelDir += Vector(weap_or.axis[i]) * barrel_or.axis[0][i];
+                }
+            }
+
+            delta      = owner->GunTarget(false, position, vBarrelDir) - position;
             aim_angles = delta.toAngles();
 
             if (forward || right || up) {
