@@ -15,10 +15,14 @@ static cvar_t *r_coopLimbTest = NULL;
 // s.surfaces[25..29], zones 57-62, read on a body and on a severed head. Those zones were never used and an older client
 // skips them. The code is (zone - 57) * 4 + size: 0 = the face destroyed; else 1 + place * 3 + depth, place 0 jaw,
 // 1 left cheek, 2 right cheek, 3 brow, 4 crown, 5 back of the skull; depth 0 skin torn, 1 bone showing, 2 broken open.
+// code 19 = the face destroyed, mirrored: the skull is open on his right instead of his left (the server picks the side
+// that was hit). 20-23 are free.
 #define LIMB_FACE      0x08000000
 #define LIMB_FACE_ZONE 57
 #define LIMB_FACE_ZEND 62
 #define LIMB_FACE_CODE(b) ((((b) & 63) - LIMB_FACE_ZONE) * 4 + (((b) >> 6) & 3))
+#define LIMB_FACE_MIRR 253 // code 19: zone 61, size 3
+#define LIMB_FACE_ALL(b)  ((b) == LIMB_FACE_ZONE || (b) == LIMB_FACE_MIRR)
 #define LIMB_IS_FACE(b)   (((b) & 63) >= LIMB_FACE_ZONE && ((b) & 63) <= LIMB_FACE_ZEND)
 static const char *const s_cutRoots[LIMB_NUM_CUTS][2] = {
     {"Bip01 R UpperArm", "helper Relbow"},
@@ -351,13 +355,15 @@ static byte        s_faceKey[LIMB_NUM_CH]; // the current entity's head stages, 
 static void Limb_FaceKeyAdd(int b)
 {
     int k;
-    if (LIMB_FACE_CODE(b) == 0) {
-        memset(s_faceKey, 0, sizeof(s_faceKey));
-        s_faceKey[0] = LIMB_FACE_ZONE;
+    if (LIMB_FACE_ALL(b)) {
+        if (!LIMB_FACE_ALL(s_faceKey[0])) {
+            memset(s_faceKey, 0, sizeof(s_faceKey));
+            s_faceKey[0] = (byte)b;
+        }
         return;
     }
     for (k = 0; k < LIMB_NUM_CH && s_faceKey[k]; k++) {
-        if (s_faceKey[k] == LIMB_FACE_ZONE || s_faceKey[k] == (byte)b) {
+        if (LIMB_FACE_ALL(s_faceKey[k]) || s_faceKey[k] == (byte)b) {
             return;
         }
     }
@@ -583,7 +589,7 @@ typedef struct {
     qboolean                face;
     float                   k[FACE_RT][FACE_RP];  // this head's skin distance / the reference's, smoothed
     float                   rad[FACE_RT][FACE_RP]; // this head's skin distance (0 = open: the neck)
-    float                  *xyz, *nrm;            // the fitted core, head bone frame
+    float                  *xyz, *nrm;            // the fitted core, head bone frame: FACE_NV as made, then FACE_NV mirrored
 } limbFace_t;
 
 static limbFace_t         s_face[FACE_MAX_FIT];
@@ -744,14 +750,17 @@ static const limbFace_t *Limb_FaceFor(const skelHeaderGame_t *skel)
             }
             memcpy(kk, f->k, sizeof(kk));
         }
-        f->xyz = (float *)ri.Malloc(FACE_NV * 3 * sizeof(float));
-        f->nrm = (float *)ri.Malloc(FACE_NV * 3 * sizeof(float));
-        for (i = 0; i < FACE_NV; i++) {
+        f->xyz = (float *)ri.Malloc(2 * FACE_NV * 3 * sizeof(float));
+        f->nrm = (float *)ri.Malloc(2 * FACE_NV * 3 * sizeof(float));
+        for (i = 0; i < 2 * FACE_NV; i++) {
             vec3_t p;
             float  kv;
+            int    v = i % FACE_NV;
             for (k = 0; k < 3; k++) {
-                p[k]              = s_faceXyz[i * 3 + k] / 512.0f;
-                f->nrm[i * 3 + k] = s_faceNrm[i * 3 + k] / 127.0f;
+                // the mirrored half is fitted to this head's other side: a head need not be the same on both
+                float m           = (i >= FACE_NV && k == 2) ? -1.0f : 1.0f;
+                p[k]              = m * s_faceXyz[v * 3 + k] / 512.0f;
+                f->nrm[i * 3 + k] = m * s_faceNrm[v * 3 + k] / 127.0f;
             }
             Limb_FaceMove(f, p, &f->xyz[i * 3]);
             kv = Limb_FaceAt(f->k, p);
@@ -822,7 +831,7 @@ static void Limb_FacePlan(limbPlan_t *p, const skelHeaderGame_t *skel, const lim
 
     for (k = 0; k < LIMB_NUM_CH && f->face; k++) {
         limbCrater_t *Z    = &p->z[k];
-        qboolean      all  = (qboolean)(s_key[0] == LIMB_FACE_ZONE);
+        qboolean      all  = (qboolean)LIMB_FACE_ALL(s_key[0]);
         int           code = all ? 0 : LIMB_FACE_CODE(s_key[k]), h = all ? k : 2;
 
         if (all ? k >= 3 : !s_key[k]) {
@@ -834,10 +843,14 @@ static void Limb_FacePlan(limbPlan_t *p, const skelHeaderGame_t *skel, const lim
         Z->size    = h;
         Z->floorSf = NULL; // no bowl: the core or the relief is what lies behind it
         if (all || code == 3) {
-            float kv = Limb_FaceAt(f->k, s_faceHole[h].c);
+            float  kv, m = s_key[0] == LIMB_FACE_MIRR ? -1.0f : 1.0f;
+            vec3_t hc, ho;
 
-            Limb_FaceMove(f, s_faceHole[h].c, Z->c);
-            Limb_FaceMove(f, s_faceHole[h].o0, Z->o0);
+            VectorSet(hc, s_faceHole[h].c[0], s_faceHole[h].c[1], s_faceHole[h].c[2] * m);
+            VectorSet(ho, s_faceHole[h].o0[0], s_faceHole[h].o0[1], s_faceHole[h].o0[2] * m);
+            kv = Limb_FaceAt(f->k, hc);
+            Limb_FaceMove(f, hc, Z->c);
+            Limb_FaceMove(f, ho, Z->o0);
             Z->ra = s_faceHole[h].ra * kv;
             Z->r  = s_faceHole[h].r * kv;
         } else {
@@ -863,7 +876,7 @@ static qboolean Limb_FaceInner(const limbFace_t *f, const limbPlan_t *pl, const 
     float    R = Limb_FaceAt(f->rad, p), q, x;
     vec3_t   d;
     int      k;
-    qboolean all = (qboolean)(pl->key[0] == LIMB_FACE_ZONE);
+    qboolean all = (qboolean)LIMB_FACE_ALL(pl->key[0]);
 
     VectorSubtract(p, s_faceMid, d);
     if (d[1] < 1.5f || R < 1.0f || R - VectorLength(d) < 0.9f) {
@@ -3071,8 +3084,9 @@ static int Limb_FaceCore(skelHeaderGame_t *skel, unsigned int baseIndex)
         return 0;
     }
     for (k = 0; k < LIMB_NUM_CH && s_faceKey[k]; k++) {
-        int code = LIMB_FACE_CODE(s_faceKey[k]);
+        int code = LIMB_FACE_CODE(s_faceKey[k]), mir = s_faceKey[k] == LIMB_FACE_MIRR ? FACE_NV * 3 : 0;
 
+        if (mir) code = 0;
         if (code != 0 && code != 3) {
             n += Limb_RelEmit(f, &B, (code - 1) / 3, (code - 1) % 3, baseIndex + n);
             continue;
@@ -3082,14 +3096,14 @@ static int Limb_FaceCore(skelHeaderGame_t *skel, unsigned int baseIndex)
             break;
         }
         for (i = 0; i < FACE_NV; i++) {
-            const float *q = &f->nrm[i * 3];
+            const float *q = &f->nrm[mir + i * 3];
             vec3_t       nw, p;
 
             for (j = 0; j < 3; j++) {
                 nw[j] = q[0] * B.M[0][j] + q[1] * B.M[1][j] + q[2] * B.M[2][j];
             }
             VectorNormalize(nw);
-            Limb_ToModel(&B, &f->xyz[i * 3], p);
+            Limb_ToModel(&B, &f->xyz[mir + i * 3], p);
             VectorCopy(p, tess.xyz[first + i]);
             tess.xyz[first + i][3] = 1.0f;
             LIMB_SET_NORMAL(first + i, nw);
@@ -3101,7 +3115,7 @@ static int Limb_FaceCore(skelHeaderGame_t *skel, unsigned int baseIndex)
             if (code == 3 && (s_faceXyz[t[0] * 3] > 6.8f * 512 || s_faceXyz[t[1] * 3] > 6.8f * 512 || s_faceXyz[t[2] * 3] > 6.8f * 512)) {
                 continue; // the broken jaw: nothing above the palate
             }
-            for (j = 0; j < 3; j++) tess.indexes[baseIndex + n++] = first + t[j];
+            for (j = 0; j < 3; j++) tess.indexes[baseIndex + n++] = first + t[mir ? 2 - j : j]; // mirrored: turned round
         }
         tess.numVertexes += FACE_NV;
     }
