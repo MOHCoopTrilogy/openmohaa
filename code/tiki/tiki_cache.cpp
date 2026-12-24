@@ -308,6 +308,11 @@ void *TIKI_GetSkeletor(dtiki_t *tiki, int entnum)
     int         i;
     int         index;
 
+    // HZM coop [bug-14058] no model, no skeleton (skeletor_c read a null tiki and closed the game)
+    if (!tiki) {
+        return NULL;
+    }
+
     if (entnum == ENTITYNUM_NONE) {
         if (!tiki->skeletor) {
             tiki->skeletor = new skeletor_c(tiki);

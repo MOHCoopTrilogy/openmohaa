@@ -1810,6 +1810,11 @@ R_UpdatePoseInternal
 */
 void R_UpdatePoseInternal(refEntity_t *model)
 {
+    // HZM coop [bug-14058] no model yet (see CG_GetOrigin): nothing to pose
+    if (!model->tiki) {
+        return;
+    }
+
     if (model->entityNumber != ENTITYNUM_NONE) {
         if (tr.skel_index[model->entityNumber] == tr.frame_skel_index) {
             return;
@@ -1834,6 +1839,11 @@ RE_ForceUpdatePose
 */
 void RE_ForceUpdatePose(refEntity_t *model)
 {
+    // HZM coop [bug-14058] no model yet (see CG_GetOrigin): nothing to pose
+    if (!model->tiki) {
+        return;
+    }
+
     if (model->entityNumber != ENTITYNUM_NONE) {
         tr.skel_index[model->entityNumber] = tr.frame_skel_index;
     }
@@ -1855,6 +1865,13 @@ RE_TIKI_Orientation
 */
 orientation_t RE_TIKI_Orientation(refEntity_t *model, int tagnum)
 {
+    // HZM coop [bug-14058] no model: the entity's own origin and axis
+    if (!model->tiki) {
+        orientation_t none = {};
+        none.axis[0][0] = none.axis[1][1] = none.axis[2][2] = 1.0f;
+        return none;
+    }
+
     // HZM coop - RAGDOLL Hook B: the single funnel for every client tag consumer
     // (attachments: stump/eyeball/wound props/drips/holstered weapons). Flagged
     // entities serve orientations from the override so attachments ride the ragdoll.

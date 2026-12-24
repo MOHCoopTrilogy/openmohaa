@@ -912,13 +912,35 @@ void CG_GetOrigin(centity_t *cent, vec3_t origin)
         orientation_t or ;
         refEntity_t *parent;
 
+        // HZM coop [bug-14058] the client closed here (0xc0000005): CG_General puts an entity into the scene also when its
+        // model is not known yet - the snapshot can come before the configstring with the model's name while many
+        // commands wait (a new player's first promotion) - and something attached to it asked for a tag of no model.
+        // Without a parent that has a model the entity is heard where it is itself (it used to stay uninitialised).
+        VectorCopy(cent->lerpOrigin, origin);
+
         parent = cgi.R_GetRenderEntity(cent->currentState.parent);
 
         if (!parent) {
             return;
         }
 
-        cgi.R_Model_GetHandle(parent->hModel);
+        if (!parent->tiki) {
+            static int s_told = 0;
+
+            if (s_told < 16) {
+                const entityState_t *ps = &cg_entities[cent->currentState.parent].currentState;
+
+                s_told++;
+                cgi.Printf(
+                    "^~^~^ NOMODEL ent=%d type=%d model=%d \"%s\" on parent=%d type=%d solid=%d model=%d \"%s\" handle=%d\n",
+                    cent->currentState.number, cent->currentState.eType, cent->currentState.modelindex,
+                    CG_ConfigString(CS_MODELS + cent->currentState.modelindex), ps->number, ps->eType, ps->solid,
+                    ps->modelindex, ps->solid == SOLID_BMODEL ? "brush" : CG_ConfigString(CS_MODELS + ps->modelindex),
+                    parent->hModel);
+            }
+            return;
+        }
+
         or = cgi.TIKI_Orientation(parent, cent->currentState.tag_num);
 
         VectorCopy(parent->origin, origin);

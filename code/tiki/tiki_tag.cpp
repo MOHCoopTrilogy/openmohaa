@@ -83,7 +83,7 @@ qboolean TIKI_IsOnGroundInternal(dtiki_t *tiki, int entnum, int tagnum, float th
     }
 
     skeletor = (skeletor_c *)TIKI_GetSkeletor(tiki, entnum);
-    return skeletor->IsBoneOnGround(tagnum, threshold);
+    return skeletor && skeletor->IsBoneOnGround(tagnum, threshold);
 }
 
 /*
@@ -124,6 +124,11 @@ void TIKI_SetPoseInternal(
 )
 {
     skeletor_c *skel = (skeletor_c *)skeletor;
+
+    if (!skel) {
+        return;
+    }
+
     skel->SetPose(frameInfo, bone_tag, bone_quat, actionWeight, numControllers);
 }
 
@@ -135,7 +140,7 @@ TIKI_GetRadiusInternal
 float TIKI_GetRadiusInternal(dtiki_t *tiki, int entnum, float scale)
 {
     skeletor_c *skeletor = (skeletor_c *)TIKI_GetSkeletor(tiki, entnum);
-    return skeletor->GetRadius() * tiki->load_scale * scale;
+    return !skeletor ? 0.0f : skeletor->GetRadius() * tiki->load_scale * scale;
 }
 
 /*
@@ -146,6 +151,11 @@ TIKI_GetCentroidRadiusInternal
 float TIKI_GetCentroidRadiusInternal(dtiki_t *tiki, int entnum, float scale, float *centroid)
 {
     skeletor_c *skeletor = (skeletor_c *)TIKI_GetSkeletor(tiki, entnum);
+    if (!skeletor) {
+        VectorClear(centroid);
+        return 0.0f;
+    }
+
     return skeletor->GetCentroidRadius(centroid) * tiki->load_scale * scale;
 }
 
@@ -294,6 +304,10 @@ TIKI_GetFrameInternal
 void TIKI_GetFrameInternal(dtiki_t *tiki, int entnum, skelAnimFrame_t *newFrame)
 {
     skeletor_c *skeletor = (skeletor_c *)TIKI_GetSkeletor(tiki, entnum);
+    if (!skeletor) {
+        return;
+    }
+
     skeletor->GetFrame(newFrame);
     TIKI_PoseCheck(tiki, entnum, newFrame);
 }
@@ -306,5 +320,7 @@ TIKI_SetEyeTargetPos
 void TIKI_SetEyeTargetPos(dtiki_t *tiki, int entnum, vec3_t pos)
 {
     skeletor_c *skeletor = (skeletor_c *)TIKI_GetSkeletor(tiki, entnum);
-    skeletor->SetEyeTargetPos(pos);
+    if (skeletor) {
+        skeletor->SetEyeTargetPos(pos);
+    }
 }

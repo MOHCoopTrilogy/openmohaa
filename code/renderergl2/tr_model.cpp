@@ -3930,6 +3930,11 @@ R_UpdatePoseInternal
 */
 void R_UpdatePoseInternal(refEntity_t *model)
 {
+    // HZM coop [bug-14058] no model yet (see CG_GetOrigin): nothing to pose
+    if (!model->tiki) {
+        return;
+    }
+
     if (model->entityNumber != ENTITYNUM_NONE) {
         // ^~^~^ SKELDIAG: record the pose decision for the frontend trace line.
         g_skeldiagPoseFrameIdx = tr.frame_skel_index;
@@ -3963,6 +3968,11 @@ RE_ForceUpdatePose
 */
 void RE_ForceUpdatePose(refEntity_t *model)
 {
+    // HZM coop [bug-14058] no model yet (see CG_GetOrigin): nothing to pose
+    if (!model->tiki) {
+        return;
+    }
+
     if (model->entityNumber != ENTITYNUM_NONE) {
         tr.skel_index[model->entityNumber] = tr.frame_skel_index;
     }
@@ -3984,6 +3994,13 @@ RE_TIKI_Orientation
 */
 orientation_t RE_TIKI_Orientation(refEntity_t *model, int tagnum)
 {
+    // HZM coop [bug-14058] no model: the entity's own origin and axis
+    if (!model->tiki) {
+        orientation_t none = {};
+        none.axis[0][0] = none.axis[1][1] = none.axis[2][2] = 1.0f;
+        return none;
+    }
+
     // HZM coop - RAGDOLL Hook B (gl2 lockstep): serve tag orientations from the override
     orientation_t coopOr;
     if (R_RagdollGetOrientation(model->entityNumber, model->tiki, tagnum, model->scale, &coopOr)) {
