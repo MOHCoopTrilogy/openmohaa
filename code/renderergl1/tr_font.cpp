@@ -740,6 +740,11 @@ void R_DrawString(fontheader_t* font, const char* text, float x, float y, int ma
     float curX, curY;
     float curHeight;
     
+    // HZM coop [bug-14051] a HUD line asked for before cgame loaded its fonts (the screen is refreshed while a map loads)
+    if (!font || !text) {
+        return;
+    }
+
     if (!font->numPages) {
         if (font->sgl[0]) {
             R_DrawString_sgl(font->sgl[0], text, x, y, maxlen, pvVirtualScreen);
@@ -923,6 +928,9 @@ void R_DrawFloatingString_sgl(fontheader_sgl_t* font, const char* text, const ve
 }
 
 void R_DrawFloatingString(fontheader_t* font, const char* text, const vec3_t org, const vec4_t color, float scale, int maxlen) {
+    if (!font || !font->sgl[0] || !text) { // [bug-14051]
+        return;
+    }
     return R_DrawFloatingString_sgl(font->sgl[0], text, org, color, scale, maxlen);
 }
 
@@ -980,6 +988,10 @@ float R_GetFontStringWidth(const fontheader_t* font, const char* s)
     int code;
     fontchartable_t* ct;
     float width = 0.f;
+
+    if (!font || !s) { // [bug-14051]
+        return 0.f;
+    }
 
     if (!font->numPages) {
         return R_GetFontStringWidth_sgl(font->sgl[0], s);
