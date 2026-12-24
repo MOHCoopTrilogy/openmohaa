@@ -977,8 +977,6 @@ void G_RunFrame(int levelTime, int frameTime)
         // HZM coop [shrapnel] queued fragment pocks, a few a frame (weaputils.cpp CoopShrapnelFlush)
         extern void CoopShrapnelFlush(void);
         CoopShrapnelFlush();
-        extern void CoopGoreHeadTierTick(void);
-        CoopGoreHeadTierTick();
 
         level.framenum++;
 

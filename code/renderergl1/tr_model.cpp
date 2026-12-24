@@ -952,7 +952,6 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
         int       limbMask = R_LimbMaskFor(ent); // HZM coop dismember C0: 0 = nothing below changes
         shader_t *limbCap  = limbMask ? R_LimbCapShader() : NULL;
         shader_t *limbBlood = limbMask ? R_LimbBloodShader() : NULL;
-        shader_t *limbCore  = limbMask ? R_LimbCoreShader(skelmodel, limbMask) : NULL; // a destroyed face: once per head mesh
         surface = skelmodel->pSurfaces;
         for (i = 0; i < skelmodel->numSurfaces; i++, dsurf++, bsurf++, surface = surface->pNext) {
             if (*bsurf & 4) {
@@ -983,10 +982,6 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
                 // Nothing is lost: zero TIKIs in AA/SH/BT ask for crossfade and no script sets it,
                 // so this branch has never executed in this game.
                 R_AddDrawSurf((surfaceType_t *)surface, shader, 0);
-                if (limbCore) {
-                    R_AddDrawSurf((surfaceType_t *)surface, limbCore, 0);
-                    limbCore = NULL;
-                }
                 if (limbCap && R_LimbSurfaceHasCap(skelmodel, surface, limbMask)) {
                     R_AddDrawSurf((surfaceType_t *)surface, limbCap, 0); // the stump caps (same surface)
                     if (limbBlood) {
