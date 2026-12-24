@@ -2129,7 +2129,8 @@ void UIFakkLabel::Draw(void)
         attachHandle2,
         attachTag2,
         NULL,
-        fitBoxAspect
+        fitBoxAspect,
+        m_rendermodelfit ? true : false
     );
     cl_uiDragSpin = 0.0f;
 
@@ -2204,7 +2205,7 @@ void UIFakkLabel::DrawOrbit(qhandle_t handle, const vec3_t angles, const vec4_t 
     VectorClear(zero);
     CL_Draw3DModel(
         m_screenframe.pos.x, m_screenframe.pos.y, w, h, handle, origin, rotoff, zero, zero, (float *)color, anim,
-        0, NULL, 0, NULL, (const vec3_t *)ax
+        0, NULL, 0, NULL, (const vec3_t *)ax, 0.0f, true
     );
 }
 

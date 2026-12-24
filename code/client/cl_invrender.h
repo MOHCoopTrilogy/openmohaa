@@ -120,7 +120,8 @@ void CL_Draw3DModel(
     qhandle_t attachModel2 = 0,     // HZM coop: 2nd optional model composited onto attachTag2 (weapon in hand)
     const char *attachTag2 = NULL,
     const vec3_t *axisIn = NULL,    // HZM v1.10.63 weapon viewer: the model's axis as a whole matrix (orbit spin x tilt x base pose); NULL = from `angle`
-    float fitBoxAspect = 0.0f       // HZM v1.10.66 armoryfix: the box's width / height at the tuned screen aspect (modelfitaspect); 0 = off
+    float fitBoxAspect = 0.0f,      // HZM v1.10.66 armoryfix: the box's width / height at the tuned screen aspect (modelfitaspect); 0 = off
+    bool  bStudioLight = false      // HZM bug-14063: lit as in the main menu, whatever map the player is on
 );
 
 void     UI_DoInventory(qboolean activate_mouse);
