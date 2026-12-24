@@ -6520,7 +6520,7 @@ void Sentient::CoopGoreHeadHit(
     }
     place = CoopGoreHeadPlace(position);
     if (stage == 4) {
-        CoopGoreHeadStage(4, attacker, vec_zero, 0);
+        CoopGoreHeadStage(4, attacker, vec_zero, 1); // his cap or helmet goes with it, there is no crown left to hold it
     } else if (stage && location == HITLOC_HEAD) { // a round on a helmet he still wears tells later, not through the steel
         CoopGoreHeadOpen(place, stage - 1);
     }
@@ -8436,7 +8436,13 @@ void Sentient::EventPopHelmet(Event *ev)
             away = Vector(oWorldTag.axis[1][0], oWorldTag.axis[1][1], 0); // head down: off to the side
         }
         away.normalize();
-        obj->setOrigin(Vector(oWorldTag.origin) + away * 4.0f + Vector(0, 0, 3));
+        {
+            // his head lies in the dirt: found from above, or the cap starts inside a rise in the ground and never moves
+            Vector  start = Vector(oWorldTag.origin) + away * 4.0f + Vector(0, 0, 3);
+            trace_t tr    = G_Trace(start + Vector(0, 0, 20), obj->mins, obj->maxs, start, obj, obj->edict->clipmask, qfalse, "CoopPopHeadgear");
+
+            obj->setOrigin(tr.startsolid ? start + Vector(0, 0, 8) : Vector(tr.endpos) + Vector(0, 0, 1));
+        }
         obj->velocity = away * (130.0f + crandom() * 30.0f) + Vector(0, 0, 120.0f);
     }
 }
