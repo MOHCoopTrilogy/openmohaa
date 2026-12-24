@@ -837,6 +837,7 @@ void G_RunFrame(int levelTime, int frameTime)
         // so that we can affect the physics immediately
         L_ProcessPendingEvents();
 
+        hitch.Part("events");
         Director.AllowPause(true);
         Director.Pause();
         Director.SetTime(level.inttime);
@@ -864,9 +865,11 @@ void G_RunFrame(int levelTime, int frameTime)
             }
         }
 
+        hitch.Part("preanim");
         g_iInThinks++;
         Director.Unpause();
         g_iInThinks--;
+        hitch.Part("scripts");
 
         // Process any pending events that got posted during the script code
         L_ProcessPendingEvents();
@@ -880,6 +883,7 @@ void G_RunFrame(int levelTime, int frameTime)
         PathManager.ShowNodes();
 
         G_Navigation_Frame();
+        hitch.Part("nav");
 
         showentnums = (sv_showentnums->integer && (g_gametype->integer == GT_SINGLE_PLAYER || sv_cheats->integer));
 
@@ -907,6 +911,7 @@ void G_RunFrame(int levelTime, int frameTime)
         }
 
         G_BotFrame();
+        hitch.Part("bots");
 
         for (edict = active_edicts.next; edict != &active_edicts; edict = edict->next) {
             for (num = edict->s.parent; num != ENTITYNUM_NONE; num = g_entities[num].s.parent) {
@@ -915,12 +920,16 @@ void G_RunFrame(int levelTime, int frameTime)
                 }
 
                 processed[num] = processedFrameID;
+                int iBegin     = hitch.Now();
                 G_AddGEntity(&g_entities[num], showentnums);
+                hitch.Ent(num, iBegin);
             }
 
             if (processed[edict - g_entities] != processedFrameID) {
                 processed[edict - g_entities] = processedFrameID;
+                int iBegin                    = hitch.Now();
                 G_AddGEntity(edict, showentnums);
+                hitch.Ent(edict - g_entities, iBegin);
             }
         }
 
@@ -939,8 +948,10 @@ void G_RunFrame(int levelTime, int frameTime)
         g_iInThinks--;
         g_bBeforeThinks = qfalse;
 
+        hitch.Part("entities");
         // Process any pending events that got posted during the physics code.
         L_ProcessPendingEvents();
+        hitch.Part("events2");
         level.DoEarthquakes();
 
         // build the playerstate_t structures for all players

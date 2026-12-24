@@ -483,8 +483,12 @@ static long long iHzmLastFrameCpu;
 
 G_HzmHitchFrame::G_HzmHitchFrame()
 {
-    iStart = gi.Milliseconds();
-    iCpu   = HzmThreadCpuMs();
+    iStart    = gi.Milliseconds();
+    iPart     = iStart;
+    iWorst    = 0;
+    iWorstEnt = -1;
+    parts[0]  = 0;
+    iCpu      = HzmThreadCpuMs();
     if (iHzmLastFrameEnd && iStart - iHzmLastFrameEnd >= 400) {
         G_HzmHitchNote("between-frames cpu", va("%d", (int)(iCpu - iHzmLastFrameCpu)), iStart - iHzmLastFrameEnd);
     }
@@ -494,7 +498,41 @@ G_HzmHitchFrame::~G_HzmHitchFrame()
 {
     iHzmLastFrameEnd = gi.Milliseconds();
     iHzmLastFrameCpu = HzmThreadCpuMs();
-    if (iHzmLastFrameEnd - iStart >= 100) {
-        G_HzmHitchNote("frame cpu", va("%d", (int)(iHzmLastFrameCpu - iCpu)), iHzmLastFrameEnd - iStart);
+    if (iHzmLastFrameEnd - iStart >= 60) {
+        const char *szEnt = iWorstEnt >= 0 && g_entities[iWorstEnt].entity
+                              ? g_entities[iWorstEnt].entity->getClassname()
+                              : "-";
+        Part("rest");
+        G_HzmHitchNote(
+            "frame cpu",
+            va("%d%s | slowest %d %s %d", (int)(iHzmLastFrameCpu - iCpu), parts, iWorstEnt, szEnt, iWorst),
+            iHzmLastFrameEnd - iStart
+        );
+    }
+}
+
+void G_HzmHitchFrame::Part(const char *name)
+{
+    int    now = gi.Milliseconds();
+    size_t len = strlen(parts);
+
+    if (now - iPart >= 5) {
+        Com_sprintf(parts + len, sizeof(parts) - len, " %s %d", name, now - iPart);
+    }
+    iPart = now;
+}
+
+int G_HzmHitchFrame::Now() const
+{
+    return gi.Milliseconds();
+}
+
+void G_HzmHitchFrame::Ent(int iEnt, int iBegin)
+{
+    int ms = gi.Milliseconds() - iBegin;
+
+    if (ms > iWorst) {
+        iWorst    = ms;
+        iWorstEnt = iEnt;
     }
 }
