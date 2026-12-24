@@ -34,6 +34,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "weapon.h"
 #include "trigger.h"
 #include "g_bot.h" // [bot door jam] G_IsBot
+#include "doors.h" // [covaware] auto cover never takes a door
+#include <chrono>  // [covaware] coop_coverProbe cost
 #include "scriptmaster.h"
 #include "scriptexception.h"
 #include "navigate.h"
@@ -2613,6 +2615,16 @@ Player::Player()
     m_iCoopBleedFlare     = 0;
     m_fCoopCoverAutoDwell = 0.0f; // HZM coop [user 2026-08-09] auto-cover dwell/backoff
     m_fCoopCoverAutoLast  = 0.0f; // [bug-3560]
+    m_fCoopCovDangerT     = -99.0f; // HZM coop [covaware]
+    m_vCoopCovDangerPos   = vec_zero;
+    m_bCoopCovDangerDir   = false;
+    m_fCoopCovFireT       = -99.0f;
+    m_fCoopCovSeenT       = -99.0f;
+    m_fCoopCovGlanceT     = 0.0f;
+    m_iCoopCovGlance      = 0;
+    m_fCoopCovUseT        = -99.0f;
+    m_bCoopCovLeft        = false;
+    m_vCoopCovLeft        = vec_zero;
     m_vCoopRecoilOwed     = Vector(0, 0, 0);
     CoopResetRecoilPattern(); // HZM coop [recoil]
     m_iCoopRecoilPatSent  = -1;
@@ -12533,6 +12545,7 @@ void Player::ArmorDamage(Event *ev)
     }
 
     m_iNumHitsTaken++;
+    CoopCoverDangerFrom(ev->GetEntity(1), mod); // [covaware] auto cover: he is being hit
 
     Sentient::ArmorDamage(ev);
 
@@ -14602,6 +14615,12 @@ void Player::EventCoopSetCover(Event *ev)
 {
     m_bCoopCoverRequested = ev->GetInteger(1) ? true : false;
     m_bCoopCoverAutoReq   = false; // HZM coop cover v3 - the key is a deliberate request
+    if (!m_bCoopCoverRequested && (m_bCoopCoverWall || m_bCoopCoverLow)
+        && gi.Cvar_Get("coop_coverAutoAware", "1", 0)->integer) {
+        // [covaware] key off = out, before the tick below can take him again on an old dwell
+        m_bCoopCoverRequested = true;
+        CoopCoverClear(0.9f);
+    }
     m_fCoopCoverBadTime   = 0.0f;
 
     TickCoopCover();
@@ -20497,6 +20516,11 @@ void Player::CoopCoverClear(float fRetryDelay)
         m_fCoopCoverAutoDwell = 0.0f;
         m_fCoopCoverAutoRetry = level.time + fRetryDelay;
     }
+    if (m_bCoopCoverWall || m_bCoopCoverLow) {
+        // [covaware] auto cover leaves this spot alone until he has moved away from it
+        m_bCoopCovLeft = true;
+        m_vCoopCovLeft = origin;
+    }
     m_bCoopCoverRequested = false;
     m_bCoopCoverAutoReq   = false;
     m_bCoopCoverWall      = false;
@@ -20593,6 +20617,413 @@ void Player::CoopCoverOffhandTick()
     }
 }
 
+// ================================================================================================
+// HZM coop [covaware 2026-12-22] AUTO COVER KNOWS WHERE HE IS. User, live v1.10.110: "our auto cover system needs a
+// bit of work, when in narrow hallways it will sometimes auto cover you... makes no sense, needs to be more aware".
+// The entry test only asked "is there a wall he walked into", so every stop in a corridor was cover. Auto cover
+// (never the key) now also needs a reason: danger, something to peek round, room to stand in, and cover that is
+// between him and the danger. coop_coverAutoAware 0 = the old rules. Everything here runs only once the dwell time
+// is over, at most every 0.4 s, cheapest test first; coop_coverProbe 1 prints one COVAUTO line per look.
+// ================================================================================================
+#define COVAWARE_MASK  (MASK_PLAYERSOLID & ~(CONTENTS_BODY | CONTENTS_PLAYERCLIP | CONTENTS_NOBOTCLIP))
+#define COVAWARE_CHEST 48.0f
+#define COVAWARE_KNOWN 4 // enemies looked at in one judgement
+
+static int s_iCovTraces; // traces of the judgement under way (probe)
+
+static trace_t CoopCoverRay(const Vector& vFrom, const Vector& vTo, Entity *self, int mask = COVAWARE_MASK)
+{
+    s_iCovTraces++;
+    return G_Trace(vFrom, vec_zero, vec_zero, vTo, self, mask, false, "Player::CoopCoverAutoJudge");
+}
+
+static bool CoopCoverRayClear(const trace_t& tr)
+{
+    return tr.fraction >= 1.0f && !tr.startsolid && !tr.allsolid;
+}
+
+bool Player::CoopCoverHostile(Sentient *pSent)
+{
+    if (!pSent || pSent == this || pSent->health <= 0 || pSent->deadflag || pSent->hidden()
+        || pSent->m_iThreatBias == THREATBIAS_IGNOREME) {
+        return false;
+    }
+    if (pSent->IsSubclassOfPlayer() && g_gametype->integer == GT_FFA) {
+        return true;
+    }
+    return pSent->m_Team != m_Team;
+}
+
+void Player::CoopCoverDangerFrom(Entity *pFrom, int mod)
+{
+    if (pFrom == this) {
+        return;
+    }
+    if (pFrom && pFrom->IsSubclassOfSentient()) {
+        Sentient *pS = static_cast<Sentient *>(pFrom);
+
+        if (pS->m_Team == m_Team && !(pS->IsSubclassOfPlayer() && g_gametype->integer == GT_FFA)) {
+            return;
+        }
+        m_pCoopCovDanger    = pS;
+        m_vCoopCovDangerPos = pS->origin;
+        m_bCoopCovDangerDir = true;
+    } else if (mod == MOD_EXPLOSION || mod == MOD_GRENADE || mod == MOD_ROCKET) {
+        m_pCoopCovDanger    = NULL; // a shell: danger, from nowhere in particular
+        m_bCoopCovDangerDir = false;
+    } else {
+        return; // a fall, a door, fire on the floor
+    }
+    m_fCoopCovDangerT = level.time;
+}
+
+// Twice a second: does he have a living enemy in view? One trace, round robin over the enemies in front of him. By the
+// time he is behind the wall he cannot see them any more, so this has to be remembered from before.
+void Player::CoopCoverGlance()
+{
+    static cvar_t *pAuto = NULL, *pAware = NULL, *pSee = NULL;
+    Vector         vEye, vF;
+    int            i, n = 0;
+    Sentient      *pPick = NULL, *pFirst = NULL;
+
+    if (level.time < m_fCoopCovGlanceT && m_fCoopCovGlanceT < level.time + 1.0f) {
+        return;
+    }
+    m_fCoopCovGlanceT = level.time + 0.5f;
+    if (!pAuto) {
+        pAuto  = gi.Cvar_Get("coop_coverAuto", "1", 0);
+        pAware = gi.Cvar_Get("coop_coverAutoAware", "1", 0);
+        pSee   = gi.Cvar_Get("coop_coverAutoSee", "2048", 0);
+    }
+    if (!pAuto->integer || !pAware->integer || deadflag || IsSpectator() || m_bIsDisguised) {
+        return;
+    }
+    vEye = EyePosition();
+    AngleVectors(GetViewAngles(), vF, NULL, NULL);
+    for (i = 0; i < 2; i++) {
+        for (Sentient *pS = level.m_HeadSentient[i]; pS; pS = pS->m_NextSentient) {
+            Vector vTo;
+            float  fLen;
+
+            if (!CoopCoverHostile(pS)) {
+                continue;
+            }
+            vTo  = pS->centroid - vEye;
+            fLen = vTo.length();
+            if (fLen > pSee->value || fLen < 1.0f || DotProduct(vTo, vF) < 0.5f * fLen) {
+                continue;
+            }
+            if (!pFirst) {
+                pFirst = pS;
+            }
+            if (n++ == m_iCoopCovGlance) {
+                pPick = pS;
+            }
+        }
+    }
+    if (!pPick) {
+        pPick            = pFirst;
+        m_iCoopCovGlance = 0;
+    }
+    m_iCoopCovGlance++;
+    if (pPick && CoopCoverRayClear(CoopCoverRay(vEye, pPick->centroid, this, MASK_CANSEE_NOENTS))) {
+        m_pCoopCovSeen  = pPick;
+        m_fCoopCovSeenT = level.time;
+    }
+}
+
+// Distance along vT (a unit vector along the wall) to the first opening he could peek round, 0 = none in reach. An opening
+// goes at least 40 past the wall's face and is at least 24 wide, so a door set back in its frame, a niche or a
+// pilaster is not one.
+static float CoopCoverOpening(
+    Entity *self, const Vector& vChest, const Vector& vN, const Vector& vT, float fDist, float fClear, float fReach
+)
+{
+    float k;
+
+    for (k = 16.0f; k <= fReach && k <= fClear; k += 8.0f) {
+        Vector vA = vChest + vT * k;
+
+        if (!CoopCoverRayClear(CoopCoverRay(vA, vA - vN * (fDist + 40.0f), self))) {
+            continue;
+        }
+        vA = vChest + vT * (k + 16.0f);
+        if (k + 16.0f > fClear || !CoopCoverRayClear(CoopCoverRay(vA, vA - vN * (fDist + 40.0f), self))) {
+            continue;
+        }
+        vA = vChest + vT * (k + 8.0f);
+        if (CoopCoverRayClear(CoopCoverRay(vA, vA - vN * (fDist + 72.0f), self))) {
+            return k;
+        }
+    }
+    return 0.0f;
+}
+
+// Would a person take this cover? vN = out of the cover, face = the trace that found it. No = say why (probe).
+bool Player::CoopCoverAutoJudge(bool bWall, const Vector& vN, trace_t& face)
+{
+    static cvar_t *pAware = NULL, *pHall, *pEdge, *pTime, *pDist, *pSee, *pAngle, *pBack, *pThin, *pDoor, *pFriend, *pProbe;
+    const char    *why    = NULL;
+    const char    *danger = "none";
+    Vector         vChest = origin + Vector(0, 0, COVAWARE_CHEST);
+    Vector         vT(-vN[1], vN[0], 0);
+    Vector         vKnown[COVAWARE_KNOWN];
+    int            nKnown = 0, nShield = 0, nValid = 0, nNarrow = 0, i;
+    bool           bNoDir = false;
+    float          fDist, fClearL = 0, fClearR = 0, fEdgeL = 0, fEdgeR = 0, fAcross = 0, fDot = 0;
+    std::chrono::steady_clock::time_point t0;
+
+    if (!pAware) {
+        pHall   = gi.Cvar_Get("coop_coverAutoHall", "128", 0);         // narrower than this, wall to wall = a hallway
+        pEdge   = gi.Cvar_Get("coop_coverAutoEdge", "56", 0);          // an opening to peek round within this, either side
+        pTime   = gi.Cvar_Get("coop_coverAutoDanger", "8", 0);         // seconds a shot, a hit or a sighting counts
+        pDist   = gi.Cvar_Get("coop_coverAutoReach", "1200", 0);       // an enemy who is fighting counts unseen inside this
+        pSee    = gi.Cvar_Get("coop_coverAutoSee", "2048", 0);         // an enemy in view counts inside this
+        pAngle  = gi.Cvar_Get("coop_coverAutoAngle", "30", 0);         // he walked at the wall within this many degrees
+        pBack   = gi.Cvar_Get("coop_coverAutoLowBack", "144", 0);      // low cover: a wall this close behind it = furniture
+        pThin   = gi.Cvar_Get("coop_coverAutoThin", "7", 0);           // thinner than this = a door leaf, a railing, a bed end
+        pDoor   = gi.Cvar_Get("coop_coverAutoDoor", "96", 0);          // a door moving within this
+        pFriend = gi.Cvar_Get("coop_coverAutoFriend", "44", 0);        // a friend within this (centre to centre)
+        pProbe  = gi.Cvar_Get("coop_coverProbe", "0", 0);
+        pAware  = gi.Cvar_Get("coop_coverAutoAware", "1", 0);
+    }
+    if (!pAware->integer && !pProbe->integer) {
+        return true;
+    }
+    if (pProbe->integer) {
+        t0 = std::chrono::steady_clock::now();
+    }
+    s_iCovTraces = 0;
+    fDist        = DotProduct(vChest - Vector(face.endpos), vN);
+    if (fDist < 0.0f) { fDist = 0.0f; }
+
+    // ---- what he is doing (no traces) ----
+    if (m_bCoopCovLeft) {
+        why = "left";
+    } else if (level.time - m_fCoopCovUseT < 1.0f || m_bCoopLootHeld) {
+        why = "using";
+    } else if ((bWall || !(client->ps.pm_flags & PMF_DUCKED))
+               && DotProduct(m_vCoopCoverAutoWish, vN) > -cos(DEG2RAD(pAngle->value))) {
+        why = "angle";
+    } else if (face.ent && face.ent->entity && face.ent->entity->isSubclassOf(Door)) {
+        why = "door";
+    }
+
+    // ---- danger: who, and where from ----
+    if (!why) {
+        bool  bAny     = false; // somebody hostile is still alive near enough to matter
+        int   nLooks   = 0;
+        bool  bDangerT = level.time - m_fCoopCovDangerT < pTime->value;
+        float fFar     = pSee->value;
+
+        for (i = 0; i < 2; i++) {
+            for (Sentient *pS = level.m_HeadSentient[i]; pS; pS = pS->m_NextSentient) {
+                bool   bKnown = false;
+                float  fLen;
+                Actor *pA;
+
+                if (!CoopCoverHostile(pS)) {
+                    continue;
+                }
+                fLen = (pS->origin - origin).length();
+                if (fLen < fFar * 2.0f) {
+                    bAny = true;
+                }
+                pA = pS->IsSubclassOfActor() ? static_cast<Actor *>(pS) : NULL;
+                if (bDangerT && pS == m_pCoopCovDanger) {
+                    bKnown = true;
+                    danger = "shot";
+                } else if (pS == m_pCoopCovSeen && level.time - m_fCoopCovSeenT < pTime->value) {
+                    bKnown = true;
+                    danger = "seen";
+                } else if (pA && !m_bIsDisguised && pA->IsAttacking() && pA->m_Enemy
+                           && fabs(pS->origin[2] - origin[2]) < 384.0f
+                           && (fLen < pDist->value
+                               || (pA->m_Enemy == this && level.inttime - pA->m_iLastEnemyVisibleTime < (int)(pTime->value * 1000.0f)
+                                   && fLen < fFar))) {
+                    bKnown = true; // in the fight and near enough to come for him
+                    danger = "near";
+                } else if (!m_bIsDisguised && fLen < fFar && nLooks < 2) {
+                    nLooks++;
+                    if (CoopCoverRayClear(CoopCoverRay(EyePosition(), pS->centroid, this, MASK_CANSEE_NOENTS))) {
+                        bKnown = true;
+                        danger = "view";
+                    }
+                }
+                if (bKnown && nKnown < COVAWARE_KNOWN) {
+                    vKnown[nKnown++] = pS->EyePosition();
+                }
+            }
+        }
+        if (!nKnown && bAny && (bDangerT || level.time - m_fCoopCovFireT < pTime->value)) {
+            // he is being shelled, he is shooting, or the man who shot at him is dead and others are about
+            bNoDir = true;
+            danger = bDangerT ? "hit" : "fire";
+        }
+        if (!nKnown && !bNoDir) {
+            why = "quiet";
+        }
+    }
+
+    // ---- who and what is round him ----
+    if (!why) {
+        int    list[64], n;
+        float  fR = pDoor->value > 48.0f ? pDoor->value : 48.0f;
+        Vector vMins = origin - Vector(fR, fR, 16.0f), vMaxs = origin + Vector(fR, fR, 96.0f);
+        Weapon *w = GetActiveWeapon(WEAPON_MAIN);
+
+        n = gi.AreaEntities(vMins, vMaxs, list, 64);
+        for (i = 0; i < n && !why; i++) {
+            Entity *e = g_entities[list[i]].entity;
+
+            if (!e || e == this) {
+                continue;
+            }
+            if (e->isSubclassOf(Door)) {
+                if (e->velocity.lengthSquared() > 1.0f || e->avelocity.lengthSquared() > 1.0f) {
+                    why = "doormove";
+                } else if (w && w->GetState() == WEAPON_RELOADING) {
+                    why = "doorload";
+                }
+            } else if (e->IsSubclassOfSentient() && e->health > 0 && !e->deadflag && !CoopCoverHostile((Sentient *)e)) {
+                Vector v = e->origin - origin;
+
+                v[2] = 0;
+                if (v.length() < pFriend->value) {
+                    why = "friend";
+                }
+            }
+        }
+    }
+
+    // ---- the place ----
+    if (!why) {
+        // a stair: the floor goes up on one side of him and down on the other, in flat treads
+        static const float ofs[2] = {28.0f, -28.0f};
+        float              h[4];
+        bool               bFlat = true;
+
+        for (i = 0; i < 4 && bFlat; i++) {
+            Vector  vD = origin + (i < 2 ? vT * ofs[i] : vN * (28.0f * (i - 1))) + Vector(0, 0, 30.0f);
+            trace_t tr = CoopCoverRay(vD, vD - Vector(0, 0, 72.0f), this);
+
+            if (tr.startsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.99f) {
+                bFlat = false;
+                break;
+            }
+            h[i] = tr.endpos[2] - origin[2];
+            if (i == 1 && h[0] * h[1] < 0.0f && fabs(h[0]) >= 5.0f && fabs(h[1]) >= 5.0f) {
+                why = "stairs"; // along the wall
+                break;
+            }
+            if (i == 3 && fabs(h[2]) >= 5.0f && fabs(h[3] - h[2]) >= 5.0f && h[2] * h[3] > 0.0f && fabs(h[3]) > fabs(h[2])) {
+                why = "stairs"; // behind him
+            }
+        }
+    }
+    if (!why && pThin->value > 0.0f && face.entityNum == ENTITYNUM_WORLD) {
+        // measured from behind: open air right behind the face, then the back of it. Under 1.5 is not a thickness but
+        // a bare surface (terrain, a curved patch) and says nothing.
+        Vector  vA = origin + Vector(0, 0, bWall ? COVAWARE_CHEST : 36.0f);
+        float   fA = bWall ? fDist : DotProduct(vA - Vector(face.endpos), vN);
+        float   fB = pThin->value + 2.0f;
+        trace_t tr = CoopCoverRay(vA - vN * (fA + fB), vA - vN * (fA - 1.0f), this);
+
+        if (!tr.startsolid && tr.fraction < 1.0f) {
+            float fThick = fB - tr.fraction * (fB + 1.0f);
+
+            if (fThick > 1.5f && fThick < pThin->value) {
+                why = "thin";
+            }
+        }
+    }
+    if (!why && !bWall) {
+        // LOW: a wall right behind it = a table in a hallway, a step, a railing on a landing
+        int nHit = 0;
+
+        for (i = -1; i <= 1; i++) {
+            Vector  vE = origin + vT * (24.0f * i) + Vector(0, 0, 72.0f);
+            trace_t tr = CoopCoverRay(vE, vE - vN * (fDist + pBack->value), this);
+
+            if (CoopCoverRayClear(tr)) {
+                break;
+            }
+            nHit++;
+        }
+        if (nHit == 3) {
+            why = "wallback";
+        }
+    }
+    if (!why && bWall) {
+        trace_t tr;
+
+        tr      = CoopCoverRay(vChest, vChest + vT * 84.0f, this);
+        fClearL = tr.fraction * 84.0f - 4.0f;
+        tr      = CoopCoverRay(vChest, vChest - vT * 84.0f, this);
+        fClearR = tr.fraction * 84.0f - 4.0f;
+        fEdgeL  = CoopCoverOpening(this, vChest, vN, vT, fDist, fClearL, pEdge->value);
+        fEdgeR  = CoopCoverOpening(this, vChest, vN, Vector(0, 0, 0) - vT, fDist, fClearR, pEdge->value);
+        for (i = -2; i <= 2; i++) {
+            float   k   = 40.0f * i;
+            float   fTo = pHall->value - fDist;
+            Vector  vS  = vChest + vT * k;
+
+            if ((k > 0.0f ? k > fClearL : -k > fClearR) || fTo < 1.0f) {
+                continue;
+            }
+            tr = CoopCoverRay(vS, vS + vN * fTo, this);
+            nValid++;
+            if (tr.fraction < 1.0f) {
+                nNarrow++;
+            }
+            if (i == 0) {
+                fAcross = fDist + tr.fraction * fTo;
+            }
+        }
+        if (fAcross < 76.0f && fEdgeL > 0.0f && fEdgeR > 0.0f && nNarrow * 2 <= nValid) {
+            // he stands in the opening itself, his back to the jamb: the other jamb is as short as this one. A wall
+            // that runs on over there is an aisle, and this is a pillar or a locker's end = good cover
+            why = "doorway";
+        } else if (fEdgeL <= 0.0f && fEdgeR <= 0.0f) {
+            why = (nNarrow * 2 > nValid) ? "narrow" : "noedge";
+        }
+    }
+
+    // ---- is it between him and them? ----
+    if (!why && nKnown) {
+        Vector vBody = origin + Vector(0, 0, bWall ? 60.0f : 36.0f);
+
+        for (i = 0; i < nKnown && !why; i++) {
+            Vector vD = vKnown[i] - vBody;
+            float  d;
+
+            vD[2] = 0;
+            vD.normalize();
+            d = DotProduct(vD, vN); // -1 = straight behind the cover, 1 = straight at his front
+            if (i == 0) { fDot = d; }
+            if (d > -0.25f && CoopCoverRayClear(CoopCoverRay(vKnown[i], vBody, this, MASK_CANSEE_NOENTS))) {
+                why = "open"; // he has a clear line to his side or his front
+            } else if (d <= 0.35f) {
+                nShield++;
+            }
+        }
+        if (!why && !nShield && !bNoDir) {
+            why = "faces"; // they are all on this side of the wall, behind something else
+        }
+    }
+
+    if (pProbe->integer) {
+        float us = std::chrono::duration<float, std::micro>(std::chrono::steady_clock::now() - t0).count();
+
+        gi.Printf("^~^~^ COVAUTO t=%.2f type=%s take=%d why=%s aware=%d danger=%s known=%d shield=%d dot=%.2f across=%.0f "
+                  "narrow=%d/%d edge=%.0f/%.0f dist=%.0f ndeg=%.0f org=%.0f %.0f %.0f tr=%d us=%.1f\n",
+                  level.time, bWall ? "wall" : "low", why ? 0 : 1, why ? why : "ok", pAware->integer, danger, nKnown, nShield,
+                  fDot, fAcross, nNarrow, nValid, fEdgeL, fEdgeR, fDist, vectoyaw(vN), origin[0], origin[1], origin[2],
+                  s_iCovTraces, us);
+    }
+    return !why || !pAware->integer;
+}
+
 void Player::TickCoopCover()
 {
     CoopCoverOffhandTick();
@@ -20661,6 +21092,23 @@ void Player::TickCoopCover()
         } else {
             bExitHold = true;
         }
+    }
+
+    // [covaware] what auto cover has to remember between two looks at a wall
+    if (!bBot) {
+        if (last_ucmd.buttons & BUTTON_USE) {
+            m_fCoopCovUseT = level.time;
+        }
+        if (m_bCoopCovLeft) {
+            static cvar_t *pAgain = NULL;
+            Vector         vOff   = origin - m_vCoopCovLeft;
+
+            if (!pAgain) { pAgain = gi.Cvar_Get("coop_coverAutoAgain", "64", 0); }
+            if (vOff.length() >= pAgain->value) {
+                m_bCoopCovLeft = false;
+            }
+        }
+        CoopCoverGlance();
     }
 
     // remember which way the player last walked: auto WALL cover only grabs a wall he walked INTO
@@ -20817,10 +21265,12 @@ void Player::TickCoopCover()
             // ENTRY. WALL: a tall face ahead (walk up, press, turn your back to it) or behind (backed into
             // it) - chest AND head height, so a waist-high wall is never mistaken for a tall one. LOW: a
             // face ahead at crouched chest height with the head line clear over it.
-            Vector vN;
-            bool   bDucked = (client->ps.pm_flags & PMF_DUCKED) ? true : false;
-            int    k;
+            Vector  vN;
+            trace_t tWall;
+            bool    bDucked = (client->ps.pm_flags & PMF_DUCKED) ? true : false;
+            int     k;
 
+            memset(&tWall, 0, sizeof(tWall));
             for (k = 0; k < 2 && !wallValid; k++) {
                 Vector vDir = (k == 0) ? vFwd : (Vector(0, 0, 0) - vFwd);
 
@@ -20832,6 +21282,7 @@ void Player::TickCoopCover()
                     vN.normalize();
                     if (CoopCoverFace(this, origin, Vector(0, 0, 0) - vN, fWallD + 8.0f, 70.0f, tHead)) {
                         wallValid = qtrue;
+                        tWall     = trace;
                     }
                 }
             }
@@ -20865,6 +21316,13 @@ void Player::TickCoopCover()
             }
             if (wallValid && bDucked && m_bCoopCoverAutoReq) {
                 wallValid = qfalse;
+            }
+            // [covaware 2026-12-22, user: "when in narrow hallways it will sometimes auto cover you ... needs to
+            // be more aware"] the geometry says it CAN be cover; would a person take it, here and now?
+            if ((wallValid || lowValid) && m_bCoopCoverAutoReq && !bBot
+                && !CoopCoverAutoJudge(wallValid ? true : false, vN, wallValid ? tWall : trace)) {
+                wallValid = qfalse;
+                lowValid  = qfalse;
             }
             if (wallValid || lowValid) {
                 coopCoverState_t cs;

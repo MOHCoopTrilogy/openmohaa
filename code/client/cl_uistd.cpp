@@ -296,6 +296,8 @@ Event EV_Layout_RenderModelSpinCvar
     "cvar",
     "HZM coop: click-drag rotate - horizontal mouse drag adds degrees to this cvar (model yaw)."
 );
+extern float cl_uiDragSpin;     // cl_engrave.cpp
+
 // HZM v1.10.63 weapon viewer (the attic rifle rack). modelorbit 1: the model turns about the CENTRE of its bounds and is framed by its
 // bounding SPHERE, so no spin / tilt can push any part of it out of the widget at any aspect. The base pose is the angles of
 // modelxformcvar (or modelangles); the drag adds a turn about the screen's vertical axis (modelspincvar) and, with modeltiltcvar, a
@@ -2056,6 +2058,24 @@ void UIFakkLabel::Draw(void)
 
     origin[0] = height * scale * 0.5 / 0.268f;
 
+    // HZM [bench] a dragged GUN (a fitted preview with both drag cvars, not an orbit) turns on the spot: its transform puts the middle of
+    // the gun on the view axis, so the turn is about the vertical line through that point, at the depth of the bounds' centre. Turned about
+    // the model's own origin - somewhere in the grip - half of a rifle left the box.
+    if (m_rendermodel && m_rendermodelfit && m_spincvar.length() && m_tiltcvar.length()) {
+        const float spin = atof(Cvar_VariableString(m_spincvar.c_str()));
+        if (spin != 0.0f) {
+            vec3_t base, ax[3];
+            VectorSet(base, angles[0], angles[1] - spin, angles[2]);
+            AnglesToAxis(base, ax);
+            const float ex = origin[0] + offset[0], ey = origin[1] + offset[1];
+            const float px = ex + 0.5f * ((mins[0] + maxs[0]) * ax[0][0] + (mins[1] + maxs[1]) * ax[1][0] + (mins[2] + maxs[2]) * ax[2][0]);
+            const float cs = cos(DEG2RAD(spin)), ss = sin(DEG2RAD(spin));
+            offset[0] = px + cs * (ex - px) - ss * ey - origin[0];
+            offset[1] = ss * (ex - px) + cs * ey - origin[1];
+            cl_uiDragSpin = spin;
+        }
+    }
+
     // HZM coop: resolve up to two optional attach models composited onto bone tags of this widget's model.
     // Slot 1 = operator's helmet (m_attachcvar -> coop_loHelm, tag "Bip01 Head"); slot 2 = inspected weapon
     // in the operator's hand (m_attachcvar2 -> coop_loPrev, tag "tag_weapon_right"). Register each cvar's
@@ -2109,8 +2129,10 @@ void UIFakkLabel::Draw(void)
         attachHandle2,
         attachTag2,
         NULL,
-        fitBoxAspect
+        fitBoxAspect,
+        m_rendermodelfit || m_animcvar.length() > 0 // guns, and the soldier (he has an anim cvar, no fit)
     );
+    cl_uiDragSpin = 0.0f;
 
     set2D();
 }
@@ -2183,7 +2205,7 @@ void UIFakkLabel::DrawOrbit(qhandle_t handle, const vec3_t angles, const vec4_t 
     VectorClear(zero);
     CL_Draw3DModel(
         m_screenframe.pos.x, m_screenframe.pos.y, w, h, handle, origin, rotoff, zero, zero, (float *)color, anim,
-        0, NULL, 0, NULL, (const vec3_t *)ax
+        0, NULL, 0, NULL, (const vec3_t *)ax, 0.0f, true
     );
 }
 

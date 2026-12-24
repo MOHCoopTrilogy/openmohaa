@@ -1349,6 +1349,7 @@ void RB_Sphere_SetupEntity()
         backEnd.currentSphere->numRealLights = 0;
         RB_Sphere_Light_Sun();
         RB_Sphere_BuildStaticLights();
+        backEnd.currentSphere->numMapLights = backEnd.currentSphere->numRealLights;
         RB_Sphere_BuildDLights();
         backEnd.pc.c_characterlights += backEnd.currentSphere->numRealLights;
         RB_OptimizeLights();

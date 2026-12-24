@@ -313,6 +313,9 @@ void UILabel::Draw(void)
         }
     }
 
+    // [bug-14051] a label that is not linked to a cvar kept its {key:use} as written ("Press {key:use} to Ready Up" in the briefings)
+    string = CL_ExpandKeyTokens(string);
+
     if (*string) {
         float nr, ng, nb;
         float alpha;

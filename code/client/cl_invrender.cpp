@@ -163,7 +163,8 @@ void CL_Draw3DModel(
     qhandle_t attachModel2,     // HZM coop: 2nd optional model composited onto attachTag2 (weapon in operator's hand)
     const char *attachTag2,
     const vec3_t *axisIn,       // HZM v1.10.63 weapon viewer: whole entity axis (orbit); NULL = AnglesToAxis(angle)
-    float fitBoxAspect          // HZM v1.10.66 armoryfix: box width / height at the tuned screen aspect; 0 = off
+    float fitBoxAspect,         // HZM v1.10.66 armoryfix: box width / height at the tuned screen aspect; 0 = off
+    bool  bStudioLight          // HZM bug-14063: lit as in the main menu, not by the place where the player stands
 )
 {
     refdef_t    inv_refdef {};
@@ -316,7 +317,9 @@ void CL_Draw3DModel(
     ent.shaderRGBA[2] = color[2] * 255;
     ent.shaderRGBA[3] = color[3] * 255;
 
-    if (cge) {
+    // HZM bug-14063: with the eye position the renderer lights the model like a man standing there: on a night mission the guns and the soldier
+    // on the Armory's bench were black. A view from 0 0 0 is the main menu's even light (RB_Sphere_SetupGlobals, both renderers).
+    if (cge && !bStudioLight) {
         vec3_t vViewAngles;
 
         cge->CG_EyePosition(&inv_refdef.vieworg);

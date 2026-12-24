@@ -380,6 +380,7 @@ extern "C" {
         fontheader_t *hudDrawFont;
         fontheader_t *attackerFont;
         fontheader_t *objectiveFont;
+        qboolean      hudFontsLoaded; // HZM coop [bug-14051] set by CG_PrepRefresh; CG_Draw2D draws nothing before that
         qhandle_t     objectivesBackShader;
         qhandle_t     checkedBoxShader;
         qhandle_t     uncheckedBoxShader;

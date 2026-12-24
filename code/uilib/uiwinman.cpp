@@ -293,7 +293,9 @@ void UIWindowManager::UpdateViews(void)
         extern qboolean UI_OwnLoadMedalShown(void);
         const float prog = UI_SceneLoadProgress();
         // [bug-11286] not over the launch memorial or the map loading screen: each draws its own medal (one medal on screen)
-        if (prog >= 0.0f && !UI_OwnLoadMedalShown()) {
+        // [firstrun] and only while the veil is up: a card pushed over a room that is still loading (What's New, the first-launch setup) stops that
+        // room's Draw, so the load waits with it - the medal then turned on top of the card until it was closed
+        if (prog >= 0.0f && veilA >= 0.004f && !UI_OwnLoadMedalShown()) {
             // [user 2026-11-11] no load bar: the launch memorial's turning medal, centred, while the rooms load
             // (the memorial was skipped or is off, or the menu comes back after a game). An older pak without it: the bar.
             static UIReggedMaterial *medal = NULL;

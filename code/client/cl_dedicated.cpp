@@ -61,7 +61,7 @@ static cvar_t *coop_dedTimeout;
 #	define DED_POLL_MS		1000
 #	define DED_STOP_MS		3000
 #	define DED_CMDLINE_MAX	1900 // sys_main.c rebuilds argv into a MAX_STRING_CHARS (2048) buffer
-#	define DED_MAX_PLUS		30	 // common.c MAX_CONSOLE_LINES 32; line 0 is the text before the first '+'
+#	define DED_MAX_PLUS		46	 // common.c MAX_CONSOLE_LINES 48; line 0 is the text before the first '+'
 #	define DED_AWAY_MS		30000 // RUNNING, Keep Running off, this client not in its game this long -> stop it
 
 typedef enum { DED_IDLE, DED_STARTING, DED_RUNNING, DED_STOPPING } dedState_t;
@@ -87,6 +87,8 @@ static const char *s_hostInts[] = {
 	// HOST RULES (ui/coop_hostrules.urc)
 	"coop_bloodTrail", "coop_chalPopup", "coop_coverAuto", "coop_hardcore", "coop_lmsLateJoin", "coop_tinnitus",
 	"coop_xpKillPopup",
+	// [firstrun] the rest of the sheet: these reached a listen host only, a Dedicated launch ran the shipped values
+	"coop_gore", "coop_dbno", "coop_ddaEnabled", "coop_alarm", "coop_counter", "coop_burn", "coop_fireSpread",
 };
 
 static void Ded_Status( const char *fmt, ... ) {
@@ -510,7 +512,7 @@ static void CL_DedStart_f( void ) {
 	Ded_Add( cmd, " +exec coop_mod/cfg/dedicated_server.cfg +map %s", map );
 
 	{
-		// Com_ParseCommandLine keeps MAX_CONSOLE_LINES (32) lines and silently drops the rest - +exec and +map are last
+		// Com_ParseCommandLine keeps MAX_CONSOLE_LINES (48) lines and silently drops the rest - +exec and +map are last
 		int plus = 0;
 		for ( const char *p = cmd->s; *p; p++ ) {
 			plus += ( p[0] == ' ' && p[1] == '+' ) ? 1 : 0;

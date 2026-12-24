@@ -585,9 +585,19 @@ typedef struct {
 #define COOP_ENTLIGHT_MAX 4096
 static coopEntLightSmooth_t s_coopEntLight[COOP_ENTLIGHT_MAX];
 
+// the per-pixel character path keeps its parts apart (R_CoopSmoothCharLight)
+typedef struct {
+	vec3_t   amb, dirc, dyn, dir;
+	int      lastTime;
+	qboolean valid;
+} coopCharLightSmooth_t;
+
+static coopCharLightSmooth_t s_coopCharLight[COOP_ENTLIGHT_MAX];
+
 void R_CoopResetEntityLightSmoothing( void )
 {
 	Com_Memset( s_coopEntLight, 0, sizeof( s_coopEntLight ) );
+	Com_Memset( s_coopCharLight, 0, sizeof( s_coopCharLight ) );
 }
 
 void R_CoopSmoothEntityLight( int entityNumber, vec3_t rgb, vec3_t dir )
@@ -650,6 +660,72 @@ void R_CoopSmoothEntityLight( int entityNumber, vec3_t rgb, vec3_t dir )
 	} else {
 		VectorClear( st->dir );
 	}
+	st->lastTime = backEnd.refdef.time;
+	st->valid    = qtrue;
+}
+
+/*
+===============
+R_CoopSmoothCharLight
+
+HZM gl2 [bug-13963]: "a rifle fired near a man turns his whole body white for one frame, then nearly black for 0.4 s".
+The one eased TOTAL used to be split into its ambient and directed halves with this frame's un-eased values. In the
+flash frame the directed share came out several times 1 (white); in the frames after it the total was still far above
+255 while the light was gone, so the share was near 0 (black), until the total had run down. The parts are now eased
+each for itself and the split is taken from the eased parts, so it always adds up.
+
+amb / dirc: grid and map lights, at the r_entLightSmooth pace. dyn: this frame's dlights - quick up, so a muzzle flash
+of a frame or two still shows on him, and down at the normal pace. A sudden strong one (a shot, a blast) takes at least
+60 % at once: its light may live for a single frame, and that frame can be 1 ms after the last. All parts are 0..255 (the caller clamps).
+Same key, once-per-frame rule and snap as R_CoopSmoothEntityLight.
+===============
+*/
+void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dyn, vec3_t dir )
+{
+	coopCharLightSmooth_t *st;
+	int                    dtms, i;
+	float                  tau, a, up;
+
+	if ( !r_entLightSmooth || r_entLightSmooth->value <= 0.0f ) {
+		return;
+	}
+	if ( entityNumber < 0 || entityNumber >= COOP_ENTLIGHT_MAX ) {
+		return;
+	}
+
+	st   = &s_coopCharLight[entityNumber];
+	tau  = r_entLightSmooth->value;
+	dtms = backEnd.refdef.time - st->lastTime;
+
+	if ( st->valid && dtms >= 0 && dtms <= 500 ) {
+		if ( dtms > 0 ) {
+			a  = 1.0f - exp( -( (float)dtms * 0.001f ) / tau );
+			up = 1.0f - exp( -( (float)dtms * 0.001f ) / ( tau * 0.25f ) );
+			if ( up < 0.6f && ( dyn[0] - st->dyn[0] > 48.0f || dyn[1] - st->dyn[1] > 48.0f || dyn[2] - st->dyn[2] > 48.0f ) ) {
+				up = 0.6f;
+			}
+			for ( i = 0; i < 3; i++ ) {
+				st->amb[i]  += ( amb[i] - st->amb[i] ) * a;
+				st->dirc[i] += ( dirc[i] - st->dirc[i] ) * a;
+				st->dyn[i]  += ( dyn[i] - st->dyn[i] ) * ( dyn[i] > st->dyn[i] ? up : a );
+				dir[i] = st->dir[i] + ( dir[i] - st->dir[i] ) * a;
+			}
+			if ( VectorNormalize( dir ) > 0.0001f ) {
+				VectorCopy( dir, st->dir );
+			}
+			st->lastTime = backEnd.refdef.time;
+		}
+		VectorCopy( st->amb, amb );
+		VectorCopy( st->dirc, dirc );
+		VectorCopy( st->dyn, dyn );
+		VectorCopy( st->dir, dir );
+		return;
+	}
+
+	VectorCopy( amb, st->amb );
+	VectorCopy( dirc, st->dirc );
+	VectorCopy( dyn, st->dyn );
+	VectorCopy( dir, st->dir );
 	st->lastTime = backEnd.refdef.time;
 	st->valid    = qtrue;
 }

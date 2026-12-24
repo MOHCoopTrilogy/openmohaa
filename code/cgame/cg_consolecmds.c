@@ -785,7 +785,9 @@ static void CG_HzmArmory_f(void)
         return;
     }
     // HZM-MP-END(mp_armory_cmd)
-    cgi.Cmd_Execute(EXEC_NOW, "pushmenu coop_loadout\n");
+    // the same way in as the menus: open.cfg fills the kit first (a bare pushmenu showed an empty bench to a player who
+    // pressed F7 before ever opening the Armory from a menu), then it pushes coop_loadout and tells the server
+    cgi.Cmd_Execute(EXEC_NOW, "exec ui/loadout/open.cfg\n");
 }
 
 void CG_CoopJoinCardTest_f(void); // HZM coop [joincard 2026-11-08] cg_coopjoincard.c: stage a local join card (QA)

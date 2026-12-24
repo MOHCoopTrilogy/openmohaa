@@ -639,7 +639,7 @@ quake3 set test blah + map test
 ============================================================================
 */
 
-#define	MAX_CONSOLE_LINES	32
+#define	MAX_CONSOLE_LINES	48	// [firstrun] was 32: the Dedicated launch (cl_dedicated.cpp) forwards every HOST RULES value
 int		com_numConsoleLines;
 char	*com_consoleLines[MAX_CONSOLE_LINES];
 
