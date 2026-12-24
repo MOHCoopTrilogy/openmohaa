@@ -50,6 +50,11 @@ Lines, '//' comments, first matching line wins (put gun-specific lines before ge
         [discfx 2026-12-01] the special-effect table (cg_specialfx LoadEffects: bullet hits bh_*, grenade / bazooka
         blasts grenexp_* / bazookaexp_*, ...) loads <disc-model> in place of <stock-model> (exact path or a path ending
         in "/<stock-model>") on this map. Read once per cgame init = per map load, so no other map sees it.
+    model <stock-model> <model>
+        [night blast 2026-12-24] a model the SERVER spawns (a model configstring: tank / truck / bridge / plane blasts a
+        script puts down) is loaded as <model> in place of <stock-model> on this map (same name rule as sfx). Client only:
+        the server keeps its own tiki, so <model> needs the same animations in the same order. Read once per cgame init =
+        per map load. An older cgame skips the line and draws the stock model.
     hitsfx <hit-shader-prefix> <disc-model|->
         [discfx] a bullet hole whose trace hit a BSP shader whose name starts with <hit-shader-prefix> (and does not go
         on with a digit, so "..._m5" never takes "..._m50") plays <disc-model> instead of its surface's bh_* effect;
@@ -270,6 +275,8 @@ void CG_HzmByoFxInit(void)
             f->kind = 12; // [discfx]
         } else if (!Q_stricmp(tok, "hitsnd")) {
             f->kind = 13; // [flrest102] hitsnd <hit-shader-prefix> <sound-alias>
+        } else if (!Q_stricmp(tok, "model")) {
+            f->kind = 14; // [night blast] model <stock-model> <model>
         } else {
             cgi.Printf("^~^~^ BYOFX %s: unknown directive '%s' (line skipped)\n", path, tok);
             
@@ -375,6 +382,8 @@ void CG_HzmByoFxInit(void)
         case 10:
         case 11:
         case 12:
+        case 14:
+            // [night blast] model <stock-model> <model>: read like sfx
             // [discfx] sfx <stock-model> <disc-model> / hitsfx <hit-shader-prefix> <disc-model|-> / muzzlesfx <disc-model>
             if (f->kind != 12) {
                 Q_strncpyz(f->key, NEXT(), sizeof(f->key));
@@ -383,7 +392,7 @@ void CG_HzmByoFxInit(void)
             }
             Q_strncpyz(f->repl, NEXT(), sizeof(f->repl));
             f->mode = -1; // hitsfx: the special-effect slot, set by cg_specialfx LoadEffects
-            if (!f->key[0] || !f->repl[0] || (f->kind == 10 && !strcmp(f->repl, "-"))) {
+            if (!f->key[0] || !f->repl[0] || ((f->kind == 10 || f->kind == 14) && !strcmp(f->repl, "-"))) {
                 f->kind = 0;
             } else if (f->kind == 11 || f->kind == 12) {
                 s_numHitSfx++;
@@ -810,6 +819,28 @@ const char *CG_HzmByoSfxModel(const char *model)
         }
     }
     return NULL;
+}
+
+/*
+[night blast 2026-12-24] CG_HzmByoServerModel - called by CG_ProcessConfigString for each model the server uses:
+-> the model a "model" line names for it on this map, or the same name.
+*/
+const char *CG_HzmByoServerModel(const char *model)
+{
+    int i;
+
+    if (!ByoFx_On() || !model) {
+        return model;
+    }
+    for (i = 0; i < s_numFx; i++) {
+        if (s_fx[i].kind == 14 && ByoFx_ModelMatch(model, s_fx[i].key)) {
+            if (cg_hzmByoFx->integer >= 2) {
+                cgi.Printf("^~^~^ BYOFX model %s -> %s\n", model, s_fx[i].repl);
+            }
+            return s_fx[i].repl;
+        }
+    }
+    return model;
 }
 
 /*

@@ -485,7 +485,7 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
         qhandle_t hOldModel = cgs.model_draw[num - CS_MODELS];
 
         if (str && str[0] && !modelOnly) {
-            qhandle_t hModel = cgi.R_RegisterServerModel(str);
+            qhandle_t hModel = cgi.R_RegisterServerModel(CG_HzmByoServerModel(str)); // [night blast] fx/byo/<map>.fxmap "model" lines
             dtiki_t  *tiki;
 
             if (hModel != hOldModel) {
