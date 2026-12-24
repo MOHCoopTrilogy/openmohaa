@@ -20979,8 +20979,10 @@ bool Player::CoopCoverAutoJudge(bool bWall, const Vector& vN, trace_t& face)
                 fAcross = fDist + tr.fraction * fTo;
             }
         }
-        if (fAcross < 76.0f && fEdgeL > 0.0f && fEdgeR > 0.0f) {
-            why = "doorway"; // he stands in the opening itself, his back to the jamb
+        if (fAcross < 76.0f && fEdgeL > 0.0f && fEdgeR > 0.0f && nNarrow * 2 <= nValid) {
+            // he stands in the opening itself, his back to the jamb: the other jamb is as short as this one. A wall
+            // that runs on over there is an aisle, and this is a pillar or a locker's end = good cover
+            why = "doorway";
         } else if (fEdgeL <= 0.0f && fEdgeR <= 0.0f) {
             why = (nNarrow * 2 > nValid) ? "narrow" : "noedge";
         }
