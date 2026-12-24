@@ -649,7 +649,7 @@ static qboolean RB_CharLightingWanted(const shader_t *shader)
 static void RB_SetupCharLighting(void)
 {
 	sphereor_t *sph = backEnd.currentSphere;
-	vec3_t      sumDir, dirColor, dynDir, dynColor, dirLocal, total, amb;
+	vec3_t      sumDir, dirColor, dirLocal, total;
 	float       wrap, len;
 	int         i;
 
@@ -676,8 +676,6 @@ static void RB_SetupCharLighting(void)
 
 	VectorClear(sumDir);
 	VectorClear(dirColor);
-	VectorClear(dynDir);
-	VectorClear(dynColor);
 
 	// Fold every light the sphere collected into ONE directional light. Colours here are
 	// in the same 0..255 space as sph->ambient.level, and each light's contribution is
@@ -725,35 +723,8 @@ static void RB_SetupCharLighting(void)
 		}
 
 		lum = eff[0] * 0.299f + eff[1] * 0.587f + eff[2] * 0.114f;
-		if (i >= sph->numMapLights) {   // a muzzle flash, a fire, a blast: kept apart, see below
-			VectorMA(dynDir, lum, dirLocal, dynDir);
-			VectorAdd(dynColor, eff, dynColor);
-			continue;
-		}
 		VectorMA(sumDir, lum, dirLocal, sumDir);
 		VectorAdd(dirColor, eff, dirColor);
-	}
-
-	// HZM gl2 [bug-13963] grid + map lights, as bright as before (each channel ends at 255), but as two parts that add up
-	for (i = 0; i < 3; i++) {
-		float t = (float)sph->ambient.level[i] + dirColor[i], k = t > 255.0f ? 255.0f / t : 1.0f;
-
-		amb[i]      = (float)sph->ambient.level[i] * k;
-		dirColor[i] = dirColor[i] * k;
-		total[i]    = amb[i] + dirColor[i];
-	}
-	// what the dlights may add: up to full brightness in their own colour. A shot a few steps away is many times 255
-	// at the model; clamped channel by channel that was a flat white man.
-	{
-		float base = Q_max(total[0], Q_max(total[1], total[2]));
-		float peak = Q_max(dynColor[0], Q_max(dynColor[1], dynColor[2]));
-		float room = Q_max(255.0f - base, 64.0f);
-
-		if (peak > room) {
-			VectorScale(dynColor, room / peak, dynColor);
-			VectorScale(dynDir, room / peak, dynDir);
-		}
-		VectorAdd(sumDir, dynDir, sumDir);
 	}
 
 	len = VectorLength(sumDir);
@@ -773,17 +744,18 @@ static void RB_SetupCharLighting(void)
 
 	// flat = ambient + directed = the "fully lit" colour, which is what tess.color now
 	// carries. The fractions below re-derive the two halves from it on the GPU.
+	total[0] = (float)sph->ambient.level[0] + dirColor[0];
+	total[1] = (float)sph->ambient.level[1] + dirColor[1];
+	total[2] = (float)sph->ambient.level[2] + dirColor[2];
+
 	// HZM gl2 [user 2026-09-09, bug-2554] Ease the colour AND the light direction toward this
 	// entity's previous frame. Placed here on purpose - before the ambient/directed fractions are
 	// derived below - so the split always describes the colour it was derived from. The direction
 	// matters as much as the colour: when the dominant light changes, an un-eased direction swings
 	// the shading across the model in one frame, which reads as a flicker even when the brightness
-	// barely moves. R_CoopSmoothCharLight itself advances at most once per entity per frame, which
+	// barely moves. R_CoopSmoothEntityLight itself advances at most once per entity per frame, which
 	// is what makes this safe to call from a per-DRAW-BATCH function.
-	// [bug-13963] each part for itself, never the total alone: a split of one eased and one raw number blew out / went dark
-	R_CoopSmoothCharLight(backEnd.currentEntity->e.entityNumber, amb, dirColor, dynColor, backEnd.charLight.lightDirWorld);
-	VectorAdd(dirColor, dynColor, dirColor);
-	VectorAdd(amb, dirColor, total);
+	R_CoopSmoothEntityLight(backEnd.currentEntity->e.entityNumber, total, backEnd.charLight.lightDirWorld);
 
 	wrap = r_charLightWrap ? r_charLightWrap->value : 0.0f;
 	if (wrap < 0.0f) {
@@ -802,7 +774,7 @@ static void RB_SetupCharLighting(void)
 			continue;
 		}
 
-		a = amb[i] / total[i];
+		a = (float)sph->ambient.level[i] / total[i];
 		d = dirColor[i] / total[i];
 
 		// Wrap: hand `wrap` of the directed share to the unconditional half. Sum at
