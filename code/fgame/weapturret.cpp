@@ -764,6 +764,17 @@ void TurretGun::CoopHandThink()
             m_vCoopHandAim[0],
             m_vCoopHandAim[1]
         );
+        if (gi.Cvar_Get("sv_hzmMgHandLog", "0", 0)->integer >= 3 && pActor->IsSubclassOfAnimate()) { // 3 = his clips too
+            Animate *pAnim = static_cast<Animate *>(pActor);
+            for (i = 0; i < MAX_FRAMEINFOS; i++) {
+                if (pActor->edict->s.frameInfo[i].weight > 0.01f && pAnim->CurrentAnim(i) >= 0) {
+                    gi.Printf(
+                        "^~^~^ MGCLIP actor %d t %.2f slot %d %s w %.2f at %.2f\n", pActor->entnum, level.time, i, pAnim->AnimName(i),
+                        pActor->edict->s.frameInfo[i].weight, pActor->edict->s.frameInfo[i].time
+                    );
+                }
+            }
+        }
     }
 }
 
