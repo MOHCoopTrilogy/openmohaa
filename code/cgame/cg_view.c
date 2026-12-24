@@ -7288,7 +7288,7 @@ static qboolean CG_ActiveWeaponHasScope(void)
         return qfalse;
     }
     wpn = CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]);
-    if (!wpn || !wpn[0]) {
+    if (!wpn || !wpn[0] || CG_HzmScopeIronVariant(wpn)) {
         return qfalse;
     }
     // [user 2026-08-21] VARIANT-SAFE - a scoped rifle SKIN is "<Base Gun> (<Finish>)" and would
