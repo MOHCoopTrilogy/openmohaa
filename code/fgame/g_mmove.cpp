@@ -353,6 +353,63 @@ void MM_GroundTrace(void)
     MM_GroundTraceInternal();
 }
 
+/*
+===============
+MM_HoldInSolid
+
+HZM [bug-13985, Omaha 2026-12-24] A soldier who ends up INSIDE an obstacle (the failsafe is a move without
+collision) was raised 18 units every server frame, because the step-up keeps its raised position when the
+trace back down is solid all the way. On the beach he shot up a log obstacle, stood in the air on its top
+and walked off it. True = keep him down. A man merely sunk into the floor (room within two steps above
+him) still climbs out as before.
+coop_actorHoldInSolid: -1 (default) = m3l1a only, 1 = every map, 0 = stock. coop_actorSolidDebug 1 prints.
+===============
+*/
+static qboolean MM_HoldInSolid(const vec3_t start, int solidEnt)
+{
+    static cvar_t *hold  = NULL;
+    static cvar_t *debug = NULL;
+    trace_t        room;
+    vec3_t         above;
+    qboolean       deep;
+    int            on;
+
+    if (!hold) {
+        hold  = gi.Cvar_Get("coop_actorHoldInSolid", "-1", 0);
+        debug = gi.Cvar_Get("coop_actorSolidDebug", "0", 0);
+    }
+
+    on = hold->integer;
+    if (on < 0) {
+        on = !Q_stricmp(level.mapname.c_str(), "m3l1a");
+    }
+
+    if (!on && !debug->integer) {
+        return qfalse;
+    }
+
+    VectorCopy(start, above);
+    above[2] += pm_hzmStepSize * 2;
+    gi.trace(&room, above, mm->mins, mm->maxs, above, mm->entityNum, mm->tracemask, qtrue, qfalse);
+    deep = room.startsolid || room.allsolid;
+
+    if (debug->integer) {
+        gi.Printf(
+            "^~^~^ INSOLID ent=%d t=%d at %.0f %.0f %.0f in=%d deep=%d hold=%d\n",
+            mm->entityNum,
+            level.inttime,
+            start[0],
+            start[1],
+            start[2],
+            solidEnt,
+            deep,
+            on && deep
+        );
+    }
+
+    return (on && deep) ? qtrue : qfalse;
+}
+
 void MM_StepSlideMove(void)
 {
     vec3_t   start_o;
@@ -477,6 +534,23 @@ void MM_StepSlideMove(void)
         }
 
         VectorCopy(trace.endpos, mm->origin);
+    } else if (MM_HoldInSolid(start_o, trace.entityNum)) {
+        // stay where the plain move left him; he counts as blocked, so his path moves him on
+        VectorCopy(nostep_o, mm->origin);
+        VectorCopy(nostep_v, mm->velocity);
+        memcpy(&mml.groundTrace, &nostep_groundTrace, sizeof(mml.groundTrace));
+        mml.validGroundTrace = nostep_validGroundTrace;
+        mm->hit_obstacle     = first_hit_wall;
+        VectorCopy(first_hit_origin, mm->hit_origin);
+        VectorCopy(first_wall_normal, mm->obstacle_normal);
+
+        if (mml.validGroundTrace) {
+            MM_GroundTraceInternal();
+        } else {
+            MM_GroundTrace();
+        }
+
+        return;
     }
 
     if (trace.fraction < 1) {
