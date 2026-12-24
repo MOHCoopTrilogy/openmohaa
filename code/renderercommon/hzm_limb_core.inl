@@ -770,7 +770,7 @@ static const limbFace_t *Limb_FaceFor(const skelHeaderGame_t *skel)
                 float w = (p[1] - 6.5f) / 2.5f, u = (9.5f - p[0]) / 1.5f;
                 w = w < 0.0f ? 0.0f : (w > 1.0f ? 1.0f : w);
                 u = u < 0.0f ? 0.0f : (u > 1.0f ? 1.0f : u);
-                f->xyz[i * 3 + 1] -= (p[0] > 3.5f ? 1.3f : 1.0f) * w * u;
+                f->xyz[i * 3 + 1] -= (p[0] > 3.5f ? 1.3f : 1.5f) * w * u;
             }
             lo = MIN(lo, kv);
             hi = MAX(hi, kv);
