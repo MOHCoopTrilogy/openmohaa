@@ -829,6 +829,8 @@ void CL_Engrave_AddToEntity(const refEntity_t *ent)
 // engraving and most emblems - are on its left: once the inspected gun (coop_loPrev) carries a design, the hero shows it
 // turned half a turn about the screen's vertical axis through the gun's own centre, so the framing does not move. Only a
 // big widget (the hero, the weapon viewer is an orbit and is left alone); the small cards keep their pose.
+float cl_uiDragSpin = 0.0f;     // [bench] the drag's turn (degrees) in the preview being drawn (cl_uistd.cpp)
+
 static void CL_Engrave_ShowDesignSide(refEntity_t *ent, const refdef_t *rd)
 {
     const char *name, *key;
@@ -857,7 +859,8 @@ static void CL_Engrave_ShowDesignSide(refEntity_t *ent, const refdef_t *rd)
         for (i = 0; i < 3; i++) {
             VectorMA(n, q[0].n[i], ent->axis[i], n);
         }
-        if (DotProduct(n, rd->viewaxis[0]) <= 0.0f) {
+        // judged before the player's own drag, else the gun jumps half a turn as soon as the design leaves the view
+        if (cosf(DEG2RAD(cl_uiDragSpin)) * DotProduct(n, rd->viewaxis[0]) + sinf(DEG2RAD(cl_uiDragSpin)) * DotProduct(n, rd->viewaxis[1]) <= 0.0f) {
             return; // already facing the camera
         }
     }
