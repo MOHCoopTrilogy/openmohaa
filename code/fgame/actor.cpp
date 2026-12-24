@@ -3876,6 +3876,304 @@ bool Actor::CoopFailSafeDestSane(const Vector& vDest)
 
 /*
 ===============
+Actor::CoopRescueSpot
+
+HZM [bug-13985, user 2026-12-24 "if you know why it happens, fix it so it doesn't happen"]
+The failsafe is a straight move WITHOUT collision to the point he wants to reach. It starts because something
+stands between him and that point, so by its nature it led through obstacles, and it could end inside one.
+
+Now the way is swept with his whole body box first, against everything that stops him when he walks except other
+people. If the straight way is blocked he goes round: free spots at eleven bearings and four distances round him,
+the shortest way over a spot from which the rest is clear too. If there is none, the spot that brings him nearest.
+If there is no free spot at all he stays where he is and it is tried again half a second later.
+A man who is already inside something may leave it: only his target spot has to be free then.
+
+coop_rescueClear: -1 (default) = m3l1a only, 1 = every map, 0 = as before.
+===============
+*/
+static const float COOP_RESCUE_LIFT = 19.0f; // a step above the ground, as a walking man clears it
+
+int Actor::CoopRescueMask(void)
+{
+    return MASK_PATHSOLID & ~(CONTENTS_BODY | CONTENTS_TRIGGER);
+}
+
+bool Actor::CoopRescueFits(const Vector& vAt)
+{
+    Vector  vFeet = vAt + Vector(0, 0, COOP_RESCUE_LIFT);
+    trace_t tr    = G_Trace(
+        vFeet, MINS, Vector(MAXS[0], MAXS[1], 94 - COOP_RESCUE_LIFT), vFeet, this, CoopRescueMask(), true, "Actor::CoopRescueFits"
+    );
+
+    return !tr.startsolid && !tr.allsolid;
+}
+
+// how much of the way is free, 0 .. 1
+float Actor::CoopRescueWay(const Vector& vFrom, const Vector& vTo)
+{
+    trace_t tr = G_Trace(
+        vFrom + Vector(0, 0, COOP_RESCUE_LIFT),
+        MINS,
+        Vector(MAXS[0], MAXS[1], 94 - COOP_RESCUE_LIFT),
+        vTo + Vector(0, 0, COOP_RESCUE_LIFT),
+        this,
+        CoopRescueMask(),
+        true,
+        "Actor::CoopRescueWay"
+    );
+
+    return (tr.startsolid || tr.allsolid) ? 0.0f : tr.fraction;
+}
+
+// the ground his body comes to rest on at vAt, at most fRise above or 128 below that height
+bool Actor::CoopRescueGround(const Vector& vAt, float fRise, Vector& vOut)
+{
+    trace_t tr = G_Trace(
+        vAt + Vector(0, 0, fRise),
+        MINS,
+        Vector(MAXS[0], MAXS[1], 94),
+        vAt - Vector(0, 0, 128),
+        this,
+        CoopRescueMask(),
+        true,
+        "Actor::CoopRescueGround"
+    );
+
+    if (tr.startsolid || tr.allsolid || tr.fraction == 1.0f) {
+        return false;
+    }
+
+    vOut = tr.endpos;
+    return true;
+}
+
+bool Actor::CoopRescueSpot(const Vector& vDest, Vector& vSpot)
+{
+    static const float yaws[]  = {0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150};
+    static const float dists[] = {48, 96, 160, 240};
+    Vector             vEnd = vDest;
+    Vector             vGo, p, vDir;
+    bool               bInside, bFound = false;
+    float              fBest = 1.0e9f, fYaw, fCost, fLen, fWay;
+    size_t             i, j;
+
+    CoopRescueGround(vDest, 32, vEnd);
+    bInside = !CoopRescueFits(origin);
+
+    if (CoopRescueFits(vEnd) && (bInside || CoopRescueWay(origin, vEnd) >= 1.0f)) {
+        // nothing in the way but people: exactly as before
+        vSpot = vDest;
+        return true;
+    }
+
+    vGo    = vEnd - origin;
+    vGo[2] = 0;
+    fYaw   = vGo.length() > 1.0f ? RAD2DEG(atan2(vGo[1], vGo[0])) : angles[1];
+
+    for (j = 0; j < ARRAY_LEN(dists); j++) {
+        for (i = 0; i < ARRAY_LEN(yaws); i++) {
+            const float a = DEG2RAD(fYaw + yaws[i]);
+
+            vDir = Vector(cos(a), sin(a), 0);
+            if (!CoopRescueGround(origin + vDir * dists[j], 18.0f + 0.3f * dists[j], p)) {
+                continue;
+            }
+
+            if (!CoopRescueFits(p) || (!bInside && CoopRescueWay(origin, p) < 1.0f)) {
+                continue;
+            }
+
+            // what is left from there; a part he cannot see a clear way through counts three times
+            fLen  = (vEnd - p).length();
+            fWay  = CoopRescueWay(p, vEnd);
+            fCost = dists[j] + fLen * (fWay + (1.0f - fWay) * 3.0f);
+
+            if (fCost < fBest) {
+                fBest  = fCost;
+                vSpot  = p;
+                bFound = true;
+            }
+        }
+
+        if (bInside && bFound) {
+            break; // out of it by the shortest way
+        }
+    }
+
+    return bFound;
+}
+
+// test aid: does any living player have this man in view (60 degrees to each side of the way he looks, inside the farplane, head or chest free)
+bool Actor::CoopSeenByPlayer(void)
+{
+    if (hidden() || (edict->r.svFlags & SVF_NOCLIENT)) {
+        return false;
+    }
+
+    for (int i = 0; i < game.maxclients; i++) {
+        gentity_t *e = &g_entities[i];
+
+        if (!e->inuse || !e->client || !e->entity || e->entity->IsDead()) {
+            continue;
+        }
+
+        Player *p = static_cast<Player *>(e->entity);
+        if (p->IsSpectator()) {
+            continue;
+        }
+
+        Vector vEye = p->origin + Vector(0, 0, p->viewheight), vFwd;
+        Vector vTo  = origin + Vector(0, 0, 48) - vEye;
+        float  fDist = vTo.length();
+
+        if (fDist > 3500.0f || fDist < 1.0f) {
+            continue;
+        }
+
+        AngleVectors(e->client->ps.viewangles, vFwd, NULL, NULL);
+        if (Vector::Dot(vTo, vFwd) < 0.5f * fDist) {
+            continue;
+        }
+
+        if (G_SightTrace(vEye, vec_zero, vec_zero, origin + Vector(0, 0, 72), p, this, MASK_CANSEE, false, "CoopSeenByPlayer")
+            || G_SightTrace(vEye, vec_zero, vec_zero, origin + Vector(0, 0, 44), p, this, MASK_CANSEE, false, "CoopSeenByPlayer")) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/*
+===============
+Actor::CoopSolidWatch
+
+HZM [bug-13985] test aid, coop_actorSolidDebug 1 only. Says for every living man when he is inside something, when he
+stands more than 2 s on top of something, and when he rises more than 36 units in half a second, with his name,
+where and when he first thought, and which think he is in.
+===============
+*/
+void Actor::CoopSolidWatch(void)
+{
+    static struct {
+        float  spawn;
+        int    bornTime, inTime, topTime, upTime;
+        Vector born, inAt, upFrom;
+        bool   topSaid, crossed;
+        Vector last;
+    } w[MAX_GENTITIES];
+    static int iCensus;
+
+    auto& s = w[entnum];
+
+    if (s.spawn != edict->spawntime || level.inttime < s.bornTime) {
+        s.spawn    = edict->spawntime;
+        s.bornTime = s.upTime = level.inttime;
+        s.inTime = s.topTime = 0;
+        s.born = s.upFrom = origin;
+        s.topSaid         = false;
+        s.crossed         = false;
+        s.last            = origin;
+        if (CoopSeenByPlayer()) {
+            gi.Printf(
+                "^~^~^ SOLIDWATCH SEEN ent=%d tn='%s' t=%d appears at %.0f %.0f %.0f model=%s\n",
+                entnum, targetname.c_str(), level.inttime, origin[0], origin[1], origin[2], model.c_str()
+            );
+        }
+    }
+
+    if ((origin - s.last).length() > 64.0f) {
+        if (!IsDead() && !edict->s.parent && CoopSeenByPlayer()) {
+            gi.Printf(
+                "^~^~^ SOLIDWATCH SEEN ent=%d tn='%s' t=%d jumps from %.0f %.0f %.0f to %.0f %.0f %.0f\n",
+                entnum, targetname.c_str(), level.inttime, s.last[0], s.last[1], s.last[2], origin[0], origin[1], origin[2]
+            );
+        }
+        s.upFrom = origin;
+        s.upTime = level.inttime;
+    }
+    s.last = origin;
+
+    if (level.inttime < iCensus - 60000 || level.inttime >= iCensus) {
+        int iExtra = 0, iNamed = 0, iFoe = 0;
+
+        iCensus = level.inttime + 30000;
+        for (int i = game.maxclients; i < globals.num_entities; i++) {
+            gentity_t *e = &g_entities[i];
+            if (e->inuse && e->entity && e->entity->IsSubclassOfActor() && !e->entity->IsDead()) {
+                Actor *a = static_cast<Actor *>(e->entity);
+                (a->m_Team != TEAM_AMERICAN ? iFoe : a->targetname.length() ? iNamed : iExtra)++;
+            }
+        }
+        gi.Printf(
+            "^~^~^ SOLIDWATCH CENSUS t=%d friends without name=%d with name=%d enemies=%d\n", level.inttime, iExtra, iNamed, iFoe
+        );
+    }
+
+    if (IsDead()) {
+        return;
+    }
+
+    const char *pszThink = m_pszDebugState ? m_pszDebugState : "";
+    const bool  bIn      = !CoopRescueFits(origin);
+
+    if (bIn != (s.inTime != 0)) {
+        gi.Printf(
+            "^~^~^ SOLIDWATCH %s ent=%d tn='%s' t=%d at %.0f %.0f %.0f for %d ms born t=%d %.0f %.0f %.0f think=%s/%d solid=%d\n",
+            bIn ? "IN" : "OUT", entnum, targetname.c_str(), level.inttime, origin[0], origin[1], origin[2],
+            bIn ? 0 : level.inttime - s.inTime, s.bornTime, s.born[0], s.born[1], s.born[2], pszThink,
+            (int)m_ThinkState, (int)edict->solid
+        );
+        s.inTime = bIn ? level.inttime : 0;
+    }
+
+    int iLow = 0;
+    for (int i = 0; i < 4 && !bIn; i++) {
+        Vector  o = origin + Vector(i == 0 ? 72 : i == 1 ? -72 : 0, i == 2 ? 72 : i == 3 ? -72 : 0, 24);
+        trace_t tr =
+            G_Trace(o, vec_zero, vec_zero, o - Vector(0, 0, 400), this, CoopRescueMask(), false, "Actor::CoopSolidWatch");
+        iLow += !tr.startsolid && tr.endpos[2] < origin[2] - 30.0f;
+    }
+
+    if (iLow < 3) {
+        s.topTime = 0;
+        s.topSaid = false;
+    } else if (!s.topTime) {
+        s.topTime = level.inttime;
+    } else if (!s.topSaid && level.inttime - s.topTime > 2000) {
+        s.topSaid = true;
+        gi.Printf(
+            "^~^~^ SOLIDWATCH TOP ent=%d tn='%s' t=%d at %.0f %.0f %.0f born t=%d %.0f %.0f %.0f think=%s/%d solid=%d\n",
+            entnum, targetname.c_str(), level.inttime, origin[0], origin[1], origin[2], s.bornTime, s.born[0], s.born[1],
+            s.born[2], pszThink, (int)m_ThinkState, (int)edict->solid
+        );
+    }
+
+    // coop_actorSolidDebug over 1 is a line in y: who gets past it, and how long he took (the beach: 2600)
+    const int iLine = gi.Cvar_Get("coop_actorSolidDebug", "0", 0)->integer;
+    if (iLine > 1 && !s.crossed && s.born[1] < iLine - 400 && origin[1] > iLine) {
+        s.crossed = true;
+        gi.Printf(
+            "^~^~^ SOLIDWATCH CROSS ent=%d tn='%s' t=%d born t=%d %.0f %.0f %.0f\n",
+            entnum, targetname.c_str(), level.inttime, s.bornTime, s.born[0], s.born[1], s.born[2]
+        );
+    }
+
+    if (level.inttime - s.upTime >= 500) {
+        if (origin[2] - s.upFrom[2] > 36.0f && (origin - s.upFrom).lengthXY() < 150.0f) {
+            gi.Printf(
+                "^~^~^ SOLIDWATCH UP ent=%d tn='%s' t=%d by %.0f from %.0f %.0f %.0f born t=%d %.0f %.0f %.0f think=%s/%d\n",
+                entnum, targetname.c_str(), level.inttime, origin[2] - s.upFrom[2], s.upFrom[0], s.upFrom[1], s.upFrom[2],
+                s.bornTime, s.born[0], s.born[1], s.born[2], pszThink, (int)m_ThinkState
+            );
+        }
+        s.upTime = level.inttime;
+        s.upFrom = origin;
+    }
+}
+
+/*
+===============
 Actor::DoFailSafeMove
 
 ===============
@@ -3911,9 +4209,47 @@ void Actor::DoFailSafeMove(vec3_t dest)
         return;
     }
 
+    Vector vSpot(dest);
+
+    // HZM [bug-13985] never through or into anything solid - see Actor::CoopRescueSpot above
+    static cvar_t *coop_rescueClear = NULL;
+    if (!coop_rescueClear) {
+        coop_rescueClear = gi.Cvar_Get("coop_rescueClear", "-1", 0);
+    }
+    int iClear = coop_rescueClear->integer;
+    if (iClear < 0) {
+        iClear = !Q_stricmp(level.mapname.c_str(), "m3l1a");
+    }
+
+    if (iClear) {
+        static int iNextTry[MAX_GENTITIES]; // a held man asks again every half second, not every frame
+
+        if (level.inttime < iNextTry[entnum] && iNextTry[entnum] - level.inttime <= 500) {
+            return;
+        }
+
+        if (!CoopRescueSpot(Vector(dest), vSpot)) {
+            iNextTry[entnum] = level.inttime + 500;
+            Com_Printf(
+                "^~^~^ RESCUE HOLD ent=%d '%s' at %.0f %.0f %.0f: no free way to %.0f %.0f %.0f\n",
+                entnum, targetname.c_str(), origin[0], origin[1], origin[2], dest[0], dest[1], dest[2]
+            );
+            VectorClear(velocity);
+            return;
+        }
+
+        if (vSpot != Vector(dest)) {
+            Com_Printf(
+                "^~^~^ RESCUE ROUND ent=%d '%s' from %.0f %.0f %.0f over %.0f %.0f %.0f to %.0f %.0f %.0f\n",
+                entnum, targetname.c_str(), origin[0], origin[1], origin[2], vSpot[0], vSpot[1], vSpot[2], dest[0],
+                dest[1], dest[2]
+            );
+        }
+    }
+
     Com_Printf("(entnum %d, radnum %d) blocked, doing failsafe\n", entnum, radnum);
 
-    VectorCopy(dest, m_NoClipDest);
+    VectorCopy(vSpot, m_NoClipDest);
 
     SetThinkState(THINKSTATE_NOCLIP, THINKLEVEL_NOCLIP);
 }
@@ -8913,6 +9249,15 @@ Calls think function related to the current thinkstate.
 void Actor::Think(void)
 {
     int iNewCurrentHistory;
+
+    // HZM [bug-13985] test aid, first of all: for men whose AI is off as well
+    static cvar_t *coop_actorSolidDebug = NULL;
+    if (!coop_actorSolidDebug) {
+        coop_actorSolidDebug = gi.Cvar_Get("coop_actorSolidDebug", "0", 0);
+    }
+    if (coop_actorSolidDebug->integer) {
+        CoopSolidWatch();
+    }
 
     if (!g_ai->integer) {
         // AI is disabled

@@ -1407,6 +1407,14 @@ public:
     // HZM [2026-09-01] failsafe destination validation - see actor.cpp Actor::CoopFailSafeGround.
     bool         CoopFailSafeGround(const Vector& vFrom, Vector& vGroundOut);
     bool         CoopFailSafeDestSane(const Vector& vDest);
+    // HZM [bug-13985] the rescue move only goes where his body fits - see actor.cpp Actor::CoopRescueSpot.
+    int          CoopRescueMask(void);
+    bool         CoopRescueFits(const Vector& vAt);
+    float        CoopRescueWay(const Vector& vFrom, const Vector& vTo);
+    bool         CoopRescueGround(const Vector& vAt, float fRise, Vector& vOut);
+    bool         CoopRescueSpot(const Vector& vDest, Vector& vSpot);
+    bool         CoopSeenByPlayer(void);
+    void         CoopSolidWatch(void);
     void         TouchStuff(mmove_t *mm);
     void         ExtractConstraints(mmove_t *mm);
     void         EventGiveWeaponInternal(Event *ev);
