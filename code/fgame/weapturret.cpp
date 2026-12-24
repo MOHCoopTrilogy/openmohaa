@@ -750,7 +750,7 @@ void TurretGun::CoopHandThink()
     setAngles(Vector(ang));
 
     if (HZM_MgHandLog() && level.time >= m_fCoopHandLog) {
-        m_fCoopHandLog = level.time + 0.5f;
+        m_fCoopHandLog = level.time + (gi.Cvar_Get("sv_hzmMgHandLog", "0", 0)->integer >= 2 ? 0.0f : 0.5f); // 2 = every frame
         gi.Printf(
             "^~^~^ MGHAND gun %d follow actor %d t %.2f anim %d off-pivot %.1f angles %.1f %.1f %.1f aim %.1f %.1f\n",
             entnum,
@@ -1546,6 +1546,26 @@ void TurretGun::P_ThinkActive(void)
     vTarg       = owner->GunTarget(false) - origin;
     vTargAngles = vTarg.toAngles();
     P_SetTargetAngles(vTargAngles);
+
+    // HZM coop [sofix 2026-12-23] diagnostic, off by default: the gun a player holds, one line a server frame
+    if (HZM_MgHandLog()) {
+        gi.Printf(
+            "^~^~^ MGUSER gun %d player %d t %.3f fire %d view %.2f %.2f target %.0fu gun %.2f %.2f %.2f jitter %.2f model %d at %.3f\n",
+            entnum,
+            owner->entnum,
+            level.time,
+            (int)m_iFiring,
+            m_vUserViewAng[0],
+            m_vUserViewAng[1],
+            vTarg.length(),
+            angles[0],
+            angles[1],
+            angles[2],
+            m_fCurrViewJitter,
+            m_pViewModel ? m_pViewModel->CurrentAnim(m_iAnimSlot) : -1,
+            m_pViewModel ? m_pViewModel->edict->s.frameInfo[m_iAnimSlot].time : -1.0f
+        );
+    }
 
     // Handle firing -- HZM coop: MG OVERHEAT. Sustained fire builds heat; at the cap the gun overheats
     // and is locked out for a 10s cooldown (steam hiss + an "OVERHEATED" centerprint to the gunner).

@@ -44,6 +44,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //
 
 #include "entity.h"
+#include "g_hzmdiag.h" // HZM coop [sofix] sv_hzmHitchLog
 #include "scriptmaster.h"
 #include "sentient.h"
 #include "misc.h"
@@ -2132,7 +2133,13 @@ void Entity::setModel(const str& mdl)
 qboolean Entity::setModel(void)
 {
     level.skel_index[edict->s.number] = -1;
-    return gi.setmodel(edict, model);
+    {
+        int      iStart = gi.Milliseconds(); // HZM coop [sofix 2026-12-23] sv_hzmHitchLog
+        qboolean ok     = gi.setmodel(edict, model);
+
+        G_HzmHitchNote("model", model.c_str(), gi.Milliseconds() - iStart);
+        return ok;
+    }
 }
 
 void Entity::SetSize(void)

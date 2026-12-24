@@ -13,3 +13,5 @@ exactly as they were, so a normal player's report used to arrive with no script 
 void G_HzmScriptErrorPos(const char *file, int line, const char *sourceLine);
 // one script error / compile failure; `kind` is a short label ("Script Error", "compile", "thread", ...)
 void G_HzmScriptError(const char *kind, const char *text);
+// HZM coop [sofix 2026-12-23] sv_hzmHitchLog <ms> (0 = off): a script compiled or a model loaded that took that long
+void G_HzmHitchNote(const char *kind, const char *name, int ms);

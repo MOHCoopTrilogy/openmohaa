@@ -49,6 +49,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "smokesprite.h"
 
 #include <cmath>
+#include "g_hzmdiag.h" // HZM coop [sofix] sv_hzmHitchLog
 
 extern Vector PLAYER_BASE_MIN;
 extern Vector PLAYER_BASE_MAX;
@@ -13059,7 +13060,12 @@ qboolean Actor::setModel(void)
 
     level.skel_index[edict->s.number] = -1;
 
-    success = gi.setmodel(edict, name);
+    {
+        int iStart = gi.Milliseconds(); // HZM coop [sofix] sv_hzmHitchLog
+
+        success = gi.setmodel(edict, name);
+        G_HzmHitchNote("actor", name.c_str(), gi.Milliseconds() - iStart);
+    }
 
     // Re-apply against the NEW index space. Deliberately keyed on the new tiki's surface list rather
     // than on the saved indices - that is the whole point, and it is why a rebuild that reorders,

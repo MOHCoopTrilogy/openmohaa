@@ -447,3 +447,15 @@ extern "C" Q_EXPORT int QDECL G_HzmDiag(int what, int clientNum, char *buf, int 
     }
     return o.len;
 }
+
+void G_HzmHitchNote(const char *kind, const char *name, int ms)
+{
+    static cvar_t *cv = NULL;
+
+    if (!cv) {
+        cv = gi.Cvar_Get("sv_hzmHitchLog", "0", 0);
+    }
+    if (cv->integer > 0 && ms >= cv->integer) {
+        gi.Printf("^~^~^ HITCHSRC %s %s %d ms t %.3f\n", kind, name, ms, level.time);
+    }
+}
