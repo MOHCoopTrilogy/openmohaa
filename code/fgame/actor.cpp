@@ -12877,6 +12877,27 @@ bool Actor::MovePathWithLeash(void)
 
 /*
 ===============
+Actor::CoopLeansOverRail
+
+HZM coop [sofix 2026-12-24] bug-14004: the disc's balcony man leans over his rail to aim and fire (clips fl_c14123 and
+fl_c14124); the gun points 41 to 54 degrees down whatever the height of his enemy, and the original's round goes to the
+enemy all the same. Here it followed the barrel, into the wall below him.
+===============
+*/
+bool Actor::CoopLeansOverRail(void)
+{
+    const char *name;
+
+    if (m_iMotionSlot < 0 || CurrentAnim(m_iMotionSlot) < 0) {
+        return false;
+    }
+
+    name = AnimName(m_iMotionSlot);
+    return name && (!Q_stricmpn(name, "fl_c14123", 9) || !Q_stricmpn(name, "fl_c14124", 9));
+}
+
+/*
+===============
 Actor::GunTarget
 ===============
 */
@@ -12955,7 +12976,7 @@ Vector Actor::GunTarget(bool bNoCollision, const vec3_t position, const vec3_t f
     dir.normalize();
 
     if (g_target_game > target_game_e::TG_MOH) {
-        if (DotProduct(forward, dir) < aiMaxDeviation->value) {
+        if (DotProduct(forward, dir) < aiMaxDeviation->value && !CoopLeansOverRail()) {
             Vector vOut;
 
             VectorMA(position, 2048, forward, vOut);
