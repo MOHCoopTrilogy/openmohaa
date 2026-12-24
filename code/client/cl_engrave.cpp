@@ -829,6 +829,8 @@ void CL_Engrave_AddToEntity(const refEntity_t *ent)
 // engraving and most emblems - are on its left: once the inspected gun (coop_loPrev) carries a design, the hero shows it
 // turned half a turn about the screen's vertical axis through the gun's own centre, so the framing does not move. Only a
 // big widget (the hero, the weapon viewer is an orbit and is left alone); the small cards keep their pose.
+float cl_uiDragSpin = 0.0f;     // [bench] the drag's turn (degrees) in the preview being drawn (cl_uistd.cpp)
+
 static void CL_Engrave_ShowDesignSide(refEntity_t *ent, const refdef_t *rd)
 {
     const char *name, *key;
@@ -857,7 +859,8 @@ static void CL_Engrave_ShowDesignSide(refEntity_t *ent, const refdef_t *rd)
         for (i = 0; i < 3; i++) {
             VectorMA(n, q[0].n[i], ent->axis[i], n);
         }
-        if (DotProduct(n, rd->viewaxis[0]) <= 0.0f) {
+        // judged before the player's own drag, else the gun jumps half a turn as soon as the design leaves the view
+        if (cosf(DEG2RAD(cl_uiDragSpin)) * DotProduct(n, rd->viewaxis[0]) + sinf(DEG2RAD(cl_uiDragSpin)) * DotProduct(n, rd->viewaxis[1]) <= 0.0f) {
             return; // already facing the camera
         }
     }
@@ -1031,18 +1034,18 @@ void CL_Engrave_ZoomEntity(refEntity_t *ent, const refdef_t *rd)
 static const char *CL_Bench_SpotLabel(const char *s)
 {
     static const char *const names[][2] = {
-        {"stock_l",    "STOCK, LEFT SIDE"   },
-        {"stock_r",    "STOCK, RIGHT SIDE"  },
-        {"receiver_l", "RECEIVER, LEFT SIDE"},
-        {"receiver_r", "RECEIVER, RIGHT SIDE"},
-        {"grip",       "GRIP"               },
-        {"butt",       "BUTT"               },
-        {"top",        "TOP"                },
-        {"engrave",    "BEST IN VIEW"       },
+        {"stock_l",    "Stock, left side"   },
+        {"stock_r",    "Stock, right side"  },
+        {"receiver_l", "Receiver, left side"},
+        {"receiver_r", "Receiver, right side"},
+        {"grip",       "Grip"               },
+        {"butt",       "Butt"               },
+        {"top",        "Top"                },
+        {"engrave",    "Best place in view"       },
     };
     int i;
     if (!s || !s[0]) {
-        return "BEST IN VIEW";
+        return "Best place in view";
     }
     for (i = 0; i < (int)ARRAY_LEN(names); i++) {
         if (!Q_stricmp(s, names[i][0])) {
@@ -1057,13 +1060,13 @@ static hzeItem_t *CL_Bench_Item(void)
     return s_editItem == 0 ? &s_edit.text : &s_edit.emb[s_editItem - 1];
 }
 
-// [benchsize] "THIS GUN: OWN WORDS" / "THIS GUN: USING DEFAULT" (refreshed every frame while the bench is open: the
+// [benchsize] "This gun has its own words" / "THIS GUN: USING DEFAULT" (refreshed every frame while the bench is open: the
 // words field writes its cvar on every key)
 static void CL_Bench_PublishWords(void)
 {
     char clean[64];
     CL_Engrave_Sanitize(Cvar_VariableString("cl_custWords"), clean, sizeof(clean));
-    Cvar_Set("cl_custWordsTxt", clean[0] ? "THIS GUN: OWN WORDS" : "THIS GUN: USING THE DEFAULT");
+    Cvar_Set("cl_custWordsTxt", clean[0] ? "This gun has its own words" : "This gun uses the words for every gun");
     Cvar_Set("cl_custOwnWords", clean[0] ? "1" : "0");
     Cvar_Set("cl_custOwnWordsNot", clean[0] ? "0" : "1");
 }
@@ -1080,28 +1083,35 @@ static void CL_Bench_Publish(void)
     Cvar_Set("cl_custNoGun", s_editKey[0] ? "0" : "1");
     Cvar_Set("cl_custHasGun", s_editKey[0] ? "1" : "0");
     Cvar_Set("cl_custModel", s_editTiki);
-    Cvar_Set("cl_custItemTxt", s_editItem == 0 ? "ENGRAVING" : va("EMBLEM %d", s_editItem));
+    Cvar_Set("cl_custItemTxt", s_editItem == 0 ? "Words" : va("Emblem %d", s_editItem));
     for (e = 0; e < 3; e++) {
         Cvar_Set(va("cl_custItem%d", e), s_editItem == e ? "1" : "0");
     }
     if (s_editItem == 0) {
-        Cvar_Set("cl_custEmbTxt", s_edit.notext ? "ENGRAVING HIDDEN ON THIS GUN" : "YOUR WORDS, KNIFE-CUT");
+        Cvar_Set("cl_custEmbTxt", s_edit.notext ? "Hidden on this gun" : "Your words, knife-cut");
     } else if (it->decal < 0 || it->decal >= s_bt->numDecals) {
-        Cvar_Set("cl_custEmbTxt", "NONE");
+        Cvar_Set("cl_custEmbTxt", "None");
     } else {
         Cvar_Set("cl_custEmbTxt", s_bt->decals[it->decal].label);
     }
     Cvar_Set("cl_custEmbLbl", (s_editItem > 0 && it->decal >= 0 && it->decal < s_bt->numDecals) ? s_bt->decals[it->decal].name : "");
-    Cvar_Set("cl_custSpotTxt", it->free ? "WHERE YOU CLICKED" : CL_Bench_SpotLabel(it->spot));
+    Cvar_Set("cl_custSpotTxt", it->free ? "Where you clicked" : CL_Bench_SpotLabel(it->spot));
     if (it->free) {
-        Cvar_Set("cl_custNudgeTxt", va("PLACED BY HAND  TILT %+.0f  SIZE %d%%%s", it->rot, (int)(it->scale * 100.0f + 0.5f), it->mirror ? "  MIRR" : ""));
+        Cvar_Set("cl_custNudgeTxt", va("Placed by hand, tilt %+.0f, size %d%%%s", it->rot, (int)(it->scale * 100.0f + 0.5f), it->mirror ? ", mirrored" : ""));
     } else {
-        Cvar_Set("cl_custNudgeTxt", va("MOVE %+.1f/%+.1f  TILT %+.0f  SIZE %d%%%s", it->du, it->dv, it->rot, (int)(it->scale * 100.0f + 0.5f),
-                                       it->mirror ? "  MIRR" : ""));
+        Cvar_Set("cl_custNudgeTxt", va("Moved %+.1f/%+.1f, tilt %+.0f, size %d%%%s", it->du, it->dv, it->rot, (int)(it->scale * 100.0f + 0.5f),
+                                       it->mirror ? ", mirrored" : ""));
     }
-    Cvar_Set("cl_custFinTxt", s_edit.nofinish ? "FINISH EMBLEM: OFF" : "FINISH EMBLEM: ON");
+    Cvar_Set("cl_custFinTxt", s_edit.nofinish ? "Finish emblem: off" : "Finish emblem: on");
+    // [armory bench] the menu's own captions: both emblem names at once, words hidden, no finish emblem
+    for (e = 0; e < 2; e++) {
+        const int d = s_edit.emb[e].decal;
+        Cvar_Set(va("cl_custEmb%dTxt", e + 1), (d >= 0 && d < s_bt->numDecals) ? s_bt->decals[d].label : "None");
+    }
+    Cvar_Set("cl_custHidden", s_edit.notext ? "1" : "0");
+    Cvar_Set("cl_custNoFin", s_edit.nofinish ? "1" : "0");
     CL_Bench_PublishWords();
-    Cvar_Set("cl_custState", s_editDirty ? "UNSAVED CHANGES" : "SAVED");
+    Cvar_Set("cl_custState", s_editDirty ? "Not saved yet" : "Saved");
     Cvar_Set("cl_custDirty", s_editDirty ? "1" : "0");
     Cvar_Set("cl_custSaved", s_editDirty ? "0" : "1");
 }
@@ -1245,11 +1255,11 @@ static void CL_Bench_LimitScale(hzeItem_t *it, float want, float step)
     Cvar_Set("cl_custSizeNote", "");
     if (step > 0 && wp > 0.0f && ww <= wp * 1.01f) {
         it->scale = prev;
-        Cvar_Set("cl_custSizeNote", "MAX FOR THIS SPOT");
+        Cvar_Set("cl_custSizeNote", "As big as this place allows");
     } else if (step > 0 && want >= HZE_SCALE_MAX - 0.001f) {
-        Cvar_Set("cl_custSizeNote", "MAX SIZE");
+        Cvar_Set("cl_custSizeNote", "The biggest size");
     } else if (step < 0 && want <= HZE_SCALE_MIN + 0.001f) {
-        Cvar_Set("cl_custSizeNote", "MIN SIZE");
+        Cvar_Set("cl_custSizeNote", "The smallest size");
     }
     CL_Bench_SettleItem(it);
 }
@@ -1770,17 +1780,17 @@ static qboolean CL_Bench_PlaceOnHitN(const benchMesh_t *m, const benchHit_t *hit
     int        kind = 0, k, c;
 
     if (m->cls[hit->tri] == BENCH_CLS_GLASS) {
-        CL_Bench_Note("NOT ON THE GLASS - PICK THE SCOPE'S BODY");
+        CL_Bench_Note("Not on the glass: pick the scope's body");
         return qfalse;
     }
     if (m->cls[hit->tri] == BENCH_CLS_HAND) {
-        CL_Bench_Note("NOT ON THE HAND - PICK THE GUN ITSELF");
+        CL_Bench_Note("Not on the hand: pick the gun itself");
         return qfalse;
     }
     d = DotProduct(along, hit->n);
     VectorMA(along, -d, hit->n, u);
     if (VectorNormalize(u) < 1e-3f) {
-        CL_Bench_Note("TOO EDGE-ON - TURN THE GUN TO FACE IT");
+        CL_Bench_Note("Too steep there: turn the gun to face it");
         return qfalse;
     }
     CrossProduct(hit->n, u, v);
@@ -1810,7 +1820,7 @@ static qboolean CL_Bench_PlaceOnHitN(const benchMesh_t *m, const benchHit_t *hit
         f[9] = CL_Bench_MaxWidth(m, hit->p, u, v, hit->n, wmax, dc->aspect);
     }
     if (f[9] <= 0.0f) {
-        CL_Bench_Note("NO ROOM THERE - PICK A FLATTER, WIDER PART");
+        CL_Bench_Note("No room there: pick a flatter, wider part");
         return qfalse;
     }
     HZE_ItemSetFree(it, f, kind, m->cls[hit->tri] != BENCH_CLS_WOOD);
@@ -1822,7 +1832,7 @@ static qboolean CL_Bench_PlaceOnHitN(const benchMesh_t *m, const benchHit_t *hit
         it->rot = was.rot, it->scale = was.scale, it->mirror = was.mirror;
         if (!CL_Bench_FreeFits(m, it)) {
             *it = was;
-            CL_Bench_Note("NO ROOM THAT WAY");
+            CL_Bench_Note("No room that way");
             return qfalse;
         }
     } else {
@@ -1853,7 +1863,7 @@ static qboolean CL_Bench_Click(float px, float py)
         return qfalse;
     }
     if (s_editItem > 0 && (it->decal < 0 || it->decal >= s_bt->numDecals)) {
-        CL_Bench_Note("PICK AN EMBLEM FIRST (THE < > ARROWS)");
+        CL_Bench_Note("Pick an emblem first");
         return qfalse;
     }
     sx = (px - rd->x) / rd->width * 2.0f - 1.0f;
@@ -1885,13 +1895,13 @@ static qboolean CL_Bench_Click(float px, float py)
         return qfalse;
     }
     if (!CL_Bench_Ray(&m, org, dir, 0.01f, 1e9f, 0.0f, &hit)) {
-        CL_Bench_Note("CLICK ON THE GUN");
+        CL_Bench_Note("Click on the gun");
         Com_DPrintf("^~^~^ CUSTPICK miss\n");
     } else if (hit.back && (VectorNegate(hit.n, hit.n), VectorNegate(hit.g, hit.g), hit.facing = -hit.facing, 0)) {
         // [anywhere] a surface whose stored normals point inwards (the Thompson's magazine) is still a surface the
         // preview draws: the piece goes on the side that was clicked (the normals are turned to face the click)
     } else if (hit.facing < 0.2f) {
-        CL_Bench_Note("TOO EDGE-ON - TURN THE GUN TO FACE IT");
+        CL_Bench_Note("Too steep there: turn the gun to face it");
         Com_DPrintf("^~^~^ CUSTPICK edge surf=%s facing=%.2f\n", m.surf[hit.tri], hit.facing);
     } else {
         // reading along the screen's right; the gun's own long axis when that is within 20 degrees of it on the surface
@@ -1923,8 +1933,8 @@ static qboolean CL_Bench_Click(float px, float py)
             if (s_editItem == 0) {
                 s_edit.notext = 0; // placing the words shows them
             }
-            CL_Bench_Note(m.cls[hit.tri] == BENCH_CLS_LOOSE ? "PLACED - IT STAYS PUT WHILE THE MAGAZINE IS OUT"
-                          : (s_editItem == 0 && !CL_Engrave_LettersKey(s_editKey) ? "PLACED - TYPE YOUR WORDS TO SEE THEM" : ""));
+            CL_Bench_Note(m.cls[hit.tri] == BENCH_CLS_LOOSE ? "Placed. It stays put while the magazine is out"
+                          : (s_editItem == 0 && !CL_Engrave_LettersKey(s_editKey) ? "Placed. Type your words to see them" : ""));
         }
     }
     CL_Bench_FreeMesh(&m);
@@ -1950,7 +1960,7 @@ static qboolean CL_Bench_FreeMove(float du, float dv)
     VectorMA(p, BENCH_REACH, it->fn, p);
     VectorNegate(it->fn, down);
     if (!CL_Bench_Ray(&m, p, down, 0.0f, 2.0f * BENCH_REACH, BENCH_REACH, &hit) || DotProduct(hit.n, it->fn) < 0.5f) {
-        CL_Bench_Note("THAT IS THE EDGE");
+        CL_Bench_Note("That is the edge");
     } else {
         ok = CL_Bench_PlaceOnHit(&m, &hit, it->fu, qtrue);
         if (ok) {
@@ -1985,7 +1995,7 @@ static void CL_Bench_FreeCheck(const hzeItem_t *was, const char *noRoom)
             if (it->scale < was->scale) {
                 it->scale = was->scale;
             }
-            Cvar_Set("cl_custSizeNote", "MAX FOR THIS PLACE");
+            Cvar_Set("cl_custSizeNote", "As big as this place allows");
         } else {
             *it = *was;
             CL_Bench_Note(noRoom);
@@ -2057,6 +2067,8 @@ static void CL_Bench_f(void)
             s_view.haveEnt = s_view.haveRd = 0; // [free placement] no click is cast against another gun's last frame
             CL_Bench_Turn(1); // open on the side the first-person engraving spots are on (the hip view sees the gun's left)
             CL_Bench_Publish();
+            // [armory bench] the words field the menu shows first: this gun's own words when it has some, else those for every gun
+            Cvar_Set("cl_custWordsMode", Cvar_VariableString("cl_custOwnWords"));
             return;
         }
     }
@@ -2108,9 +2120,9 @@ static void CL_Bench_f(void)
         { void UI_PopMenu(qboolean restore_cvars); UI_PopMenu(qfalse); } // now, not queued: leave WITHOUT restoring linked cvars
         return;
     } else if (!Q_stricmp(a, "focus")) {
-        // [benchsize] the bench opens with the keyboard in WORDS FOR THIS GUN (not the default words field)
+        // [benchsize] the bench opens with the keyboard in the words field it shows (cl_custWordsMode)
         void UI_HzmTypeIntoWidget(const char *widget, const char *text);
-        UI_HzmTypeIntoWidget("gunWordsField", "");
+        UI_HzmTypeIntoWidget(Cvar_VariableIntegerValue("cl_custWordsMode") ? "gunWordsField" : "defWordsField", "");
         return;
     } else if (!Q_stricmp(a, "words")) {
         // [benchsize] "hzmcust words default": this gun goes back to the default words
@@ -2155,25 +2167,25 @@ static void CL_Bench_f(void)
     } else if (!Q_stricmp(a, "rot") && it->free) {
         hzeItem_t was = *it;
         it->rot       = hze_clamp(it->rot + (float)atof(Cmd_Argv(2)), -30.0f, 30.0f);
-        CL_Bench_FreeCheck(&was, "NO ROOM TO TILT IT THERE");
+        CL_Bench_FreeCheck(&was, "No room to tilt it there");
     } else if (!Q_stricmp(a, "scale") && it->free) {
         hzeItem_t was   = *it;
         float     press = (float)atof(Cmd_Argv(2));
         it->scale       = hze_clamp(was.scale + press, HZE_SCALE_MIN, HZE_SCALE_MAX);
         Cvar_Set("cl_custSizeNote", "");
         if (it->scale == was.scale) {
-            Cvar_Set("cl_custSizeNote", press > 0 ? "MAX SIZE" : "MIN SIZE");
+            Cvar_Set("cl_custSizeNote", press > 0 ? "The biggest size" : "The smallest size");
         } else {
             CL_Bench_FreeCheck(&was, "");
             if (press > 0 && it->scale <= was.scale) {
-                Cvar_Set("cl_custSizeNote", "MAX FOR THIS PLACE");
+                Cvar_Set("cl_custSizeNote", "As big as this place allows");
             }
         }
     } else if (!Q_stricmp(a, "center") && it->free) {
         hzeItem_t was = *it;
         it->rot       = 0.0f;
         it->scale     = 1.0f;
-        CL_Bench_FreeCheck(&was, "NO ROOM AT FULL SIZE THERE");
+        CL_Bench_FreeCheck(&was, "No room at full size there");
     } else if (!Q_stricmp(a, "move")) {
         it->du += (float)atof(Cmd_Argv(2));
         it->dv += (float)atof(Cmd_Argv(3));
@@ -2185,7 +2197,7 @@ static void CL_Bench_f(void)
         float want = hze_clamp(old + press, HZE_SCALE_MIN, HZE_SCALE_MAX);
         it->scale  = want;
         if (want == old) {
-            Cvar_Set("cl_custSizeNote", press > 0 ? "MAX SIZE" : "MIN SIZE"); // already at an end of the range
+            Cvar_Set("cl_custSizeNote", press > 0 ? "The biggest size" : "The smallest size"); // already at an end of the range
         } else {
             CL_Bench_LimitScale(it, want, want - old);
         }
@@ -2205,7 +2217,7 @@ static void CL_Bench_f(void)
         if (atoi(Cmd_Argv(3))) {
             Cvar_Set("cl_custWords", ""); // an empty field (the field shows its linked cvar)
         }
-        UI_HzmTypeIntoWidget("gunWordsField", Cmd_Argv(2));
+        UI_HzmTypeIntoWidget(Cvar_VariableIntegerValue("cl_custWordsMode") ? "gunWordsField" : "defWordsField", Cmd_Argv(2));
         return;
     } else if (!Q_stricmp(a, "tilt")) {
         // [benchfix] the preview's pitch (the drag's vertical axis), +-60 so the gun never turns upside down
