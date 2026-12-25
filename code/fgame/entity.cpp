@@ -1991,6 +1991,10 @@ void Entity::SetHealth(Event *ev)
         ScriptError("cannot give health to dead entities");
     }
 
+    if (!isfinite(ev->GetFloat(1))) {
+        ScriptError("health must be a number"); // HZM coop [bug-14128]
+    }
+
     health = ev->GetFloat(1);
 
     if (health <= 0) {
@@ -2007,6 +2011,10 @@ void Entity::GetHealth(Event *ev)
 
 void Entity::EventSetMaxHealth(Event *ev)
 {
+    if (!isfinite(ev->GetFloat(1))) {
+        ScriptError("max_health must be a number"); // HZM coop [bug-14128]
+    }
+
     max_health = ev->GetFloat(1);
     if (max_health <= 0.0f) {
         ScriptError("max_health must be greater than 0");
@@ -2026,6 +2034,10 @@ void Entity::EventSetHealthOnly(Event *ev)
 {
     if (IsDead()) {
         ScriptError("cannot give health to dead entities");
+    }
+
+    if (!isfinite(ev->GetFloat(1))) {
+        ScriptError("health must be a number"); // HZM coop [bug-14128]
     }
 
     health = ev->GetFloat(1);
@@ -2713,6 +2725,24 @@ void Entity::DamageType(Event *ev)
     }
 }
 
+// HZM coop [bug-14128] a damage that is not a number (NaN) must never reach a health value: every later "health <= 0" is
+// then false and the one it hit can no longer be killed. True = drop it; it is always logged, for it has a cause to find.
+bool G_CoopBadDamage(const Entity *victim, const Entity *attacker, float damage, int meansofdeath)
+{
+    if (isfinite(damage)) {
+        return false;
+    }
+
+    gi.Printf(
+        "^~^~^ BADDAMAGE dropped: victim %d by %d mod %d t %.2f\n",
+        victim->entnum,
+        attacker ? attacker->entnum : -1,
+        meansofdeath,
+        level.time
+    );
+    return true;
+}
+
 void Entity::Damage(
     Entity *inflictor,
     Entity *attacker,
@@ -2731,6 +2761,10 @@ void Entity::Damage(
     // if our damage types do not match, return
     if (!MOD_matches(meansofdeath, damage_type)) {
         return;
+    }
+
+    if (G_CoopBadDamage(this, attacker, damage, meansofdeath)) {
+        return; // HZM coop [bug-14128]
     }
 
     if (!attacker) {
@@ -2778,6 +2812,10 @@ void Entity::DamageEvent(Event *ev)
     damage    = ev->GetInteger(2);
     inflictor = ev->GetEntity(3);
     meansofdeath = ev->GetInteger(9);
+
+    if (G_CoopBadDamage(this, attacker, ev->GetFloat(2), meansofdeath)) {
+        return; // HZM coop [bug-14128] as an integer it is -2147483648: health would go UP by two billion
+    }
 
     if (Immune(meansofdeath)) {
         return;
@@ -5006,6 +5044,10 @@ void Entity::HealEvent(Event *ev)
 {
     if (IsDead()) {
         ScriptError("cannot heal dead entities");
+    }
+
+    if (!isfinite(ev->GetFloat(1))) {
+        ScriptError("health must be a number"); // HZM coop [bug-14128]
     }
 
     health += ev->GetFloat(1) * max_health;
