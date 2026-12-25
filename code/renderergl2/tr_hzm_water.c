@@ -1187,9 +1187,9 @@ static cvar_t	*r_hzmWaterOmaha;
 static cvar_t	*r_hzmWaterBlood;         // the beach: blood in the water. 1 = on (dark, small clouds), 2 = the strong bright blood of the 2026-12-21 stills (kept for comparison), 0 = none
 static cvar_t	*r_hzmWaterSurfDbg;       // debug: bits switch parts of the surf zone off (hzmwater_fp HzmDbgOff), 0 = all on
 /*
-[omahawater 2026-12-22, user: "Shouldn't waves also have more depth?"] ONE SWITCH, the server's: sv_omahaSwell (default 0;
+[omahawater 2026-12-22, user: "Shouldn't waves also have more depth?"] ONE SWITCH, the server's: sv_omahaSwell (default 1 since v1.10.116;
 CVAR_SYSTEMINFO, so every client of that server gets it - the landing craft are moved by the server and must ride the same
-sea everybody sees). r_hzmWaterSwell -1 (default) follows it, 0 = never on this machine, 1 = always (test). Off: the
+sea everybody sees; the client game reads it from the server's system info and hands it over in r_hzmSwellSrv). r_hzmWaterSwell -1 (default) follows it, 0 = never on this machine, 1 = always (test). Off: the
 beach water is a flat sheet with the waves in its lighting and foam, as before; on: the swell has real height. The
 surface is displaced in hzmwater_vp by qcommon/hzm_swell.h's function, times r_hzmWaterSwellK (1.45: a mean breaker of
 36 u = 3 ft). The waterline sheet has three rows of vertices, so the pass draws its own grid over it (built at map load
@@ -1198,7 +1198,7 @@ depth - a height field without it shows its far troughs through its near crests 
 not drawn. gl2 only; the client game's ride (cg_hzmSwellRide) reads the same cvars and r_hzmBeachSheet.
 */
 static cvar_t	*r_hzmWaterSwell;
-static cvar_t	*sv_omahaSwell;
+static cvar_t	*r_hzmSwellSrv;
 static cvar_t	*r_hzmWaterSwellK;
 #define HZM_SWELL_CX      64            // cells of the grid along the shore per sheet face (41 u on m3l1a: the hummocks along a crest are 210 u and up)
 #define HZM_SWELL_CY      27            // ... and across it (25.8 u)
@@ -1237,7 +1237,7 @@ static qboolean HZM_WaterSurfOn( void )
 // the swell is drawn with real height: the switch, the surf zone it belongs to, and the grid it needs
 static qboolean HZM_WaterSwellOn( void )
 {
-	return ( s_swellVao && r_hzmWaterSwell && ( r_hzmWaterSwell->integer < 0 ? sv_omahaSwell->integer : r_hzmWaterSwell->integer ) > 0 && r_hzmWaterSwellK && r_hzmWaterSwellK->value > 0.0f && HZM_WaterSurfOn() ) ? qtrue : qfalse;
+	return ( s_swellVao && r_hzmWaterSwell && ( r_hzmWaterSwell->integer < 0 ? r_hzmSwellSrv->integer : r_hzmWaterSwell->integer ) > 0 && r_hzmWaterSwellK && r_hzmWaterSwellK->value > 0.0f && HZM_WaterSurfOn() ) ? qtrue : qfalse;
 }
 
 /*
@@ -2676,7 +2676,7 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterReflect = ri.Cvar_Get( "r_hzmWaterReflect", "1", 0 );
 	r_hzmWaterBelow = ri.Cvar_Get( "r_hzmWaterBelow", "1", 0 );
 	r_hzmWaterSurfDbg = ri.Cvar_Get( "r_hzmWaterSurfDbg", "0", 0 );
-	sv_omahaSwell = ri.Cvar_Get( "sv_omahaSwell", "0", CVAR_SYSTEMINFO );
+	r_hzmSwellSrv = ri.Cvar_Get( "r_hzmSwellSrv", "0", 0 );     // not a setting: written by the client game (CG_HzmSwellOn)
 	r_hzmWaterSwell = ri.Cvar_Get( "r_hzmWaterSwell", "-1", 0 );
 	r_hzmWaterSwellK = ri.Cvar_Get( "r_hzmWaterSwellK", va( "%g", HZM_SWELL_K ), 0 );
 	r_hzmHulls = ri.Cvar_Get( "r_hzmHulls", "", 0 );

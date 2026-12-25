@@ -8915,7 +8915,10 @@ collisions cannot be affected by it. The player's SHOTS do leave the lifted eye:
 is taken, and that is the offset the client sends with every packet (CG_EyeOffset -> usereyes_t -> Player::m_vViewPos), so
 the crosshair stays true. Only a man standing on the sea bed itself in water at least waist deep (not on a deck, a beam, a
 wreck or a ladder), not while prone, not through anything solid over his head, eased in and out. cg_hzmSwellRide 0 = no
-ride (the waves stay). The swell itself: sv_omahaSwell, the server's one switch (tr_hzm_water.c).
+ride (the waves stay). The swell itself: sv_omahaSwell, the server's one switch (default 1 since v1.10.116), read here from
+the server's own system info, never from a cvar of this machine: a server that does not name it (older than .116) has no
+swell, whatever this player's own games use, and a recording shows the sea it was made with. The renderer gets the answer
+in r_hzmSwellSrv. The menu's Water Reflections row (r_hzmWater 0) takes the whole water pass away, so nothing rides then.
 */
 static hzmSwellSheet_t s_swSheet;
 static float           s_swK;
@@ -8925,7 +8928,8 @@ static int             s_swFrame = -1;
 // the swell is drawn with real height this frame (and, *ride, the ride is on)
 qboolean CG_HzmSwellOn(qboolean *ride)
 {
-    static cvar_t *pSw = NULL, *pK, *pRide, *pRen, *pOm, *pSf, *pSheet, *pGrid, *pSv;
+    static cvar_t *pSw = NULL, *pK, *pRide, *pRen, *pOm, *pSf, *pSheet, *pGrid, *pSrv, *pWater;
+    static int     s_srv = 0, s_srvNext = 0;
     static int     s_sheetMod = -2;
     static qboolean s_sheetOk = qfalse;
 
@@ -8934,7 +8938,8 @@ qboolean CG_HzmSwellOn(qboolean *ride)
         s_swDrawn = s_swRide = qfalse;
         if (!pSw) {
             pSw    = cgi.Cvar_Get("r_hzmWaterSwell", "-1", 0);
-            pSv    = cgi.Cvar_Get("sv_omahaSwell", "0", CVAR_SYSTEMINFO);
+            pSrv   = cgi.Cvar_Get("r_hzmSwellSrv", "0", 0);
+            pWater = cgi.Cvar_Get("r_hzmWater", "-1", 0);
             pK     = cgi.Cvar_Get("r_hzmWaterSwellK", va("%g", HZM_SWELL_K), 0);
             pRide  = cgi.Cvar_Get("cg_hzmSwellRide", "1", 0);
             pRen   = cgi.Cvar_Get("cl_renderer", "", 0);
@@ -8950,7 +8955,14 @@ qboolean CG_HzmSwellOn(qboolean *ride)
                            ? qtrue
                            : qfalse;
         }
-        if (s_sheetOk && (pSw->integer < 0 ? pSv->integer : pSw->integer) > 0 && pK->value > 0.0f && pGrid->integer > 0 && pOm->integer != 0 && pSf->integer != 0
+        if (s_sheetOk && (cg.time >= s_srvNext || cg.time < s_srvNext - 1000)) {
+            s_srvNext = cg.time + 250;
+            s_srv     = atoi(Info_ValueForKey(CG_ConfigString(CS_SYSTEMINFO), "sv_omahaSwell")) > 0 ? 1 : 0;
+            if (pSrv->integer != s_srv) {
+                cgi.Cvar_Set("r_hzmSwellSrv", s_srv ? "1" : "0");
+            }
+        }
+        if (s_sheetOk && (pSw->integer < 0 ? s_srv : pSw->integer) > 0 && (pWater->integer < 0 || pWater->integer == 1) && pK->value > 0.0f && pGrid->integer > 0 && pOm->integer != 0 && pSf->integer != 0
             && strstr(pRen->string, "opengl2")) {
             s_swK     = pK->value;
             s_swDrawn = qtrue;
@@ -9078,7 +9090,7 @@ void CG_HzmSurfSpray(void)
     if (!pOn) {
         pOn = cgi.Cvar_Get("cg_hzmSwellSpray", "1", 0);
     }
-    if (pOn->value <= 0.0f || !CG_HzmSwellOn(NULL)) {
+    if (!CG_HzmSwellOn(NULL) || pOn->value <= 0.0f) {     // asked first: once a frame it tells the renderer the server's switch
         return;
     }
     ex = cg.refdef.vieworg[0];
