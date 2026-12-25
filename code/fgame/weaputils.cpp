@@ -893,6 +893,47 @@ static bool g_bHzmHideStockExplosion = false;
 // its damage-every-frame repeats, which read the same fields). Unset: the stock blast
 static float g_fHzmBlastDamage = 0.0f;
 static float g_fHzmBlastRadius = 0.0f;
+// HZM coop [bug-14100] self.coop_blastFeet = units per metre (> 0, only next to coop_blastDamage): the original's own
+// falloff and cover for this one blast (European Assault, XBE 0x182c10 / 0x182840), for players and soldiers. Distance to
+// the FEET, full damage to a quarter of the radius, then damage x (1 - distance / radius); no damage only when all three
+// sight lines (head, waist, feet) are blocked. Unset: the stock blast.
+static float g_fHzmBlastFeet = 0.0f;
+
+static float HzmBlastFeetPoints(const Vector& origin, Entity *inflictor, Entity *ent, float damage, float radius)
+{
+    // up / to the side, in metres (0x323890, 0x2ff224, 0x30076c, 0x3043cc, 0x319db4); the heights are for a 1.6 m man
+    static const float vLine[3][2] = {{1.6f, 0.25f}, {0.8f, -0.25f}, {0.016f, 0.0f}};
+    Vector vOff  = ent->origin - origin;
+    float  fFrac = vOff.length() / radius;
+    float  fTall = 1.0f;
+    Vector vSide;
+    int    i;
+
+    if (fFrac > 1.0f) {
+        return 0.0f;
+    }
+
+    if (!ent->IsSubclassOfPlayer()) {
+        fTall = Q_max(0.0f, ent->maxs[2]) / g_fHzmBlastFeet * 0.625f; // a soldier's own height; a player's is fixed
+    }
+
+    vSide   = Vector(vOff[1], -vOff[0], 0);
+    vSide.normalize();
+    vSide *= g_fHzmBlastFeet;
+
+    for (i = 0; i < 3; i++) {
+        Vector vUp(0, 0, vLine[i][0] * fTall * g_fHzmBlastFeet);
+
+        if (G_SightTrace(
+                origin + vUp, vec_zero, vec_zero, ent->origin + vUp + vSide * vLine[i][1], inflictor, ent, MASK_EXPLOSION,
+                false, "HzmBlastFeet"
+            )) {
+            return fFrac <= 0.25f ? damage : damage * (1.0f - fFrac);
+        }
+    }
+
+    return 0.0f;
+}
 
 void Projectile::Explode(Event *ev)
 {
@@ -971,6 +1012,8 @@ void Projectile::Explode(Event *ev)
             g_fHzmBlastDamage        = (hide && hide->GetType() != VARIABLE_NONE) ? hide->floatValue() : 0.0f;
             hide                     = Vars()->GetVariable("coop_blastRadius");
             g_fHzmBlastRadius        = (hide && hide->GetType() != VARIABLE_NONE) ? hide->floatValue() : 0.0f;
+            hide                     = Vars()->GetVariable("coop_blastFeet");
+            g_fHzmBlastFeet          = (g_fHzmBlastDamage > 0.0f && hide && hide->GetType() != VARIABLE_NONE) ? hide->floatValue() : 0.0f;
         }
         g_pHzmSpareSplash = (m_bHzmSpareOwner && owner != world) ? owner : NULL;
         ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly);
@@ -978,6 +1021,7 @@ void Projectile::Explode(Event *ev)
         g_bHzmHideStockExplosion = false;
         g_fHzmBlastDamage        = 0.0f;
         g_fHzmBlastRadius        = 0.0f;
+        g_fHzmBlastFeet          = 0.0f;
     }
     g_iBotNadeDetId = 0;
 
@@ -4362,6 +4406,9 @@ void RadiusDamage(
     float               dist;
     int                 i;
     Container<Entity *> ents;
+    const float         fHzmFeet = g_fHzmBlastFeet; // [bug-14100] taken here: a blast set off by this one is a stock blast
+
+    g_fHzmBlastFeet = 0.0f;
 
     if (g_showdamage->integer) {
         Com_Printf("radiusdamage");
@@ -4468,7 +4515,9 @@ void RadiusDamage(
 
         // Add this in for deathmatch maybe
 
-        if (ent->getContents() == CONTENTS_CLAYPIDGEON
+        const bool bFeet = fHzmFeet > 0.0f && !constant_damage && radius > 0.0f && ent->IsSubclassOfSentient(); // [bug-14100]
+
+        if (bFeet || ent->getContents() == CONTENTS_CLAYPIDGEON
             || G_SightTrace(
                 origin, vec_zero, vec_zero, ent->centroid, inflictor, ent, MASK_EXPLOSION, false, "RadiusDamage"
             )) {
@@ -4511,6 +4560,12 @@ void RadiusDamage(
             // reduce the damage a little for self-damage
             if (ent == attacker) {
                 points *= 0.9f;
+            }
+
+            if (bFeet) { // the original's rule, without the stock self-damage discount
+                g_fHzmBlastFeet = fHzmFeet;
+                points          = HzmBlastFeetPoints(origin, inflictor, ent, damage, radius);
+                g_fHzmBlastFeet = 0.0f;
             }
 
             if (points > 0) {
