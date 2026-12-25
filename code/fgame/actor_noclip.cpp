@@ -232,10 +232,20 @@ bool Actor::CoopRescueStart(const Vector& vDest, Vector& vSpot)
 
     // every try with the test aid on, else once in 10 s for each man
     if (!r.printLast || level.inttime - r.printLast >= 10000 || gi.Cvar_Get("coop_actorSolidDebug", "0", 0)->integer) {
+        // what stands in the straight way?
+        const Vector vUp = Vector(0, 0, 19); // COOP_RESCUE_LIFT
+        trace_t      tr  = G_Trace(
+            origin + vUp, mins, Vector(maxs[0], maxs[1], maxs[2] - 19), vDest + vUp, this, CoopRescueMask(), true,
+            "CoopRescueHold"
+        );
+        gentity_t *e = tr.entityNum < ENTITYNUM_WORLD ? &g_entities[tr.entityNum] : NULL;
+
         r.printLast = level.inttime;
         Com_Printf(
-            "^~^~^ RESCUE HOLD ent=%d '%s' at %.0f %.0f %.0f: no free way to %.0f %.0f %.0f\n", entnum, targetname.c_str(),
-            origin[0], origin[1], origin[2], vDest[0], vDest[1], vDest[2]
+            "^~^~^ RESCUE HOLD ent=%d '%s' at %.0f %.0f %.0f: no free way to %.0f %.0f %.0f, stopped at %.0f %.0f %.0f by %s %s\n",
+            entnum, targetname.c_str(), origin[0], origin[1], origin[2], vDest[0], vDest[1], vDest[2], tr.endpos[0],
+            tr.endpos[1], tr.endpos[2], e && e->entity ? e->entity->getClassname() : (tr.fraction < 1 ? "world" : "nothing"),
+            e && e->entity ? e->entity->model.c_str() : ""
         );
     }
 
