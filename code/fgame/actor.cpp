@@ -4072,8 +4072,10 @@ bool Actor::CoopSeenByPlayer(void)
         const float fAhead = Vector::Dot(vTo, vFwd);
         if (bCamera) {
             // a camera does not turn at the player's will: the edges of a wide picture count
+            const Vector vHead = vTo + Vector(0, 0, 28), vFeet = vTo - Vector(0, 0, 48);
             if (fAhead <= 0 || fabs(Vector::Dot(vTo, vLeft)) > 1.6f * fAhead
-                || fabs(Vector::Dot(vTo, vUp)) > 0.65f * fAhead + 48.0f) {
+                || Vector::Dot(vHead, vUp) < -0.64f * Vector::Dot(vHead, vFwd)
+                || Vector::Dot(vFeet, vUp) > 0.64f * Vector::Dot(vFeet, vFwd)) {
                 continue;
             }
         } else if (fAhead < 0.5f * fDist) {
@@ -4170,6 +4172,19 @@ void Actor::CoopSolidWatch(void)
             (int)m_ThinkState, (int)edict->solid
         );
         s.inTime = bIn ? level.inttime : 0;
+        if (bIn) {
+            // what is it?
+            const Vector vFeet = origin + Vector(0, 0, COOP_RESCUE_LIFT);
+            trace_t      tr    = G_Trace(
+                vFeet, MINS, Vector(MAXS[0], MAXS[1], 94 - COOP_RESCUE_LIFT), vFeet, this, CoopRescueMask(), true, "CoopSolidWatch"
+            );
+            gentity_t *e = tr.entityNum < ENTITYNUM_WORLD ? &g_entities[tr.entityNum] : NULL;
+            gi.Printf(
+                "^~^~^ SOLIDWATCH THING ent=%d tn='%s' t=%d is num=%d class=%s model=%s name='%s'\n", entnum, targetname.c_str(),
+                level.inttime, tr.entityNum, e && e->entity ? e->entity->getClassname() : "world",
+                e && e->entity ? e->entity->model.c_str() : "", e && e->entity ? e->entity->targetname.c_str() : ""
+            );
+        }
     }
 
     int iLow = 0;
