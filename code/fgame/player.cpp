@@ -2432,6 +2432,9 @@ Player::Player()
     m_iCoopReloadVar  = 0;
     m_iCoopSuppHits   = 0;
     m_bCoopSprinting  = false;
+    m_bCoopCrouchSprint   = false;
+    m_bCoopSprintUpright  = false;
+    m_bCoopSlideArm       = false;
     m_bCoopSprintSpent    = false;
     m_bCoopSprintSpentRel = true;
     m_fCoopSprintProbeTime = 0.0f;
@@ -5205,6 +5208,20 @@ void Player::ClientMove(usercmd_t *ucmd)
 
         if (m_iMovePosFlags & MPF_POSITION_CROUCHING) {
             client->ps.speed = (float)client->ps.speed * sv_crouchspeedmult->value;
+        }
+
+        // HZM coop [crouch sprint 2026-12-25, user "keep the other sprint for sprinting while crouched ... add it"]
+        // coop_crouchSprintSpeed = share of the upright sprint speed, in place of the crouch multiplier: 0.74 is about
+        // 260 u/s where the upright sprint does 350. Never below the crouch run, never above the sprint. It goes out in
+        // ps.speed like every other row here, so the client predicts the same speed.
+        if (m_bCoopCrouchSprint && !m_bCoopSliding && (m_iMovePosFlags & MPF_POSITION_CROUCHING)) {
+            static cvar_t *pCSpd = NULL;
+            float          fCs, fCr = sv_crouchspeedmult->value;
+            if (!pCSpd) { pCSpd = gi.Cvar_Get("coop_crouchSprintSpeed", "0.74", CVAR_ARCHIVE); }
+            fCs = pCSpd->value;
+            if (fCs < fCr) { fCs = fCr; }
+            if (fCs > 1.0f) { fCs = 1.0f; }
+            if (fCr > 0.01f) { client->ps.speed = (float)client->ps.speed * (fCs / fCr); }
         }
 
         // HZM coop [user 2026-08-24] SLIDE SPEED. Placed immediately AFTER the crouch multiplier
@@ -15938,6 +15955,11 @@ void Player::TickCoopProne()
     // [spec A9] a leftover from the first elapsed-time design assigned level.time into what is
     // now a SECONDS accumulator - on a zero-length frame that poisoned the hold with a huge
     // timestamp and entered prone instantly. The accumulator needs no seeding; deleted.
+    // HZM coop [crouch sprint 2026-12-25] crouch held together with the sprint key and forward is the crouched sprint, not a
+    // request to lie down: the hold only counts from the moment that ends
+    if (m_bCoopCrouchSprint && m_fCoopCrouchHeld != 0.0f) {
+        m_fCoopCrouchHeld = level.time;
+    }
     if (m_fCoopCrouchHeld != 0.0f && (level.time - m_fCoopCrouchHeld) >= pHold->value) {
         // [bug-3560] THE HOLD HAS MATURED: this is a prone REQUEST, and from here it is either
         // granted, or it WAITS with a named reason. A waiting request stays armed while the key is
@@ -19488,6 +19510,20 @@ void Player::TickSlide()
     if (!pCool) { pCool = gi.Cvar_Get("coop_slideCooldown", "1.2", CVAR_ARCHIVE); }
     if (!pCost) { pCost = gi.Cvar_Get("coop_slideStamina", "0.55", CVAR_ARCHIVE); }
 
+    // HZM coop [crouch sprint 2026-12-25] a slide needs the crouch key pressed OUT OF an upright sprint. The test below only
+    // asked "sprinting and crouch held", which also threw a man who was already crouched into a slide the moment he pressed
+    // the sprint key. The press arms it (kept while airborne: sprint, jump, crouch, land = slide, as before); letting go or
+    // ending the sprint disarms it, and so does a refusal on the ground (cooldown, stamina): that press is a crouch now.
+    {
+        static cvar_t *pCrSpr = NULL;
+        bool           bDown  = (last_ucmd.upmove < 0);
+        if (!pCrSpr) { pCrSpr = gi.Cvar_Get("coop_crouchSprint", "1", CVAR_ARCHIVE); }
+        if (bDown && m_bCoopSprintUpright && m_bCoopSprinting) { m_bCoopSlideArm = true; }
+        if (!bDown || !m_bCoopSprinting) { m_bCoopSlideArm = false; }
+        if (!pCrSpr->integer) { m_bCoopSlideArm = true; } // off: the old rule
+        m_bCoopSprintUpright = (m_bCoopSprinting && !bDown && !(m_iMovePosFlags & MPF_POSITION_CROUCHING));
+    }
+
     // Exit is tested BEFORE entry, so a slide ending this frame cannot also re-enter on the same tick.
     if (m_bCoopSliding) {
         if (m_fCoopSlideEnd <= level.time || deadflag || !groundentity || m_pVehicle || m_pTurret
@@ -19502,7 +19538,8 @@ void Player::TickSlide()
                 static cvar_t *pS2P = NULL, *pHoldS = NULL;
                 if (!pS2P)   { pS2P   = gi.Cvar_Get("coop_slideToProne", "1", CVAR_ARCHIVE); }
                 if (!pHoldS) { pHoldS = gi.Cvar_Get("coop_proneHold", "0.35", CVAR_ARCHIVE); }
-                if (pS2P->integer) {
+                // [crouch sprint] sprint still held as well: he comes out of the slide running, not lying down
+                if (pS2P->integer && !m_bCoopCrouchSprint) {
                     m_fCoopCrouchHeld = level.time - pHoldS->value; // timestamp model: already satisfied
                 }
             }
@@ -19526,7 +19563,7 @@ void Player::TickSlide()
     // ever reversed this silently reads a stale frame and the slide fires a tick late.
     // Wounded is excluded for the same reason sprint excludes it (bugs 1291/1324): a limping player who
     // could still slide would be faster hurt than healthy.
-    if (m_bCoopSprinting && bCrouch && groundentity && !deadflag && !m_pVehicle && !m_pTurret
+    if (m_bCoopSprinting && bCrouch && m_bCoopSlideArm && groundentity && !deadflag && !m_pVehicle && !m_pTurret
         && !m_bCoopWounded && level.time >= m_fCoopSlideNext && m_fCoopStamina >= pCost->value) {
         float dur = (pDur->value > 0.05f) ? pDur->value : 0.75f;
 
@@ -19536,6 +19573,7 @@ void Player::TickSlide()
         m_fCoopStamina -= pCost->value;
         if (m_fCoopStamina < 0.0f) { m_fCoopStamina = 0.0f; }
     }
+    if (groundentity) { m_bCoopSlideArm = false; } // used, or refused on the ground
 }
 
 //====
@@ -19571,6 +19609,22 @@ void Player::PostAnimate(void)
             // no wrap here: Animate::PostAnimate's own advance wraps the loop, raises ANIM_FINISHED and
             // takes the root-motion delta across the boundary exactly as it does at native rate
             edict->s.frameInfo[slot].time = t;
+        }
+    }
+
+    // HZM coop [crouch sprint 2026-12-25] coop_crouchsprint* clips: authored for coop_crouchSprintAnimRef u/s at rate 1, played
+    // at the speed he really does (weapon class, slope, walls), so the feet stay put. Own prefix: the rule above skips them.
+    if (m_bCoopCrouchSprint && edict->tiki && slot >= 0 && slot < MAX_FRAMEINFOS && edict->s.frameInfo[slot].weight > 0.0f
+        && !(animFlags[slot] & (ANIM_PAUSED | ANIM_SYNC)) && animtimes[slot] > 0.0f) {
+        static cvar_t *pCRef = NULL;
+        const char    *name  = AnimName(slot);
+
+        if (!pCRef) { pCRef = gi.Cvar_Get("coop_crouchSprintAnimRef", "321", CVAR_ARCHIVE); }
+        if (name && pCRef->value > 1.0f && !Q_stricmpn(name, "coop_crouchsprint", 17)) {
+            float hs   = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+            float rate = Q_clamp_float(hs / pCRef->value, 0.5f, 1.5f);
+            float t    = edict->s.frameInfo[slot].time + level.frametime * (rate - 1.0f);
+            edict->s.frameInfo[slot].time = (t < 0.0f) ? 0.0f : t;
         }
     }
 
@@ -19734,6 +19788,15 @@ void Player::TickSprint()
                 m_fCoopStamina += dt * regen;
                 if (m_fCoopStamina > maxStam) { m_fCoopStamina = maxStam; }
             }
+        }
+
+        // HZM coop [crouch sprint 2026-12-25] already crouched, then sprint key + forward: the same sprint (stamina, no fire,
+        // everything that ends it) at the crouch, legs state CROUCH_SPRINT, crouch hull. coop_crouchSprint 0 = as before.
+        {
+            static cvar_t *pCS = NULL;
+            if (!pCS) { pCS = gi.Cvar_Get("coop_crouchSprint", "1", CVAR_ARCHIVE); }
+            m_bCoopCrouchSprint = (m_bCoopSprinting && pCS->integer && !m_bCoopDbno && !m_bCoopProne
+                                   && (m_iMovePosFlags & MPF_POSITION_CROUCHING));
         }
 
         // HZM coop - GEAR RATTLE: a soft equipment-rattle loop rides the sprint state (3D on the player,

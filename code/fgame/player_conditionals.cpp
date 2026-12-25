@@ -1069,6 +1069,12 @@ qboolean Player::CondCoopSprinting(Conditional& condition)
     return m_bCoopSprinting;
 }
 
+// HZM coop [crouch sprint 2026-12-25] the CROUCH_SPRINT legs state. Not while sliding: the slide keeps its own crouch run.
+qboolean Player::CondCoopCrouchSprint(Conditional& condition)
+{
+    return (qboolean)(m_bCoopCrouchSprint && !m_bCoopSliding);
+}
+
 // HZM coop [getup 2026-12-25] COOP_DOWNED: down but not out, from the script's coop_setdbno. For rows in the DBNO_* legs
 // states and their torso side; true from the moment he goes down until the revive (or his death) clears it.
 qboolean Player::CondCoopDowned(Conditional& condition)
@@ -2363,6 +2369,7 @@ Condition<Player> Player::m_conditions[] = {
     {"COOP_RELOAD_VAR",                 &Player::CondCoopReloadVar           }, // HZM coop [stress reload] the picked reload variant
     {"COOP_ADS",                        &Player::CondCoopAds                 }, // HZM coop - aim down sights (dedicated bind), see CondCoopAds
     {"COOP_DOWNED",                     &Player::CondCoopDowned              }, // HZM coop - down but not out
+    {"COOP_CROUCH_SPRINT",              &Player::CondCoopCrouchSprint        }, // HZM coop - crouched sprint
     {"COOP_SPRINTING",                  &Player::CondCoopSprinting           }, // HZM coop - sprint state for the legs statemap
     {"COOP_PRONE",                      &Player::CondCoopProne               }, // HZM coop - hold-crouch prone [user 2026-08-24]
     {"COOP_SUPINE",                     &Player::CondCoopSupine              }, // HZM coop - lying on back (eyeball prototype, coop_supineTest)

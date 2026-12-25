@@ -380,6 +380,9 @@ public:
     int   m_iCoopReloadVar;   // HZM coop [stress reload] the reload variant picked at the torso state entry: 0 calm, 1 stress, 2 mishap
     int   m_iCoopSuppHits;    // near-miss events since the last probe print
     bool  m_bCoopSprinting;
+    bool  m_bCoopCrouchSprint;   // [crouch sprint 2026-12-25] sprinting while already crouched (set in TickSprint)
+    bool  m_bCoopSprintUpright;  // last tick was an upright sprint with the crouch key up: a press now is a slide
+    bool  m_bCoopSlideArm;       // the crouch key went down out of an upright sprint and is still held
     // HZM coop [bug-3372] EXHAUSTION LATCH: set the moment the pool hits 0, cleared only once it has
     // refilled to coop_sprintReArm AND the sprint key has been released since - so an empty pool ends the
     // sprint state (3P SPRINT_FORWARD, 1P gun-lower) instead of flapping at 0 while Shift is held.
@@ -841,6 +844,7 @@ public:
     qboolean CondAttackButtonSecondary(Conditional& condition);
     qboolean CondCoopAds(Conditional& condition); // HZM coop - aim down sights (dedicated bind)
     qboolean CondCoopDowned(Conditional& condition);    // HZM coop - down but not out (m_bCoopDbno)
+    qboolean CondCoopCrouchSprint(Conditional& condition); // HZM coop - sprinting crouched, not sliding
     qboolean CondCoopSprinting(Conditional& condition); // HZM coop - sprinting this frame (legs statemap)
     qboolean CondCoopProne(Conditional& condition);     // HZM coop - prone this frame (legs/torso statemap)
     qboolean CondCoopSupine(Conditional& condition);
