@@ -700,16 +700,44 @@ bool SkeletorCacheFindFilename(const char *path, int *indexPtr)
 
 /*
 ===============
-SkeletorCacheLoadData
+SkeletorCacheMakeRoom
+
+HZM coop [bug-14122] On a map change the last map's files stay cached until TIKI_FinishLoad, so that what both maps share is
+not read twice. Two converted missions do not fit side by side: when the table is full, drop what no loaded tiki uses
+(TIKI_FreeAll has released the last map's by then; every index a tiki holds is counted in numusers) and go on.
 ===============
 */
-bool SkeletorCacheLoadData(const char *path, bool precache, int newIndex)
+static bool SkeletorCacheMakeRoom()
+{
+    int before;
+
+    if (m_numInCache < MAX_TIKI_ALIASES) {
+        return true;
+    }
+
+    before = m_numInCache;
+    SkeletorCacheCleanCache();
+    if (m_numInCache < before) {
+        Com_Printf("^~^~^ ANIMCACHE full: dropped %i unused files, %i in use\n", before - m_numInCache, m_numInCache);
+    }
+
+    return m_numInCache < MAX_TIKI_ALIASES;
+}
+
+/*
+===============
+SkeletorCacheLoadData
+
+newIndex: where the file goes in the sorted lookup; on success, where it is
+===============
+*/
+bool SkeletorCacheLoadData(const char *path, bool precache, int *newIndex)
 {
     int                       i;
     skelAnimDataGameHeader_t *data;
     int                       lookup;
 
-    if (m_numInCache >= MAX_TIKI_ALIASES) {
+    if (!SkeletorCacheMakeRoom()) {
         Com_Printf("Skeletor CacheData, Cache full, can't load %s\n", path);
         return false;
     }
@@ -728,19 +756,37 @@ bool SkeletorCacheLoadData(const char *path, bool precache, int newIndex)
         data = 0;
     }
 
+    // HZM coop [bug-14122] making room moves the entries, and reading the file redraws the loading screen, which can load a
+    // model of its own: look the place up again
+    if (SkeletorCacheFindFilename(path, newIndex)) {
+        if (data) {
+            skelAnimDataGameHeader_s::DeallocAnimData(data);
+        }
+        return true;
+    }
+
+    if (!SkeletorCacheMakeRoom()) {
+        Com_Printf("Skeletor CacheData, Cache full, can't load %s\n", path);
+        if (data) {
+            skelAnimDataGameHeader_s::DeallocAnimData(data);
+        }
+        return false;
+    }
+    SkeletorCacheFindFilename(path, newIndex);
+
     for (lookup = 0; lookup < MAX_TIKI_ALIASES; lookup++) {
         if (m_cachedData[lookup].lookup == -1) {
             break;
         }
     }
 
-    for (i = m_numInCache - 1; i >= newIndex; i--) {
+    for (i = m_numInCache - 1; i >= *newIndex; i--) {
         m_cachedData[m_cachedDataLookup[i]].lookup = i + 1;
         m_cachedDataLookup[i + 1]                  = m_cachedDataLookup[i];
     }
 
-    m_cachedDataLookup[newIndex] = lookup;
-    m_cachedData[lookup].lookup  = newIndex;
+    m_cachedDataLookup[*newIndex] = lookup;
+    m_cachedData[lookup].lookup   = *newIndex;
     m_cachedData[lookup].data    = data;
     Q_strncpyz(m_cachedData[lookup].path, path, sizeof(m_cachedData[lookup].path));
     m_cachedData[lookup].numusers = 0;
@@ -794,6 +840,8 @@ void SkeletorCacheCleanCache()
             SkeletorCacheUnloadData(i - 1);
         }
     }
+
+    Com_DPrintf("^~^~^ ANIMCACHE %i files in use\n", m_numInCache); // HZM coop [bug-14122]
 }
 
 /*
@@ -1014,11 +1062,15 @@ dtikianim_t *TIKI_InitTiki(dloaddef_t *ld, size_t defsize)
                 bPrecache = true;
             }
 
-            if (!SkeletorCacheLoadData(anim->name, bPrecache, index)) {
+            if (!SkeletorCacheLoadData(anim->name, bPrecache, &index)) {
                 if (ld->hasSkel) {
                     TIKI_DPrintf("^~^~^ TIKI_InitTiki: Couldn't load %s\n", ld->path);
                     // Fixed in OPM
                     //  The original game doesn't free the animation on error
+                    // HZM coop [bug-14122] nor gave back the files it had counted so far: they stayed cached for good
+                    for (k = 0; k < numLoadedAnims; k++) {
+                        m_cachedData[temp_aliases[k]].numusers--;
+                    }
                     TIKI_Free(panim);
                     free(order);
                     free(temp_aliases);
