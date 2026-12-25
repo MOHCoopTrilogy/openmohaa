@@ -347,11 +347,13 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
 {
     static cvar_t *pFl = NULL;
     static int     s_wetT[MAX_GENTITIES], s_seenT[MAX_GENTITIES], s_mdl[MAX_GENTITIES];
+    static int     s_heldT[MAX_GENTITIES];
+    static float   s_lastZ[MAX_GENTITIES];
     static char    s_dry[MAX_GENTITIES];
     const entityState_t *s1 = &cent->currentState;
     const char          *nm;
     int                  i, num = s1->number, kind = 0;
-    float                fill = 0.0f, x, y, wz, d0, surf, bed, draft, dd, afl, deep, ex, ey, T, h1, h2, up, sx, sy, rest = 0.0f, in = 1.0f, yaw = 0.0f;
+    float                fill = 0.0f, x, y, wz, d0, surf, bed, draft, dd, afl, deep, ex, ey, T, h1, h2, up, sx, sy, rest = 0.0f, in = 1.0f, yaw = 0.0f, held = 0.0f;
     vec3_t               at;
 
     if (num < 0 || num >= ENTITYNUM_WORLD || !CG_HzmSwellOn(NULL) || (model->renderfx & (RF_FIRST_PERSON | RF_DEPTHHACK))
@@ -458,6 +460,7 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
         if (at[0] == 0.0f && at[1] == 0.0f) {
             return 0;
         }
+        at[2] -= 9.0f;                                              // origin2 is its lighting point, that much over the piece
     } else if (!(s1->eFlags & EF_DEAD) && (strstr(nm, "helmet") || strstr(nm, "Helmet"))) {
         kind = 3;                                                   // floats only if it is seen to fall in, see below
     }
@@ -492,25 +495,45 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
     wz    = HzmSwell_WaterZ(&s_sh, y);
     bed   = Bed(y);
     d0    = wz - bed;
-    draft = kind == 2 || kind == 1 ? 1.5f : (kind == 3 ? 3.0f : 5.0f);
+    draft = kind == 2 || kind == 1 ? 1.5f : (kind == 3 ? 3.0f : 2.0f);
     if (kind == 3 || kind == 4) {
         // it has to fall in while it is being watched: what lies on the bed when first seen is waterlogged
         qboolean under = (at[2] < wz + EtaT(x, y, 0.0) - draft) ? qtrue : qfalse;
+        // a severed piece in water is kept at the still surface by the server (CoopLimbGib::Think): that one floats,
+        // however it was first seen, and it goes down into a trough as well (bug-14188: it hung in the air there)
+        qboolean level = (kind == 4 && d0 > 16.0f && fabs(at[2] - wz) < 14.0f) ? qtrue : qfalse;
 
         if (s_mdl[num] != s1->modelindex || cg.time - s_seenT[num] > 700 || cg.time < s_seenT[num]) {
-            s_mdl[num]  = s1->modelindex;
-            s_wetT[num] = 0;
-            s_dry[num]  = under ? 0 : 1;
+            s_mdl[num]   = s1->modelindex;
+            s_wetT[num]  = 0;
+            s_dry[num]   = under ? 0 : 1;
+            s_heldT[num] = level ? cg.time - 1000 : 0;
+            s_lastZ[num] = at[2];
         }
         s_seenT[num] = cg.time;
+        if (!level || fabs(at[2] - s_lastZ[num]) > 3.0f) {
+            s_heldT[num] = 0;
+        } else if (!s_heldT[num]) {
+            s_heldT[num] = cg.time;
+        }
+        s_lastZ[num] = at[2];
+        if (s_heldT[num]) {
+            held = (cg.time - s_heldT[num]) / 900.0f;
+            held = held > 1.0f ? 1.0f : held;
+            held = held * held * (3.0f - 2.0f * held);
+        }
+        if (s_heldT[num] && !s_wetT[num] && (under || !s_dry[num])) {
+            s_dry[num]  = 1;
+            s_wetT[num] = s_heldT[num];
+        }
         if (!s_dry[num] || (kind == 3 && (num & 1))) {
             return 0;       // every other helmet goes in upside down and fills
         }
         if (!s_wetT[num]) {
-            if (!under) {
+            if (!under && !s_heldT[num]) {
                 return 0;
             }
-            s_wetT[num] = cg.time;
+            s_wetT[num] = s_heldT[num] ? s_heldT[num] : cg.time;
         }
         in = (cg.time - s_wetT[num]) / 900.0f;
         in = in > 1.0f ? 1.0f : in;
@@ -537,9 +560,9 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
     }
     if (kind == 3 || kind == 4) {
         if (up < 0.0f) {
-            up = 0.0f;
+            up *= held;
         }
-        if (at[2] + up > surf + 2.0f) {
+        if (at[2] + up > surf + 2.0f && held <= 0.0f) {
             return 0;
         }
         // from the moment it goes under it is held at the surface; no rise from the bed
