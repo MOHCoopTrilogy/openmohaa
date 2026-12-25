@@ -3187,7 +3187,8 @@ bool Vehicle::IsOwnGunner(const Entity *ent) const
     }
 
     sent = static_cast<const Sentient *>(ent);
-    return sent->GetVehicle() == this && sent->GetTurret();
+    // a gunner on a pedestal gun has no turret of his own set, only the vehicle
+    return sent->GetVehicle() == this && ent != driver.ent;
 }
 
 /*
