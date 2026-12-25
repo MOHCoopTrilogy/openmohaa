@@ -857,6 +857,7 @@ qboolean    G_CoopAliasExists(const char *name);
 const char *G_CoopSurfName(int surfaceFlags);
 qboolean    G_CoopSurfSound(Entity *self, const char *szFamily, int surfaceFlags, qboolean bWater, Vector *pOrigin);
 str         G_CoopModelBase(Entity *ent);
+bool        G_CoopBadDamage(const Entity *victim, const Entity *attacker, float damage, int meansofdeath); // [bug-14128]
 
 inline bool Entity::AreasConnected(const Entity *other)
 {

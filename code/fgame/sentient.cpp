@@ -1802,6 +1802,11 @@ void Sentient::ArmorDamage(Event *ev)
         AIDamageMult = gi.Cvar_Get("g_aiDamageMult", "1.0", 0);
     }
 
+    // HZM coop [bug-14128] no damage that is not a number gets past here, on the living or on a body
+    if (G_CoopBadDamage(this, ev->GetEntity(1), ev->GetFloat(2), ev->GetInteger(9))) {
+        return;
+    }
+
     // HZM coop [user 2026-08-20] bug-1975 - THE DEAD BRANCH. This early-out is what made every
     // post-death gore path unreachable dead code; see Sentient::CoopGoreCorpseDamage for the full
     // story. Everything BELOW this line is the LIVING damage pipeline and is deliberately left
@@ -1893,6 +1898,10 @@ void Sentient::ArmorDamage(Event *ev)
         damage *= m_fDamageMultipliers[location];
     } else if (isClient() && attacker && attacker->IsSubclassOfActor() && g_gametype->integer == GT_SINGLE_PLAYER) {
         damage *= AIDamageMult->value;
+    }
+
+    if (G_CoopBadDamage(this, attacker, damage, meansofdeath)) {
+        return; // HZM coop [bug-14128] the multiplier of the hit location can be set by a script
     }
 
     // See if sentient is immune to this type of damage
