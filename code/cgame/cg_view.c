@@ -9064,11 +9064,19 @@ static int CG_HzmSwellEyeUnder(const vec3_t eye)
 }
 
 // a point on the still water's surface (where a round's or a splash's trace met the map's flat water) put on the drawn one
-void CG_HzmSwellLiftPoint(vec3_t p)
+qboolean CG_HzmSwellLiftPoint(vec3_t p)
 {
     if (CG_HzmSwellOn(NULL) && p[1] < s_swSheet.edgeY && fabs(p[2] - HzmSwell_WaterZ(&s_swSheet, p[1])) < 10.0f) {
         p[2] += HzmSwell_Eta(&s_swSheet, p[0], p[1], cg.time * 0.001, s_swK);
+        return qtrue;
     }
+    return qfalse;
+}
+
+qboolean CG_HzmSwellOver(const vec3_t p)
+{
+    return (CG_HzmSwellOn(NULL) && p[1] < s_swSheet.edgeY
+            && p[2] > HzmSwell_WaterZ(&s_swSheet, p[1]) + HzmSwell_Eta(&s_swSheet, p[0], p[1], cg.time * 0.001, s_swK)) ? qtrue : qfalse;
 }
 
 /*

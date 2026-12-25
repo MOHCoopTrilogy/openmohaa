@@ -442,6 +442,32 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
         return 2;
     }
 
+    // --- what the map plays at the still water's surface: shell plumes, bullet spouts, spray (bug-14194)
+    if (strstr(nm, "fx_mortar_water") || strstr(nm, "fx/bh_water") || strstr(nm, "fx_water_spray") || strstr(nm, "fx_waterexplosion")
+        || strstr(nm, "coop_waterwake")) {
+        static vec3_t s_fxAt[MAX_GENTITIES];
+        static int    s_fxMoved[MAX_GENTITIES], s_fxSeen[MAX_GENTITIES];
+
+        if (cg.time - s_fxSeen[num] > 700 || cg.time < s_fxSeen[num]) {
+            s_fxMoved[num] = 0;
+        } else if (Distance(s_fxAt[num], model->origin) > 0.5f) {
+            s_fxMoved[num] = cg.time;
+        }
+        VectorCopy(model->origin, s_fxAt[num]);
+        s_fxSeen[num] = cg.time;
+        wz = HzmSwell_WaterZ(&s_sh, model->origin[1]);
+        // what moves is on a craft under way: she rides the swell herself and takes it along
+        if ((s_fxMoved[num] && cg.time - s_fxMoved[num] < 1500) || model->origin[1] > s_sh.edgeY || model->origin[2] < wz - 45.0f
+            || model->origin[2] > wz + 34.0f) {
+            return 0;
+        }
+        up = EtaT(model->origin[0], model->origin[1], 0.0);
+        model->origin[2] += up;
+        model->oldorigin[2] += up;
+        model->lightingOrigin[2] += up;
+        return 1;
+    }
+
     // --- light things
     if (!pFl) {
         pFl = cgi.Cvar_Get("cg_hzmSwellFloats", "1", 0);
@@ -500,7 +526,7 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
         // it has to fall in while it is being watched: what lies on the bed when first seen is waterlogged
         qboolean under = (at[2] < wz + EtaT(x, y, 0.0) - draft) ? qtrue : qfalse;
         // a severed piece in water is kept at the still surface by the server (CoopLimbGib::Think): that one floats,
-        // however it was first seen, and it goes down into a trough as well (bug-14188: it hung in the air there)
+        // however it was first seen, and it goes down into a trough as well (bug-14193: it hung in the air there)
         qboolean level = (kind == 4 && d0 > 16.0f && fabs(at[2] - wz) < 14.0f) ? qtrue : qfalse;
 
         if (s_mdl[num] != s1->modelindex || cg.time - s_seenT[num] > 700 || cg.time < s_seenT[num]) {
