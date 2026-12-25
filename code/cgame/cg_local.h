@@ -618,7 +618,8 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     // HZM [omahawater 2026-12-22] the Omaha swell as real height, and the ride on it (cg_view.c)
     qboolean CG_HzmSwellOn(qboolean *ride);
     float    CG_HzmSwellEta(float x, float y);
-    void     CG_HzmSwellLiftPoint(vec3_t p); // a still-water surface point onto the drawn surface
+    qboolean CG_HzmSwellLiftPoint(vec3_t p); // a still-water surface point onto the drawn surface; qtrue = it is one
+    qboolean CG_HzmSwellOver(const vec3_t p); // over the drawn sea (qfalse when no swell is drawn)
     const void *CG_HzmSwellSheet(float *K);  // the hzmSwellSheet_t (hzm_swell.h) and the height scale; valid while CG_HzmSwellOn
     // HZM [omahawater 2026-12-22] hulls and light things in the swell, drawn only (cg_hzmfloat.c)
     int      CG_HzmFloatPose(centity_t *cent, refEntity_t *model);

@@ -532,7 +532,13 @@ void CVAR_Init(void)
     pmove_msec      = gi.Cvar_Get("pmove_msec", "0", CVAR_SYSTEMINFO);
     // HZM [omahawater 2026-12-22] the one switch of Omaha's swell with real height: the clients draw it and lift their
     // wading men by it, the script moves the landing craft on it (coop_swell). 0 = the flat sheet, as shipped
-    sv_omahaSwell   = gi.Cvar_Get("sv_omahaSwell", "0", CVAR_SYSTEMINFO);
+    // HZM coop [omahawater] on by default since v1.10.116; not archived, so no profile can hold an old value. A host turns it
+    // off with "set sv_omahaSwell 0" (console, server.cfg, command line). ROM = left behind by a server this player had joined
+    sv_omahaSwell   = gi.Cvar_Get("sv_omahaSwell", "1", CVAR_SYSTEMINFO);
+    if (sv_omahaSwell->flags & CVAR_ROM) {
+        sv_omahaSwell->flags &= ~CVAR_ROM;
+        gi.cvar_set("sv_omahaSwell", "1");
+    }
 
     g_inactivespectate = gi.Cvar_Get("g_inactiveSpectate", "60", CVAR_ARCHIVE);
     g_inactivekick     = gi.Cvar_Get("g_inactivekick", "900", CVAR_ARCHIVE);

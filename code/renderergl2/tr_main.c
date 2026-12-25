@@ -3653,7 +3653,7 @@ void R_RenderSunShadowMaps(const refdef_t *fd, int level)
 	}
 
 	viewZNear = r_shadowCascadeZNear->value;
-	viewZFar = r_shadowCascadeZFar->value;
+	viewZFar = R_OmahaShadowFar() > 0.0f ? MAX( R_OmahaShadowFar(), 64.0f ) : r_shadowCascadeZFar->value;     // [omahawater] bug-14129
 	splitBias = r_shadowCascadeZBias->value;
 
 	switch(level)

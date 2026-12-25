@@ -1246,6 +1246,16 @@ void CG_Splash(centity_t *cent)
         return;
     }
 
+    // HZM [omahawater] the swell passes through a flat ring; that water draws a wader's rings and wake itself (bug-14194)
+    {
+        vec3_t vLift;
+
+        VectorCopy(trace.endpos, vLift);
+        if (CG_HzmSwellLiftPoint(vLift)) {
+            return;
+        }
+    }
+
     if (dist > 0) {
         vectoangles(diff, start);
         start[0] = -90.0;

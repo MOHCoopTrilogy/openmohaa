@@ -8915,7 +8915,10 @@ collisions cannot be affected by it. The player's SHOTS do leave the lifted eye:
 is taken, and that is the offset the client sends with every packet (CG_EyeOffset -> usereyes_t -> Player::m_vViewPos), so
 the crosshair stays true. Only a man standing on the sea bed itself in water at least waist deep (not on a deck, a beam, a
 wreck or a ladder), not while prone, not through anything solid over his head, eased in and out. cg_hzmSwellRide 0 = no
-ride (the waves stay). The swell itself: sv_omahaSwell, the server's one switch (tr_hzm_water.c).
+ride (the waves stay). The swell itself: sv_omahaSwell, the server's one switch (default 1 since v1.10.116), read here from
+the server's own system info, never from a cvar of this machine: a server that does not name it (older than .116) has no
+swell, whatever this player's own games use, and a recording shows the sea it was made with. The renderer gets the answer
+in r_hzmSwellSrv. The menu's Water Reflections row (r_hzmWater 0) takes the whole water pass away, so nothing rides then.
 */
 static hzmSwellSheet_t s_swSheet;
 static float           s_swK;
@@ -8925,7 +8928,8 @@ static int             s_swFrame = -1;
 // the swell is drawn with real height this frame (and, *ride, the ride is on)
 qboolean CG_HzmSwellOn(qboolean *ride)
 {
-    static cvar_t *pSw = NULL, *pK, *pRide, *pRen, *pOm, *pSf, *pSheet, *pGrid, *pSv;
+    static cvar_t *pSw = NULL, *pK, *pRide, *pRen, *pOm, *pSf, *pSheet, *pGrid, *pSrv, *pWater;
+    static int     s_srv = 0, s_srvNext = 0;
     static int     s_sheetMod = -2;
     static qboolean s_sheetOk = qfalse;
 
@@ -8934,7 +8938,8 @@ qboolean CG_HzmSwellOn(qboolean *ride)
         s_swDrawn = s_swRide = qfalse;
         if (!pSw) {
             pSw    = cgi.Cvar_Get("r_hzmWaterSwell", "-1", 0);
-            pSv    = cgi.Cvar_Get("sv_omahaSwell", "0", CVAR_SYSTEMINFO);
+            pSrv   = cgi.Cvar_Get("r_hzmSwellSrv", "0", 0);
+            pWater = cgi.Cvar_Get("r_hzmWater", "-1", 0);
             pK     = cgi.Cvar_Get("r_hzmWaterSwellK", va("%g", HZM_SWELL_K), 0);
             pRide  = cgi.Cvar_Get("cg_hzmSwellRide", "1", 0);
             pRen   = cgi.Cvar_Get("cl_renderer", "", 0);
@@ -8950,7 +8955,14 @@ qboolean CG_HzmSwellOn(qboolean *ride)
                            ? qtrue
                            : qfalse;
         }
-        if (s_sheetOk && (pSw->integer < 0 ? pSv->integer : pSw->integer) > 0 && pK->value > 0.0f && pGrid->integer > 0 && pOm->integer != 0 && pSf->integer != 0
+        if (s_sheetOk && (cg.time >= s_srvNext || cg.time < s_srvNext - 1000)) {
+            s_srvNext = cg.time + 250;
+            s_srv     = atoi(Info_ValueForKey(CG_ConfigString(CS_SYSTEMINFO), "sv_omahaSwell")) > 0 ? 1 : 0;
+            if (pSrv->integer != s_srv) {
+                cgi.Cvar_Set("r_hzmSwellSrv", s_srv ? "1" : "0");
+            }
+        }
+        if (s_sheetOk && (pSw->integer < 0 ? s_srv : pSw->integer) > 0 && (pWater->integer < 0 || pWater->integer == 1) && pK->value > 0.0f && pGrid->integer > 0 && pOm->integer != 0 && pSf->integer != 0
             && strstr(pRen->string, "opengl2")) {
             s_swK     = pK->value;
             s_swDrawn = qtrue;
@@ -9052,11 +9064,19 @@ static int CG_HzmSwellEyeUnder(const vec3_t eye)
 }
 
 // a point on the still water's surface (where a round's or a splash's trace met the map's flat water) put on the drawn one
-void CG_HzmSwellLiftPoint(vec3_t p)
+qboolean CG_HzmSwellLiftPoint(vec3_t p)
 {
     if (CG_HzmSwellOn(NULL) && p[1] < s_swSheet.edgeY && fabs(p[2] - HzmSwell_WaterZ(&s_swSheet, p[1])) < 10.0f) {
         p[2] += HzmSwell_Eta(&s_swSheet, p[0], p[1], cg.time * 0.001, s_swK);
+        return qtrue;
     }
+    return qfalse;
+}
+
+qboolean CG_HzmSwellOver(const vec3_t p)
+{
+    return (CG_HzmSwellOn(NULL) && p[1] < s_swSheet.edgeY
+            && p[2] > HzmSwell_WaterZ(&s_swSheet, p[1]) + HzmSwell_Eta(&s_swSheet, p[0], p[1], cg.time * 0.001, s_swK)) ? qtrue : qfalse;
 }
 
 /*
@@ -9078,7 +9098,7 @@ void CG_HzmSurfSpray(void)
     if (!pOn) {
         pOn = cgi.Cvar_Get("cg_hzmSwellSpray", "1", 0);
     }
-    if (pOn->value <= 0.0f || !CG_HzmSwellOn(NULL)) {
+    if (!CG_HzmSwellOn(NULL) || pOn->value <= 0.0f) {     // asked first: once a frame it tells the renderer the server's switch
         return;
     }
     ex = cg.refdef.vieworg[0];
@@ -10436,6 +10456,11 @@ void CG_EyeOffset(vec3_t *o_vOfs)
     (*o_vOfs)[0] = cg.playerHeadPos[0] - cg.predicted_player_state.origin[0];
     (*o_vOfs)[1] = cg.playerHeadPos[1] - cg.predicted_player_state.origin[1];
     (*o_vOfs)[2] = cg.playerHeadPos[2] - cg.predicted_player_state.origin[2];
+    // HZM [omahawater] this goes out as a signed byte, and CL_EyeInfo lets 128 through, which arrives as -128: a man on the
+    // highest crests (82 standing + 46 and more) would have fired from under the sand
+    if ((*o_vOfs)[2] > 126.4f) {
+        (*o_vOfs)[2] = 126.4f;
+    }
 }
 
 void CG_EyeAngles(vec3_t *o_vAngles)
@@ -11721,7 +11746,7 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         CG_CoopSquadAddScene(); // HZM coop [squad commands 2026-11-16] the placement marker on the ground
     }
 
-    // HZM [omahawater] cg_hzmSwellDbg 1: ten times a second, the clock, where he stands, the drawn surface there and at two
+    // HZM [omahawater] cg_hzmSwellDbg 1: ten times a second (2: every frame), the clock, where he stands, the drawn surface there and at two
     // fixed places (two clients' logs can be laid side by side), the lift his model got and how far the eye that is DRAWN is
     // over the water. Here, not in CG_CalcViewValues: CG_OffsetFirstPersonView rebuilds the eye in between (bug: the log said
     // 15 u clear while the picture was under water)
@@ -11729,14 +11754,22 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         static cvar_t *pDbg = NULL;
         static int     s_next = 0;
         if (!pDbg) { pDbg = cgi.Cvar_Get("cg_hzmSwellDbg", "0", 0); }
-        if (pDbg->integer && cg.snap && CG_HzmSwellOn(NULL) && (cg.time >= s_next || cg.time < s_next - 1000)) {
+        if (pDbg->integer && cg.snap && s_swSheet.edgeY > s_swSheet.seamY && !CG_HzmSwellOn(NULL) && (cg.time >= s_next || cg.time < s_next - 1000)) {
+            // this machine draws no waves (Water Reflections off, the older renderer, or the server has no swell)
+            const playerState_t *ps = &cg.predicted_player_state;
+            s_next = cg.time - cg.time % 100 + 100;
+            cgi.Printf("^~^~^ SWELLOFF t=%d at %.0f %.0f feet %.1f lift %.2f eye %.2f vh %d view %.3f %.3f\n", cg.time, ps->origin[0], ps->origin[1], ps->origin[2], cg_hzmOwnLift,
+                       cg.refdef.vieworg[2] - ps->origin[2], ps->viewheight, AngleNormalize180(cg.refdefViewAngles[0]), AngleNormalize180(cg.refdefViewAngles[1]));
+        }
+        if (pDbg->integer && cg.snap && CG_HzmSwellOn(NULL) && (pDbg->integer > 1 || cg.time >= s_next || cg.time < s_next - 1000)) {
             const playerState_t *ps = &cg.predicted_player_state;
             float                wz = HzmSwell_WaterZ(&s_swSheet, cg.refdef.vieworg[1]);
             float                et = CG_HzmSwellEta(cg.refdef.vieworg[0], cg.refdef.vieworg[1]);
             s_next = cg.time - cg.time % 100 + 100;
-            cgi.Printf("^~^~^ SWELLDBG t=%d at %.0f %.0f feet %.1f eta %.2f lift %.2f eyeover %.1f ground %d fixed %.2f %.2f eye %.1f\n", cg.time,
+            cgi.Printf("^~^~^ SWELLDBG t=%d at %.0f %.0f feet %.1f eta %.2f lift %.2f eyeover %.1f ground %d fixed %.2f %.2f eye %.2f view %.3f %.3f\n", cg.time,
                        ps->origin[0], ps->origin[1], ps->origin[2], et, cg_hzmOwnLift, cg.refdef.vieworg[2] - wz - et, ps->groundEntityNum,
-                       CG_HzmSwellEta(300.0f, -1950.0f), CG_HzmSwellEta(-900.0f, -5000.0f), cg.refdef.vieworg[2] - ps->origin[2]);
+                       CG_HzmSwellEta(300.0f, -1950.0f), CG_HzmSwellEta(-900.0f, -5000.0f), cg.refdef.vieworg[2] - ps->origin[2],
+                       AngleNormalize180(cg.refdefViewAngles[0]), AngleNormalize180(cg.refdefViewAngles[1]));
         }
     }
 

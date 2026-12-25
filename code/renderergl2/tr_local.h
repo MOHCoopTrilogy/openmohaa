@@ -3441,6 +3441,8 @@ extern  cvar_t  *r_shadowCascadeZBias;
 // exactly as it does today (blob decal only). The rest are inert until it is 1.
 extern  cvar_t  *r_charShadows;
 extern  cvar_t  *r_charShadowCascade;
+extern  cvar_t  *r_hzmOmahaShadowFar;     // [omahawater] bug-14129
+#define R_OmahaShadowFar() ( ( tr.hzmOmahaWorld && r_hzmOmahaShadowFar && r_hzmOmahaShadowFar->value > 0.0f && r_shadowCascadeZFar->integer ) ? r_hzmOmahaShadowFar->value : 0.0f )
 extern  cvar_t  *r_charShadowDist;
 extern  cvar_t  *r_charShadowLod;
 extern  cvar_t  *r_charShadowBiasFactor;

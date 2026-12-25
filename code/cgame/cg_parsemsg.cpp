@@ -1588,8 +1588,12 @@ void CG_MakeExplosionEffect(const vec3_t vPos, int iType)
     CG_HZMWaterHit(vPos, 1);
 
     if ((CG_PointContents(vPos, 0)) & MASK_WATER) {
+        Vector vBlast(vPos);
+
+        // HZM [omahawater] as far under the drawn water as it is under the still water (bug-14194; 0 everywhere else)
+        vBlast[2] += CG_HzmSwellEta(vPos[0], vPos[1]);
         iBaseEffect = SFX_EXP_GREN_PUDDLE;
-        sfxManager.MakeEffect_Normal(iBaseEffect, vPos, Vector(0, 0, 1));
+        sfxManager.MakeEffect_Normal(iBaseEffect, vBlast, Vector(0, 0, 1));
         return;
     }
 

@@ -1599,9 +1599,12 @@ void CoopLimbGib::Launch(
             if (vn && !Q_stricmp(sn, vn)) {
                 // [dismember C3] the torso also keeps what was hidden on the body (a blast decap ran first on a corpse:
                 // no second head) and the third skin bit (gloves, bug-2080)
+                // [omahawater, bug-14195] the ranger model carries a bangalore tube on the hand and hides it (bug-2075): a cut
+                // arm forgot that and lay there with the tube through its fist
                 edict->s.surfaces[i] = victim->edict->s.surfaces[j]
                                      & (MDL_SURFACE_SKINOFFSET_BIT0 | MDL_SURFACE_SKINOFFSET_BIT1
-                                        | (cut >= 12 ? (MDL_SURFACE_NODRAW | MDL_SURFACE_SKINOFFSET_BIT2) : 0));
+                                        | (cut >= 12 ? (MDL_SURFACE_NODRAW | MDL_SURFACE_SKINOFFSET_BIT2) : 0)
+                                        | (!Q_stricmpn(sn, "bang", 4) ? MDL_SURFACE_NODRAW : 0));
                 break;
             }
         }

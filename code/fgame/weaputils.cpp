@@ -2931,6 +2931,13 @@ float BulletAttack(
                 Vector vA = vDir.toAngles();
                 gi.Printf("^~^~^ RECOILSHOT t=%.3f pitch=%.3f yaw=%.3f from=%.1f\n", level.time, vA[0], vA[1],
                           start.z - owner->origin.z);
+                if (pRpDbg->integer == 4 && owner->client) {
+                    // [omahawater] 4: where it starts and what it meets first, with the clock of the client's own command
+                    trace_t hit = G_Trace(start, vec_zero, vec_zero, start + vDir * 4000.0f, owner, MASK_SHOT_TRIG, false, "recoilDebug", true);
+                    gi.Printf("^~^~^ SHOTHIT ent=%d cmd=%d org %.2f %.2f %.2f start %.2f %.2f %.2f hit %.2f %.2f %.2f on %d %s\n", owner->entnum,
+                              owner->client->ps.commandTime, owner->origin.x, owner->origin.y, owner->origin.z, start.x, start.y, start.z, hit.endpos[0],
+                              hit.endpos[1], hit.endpos[2], hit.entityNum, (hit.ent && hit.ent->entity) ? hit.ent->entity->TargetName().c_str() : "-");
+                }
             } else if (pRpDbg->integer >= 2 && owner && owner->IsSubclassOfActor() && i == 0) {
                 // [real rof] coop_recoilDebug 2: every AI round too, so the measured rate can be compared with a player's
                 gi.Printf("^~^~^ AISHOT t=%.3f ent=%d weap=%s\n", level.time, owner->entnum,

@@ -1021,6 +1021,10 @@ qboolean ClientGameCommandManager::TempModelPhysics(ctempmodel_t *p, float ftime
         if (!(cgi.CM_PointContents(p->cgd.origin, 0) & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA))) {
             return false;
         }
+        // HZM [omahawater] nor in the air of a trough, where the still water would be (bug-14194)
+        if (CG_HzmSwellOver(p->cgd.origin)) {
+            return false;
+        }
     }
 
     // Align the object along it's traveling vector
