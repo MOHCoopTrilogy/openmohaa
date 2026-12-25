@@ -86,6 +86,8 @@ typedef struct wheel_s {
     int      iPowered;
 } wheel_t;
 
+class Sentient;
+
 class VehicleBase : public Animate
 {
 public:
