@@ -3295,7 +3295,9 @@ void Player::ChooseSpawnPoint(void)
     origin.copyTo(edict->s.origin2);
     edict->s.renderfx |= RF_FRAMELERP;
 
-    if (g_gametype->integer != GT_SINGLE_PLAYER && !IsSpectator()) {
+    // HZM coop [bug-14200]: a player who is still glued to a vehicle seat keeps the seat's place (setOrigin puts him back on
+    // the glue master), so this would hit the vehicle he sits in: 100000 damage, t2l2's supply truck gone, mission failed
+    if (g_gametype->integer != GT_SINGLE_PLAYER && !IsSpectator() && !m_pGlueMaster) {
         KillBox(this);
     }
 
