@@ -176,7 +176,12 @@ static const limbSkd_t *Limb_SkdFor(skelHeaderGame_t *skel)
 // (weight, weight*offset) pairs, so lerping the two SKINNED positions every frame is exact in any pose: no new
 // skin data, nothing to re-weight. The rim is then the chain of those new vertices - one clean loop per tube.
 
-#define LIMB_MAX_CUTS 256
+// [bug-14053] Until v1.10.115 256 cuts were kept and overwritten in turn. From about 30 cut men and pieces in view on, every
+// cut was thrown out before its next use and built again in every pass of every frame (30 to 70 ms a frame). Now a cut is
+// found by hash, and the one that was not drawn for the longest time makes room.
+#define LIMB_MAX_CUTS  1024
+#define LIMB_CUT_BYTES (24 << 20) // the lists of all cuts together; what is on screen may go over it
+#define LIMB_CUT_HASH  2048
 
 typedef struct {
     unsigned short a, b; // real vertex indices of the crossing edge
@@ -191,6 +196,7 @@ typedef struct {
     int                mask;
     int                numTris; // sf->numTriangles at build (stale-pointer belt)
     qboolean           built;
+    int                used, hash, next, bytes; // frame it was last drawn in, its chain in s_cutHash, size of its lists
     qboolean           cut;       // qfalse: draw the surface unchanged
     int                numIdx;    // body index list: < nv = a real vertex, >= nv = split (idx - nv)
     int               *idx;
@@ -222,10 +228,21 @@ typedef struct {
 } limbCut_t;
 
 static limbCut_t s_cuts[LIMB_MAX_CUTS];
-static int       s_cutNext;
+static int       s_cutHash[LIMB_CUT_HASH]; // index + 1, 0 = end
+static int       s_cutBytes;
 
 static void Limb_FreeCut(limbCut_t *c)
 {
+    if (c->built) {
+        int *q = &s_cutHash[c->hash];
+        while (*q && *q != (int)(c - s_cuts) + 1) {
+            q = &s_cuts[*q - 1].next;
+        }
+        if (*q) {
+            *q = c->next;
+        }
+        s_cutBytes -= c->bytes;
+    }
     if (c->idx) ri.Free(c->idx);
     if (c->splits) ri.Free(c->splits);
     if (c->capSplits) ri.Free(c->capSplits);
@@ -241,9 +258,12 @@ static void Limb_FreeCut(limbCut_t *c)
     memset(c, 0, sizeof(*c));
 }
 
+static void Limb_JawFree(void);
+
 void R_LimbShutdown(void)
 {
     int i;
+    Limb_JawFree();
     for (i = 0; i < LIMB_MAX_CUTS; i++) {
         Limb_FreeCut(&s_cuts[i]);
     }
@@ -1562,10 +1582,21 @@ typedef struct {
     int               *vi;      // their indexes
     float             *d;       // their displacement in the first weight's bone frame (raw skeletor units)
     int               *bone;    // that bone
+    int                used;    // frame it was last drawn in
 } limbJaw_t;
-#define LIMB_MAX_JAW 16
-static limbJaw_t s_jaw[LIMB_MAX_JAW];
-static int       s_jawNext;
+#define LIMB_MAX_JAW 256 // [bug-14053] was 16: every surface of a severed head takes one, so two heads filled it
+static limbJaw_t s_jaw[LIMB_MAX_JAW]; // filled from the front
+
+static void Limb_JawFree(void)
+{
+    int i;
+    for (i = 0; i < LIMB_MAX_JAW; i++) {
+        if (s_jaw[i].vi) ri.Free(s_jaw[i].vi);
+        if (s_jaw[i].d) ri.Free(s_jaw[i].d);
+        if (s_jaw[i].bone) ri.Free(s_jaw[i].bone);
+    }
+    memset(s_jaw, 0, sizeof(s_jaw)); // keyed by pointers that die with the map's models
+}
 
 static const limbJaw_t *Limb_JawFor(skelHeaderGame_t *skel, skelSurfaceGame_t *sf)
 {
@@ -1576,18 +1607,22 @@ static const limbJaw_t *Limb_JawFor(skelHeaderGame_t *skel, skelSurfaceGame_t *s
     vec3_t                  mean = {0, 0, 0}, lat, xa = {1, 0, 0};
     int                     i, k, nv = sf->numVerts, cnt = 0;
 
-    for (i = 0; i < LIMB_MAX_JAW; i++) {
+    for (i = 0, k = 0; i < LIMB_MAX_JAW && s_jaw[i].sf; i++) {
         if (s_jaw[i].sf == sf) {
+            s_jaw[i].used = tr.frameCount;
             return &s_jaw[i];
         }
+        if (s_jaw[i].used < s_jaw[k].used) {
+            k = i;
+        }
     }
-    J = &s_jaw[s_jawNext];
-    s_jawNext = (s_jawNext + 1) % LIMB_MAX_JAW;
+    J = &s_jaw[i < LIMB_MAX_JAW ? i : k]; // a free one, or the one not drawn for the longest time
     if (J->vi) ri.Free(J->vi);
     if (J->d) ri.Free(J->d);
     if (J->bone) ri.Free(J->bone);
     memset(J, 0, sizeof(*J));
-    J->sf = sf;
+    J->sf   = sf;
+    J->used = tr.frameCount;
     if (Limb_Dbg()) {
         ri.Printf(PRINT_ALL, "^~^~^ HDDBG jawfor sf=%p sk=%p jawBone=%d nv=%d\n", (void *)sf, (void *)sk, sk ? sk->jawBone : -9, nv);
     }
@@ -1661,6 +1696,61 @@ static void Limb_JawDisplace(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, unsi
     }
 }
 
+static int Limb_CutKey(const skelSurfaceGame_t *sf, int mask)
+{
+    unsigned int h = (unsigned int)((size_t)sf >> 4) * 2654435761u ^ (unsigned int)mask * 40503u;
+    int          k;
+    for (k = 0; (mask & LIMB_CHUNK) && k < LIMB_NUM_CH; k++) {
+        h = h * 31u + s_chunk[k];
+    }
+    return (int)((h ^ (h >> 15)) & (LIMB_CUT_HASH - 1));
+}
+
+// room for one more cut: a free place, or that of the cut not drawn for the longest time. Over the memory limit the cuts
+// that are off the screen go too. Only with more than LIMB_MAX_CUTS on screen at once does one of them have to go.
+static limbCut_t *Limb_CutSlot(void)
+{
+    for (;;) {
+        int i, empty = -1, old = -1;
+        for (i = 0; i < LIMB_MAX_CUTS; i++) {
+            if (!s_cuts[i].built) {
+                if (empty < 0) empty = i;
+            } else if (old < 0 || s_cuts[i].used < s_cuts[old].used) {
+                old = i;
+            }
+        }
+        if (empty >= 0 && (s_cutBytes <= LIMB_CUT_BYTES || old < 0 || s_cuts[old].used >= tr.frameCount - 1)) {
+            return &s_cuts[empty];
+        }
+        Limb_FreeCut(&s_cuts[old]);
+    }
+}
+
+// the lists were made for the worst case: give back what they do not use, and count what stays
+static void *Limb_Shrink(limbCut_t *c, void *p, size_t bytes)
+{
+    void *q;
+    if (!p) {
+        return NULL;
+    }
+    q = ri.Malloc((int)bytes + 4);
+    memcpy(q, p, bytes);
+    ri.Free(p);
+    c->bytes += (int)bytes + 4;
+    return q;
+}
+
+static void Limb_CutDone(limbCut_t *c, int nv)
+{
+    c->idx       = (int *)Limb_Shrink(c, c->idx, c->numIdx * sizeof(int));
+    c->splits    = (limbSplit_t *)Limb_Shrink(c, c->splits, c->numSplits * sizeof(limbSplit_t));
+    c->capSplits = (limbSplit_t *)Limb_Shrink(c, c->capSplits, c->numCapSplits * sizeof(limbSplit_t));
+    c->bandIdx   = (int *)Limb_Shrink(c, c->bandIdx, c->numBand * sizeof(int));
+    c->cEdge     = (int *)Limb_Shrink(c, c->cEdge, c->numCEdges * 3 * sizeof(int));
+    c->bytes += (c->bandA ? nv * 4 : 0) + (c->splitA ? c->numSplits * 4 : 0) + c->numCapSplits * 13 + c->numLoops * 32;
+    s_cutBytes += c->bytes;
+}
+
 static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, const float *xyz)
 {
     const limbSkd_t        *sk = Limb_SkdFor(skel);
@@ -1674,13 +1764,15 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
     byte                   *used;
     int                     neckCut = 0, keepNeck = 0;
 
-    c = &s_cuts[s_cutNext]; // ring eviction: a rebuild is deterministic and costs a few ms
-    s_cutNext = (s_cutNext + 1) % LIMB_MAX_CUTS;
-    Limb_FreeCut(c);
+    c = Limb_CutSlot(); // empty
     c->sf      = sf;
     c->mask    = mask;
     c->numTris = nt;
     c->built   = qtrue;
+    c->used    = tr.frameCount;
+    c->hash    = Limb_CutKey(sf, mask);
+    c->next    = s_cutHash[c->hash];
+    s_cutHash[c->hash] = (int)(c - s_cuts) + 1;
     memcpy(c->chunk, s_chunk, LIMB_NUM_CH);
     if (!sk || nv <= 0 || nt <= 0 || nv > 65535) {
         return c;
@@ -1981,10 +2073,12 @@ static limbCut_t *Limb_Build(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int 
 static limbCut_t *Limb_Find(skelSurfaceGame_t *sf, int mask)
 {
     int i;
-    for (i = 0; i < LIMB_MAX_CUTS; i++) {
-        if (s_cuts[i].built && s_cuts[i].sf == sf && s_cuts[i].mask == mask && s_cuts[i].numTris == sf->numTriangles
-            && (!(mask & LIMB_CHUNK) || !memcmp(s_cuts[i].chunk, s_chunk, LIMB_NUM_CH))) {
-            return &s_cuts[i];
+    for (i = s_cutHash[Limb_CutKey(sf, mask)]; i; i = s_cuts[i - 1].next) {
+        limbCut_t *c = &s_cuts[i - 1];
+        if (c->sf == sf && c->mask == mask && c->numTris == sf->numTriangles
+            && (!(mask & LIMB_CHUNK) || !memcmp(c->chunk, s_chunk, LIMB_NUM_CH))) {
+            c->used = tr.frameCount;
+            return c;
         }
     }
     return NULL;
@@ -2565,6 +2659,7 @@ int R_LimbEmit(skelHeaderGame_t *skel, skelSurfaceGame_t *sf, int mask, int pass
 
     if (!c) {
         c = Limb_Build(skel, sf, mask, tess.xyz[baseVertex]);
+        Limb_CutDone(c, nv);
     }
     if (!c->cut) {
         if (pass != LIMB_PASS_BODY) {
