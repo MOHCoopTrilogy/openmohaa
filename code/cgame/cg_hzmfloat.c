@@ -364,6 +364,19 @@ int CG_HzmFloatPose(centity_t *cent, refEntity_t *model)
     }
     nm = ModelName(s1);
 
+    // --- the blood the map lays on the still water (coopified.scr coop_waterBlood: flat planes some 6 u above it, drawn
+    // before the water). In a trough the water went down under them: a red filter with a ruled edge over the men and
+    // obstacles standing there (bug-14187). Drawn below the deepest trough (-19.5 u) they show through water only.
+    if (strstr(nm, "coop_bloodslick")) {
+        if (model->origin[1] > -1400.0f || fabs(model->origin[2] - HzmSwell_WaterZ(&s_sh, model->origin[1])) > 12.0f) {
+            return 0;       // a pool on the sand
+        }
+        model->origin[2] -= 34.0f;
+        model->oldorigin[2] -= 34.0f;
+        model->lightingOrigin[2] -= 34.0f;
+        return 1;
+    }
+
     // --- in or part of a hull
     for (i = 0; i < s_hullN; i++) {
         const hzmHull_t *h = &s_hull[i];
