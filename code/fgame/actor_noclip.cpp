@@ -348,6 +348,12 @@ void Actor::Think_NoClip(void)
         frame_dist = m_maxspeed * level.frametime;
     }
 
+    // HZM [bug-14044] the pace comes from his animation; a man who has been waiting stands in an idle one (1 u/s) and would
+    // stay inside the player he changes places with: at least a walk
+    if (CoopRescueOn() && CoopRescueState(this).passUntil > level.inttime && frame_dist < 120 * level.frametime) {
+        frame_dist = 120 * level.frametime;
+    }
+
     if (frame_dist < total_dist) {
         VectorScale(frame_offset, frame_dist, frame_offset);
         VectorAdd(origin, frame_offset, newOrigin);
