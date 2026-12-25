@@ -11733,7 +11733,7 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         CG_CoopSquadAddScene(); // HZM coop [squad commands 2026-11-16] the placement marker on the ground
     }
 
-    // HZM [omahawater] cg_hzmSwellDbg 1: ten times a second, the clock, where he stands, the drawn surface there and at two
+    // HZM [omahawater] cg_hzmSwellDbg 1: ten times a second (2: every frame), the clock, where he stands, the drawn surface there and at two
     // fixed places (two clients' logs can be laid side by side), the lift his model got and how far the eye that is DRAWN is
     // over the water. Here, not in CG_CalcViewValues: CG_OffsetFirstPersonView rebuilds the eye in between (bug: the log said
     // 15 u clear while the picture was under water)
@@ -11741,7 +11741,7 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         static cvar_t *pDbg = NULL;
         static int     s_next = 0;
         if (!pDbg) { pDbg = cgi.Cvar_Get("cg_hzmSwellDbg", "0", 0); }
-        if (pDbg->integer && cg.snap && CG_HzmSwellOn(NULL) && (cg.time >= s_next || cg.time < s_next - 1000)) {
+        if (pDbg->integer && cg.snap && CG_HzmSwellOn(NULL) && (pDbg->integer > 1 || cg.time >= s_next || cg.time < s_next - 1000)) {
             const playerState_t *ps = &cg.predicted_player_state;
             float                wz = HzmSwell_WaterZ(&s_swSheet, cg.refdef.vieworg[1]);
             float                et = CG_HzmSwellEta(cg.refdef.vieworg[0], cg.refdef.vieworg[1]);
