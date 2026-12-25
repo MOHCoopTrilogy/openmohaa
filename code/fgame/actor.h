@@ -1131,6 +1131,9 @@ public:
     void                UpdateSayAnim(void);
     void                UpdateUpperAnim(void);
     void                UpdateAnim(void);
+    void                CoopUpdateDiscHold(void); // HZM coop [sofix 2026-12-23]
+    float               m_fCoopHoldSince;         // HZM coop [sofix 2026-12-23] the arms' clip changed its kind then
+    bool                m_bCoopHoldDisc;
     virtual void        StoppedWaitFor(const_str name, bool bDeleting) override;
     static void         InitTurret(GlobalFuncs_t *func);
     void                Begin_Turret(void);
@@ -1314,6 +1317,7 @@ public:
     // Guards every BecomeTurretGuy() call site, because that function rewrites the think map and
     // one call from anywhere permanently ends the machinegunner behaviour.
     bool        CoopMannedTurretHold(void);
+    bool CoopPerchHold(void); // [sofix] a fixed leash of at most 16u: he stays on his spot, no path at all
     // [user 2026-08-10] E2: resolve the player actually collided with (mm->touchents), not client 0;
     // and hold BecomeTurretGuy for an actor running a scripted animation.
     Player     *CoopBumpPlayer(mmove_t *mm);
@@ -1407,6 +1411,24 @@ public:
     // HZM [2026-09-01] failsafe destination validation - see actor.cpp Actor::CoopFailSafeGround.
     bool         CoopFailSafeGround(const Vector& vFrom, Vector& vGroundOut);
     bool         CoopFailSafeDestSane(const Vector& vDest);
+    // HZM [bug-13985] the rescue move only goes where his body fits - see actor.cpp Actor::CoopRescueSpot.
+    int          CoopRescueMask(void);
+    bool         CoopRescueFits(const Vector& vAt);
+    float        CoopRescueWay(const Vector& vFrom, const Vector& vTo);
+    bool         CoopRescueWalk(const Vector& vFrom, const Vector& vTo);
+    bool         CoopRescueGround(const Vector& vAt, float fRise, Vector& vOut);
+    bool         CoopRescueSpot(const Vector& vDest, Vector& vSpot);
+    // the rule round it, bug-13985 and bug-14044 - see actor_noclip.cpp
+    bool         CoopRescueOn(void);
+    Sentient    *CoopRescueBodyAt(const Vector& vAt, float fAir = 1.0f);
+    Sentient    *CoopRescueInWay(const Vector& vFrom, const Vector& vTo);
+    bool         CoopRescuePast(int iPlayer, const Vector& vDest, Vector& vOut);
+    bool         CoopTouchesPlayer(void);
+    bool         CoopRescueNear(const Vector& vAt, float fMax, Vector& vOut);
+    bool         CoopRescueStart(const Vector& vDest, Vector& vSpot);
+    bool         CoopRescueWait(const Vector& vTo);
+    bool         CoopSeenByPlayer(void);
+    void         CoopSolidWatch(void);
     void         TouchStuff(mmove_t *mm);
     void         ExtractConstraints(mmove_t *mm);
     void         EventGiveWeaponInternal(Event *ev);
@@ -1615,6 +1637,8 @@ public:
     void           EventGetInterval(Event *ev);
     void           EventSetInterval(Event *ev);
     void           EventDistToEnemy(Event *ev);
+    void           EventGetGunOff(Event *ev); // HZM coop [sofix] bug-14004
+    bool           CoopLeansOverRail(void);   // HZM coop [sofix] bug-14004
     void           EventGetRunAnim(Event *ev);
     void           EventGetWalkAnim(Event *ev);
     void           EventGetAnimName(Event *ev);

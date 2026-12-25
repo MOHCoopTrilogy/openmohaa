@@ -732,6 +732,7 @@ void GameScript::Load(const void *sourceBuffer, size_t sourceLength)
 {
     size_t nodeLength;
     char  *m_PreprocessedBuffer;
+    int    iStart = gi.Milliseconds(); // HZM coop [sofix 2026-12-23] sv_hzmHitchLog
 
     m_SourceBuffer = (char *)gi.Malloc(sourceLength + 2);
     m_SourceLength = sourceLength;
@@ -773,6 +774,7 @@ void GameScript::Load(const void *sourceBuffer, size_t sourceLength)
     requiredStackSize = Compiler.m_iInternalMaxVarStackOffset + 9 * Compiler.m_iMaxExternalVarStackOffset + 1;
 
     successCompile = true;
+    G_HzmHitchNote("script", Filename().c_str(), gi.Milliseconds() - iStart);
 }
 
 bool GameScript::GetCodePos(unsigned char *codePos, str& filename, int& pos)

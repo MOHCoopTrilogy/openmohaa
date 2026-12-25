@@ -174,6 +174,11 @@ void SimpleActor::SetPath(
     Vector vDestPos, const char *description, int iMaxDirtyTime, float *vLeashHome, float fLeashDistSquared
 )
 {
+    if (static_cast<Actor *>(this)->CoopPerchHold()) {
+        ClearPath(); // HZM coop [bug-13692] he stays on his perch
+        return;
+    }
+
     if (PathExists()) {
         if (level.inttime < iMaxDirtyTime + m_Path.Time() && !m_Path.Complete(origin)) {
             // Too soon
@@ -251,6 +256,11 @@ void SimpleActor::SetPath(SimpleEntity *pDestNode, const char *description, int 
 
 void SimpleActor::SetPathWithinDistance(Vector vDestPos, char *description, float fMaxPath, int iMaxDirtyTime)
 {
+    if (static_cast<Actor *>(this)->CoopPerchHold()) {
+        ClearPath(); // HZM coop [bug-13692] he stays on his perch
+        return;
+    }
+
     if (PathExists()) {
         if (level.inttime < iMaxDirtyTime + m_Path.Time()) {
             // Too soon
@@ -862,6 +872,36 @@ float SimpleActor::CoopCrossblendTime(void)
 bool SimpleActor::CoopRootSlotOk(int slot) const
 {
     return m_weightType[slot] == ANIM_WEIGHT_MOTION || m_weightType[slot] == ANIM_WEIGHT_ACTION;
+}
+
+/*
+HZM coop [bug-14048 2026-12-24] a man who follows a path takes only the pace from his clips. His pace comes from the legs
+(motion channel): an aim, shot or reload clip of the action channel, newer and without a root, stopped him.
+*/
+bool SimpleActor::CoopRootOnPath(void) const
+{
+    switch (m_eAnimMode) {
+    case ANIM_MODE_PATH:
+    case ANIM_MODE_PATH_GOAL:
+    case ANIM_MODE_DEST:
+    case ANIM_MODE_NOCLIP:
+    case ANIM_MODE_FALLING_PATH:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool SimpleActor::CoopRootLegs(int slot) const
+{
+    return m_weightType[slot] == ANIM_WEIGHT_MOTION;
+}
+
+// the forward and the side-step clip of anim/motionblend.scr are one clip in two slots of the live motion channel: the
+// outgoing channel is ANIM_WEIGHT_CROSSBLEND_2 and never matches
+bool SimpleActor::CoopRootSameClip(int slot, int newest) const
+{
+    return slot == newest || (m_weightType[slot] == ANIM_WEIGHT_MOTION && m_weightType[newest] == ANIM_WEIGHT_MOTION);
 }
 
 void SimpleActor::SetBlendedWeight(int slot)

@@ -1235,6 +1235,7 @@ Weapon::Weapon()
     // Tag to attach this weapon to on its owner when used in the left hand and in the right hand
     attachToTag_offhand = "tag_weapon_left";
     attachToTag_main    = "tag_weapon_right";
+    m_iCoopDiscHold     = 0; // HZM coop [sofix 2026-12-23]
 
     // putaway is flagged true when the weapon should be put away by state machine
     putaway = false;
@@ -1834,7 +1835,20 @@ void Weapon::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec3_t forwar
                 VectorCopy(position, vBarrelPos);
             }
 
-            delta      = owner->GunTarget(false, position, weap_or.axis[0]) - position;
+            // HZM coop [sofix 2026-12-23] bug-14004: a stock gun hangs on tag_weapon_right, whose x axis IS the barrel.
+            // The disc-hold copies hang on the hand bone itself (Bip01 L / R Hand), whose x axis lies 14 to 34 degrees
+            // beside the barrel, so GunTarget took the barrel for off target and sent the round along the hand. There
+            // the barrel's direction is the gun's own tag_barrel, drawn through the hand.
+            Vector vBarrelDir = weap_or.axis[0];
+
+            if (!Q_stricmpn(current_attachToTag.c_str(), "Bip01", 5) && this->GetRawTag(GetTagBarrel(), &barrel_or)) {
+                vBarrelDir = vec_zero;
+                for (i = 0; i < 3; i++) {
+                    vBarrelDir += Vector(weap_or.axis[i]) * barrel_or.axis[0][i];
+                }
+            }
+
+            delta      = owner->GunTarget(false, position, vBarrelDir) - position;
             aim_angles = delta.toAngles();
 
             if (forward || right || up) {
@@ -4248,6 +4262,8 @@ void Weapon::AttachGun(weaponhand_t hand, qboolean holstering)
 {
     int tag_num;
 
+    CoopDiscHoldModel(true); // HZM coop [sofix 2026-12-23] its tags and holster place are those of the pinned copy
+
     if (!owner) {
         current_attachToTag = "";
         return;
@@ -4344,6 +4360,91 @@ void Weapon::AttachGun(weaponhand_t hand, qboolean holstering)
     if (m_bAutoZoom && owner->IsSubclassOfPlayer()) {
         Player *p = (Player *)owner.Pointer();
         p->ToggleZoom(m_iZoom);
+    }
+}
+
+//======================
+//Weapon::CoopDiscHoldModel
+//
+// HZM coop [sofix 2026-12-23] The converted Frontline men have two files of each gun: coop_fl11_<gun>_d.tik, pinned to the
+// hand bone as the disc does it, for the disc's own clips, and the plain coop_fl11_<gun>.tik on tag_weapon_right. A clip
+// of the stock game (a quarter of the time: runs, crates, pains) knows nothing of the disc's grip: there the pinned rifle
+// stood 41 to 63 degrees off the hands and its rounds flew beside the enemy (bug-14004). Same skeleton, same animations,
+// so only the model index and the tag change; the init commands of the tik are not run again.
+// True when the model was changed.
+//======================
+bool Weapon::CoopDiscHoldModel(bool bDisc)
+{
+    str         sPlain;
+    dtiki_t    *pTiki;
+    const char *szModel;
+    size_t      n;
+
+    if (m_iCoopDiscHold < 0) {
+        return false;
+    }
+
+    szModel = model.c_str();
+    n       = strlen(szModel);
+    if (!m_iCoopDiscHold) {
+        if (n && (n < 7 || Q_stricmp(szModel + n - 6, "_d.tik"))) {
+            m_iCoopDiscHold = -1;
+            return false;
+        }
+        if (!n || Q_stricmpn(attachToTag_main.c_str(), "Bip01", 5)) {
+            return false; // its tik's init commands have not run yet: look again
+        }
+        m_iCoopDiscHold    = 1;
+        m_sCoopDiscTagMain = attachToTag_main;
+        m_sCoopDiscTagOff  = attachToTag_offhand;
+    }
+
+    if ((m_iCoopDiscHold == 1) == bDisc) {
+        return false;
+    }
+
+    if (bDisc) {
+        sPlain = model;
+    } else {
+        sPlain = str(model, 0, (int)n - 6) + ".tik";
+    }
+
+    pTiki = gi.modeltiki(sPlain.c_str());
+    if (!pTiki || !gi.setmodel(edict, sPlain.c_str())) {
+        gi.setmodel(edict, model.c_str());
+        m_iCoopDiscHold = -1;
+        return false;
+    }
+
+    m_iCoopDiscHold     = bDisc ? 1 : 2;
+    attachToTag_main    = bDisc ? m_sCoopDiscTagMain : str("tag_weapon_right");
+    attachToTag_offhand = bDisc ? m_sCoopDiscTagOff : str("tag_weapon_left");
+    return true;
+}
+
+//======================
+//Weapon::CoopDiscHold
+//
+// HZM coop [sofix 2026-12-23] called for the gun in an actor's hand, every frame: bDisc = a disc clip moves his arms
+//======================
+void Weapon::CoopDiscHold(bool bDisc)
+{
+    int tagnum;
+
+    if (!owner || !attached || !owner->edict->tiki || current_attachToTag != attachToTag_main) {
+        return; // holstered, laid down, in the other hand
+    }
+
+    if (!CoopDiscHoldModel(bDisc)) {
+        return;
+    }
+
+    current_attachToTag = attachToTag_main;
+    tagnum              = gi.Tag_NumForName(owner->edict->tiki, current_attachToTag.c_str());
+    if (tagnum >= 0) {
+        NoLerpThisFrame();
+        attach(owner->entnum, tagnum);
+        setOrigin();
     }
 }
 

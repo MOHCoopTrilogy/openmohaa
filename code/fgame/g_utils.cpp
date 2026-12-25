@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "debuglines.h"
 #include "smokesprite.h"
 #include "../qcommon/tiki.h"
+#include "g_hzmdiag.h" // HZM coop [sofix] sv_hzmHitchLog
 
 const char *means_of_death_strings[MOD_TOTAL_NUMBER] = {
     "none",
@@ -1607,7 +1608,12 @@ void CacheResource(const char *stuff)
 
         Q_strncpyz(filename, CanonicalTikiName(stuff), sizeof(filename));
 
-        tiki = gi.TIKI_RegisterModel(filename);
+        {
+            int iStart = gi.Milliseconds(); // HZM coop [sofix] sv_hzmHitchLog
+
+            tiki = gi.TIKI_RegisterModel(filename);
+            G_HzmHitchNote("cache", filename, gi.Milliseconds() - iStart);
+        }
 
         if (tiki) {
             G_ProcessCacheInitCommands(tiki);

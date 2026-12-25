@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "g_local.h"
 #include "g_spawn.h"
+#include "g_hzmdiag.h" // HZM coop [sofix] sv_hzmHitchLog
 #include "g_phys.h"
 #include "debuglines.h"
 #include "entity.h"
@@ -778,6 +779,7 @@ void G_RunFrame(int levelTime, int frameTime)
     unsigned long long end;
     static int         processed[MAX_GENTITIES] = {0};
     static int         processedFrameID         = 0;
+    G_HzmHitchFrame    hitch; // HZM coop [sofix 2026-12-23] sv_hzmHitchLog
 
     try {
         g_iInThinks = 0;
@@ -807,6 +809,16 @@ void G_RunFrame(int levelTime, int frameTime)
         level.setFrametime(frameTime);
         level.setTime(levelTime);
 
+        // HZM coop [sofix 2026-12-24] the exe raises the frame number once per loop pass, but a server that is behind runs
+        // several ticks in one pass. Every tag read in the later ticks (a gun held in the hand, a hit box) then came from
+        // the pose of the first: the gun stood still for two ticks and jumped 20 degrees in the third (bug-14145).
+        // The animations have moved on, so each tick asks for the pose again.
+        static int iLastSkelIndex = -1;
+        if (level.frame_skel_index == iLastSkelIndex) {
+            memset(level.skel_index, 0xff, sizeof(level.skel_index));
+        }
+        iLastSkelIndex = level.frame_skel_index;
+
         // HZM coop [2026-09-27] realistic lightning: publish a strike the script handed over (inert when none)
         G_HzmLtPublish(levelTime);
         G_HzmWindPublish(); // HZM coop [2026-11-24] the map's wind (PLAN 6b)
@@ -835,6 +847,7 @@ void G_RunFrame(int levelTime, int frameTime)
         // so that we can affect the physics immediately
         L_ProcessPendingEvents();
 
+        hitch.Part("events");
         Director.AllowPause(true);
         Director.Pause();
         Director.SetTime(level.inttime);
@@ -862,9 +875,11 @@ void G_RunFrame(int levelTime, int frameTime)
             }
         }
 
+        hitch.Part("preanim");
         g_iInThinks++;
         Director.Unpause();
         g_iInThinks--;
+        hitch.Part("scripts");
 
         // Process any pending events that got posted during the script code
         L_ProcessPendingEvents();
@@ -878,6 +893,7 @@ void G_RunFrame(int levelTime, int frameTime)
         PathManager.ShowNodes();
 
         G_Navigation_Frame();
+        hitch.Part("nav");
 
         showentnums = (sv_showentnums->integer && (g_gametype->integer == GT_SINGLE_PLAYER || sv_cheats->integer));
 
@@ -905,6 +921,7 @@ void G_RunFrame(int levelTime, int frameTime)
         }
 
         G_BotFrame();
+        hitch.Part("bots");
 
         for (edict = active_edicts.next; edict != &active_edicts; edict = edict->next) {
             for (num = edict->s.parent; num != ENTITYNUM_NONE; num = g_entities[num].s.parent) {
@@ -913,12 +930,16 @@ void G_RunFrame(int levelTime, int frameTime)
                 }
 
                 processed[num] = processedFrameID;
+                int iBegin     = hitch.Now();
                 G_AddGEntity(&g_entities[num], showentnums);
+                hitch.Ent(num, iBegin);
             }
 
             if (processed[edict - g_entities] != processedFrameID) {
                 processed[edict - g_entities] = processedFrameID;
+                int iBegin                    = hitch.Now();
                 G_AddGEntity(edict, showentnums);
+                hitch.Ent(edict - g_entities, iBegin);
             }
         }
 
@@ -937,8 +958,10 @@ void G_RunFrame(int levelTime, int frameTime)
         g_iInThinks--;
         g_bBeforeThinks = qfalse;
 
+        hitch.Part("entities");
         // Process any pending events that got posted during the physics code.
         L_ProcessPendingEvents();
+        hitch.Part("events2");
         level.DoEarthquakes();
 
         // build the playerstate_t structures for all players

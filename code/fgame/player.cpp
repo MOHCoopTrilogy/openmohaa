@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "entity.h"
 #include "consoleevent.h"
 #include "player.h"
+#include "g_hzmdiag.h" // HZM coop [sofix] sv_hzmHitchLog
 #include "huddraw.h" // HZM coop - grenade-kick hud icon
 #include "worldspawn.h"
 #include "weapon.h"
@@ -1400,6 +1401,17 @@ Event EV_GetCoopUseBusy
     "8 vehicle or turret, 16 ladder, 32 prone, 64 may not move, 128 an attack button is held",
     EV_GETTER
 );
+// HZM coop [bug-14162] who is in the player's way: coop_mod/parasquad.scr lets that man step aside
+Event EV_GetCoopPushing
+(
+    "coop_pushing",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "HZM coop: the living AI soldier this player walks against (within 12 units the way his move keys point) or, while he "
+    "presses a move key, stands on; NULL = nobody",
+    EV_GETTER
+);
 Event EV_GetUseHeld
 (
     "useheld",
@@ -2245,6 +2257,7 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Player_IPrint,                   &Player::EventIPrint                  },
     {&EV_SetViewangles,                   &Player::SetViewangles                },
     {&EV_GetViewangles,                   &Player::GetViewangles                },
+    {&EV_GetCoopPushing,                  &Player::EventGetCoopPushing          },
     {&EV_GetUseHeld,                      &Player::EventGetUseHeld              },
     {&EV_GetCoopUseBusy,                  &Player::EventGetCoopUseBusy          },
     {&EV_GetFireHeld,                     &Player::EventGetFireHeld             },
@@ -14334,6 +14347,45 @@ void Player::EventGetCoopUseBusy(Event *ev)
     ev->AddInteger(iBusy);
 }
 
+void Player::EventGetCoopPushing(Event *ev)
+{
+    Entity *who = NULL;
+
+    if (!IsDead() && !IsSpectator() && getSolidType() != SOLID_NOT && (last_ucmd.forwardmove || last_ucmd.rightmove)) {
+        const float yaw = DEG2RAD(client->ps.viewangles[1]);
+        Vector      dir(
+            cos(yaw) * last_ucmd.forwardmove + sin(yaw) * last_ucmd.rightmove,
+            sin(yaw) * last_ucmd.forwardmove - cos(yaw) * last_ucmd.rightmove,
+            0
+        );
+        trace_t tr;
+
+        dir.normalize();
+        // a step above the floor, or a stair would hide him
+        tr = G_Trace(
+            origin + Vector(0, 0, STEPSIZE),
+            mins,
+            Vector(maxs[0], maxs[1], maxs[2] - STEPSIZE),
+            origin + dir * 12 + Vector(0, 0, STEPSIZE),
+            this,
+            MASK_PLAYERSOLID,
+            true,
+            "Player::EventGetCoopPushing"
+        );
+        if (tr.ent && tr.ent->entity) {
+            who = tr.ent->entity;
+        }
+        if (!who || !who->IsSubclassOfActor()) {
+            who = groundentity ? groundentity->entity : NULL;
+        }
+        if (who && (!who->IsSubclassOfActor() || who->IsDead())) {
+            who = NULL;
+        }
+    }
+
+    ev->AddEntity(who);
+}
+
 void Player::EventGetUseHeld(Event *ev)
 {
     ev->AddInteger((buttons & BUTTON_USE) ? true : false);
@@ -23080,7 +23132,12 @@ void Player::InitModelFps(void)
 
     Q_strncpyz(model_replace, "_fps.tik", sizeof(model_name) - (model_replace - model_name));
 
-    m_fpsTiki = gi.modeltiki(model_name);
+    {
+        int iStart = gi.Milliseconds(); // HZM coop [sofix] sv_hzmHitchLog
+
+        m_fpsTiki = gi.modeltiki(model_name);
+        G_HzmHitchNote("fps", model_name, gi.Milliseconds() - iStart);
+    }
 }
 
 void Player::ThinkFPS(void)

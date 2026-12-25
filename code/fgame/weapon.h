@@ -127,6 +127,11 @@ protected:
     str        attachToTag_main;    // Tag to use when weapon is wielded in the main hand
     str        attachToTag_offhand; // ...offhand hand
     str        holster_attachToTag; // Tag to use when weapon is put away
+    // HZM coop [sofix 2026-12-23] the disc-hold gun copies (see CoopDiscHold): 0 not looked at, 1 pinned to the hand,
+    // 2 the plain gun on tag_weapon_right, -1 no such copy
+    int        m_iCoopDiscHold;
+    str        m_sCoopDiscTagMain;
+    str        m_sCoopDiscTagOff;
     float      lastScale;           // Used for attaching to holster
     Vector     lastAngles;          // Used for attaching to holster
     qboolean   lastValid;           // Used for attaching to holster
@@ -429,6 +434,9 @@ public:
     void       EventCoopGetRounds(Event *ev);
     void       SetShareClip(Event *ev);
     void       SetTagBarrel(const char *tagBarrel); // Added in 2.0
+    void       CoopDiscHold(bool bDisc);               // HZM coop [sofix 2026-12-23]
+    bool       CoopHasDiscHold() const { return m_iCoopDiscHold >= 0; }
+    bool       CoopDiscHoldModel(bool bDisc);          // HZM coop [sofix 2026-12-23]
     str        GetTagBarrel() const;                // Added in 2.0
     void       SetModels(const char *world, const char *view);
     void       SetOwner(Sentient *ent) override;
