@@ -10448,6 +10448,11 @@ void CG_EyeOffset(vec3_t *o_vOfs)
     (*o_vOfs)[0] = cg.playerHeadPos[0] - cg.predicted_player_state.origin[0];
     (*o_vOfs)[1] = cg.playerHeadPos[1] - cg.predicted_player_state.origin[1];
     (*o_vOfs)[2] = cg.playerHeadPos[2] - cg.predicted_player_state.origin[2];
+    // HZM [omahawater] this goes out as a signed byte, and CL_EyeInfo lets 128 through, which arrives as -128: a man on the
+    // highest crests (82 standing + 46 and more) would have fired from under the sand
+    if ((*o_vOfs)[2] > 126.4f) {
+        (*o_vOfs)[2] = 126.4f;
+    }
 }
 
 void CG_EyeAngles(vec3_t *o_vAngles)
@@ -11745,17 +11750,18 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
             // this machine draws no waves (Water Reflections off, the older renderer, or the server has no swell)
             const playerState_t *ps = &cg.predicted_player_state;
             s_next = cg.time - cg.time % 100 + 100;
-            cgi.Printf("^~^~^ SWELLOFF t=%d at %.0f %.0f feet %.1f lift %.2f eye %.1f vh %d\n", cg.time, ps->origin[0], ps->origin[1], ps->origin[2], cg_hzmOwnLift,
-                       cg.refdef.vieworg[2] - ps->origin[2], ps->viewheight);
+            cgi.Printf("^~^~^ SWELLOFF t=%d at %.0f %.0f feet %.1f lift %.2f eye %.2f vh %d view %.3f %.3f\n", cg.time, ps->origin[0], ps->origin[1], ps->origin[2], cg_hzmOwnLift,
+                       cg.refdef.vieworg[2] - ps->origin[2], ps->viewheight, AngleNormalize180(cg.refdefViewAngles[0]), AngleNormalize180(cg.refdefViewAngles[1]));
         }
         if (pDbg->integer && cg.snap && CG_HzmSwellOn(NULL) && (pDbg->integer > 1 || cg.time >= s_next || cg.time < s_next - 1000)) {
             const playerState_t *ps = &cg.predicted_player_state;
             float                wz = HzmSwell_WaterZ(&s_swSheet, cg.refdef.vieworg[1]);
             float                et = CG_HzmSwellEta(cg.refdef.vieworg[0], cg.refdef.vieworg[1]);
             s_next = cg.time - cg.time % 100 + 100;
-            cgi.Printf("^~^~^ SWELLDBG t=%d at %.0f %.0f feet %.1f eta %.2f lift %.2f eyeover %.1f ground %d fixed %.2f %.2f eye %.1f\n", cg.time,
+            cgi.Printf("^~^~^ SWELLDBG t=%d at %.0f %.0f feet %.1f eta %.2f lift %.2f eyeover %.1f ground %d fixed %.2f %.2f eye %.2f view %.3f %.3f\n", cg.time,
                        ps->origin[0], ps->origin[1], ps->origin[2], et, cg_hzmOwnLift, cg.refdef.vieworg[2] - wz - et, ps->groundEntityNum,
-                       CG_HzmSwellEta(300.0f, -1950.0f), CG_HzmSwellEta(-900.0f, -5000.0f), cg.refdef.vieworg[2] - ps->origin[2]);
+                       CG_HzmSwellEta(300.0f, -1950.0f), CG_HzmSwellEta(-900.0f, -5000.0f), cg.refdef.vieworg[2] - ps->origin[2],
+                       AngleNormalize180(cg.refdefViewAngles[0]), AngleNormalize180(cg.refdefViewAngles[1]));
         }
     }
 
