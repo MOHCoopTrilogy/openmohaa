@@ -43,6 +43,8 @@ The move itself has no collision. So:
   nobody passes through an obstacle, however long he waits (bug-13985).
 
 coop_rescueClear: -1 (default) = the converted disc maps and m3l1a, 1 = every map, 0 = stock.
+coop_rescuePlayer: 1 = the part about players (he waits, he changes places); 0 = players do not stop him, as in stock: he
+goes through and is not solid while he is in one (Actor::SafeSetOrigin).
 ===============
 */
 struct coopRescue_t {
@@ -128,6 +130,16 @@ Sentient *Actor::CoopRescueBodyAt(const Vector& vAt, float fAir)
     return NULL;
 }
 
+static bool CoopRescuePlayers(void)
+{
+    static cvar_t *pOn = NULL;
+
+    if (!pOn) {
+        pOn = gi.Cvar_Get("coop_rescuePlayer", "1", 0);
+    }
+    return pOn->integer != 0;
+}
+
 // who stops the step from vFrom to vTo. A step that leads out of somebody is always allowed
 Sentient *Actor::CoopRescueInWay(const Vector& vFrom, const Vector& vTo)
 {
@@ -135,6 +147,9 @@ Sentient *Actor::CoopRescueInWay(const Vector& vFrom, const Vector& vTo)
         Sentient *who = SentientList.ObjectAt(i);
 
         if (!CoopIsBody(this, who) || !CoopBoxesMeet(this, vTo, who)) {
+            continue;
+        }
+        if (who->IsSubclassOfPlayer() && !CoopRescuePlayers()) {
             continue;
         }
         if (!who->IsSubclassOfPlayer() && !CoopBoxesMeet(this, Vector(m_NoClipDest), who)) {
