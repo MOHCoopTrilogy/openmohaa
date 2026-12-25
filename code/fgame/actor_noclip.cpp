@@ -45,7 +45,7 @@ The move itself has no collision. So:
 coop_rescueClear: -1 (default) = the converted disc maps and m3l1a, 1 = every map, 0 = stock.
 coop_rescuePlayer: 0 (default) = players do not stop him, as in stock: he
 goes through and is not solid while he is in one (Actor::SafeSetOrigin). 1 = the part about players (he waits, he changes
-places): off, it held a player on the cellar stairs up to 18 s where the stock way held nobody (bug-14099).
+places). Not the default: with 1 a player was held on the cellar stairs for 10 to 18 s, with 0 not at all (bug-14099).
 ===============
 */
 struct coopRescue_t {
