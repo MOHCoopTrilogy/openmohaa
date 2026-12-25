@@ -190,7 +190,10 @@ void Actor::Think_BalconyAttack(void)
 
 void Actor::FinishedAnimation_BalconyAttack(void)
 {
-    if (m_State == ACTOR_STATE_BALCONY_ATTACK_SHOOT) {
+    // HZM coop [bug-14071 2026-12-25] only the end of the shoot script ends his shot. In the think that takes him from the
+    // aim to the shot the aim script still runs once more; when it ends in that same frame (nothing to turn), its end was taken
+    // for the shot's and put him back to aiming before the shoot script had started: he aimed for minutes and never fired
+    if (m_State == ACTOR_STATE_BALCONY_ATTACK_SHOOT && m_Anim.IsFile(STRING_ANIM_SHOOT_SCR)) {
         State_Balcony_PostShoot();
     }
 }
