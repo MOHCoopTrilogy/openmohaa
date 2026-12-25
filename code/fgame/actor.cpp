@@ -4052,21 +4052,36 @@ bool Actor::CoopSeenByPlayer(void)
             continue;
         }
 
-        Vector vEye = p->origin + Vector(0, 0, p->viewheight), vFwd;
+        // HZM [bug-13985] in a camera scene he looks through the camera, not out of his own head
+        const bool bCamera = (e->client->ps.pm_flags & PMF_CAMERA_VIEW) != 0;
+        Vector vEye = bCamera ? Vector(e->client->ps.camera_origin) : p->origin + Vector(0, 0, p->viewheight);
+        Vector vFwd, vLeft, vUp;
         Vector vTo  = origin + Vector(0, 0, 48) - vEye;
         float  fDist = vTo.length();
 
-        if (fDist > 3500.0f || fDist < 1.0f) {
+        // as far as the map draws right now; under water the murk hides everything beyond 2200
+        float fFar = world->farplane_distance > 0 ? world->farplane_distance : 3500.0f;
+        if (fFar > 2200.0f && (gi.pointcontents(vEye, 0) & CONTENTS_WATER)) {
+            fFar = 2200.0f;
+        }
+        if (fDist > fFar || fDist < 1.0f) {
             continue;
         }
 
-        AngleVectors(e->client->ps.viewangles, vFwd, NULL, NULL);
-        if (Vector::Dot(vTo, vFwd) < 0.5f * fDist) {
+        AngleVectors(bCamera ? e->client->ps.camera_angles : e->client->ps.viewangles, vFwd, vLeft, vUp);
+        const float fAhead = Vector::Dot(vTo, vFwd);
+        if (bCamera) {
+            // a camera does not turn at the player's will: the edges of a wide picture count
+            if (fAhead <= 0 || fabs(Vector::Dot(vTo, vLeft)) > 1.6f * fAhead
+                || fabs(Vector::Dot(vTo, vUp)) > 0.65f * fAhead + 48.0f) {
+                continue;
+            }
+        } else if (fAhead < 0.5f * fDist) {
             continue;
         }
 
-        if (G_SightTrace(vEye, vec_zero, vec_zero, origin + Vector(0, 0, 72), p, this, MASK_CANSEE, false, "CoopSeenByPlayer")
-            || G_SightTrace(vEye, vec_zero, vec_zero, origin + Vector(0, 0, 44), p, this, MASK_CANSEE, false, "CoopSeenByPlayer")) {
+        if (G_SightTrace(vEye, vec_zero, vec_zero, origin + Vector(0, 0, 72), p, this, MASK_OPAQUE, false, "CoopSeenByPlayer")
+            || G_SightTrace(vEye, vec_zero, vec_zero, origin + Vector(0, 0, 44), p, this, MASK_OPAQUE, false, "CoopSeenByPlayer")) {
             return true;
         }
     }
