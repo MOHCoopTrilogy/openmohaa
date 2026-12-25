@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "tr_local.h"
 #include "../renderercommon/hzm_storm.h" // HZM coop [2026-09-28] storm darkness
+#include "../renderercommon/hzm_waterwet.h" // HZM_WaterWetOmahaMap
 #include "tr_fbo.h"   // HZM smoke&fire fire mask: FBO_Create / R_CheckFBO
 #include "tr_dsa.h"   // HZM smoke&fire fire mask: GL_BindFramebuffer
 #ifdef USE_INTERNAL_SDL_HEADERS
@@ -2041,6 +2042,32 @@ void RB_HZMScreenFx(FBO_t *srcFbo, ivec4_t srcBox)
 			color[1] = backEnd.refdef.floatTime;      // seconds; gl1 feeds the same clock
 			color[2] = (h > 0.0f) ? (w / h) : 1.0f;   // aspect
 			color[3] = 1.0f;
+			// HZM [omahawater] Omaha: it never rains there, the view is wetted by shells that burst in the water, again and
+			// again. The rain's beads creep a hundredth of the picture a second and all fade as one: they stood in the sky as
+			// a fixed pattern of round spots. 2 = drops of their own that run, tear and dry one by one (raindrops_fp)
+			// The rain itself draws the same drops now: its beads lit up a dark map as a dotted screen that hardly moved (t1l2).
+			// Rain falls into an upturned face: few drops when looking level, three times as many when looking up, hardly any
+			// looking down (more than that costs more than the beads did). Eased, so a quick look up lets them come instead of switching them on.
+			color[3] = 2.0f;     // 3 = the same with a stronger lens (raindrops_fp)
+			if (!(tr.world && HZM_WaterWetOmahaMap(tr.world->baseName))) {
+				static float s_look = 0.22f, s_time = 0.0f;
+				float        up     = backEnd.refdef.viewaxis[0][2];     // the sine of the pitch, up > 0
+				float        want   = (up > 0.0f) ? 0.22f + 0.38f * Q_min(up / 0.60f, 1.0f) : Q_max(0.22f + 0.30f * up, 0.04f);
+				float        dt     = backEnd.refdef.floatTime - s_time;
+
+				if (dt < 0.0f || dt > 1.0f) {
+					s_look = want;     // a new map, a demo that jumped
+				} else {
+					s_look += (want - s_look) * Q_min(dt * 2.5f, 1.0f);
+				}
+				s_time    = backEnd.refdef.floatTime;
+				if (r_ppRainDrops->integer == 2) {
+					color[3] = 1.0f;     // the old beads, to compare
+				} else {
+					color[0] *= s_look;
+					color[3] = 3.0f;
+				}
+			}
 
 			FBO_Blit(srcFbo, srcBox, NULL, tr.screenScratchFbo, srcBox, &tr.rainDropsShader, color, 0);
 			FBO_FastBlit(tr.screenScratchFbo, srcBox, srcFbo, srcBox, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -2725,7 +2752,6 @@ void RB_HZMExtraFx(FBO_t *srcFbo, ivec4_t srcBox)
 			s1 = 0.155f;
 			s2 = 0.135f;
 		}
-
 		// blur radius in TEXELS of the SOURCE FBO - which is the space u_InvTexRes is in
 		// (tr_fbo.c:601-602 divides by src->width/height), not the space glConfig.vidWidth is in.
 		// Normalised so the look is resolution-independent: 9 texels at 1080p and the same
@@ -2804,6 +2830,14 @@ void RB_HZMExtraFx(FBO_t *srcFbo, ivec4_t srcBox)
 		GLSL_SetUniformVec4(&tr.underwaterShader, UNIFORM_VIEWINFO,     viewInfo);
 		GLSL_SetUniformVec4(&tr.underwaterShader, UNIFORM_FOGDISTANCE,  absorb);
 		GLSL_SetUniformVec4(&tr.underwaterShader, UNIFORM_FOGCOLORMASK, silt);
+		{
+			// HZM [omahawater] under Omaha's surface inside a blood cloud: a red-brown haze by the cloud's density at the
+			// eye (tr_hzm_water.c RB_HZMWaterBloodNear, 0 off Omaha and with r_hzmWaterBlood 0; underwater_fp step 6b)
+			extern float RB_HZMWaterBloodNear( void );
+			vec4_t bloodEye;
+			VectorSet4(bloodEye, 0.0f, 0.0f, 0.0f, RB_HZMWaterBloodNear());
+			GLSL_SetUniformVec4(&tr.underwaterShader, UNIFORM_HZMBLOOD0, bloodEye);
+		}
 		FBO_SetHzmParams(params);
 
 		FBO_Blit(srcFbo, srcBox, NULL, uwDst, srcBox, &tr.underwaterShader, color, 0);

@@ -37,6 +37,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../renderercommon/hzm_light_restore.h" // HZM coop [2026-09-25] headlights: AUTO defaults + Omaha list
 #include "../renderercommon/hzm_waterwet.h"      // HZM coop [2026-09-27] rain wetness: easing + Omaha list
 #include "../renderercommon/hzm_storm.h"         // HZM coop [2026-09-28] storm darkness (cg_hzmstorm.c)
+#include "../qcommon/hzm_swell.h"                // HZM [omahawater 2026-12-22] the Omaha swell as one function
 
 //============================================================================
 
@@ -4181,6 +4182,9 @@ static void CG_StanceEyeProbe(float fTarg, float fPrev)
 static float CG_CoopBipodEyeDrop(void);
 static float s_fRcpGunRecoil = 0.0f; // HZM coop [mg-recoil] coop_recoilProbe: gun-model punch (units) and its climb (deg)
 static float s_fRcpGunDeg    = 0.0f;
+// HZM [omahawater] how far the local player's own model was drawn up by the swell this frame (cg_modelanim.c sets it)
+float cg_hzmOwnLift = 0.0f;
+
 void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
 {
     // HZM coop [user 2026-08-02] bug-1291 - eased 0..1 low-health limp envelope, driven by the
@@ -4272,6 +4276,10 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
     // [v1.10.53] braced with a bipod: the eye settles to the cover so the bipod rests flush on it (camera and gun move
     // together, so the sights stay aligned) - CG_CoopBipodEyeDrop
     origin[2] -= CG_CoopBipodEyeDrop();
+    // HZM [omahawater] the ride: this function builds the eye anew from the player state, so the lift CG_CalcViewValues gave
+    // it was lost here - the eye went under every crest while the model (and the gun in its hands) rose. Eye and model get
+    // the same lift: gun, sights and the shots' own eye (cg.playerHeadPos) stand to each other as on dry land
+    origin[2] += cg_hzmOwnLift;
     VectorCopy(origin, vOldOrigin);
 
     if (!cg.predicted_player_state.walking || (!(cg.predicted_player_state.pm_flags & PMF_FROZEN) && !(cg.predicted_player_state.pm_flags & PMF_NO_MOVE))) {
@@ -4323,7 +4331,7 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
         }
         CG_StanceEyeProbe(fTargHeight, fPrevH);
 
-        origin[2]      = cg.fCurrentViewHeight;
+        origin[2]      = cg.fCurrentViewHeight + cg_hzmOwnLift;
         vPivotPoint[0] = cg.refdefViewAngles[0];
         vPivotPoint[1] = cg.refdefViewAngles[1];
         vPivotPoint[2] = 0.0;
@@ -4612,6 +4620,8 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
         // the eye, which is the one thing that must never be smeared. Never low-pass a pose-alignment term.
         VectorSubtract(origin, pCent->lerpOrigin, vCam);     // the camera, relative to the player entity
         VectorSubtract(vOldOrigin, pCent->lerpOrigin, vEye); // this pose's eyes bone, relative to the entity
+        vCam[2] -= cg_hzmOwnLift;     // the swell's lift is the whole man's, not the head's: nothing for the gun to trail
+        vEye[2] -= cg_hzmOwnLift;
         // re-seed after any gap (third person, cutscene, death, map load): a stale state must not lurch the gun
         if (s_iMassLast == 0 || cg.time < s_iMassLast || cg.time - s_iMassLast > 250) {
             VectorCopy(vCam, s_vMassLag);
@@ -8792,7 +8802,15 @@ explosion (kind 1; the renderer keeps only water within 240 u under it). Publish
 several land in one frame. Omaha included since the user approved its water (2026-11-13).
 ===============
 */
+void CG_HZMWaterHitEnt(const vec3_t pos, int kind, int ent);
 void CG_HZMWaterHit(const vec3_t pos, int kind)
+{
+    CG_HZMWaterHitEnt(pos, kind, -1);
+}
+
+// [omahawater] kind 2 / 3 from a floating body carry its entity number as a sixth field (an older renderer reads five and
+// skips to the ';'): the cloud belongs to that body and only that body holds it in place
+void CG_HZMWaterHitEnt(const vec3_t pos, int kind, int ent)
 {
     static int  s_id;
     static int  s_n;
@@ -8801,7 +8819,7 @@ void CG_HZMWaterHit(const vec3_t pos, int kind)
     int         i, k;
 
     s_id++;     // [2026-11-13] Omaha's water rings too (user-approved); the renderer decides where water is
-    Com_sprintf(s_ring[s_n % 6], sizeof(s_ring[0]), "%d %.0f %.0f %.0f %d;", s_id, pos[0], pos[1], pos[2], kind ? 1 : 0);
+    Com_sprintf(s_ring[s_n % 6], sizeof(s_ring[0]), "%d %.0f %.0f %.0f %d %d;", s_id, pos[0], pos[1], pos[2], kind == 2 ? 2 : (kind == 3 ? 3 : (kind ? 1 : 0)), ent);     // 2 = a man hit (blood in the water, Omaha)
     s_n++;
     out[0] = 0;
     k      = s_n < 6 ? s_n : 6;
@@ -8880,6 +8898,276 @@ static void CG_HZMWorldWetness(void)
     if (fabs(s_p2 - s_pubP) > 1e-4f || (s_p2 == 0.0f && s_pubP != 0.0f)) {
         s_pubP = s_p2;
         cgi.Cvar_Set("r_hzmPuddleNow", va("%g", s_p2));
+    }
+}
+
+/*
+HZM [omahawater 2026-12-22, user: "make it so players are kinda lifted up by them slightly so they don't end up under the
+water"] THE RIDE. With the swell drawn as real height (gl2, r_hzmWaterSwell; tr_hzm_water.c) a crest of the mean wave
+reaches a wading man's eyes where Omaha's water is deepest, and the big ones close over him. So a standing man in deep
+enough water is carried up by the part of the crest above the still level, at most HZM_SWELL_CAP (20 u), and set down
+again: the local eye, every drawn player and soldier, and the dead who float. The height is qcommon/hzm_swell.h's
+function of place and cg.time, the same one the renderer displaces the surface by, so every client lifts the same man
+by the same amount at the same moment of server time.
+
+DRAWN, NOT MOVED. The server's origins, hit boxes, movement and scripts are untouched, so prediction, falls and
+collisions cannot be affected by it. The player's SHOTS do leave the lifted eye: the eye goes up before cg.playerHeadPos
+is taken, and that is the offset the client sends with every packet (CG_EyeOffset -> usereyes_t -> Player::m_vViewPos), so
+the crosshair stays true. Only a man standing on the sea bed itself in water at least waist deep (not on a deck, a beam, a
+wreck or a ladder), not while prone, not through anything solid over his head, eased in and out. cg_hzmSwellRide 0 = no
+ride (the waves stay). The swell itself: sv_omahaSwell, the server's one switch (tr_hzm_water.c).
+*/
+static hzmSwellSheet_t s_swSheet;
+static float           s_swK;
+static qboolean        s_swDrawn, s_swRide;
+static int             s_swFrame = -1;
+
+// the swell is drawn with real height this frame (and, *ride, the ride is on)
+qboolean CG_HzmSwellOn(qboolean *ride)
+{
+    static cvar_t *pSw = NULL, *pK, *pRide, *pRen, *pOm, *pSf, *pSheet, *pGrid, *pSv;
+    static int     s_sheetMod = -2;
+    static qboolean s_sheetOk = qfalse;
+
+    if (s_swFrame != cg.clientFrame) {
+        s_swFrame = cg.clientFrame;
+        s_swDrawn = s_swRide = qfalse;
+        if (!pSw) {
+            pSw    = cgi.Cvar_Get("r_hzmWaterSwell", "-1", 0);
+            pSv    = cgi.Cvar_Get("sv_omahaSwell", "0", CVAR_SYSTEMINFO);
+            pK     = cgi.Cvar_Get("r_hzmWaterSwellK", va("%g", HZM_SWELL_K), 0);
+            pRide  = cgi.Cvar_Get("cg_hzmSwellRide", "1", 0);
+            pRen   = cgi.Cvar_Get("cl_renderer", "", 0);
+            pOm    = cgi.Cvar_Get("r_hzmWaterOmaha", "-1", 0);
+            pSf    = cgi.Cvar_Get("r_hzmWaterSurf", "-1", 0);
+            pSheet = cgi.Cvar_Get("r_hzmBeachSheet", "", 0);
+            pGrid  = cgi.Cvar_Get("r_hzmSwellGrid", "0", 0);
+        }
+        if (pSheet->modificationCount != s_sheetMod) {
+            s_sheetMod = pSheet->modificationCount;
+            s_sheetOk  = (sscanf(pSheet->string, "%f %f %f %f", &s_swSheet.seamY, &s_swSheet.edgeY, &s_swSheet.seamZ, &s_swSheet.edgeZ) == 4
+                          && s_swSheet.edgeY > s_swSheet.seamY + 1.0f)
+                           ? qtrue
+                           : qfalse;
+        }
+        if (s_sheetOk && (pSw->integer < 0 ? pSv->integer : pSw->integer) > 0 && pK->value > 0.0f && pGrid->integer > 0 && pOm->integer != 0 && pSf->integer != 0
+            && strstr(pRen->string, "opengl2")) {
+            s_swK     = pK->value;
+            s_swDrawn = qtrue;
+            s_swRide  = pRide->integer > 0 ? qtrue : qfalse;
+        }
+    }
+    if (ride) {
+        *ride = s_swRide;
+    }
+    return s_swDrawn;
+}
+
+// the surface above its still level at (x, y) now; 0 when the swell is not drawn
+float CG_HzmSwellEta(float x, float y)
+{
+    return CG_HzmSwellOn(NULL) ? HzmSwell_Eta(&s_swSheet, x, y, cg.time * 0.001, s_swK) : 0.0f;
+}
+
+const void *CG_HzmSwellSheet(float *K)
+{
+    *K = s_swK;
+    return &s_swSheet;
+}
+
+// how far entity num, standing with its feet at feet and the top of its head at headZ, is drawn up this frame. can:
+// it is a living man on his feet and not held by anything (the caller's rules). Eased per entity; asked twice in one
+// frame (the local eye, then the local body) it answers the same.
+float CG_HzmSwellRide(int num, const vec3_t feet, qboolean can, float headZ)
+{
+    static float s_up[MAX_GENTITIES];
+    static int   s_at[MAX_GENTITIES];
+    qboolean     ride;
+    float        target = 0.0f, dt;
+
+    if (num < 0 || num >= MAX_GENTITIES) {
+        return 0.0f;
+    }
+    if (s_at[num] == cg.time && cg.time) {
+        return s_up[num];
+    }
+    if (can && CG_HzmSwellOn(&ride) && ride) {
+        target = HzmSwell_Ride(&s_swSheet, feet[0], feet[1], feet[2], cg.time * 0.001, s_swK, NULL);
+        if (target > 0.05f) {
+            // his feet are on the sea bed: whoever stands on a craft's deck, a wreck or an obstacle is carried by that
+            static const vec3_t none = {0.0f, 0.0f, 0.0f};
+            vec3_t              f0, f1;
+            trace_t             bed;
+
+            VectorSet(f0, feet[0], feet[1], feet[2] + 8.0f);
+            VectorSet(f1, feet[0], feet[1], feet[2] - 14.0f);
+            cgi.CM_BoxTrace(&bed, f0, f1, none, none, 0, MASK_SOLID, qfalse);
+            if (bed.fraction >= 1.0f && !bed.startsolid) {
+                target = 0.0f;
+            }
+        }
+        if (target > 0.5f) {
+            // never through a hedgehog beam or a hull: what is over his head stops him
+            static const vec3_t mn = {-10.0f, -10.0f, 0.0f}, mx = {10.0f, 10.0f, 4.0f};
+            vec3_t              a, b;
+            trace_t             tr;
+
+            VectorSet(a, feet[0], feet[1], headZ);
+            VectorSet(b, feet[0], feet[1], headZ + target + 2.0f);
+            CG_Trace(&tr, a, mn, mx, b, num, MASK_SOLID, qfalse, qtrue, "SwellRide");
+            if (tr.startsolid || tr.allsolid) {
+                target = 0.0f;
+            } else if (tr.fraction < 1.0f) {
+                target = (target + 2.0f) * tr.fraction - 2.0f;
+                if (target < 0.0f) {
+                    target = 0.0f;
+                }
+            }
+        }
+    }
+    dt = (cg.time - s_at[num]) * 0.001f;
+    s_at[num] = cg.time;
+    if (dt < 0.0f || dt > 0.5f) {
+        s_up[num] = target;     // not seen for a while: nothing to ease from
+    } else {
+        s_up[num] += (target - s_up[num]) * (1.0f - (float)exp(-dt / (target > s_up[num] ? 0.05f : 0.10f)));     // up quickly: the crest does not wait
+    }
+    return s_up[num];
+}
+
+// is the eye under water where the swell is drawn: by the drawn surface, not by the map's flat water volume - under in a
+// crest that stands over the volume, in the air in a trough below it. 1 = under, 0 = not, -1 = not the swell's water
+static int CG_HzmSwellEyeUnder(const vec3_t eye)
+{
+    float wz;
+
+    if (!CG_HzmSwellOn(NULL) || eye[1] > s_swSheet.edgeY - HZM_SWELL_EDGE_IN) {
+        return -1;
+    }
+    wz = HzmSwell_WaterZ(&s_swSheet, eye[1]);
+    if (eye[2] > wz + 80.0f || eye[2] < wz - 200.0f) {
+        return -1;
+    }
+    return (eye[2] < wz + HzmSwell_Eta(&s_swSheet, eye[0], eye[1], cg.time * 0.001, s_swK)) ? 1 : 0;
+}
+
+// a point on the still water's surface (where a round's or a splash's trace met the map's flat water) put on the drawn one
+void CG_HzmSwellLiftPoint(vec3_t p)
+{
+    if (CG_HzmSwellOn(NULL) && p[1] < s_swSheet.edgeY && fabs(p[2] - HzmSwell_WaterZ(&s_swSheet, p[1])) < 10.0f) {
+        p[2] += HzmSwell_Eta(&s_swSheet, p[0], p[1], cg.time * 0.001, s_swK);
+    }
+}
+
+/*
+HZM [omahawater 2026-12-22, coordinator: "a little spray or mist at the lip"] SPRAY OFF THE BREAKING CRESTS. Nothing is
+stored: which puffs there are, where and how old, follows from the clock and the swell's own formula (hzm_swell.h), so it
+runs the same in a demo and on every client. Every 46 u along the shore within reach of the eye the place of each crest is
+solved for; where that crest is breaking, up to two puffs rise off its lip, hang and fall behind it. Polys, soft-edged
+own images (scripts/coop_surfspray.shader). cg_hzmSwellSpray 0 = none.
+*/
+#define HZM_SPRAY_STEP 46.0f
+#define HZM_SPRAY_LIFE 1.1f
+void CG_HzmSurfSpray(void)
+{
+    static cvar_t   *pOn = NULL;
+    qhandle_t        sh[3];
+    float            t, ex, ey;
+    int              i, i0, w, j, k, polys = 0;
+
+    if (!pOn) {
+        pOn = cgi.Cvar_Get("cg_hzmSwellSpray", "1", 0);
+    }
+    if (pOn->value <= 0.0f || !CG_HzmSwellOn(NULL)) {
+        return;
+    }
+    ex = cg.refdef.vieworg[0];
+    ey = cg.refdef.vieworg[1];
+    if (ey < s_swSheet.seamY - 1400.0f || ey > s_swSheet.edgeY + 1400.0f) {
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        sh[i] = cgi.R_RegisterShader(va("coop_surfspray%d", i + 1));     // a name lookup; never a handle kept across a renderer restart
+    }
+    t  = (float)(cg.time % 1000000) * 0.001f;
+    i0 = (int)floor(ex / HZM_SPRAY_STEP);
+    for (i = i0 - 26; i <= i0 + 26; i++) {
+        float x0   = (i + 0.5f) * HZM_SPRAY_STEP;
+        float base = (t + HzmSwell_TauX(x0)) / 6.25f;
+        float n0   = (float)ceil(base + HzmSwell_TauD(0.0f) / 6.25f);
+
+        for (w = 0; w < 4; w++) {
+            float n    = n0 + w;
+            float half = (n - HzmSwell_Off(x0, n - 160.0f * (float)floor(n / 160.0f), 0.0f, 6.25f) - base) * 6.25f * 0.5f;     // the crest of wave n is where the travel time has run up to it
+            float sd   = half * half * 386.0f * HZM_SWELL_SLOPE - 30.0f;
+            float lip;
+
+            if (sd < 90.0f) {
+                continue;
+            }
+            if (sd > 1500.0f) {
+                break;
+            }
+            lip = HzmSwell_Step(0.45f, 1.0f, HzmSwell_Lip(x0, sd, n, t));     // off a crest that is white, not one that is only steep
+            if (lip < 0.05f) {
+                continue;
+            }
+            for (j = 0; j < 2; j++) {
+                float      ph = t / HZM_SPRAY_LIFE + 0.5f * j + 0.6180340f * i + 0.31f * n;
+                float      cy = (float)floor(ph), a = ph - cy;
+                float      h1 = 43758.5453f * (float)sin(i * 12.9898 + cy * 4.1414 + j * 1.7), h2 = 24634.6345f * (float)sin(i * 39.3468 + cy * 7.233 + n * 2.1);
+                float      size, al, dist, c, s, rot;
+                vec3_t     o, d, r, u;
+                polyVert_t v[4];
+
+                h1 -= (float)floor(h1);
+                h2 -= (float)floor(h2);
+                if (h1 > 0.30f + 0.55f * lip) {
+                    continue;     // it comes off in places, not off the whole crest
+                }
+                size = (9.0f + 24.0f * a) * (0.7f + 0.7f * h2) * (sd > 420.0f ? 1.0f : 0.45f + 0.55f * sd / 420.0f);
+                o[0] = x0 + (h2 - 0.5f) * HZM_SPRAY_STEP;
+                o[1] = s_swSheet.edgeY - HZM_SWELL_EDGE_IN - sd - 34.0f * a + (h1 - 0.5f) * 14.0f;     // the crest runs on, the spray stays behind
+                o[2] = HzmSwell_WaterZ(&s_swSheet, o[1]) + HzmSwell_Eta(&s_swSheet, o[0], o[1] + 34.0f * a, cg.time * 0.001, s_swK)
+                     + size * 0.35f + (30.0f * a - 24.0f * a * a) * (0.5f + h1);
+                VectorSubtract(o, cg.refdef.vieworg, d);
+                dist = VectorLength(d);
+                if (dist > 1500.0f || dist < 30.0f || DotProduct(d, cg.refdef.viewaxis[0]) < 0.0f) {
+                    continue;
+                }
+                al = 0.46f * lip * (float)pow(sin(3.14159265 * a), 0.7) * (1.0f - 0.35f * a) * pOn->value;
+                al *= HzmSwell_Step(70.0f, 240.0f, dist) * (1.0f - HzmSwell_Step(900.0f, 1500.0f, dist));
+                if (al < 0.01f) {
+                    continue;
+                }
+                if (al > 1.0f) {
+                    al = 1.0f;
+                }
+                rot = 6.2831853f * h1 + (h2 - 0.5f) * a;
+                c   = (float)cos(rot) * size;
+                s   = (float)sin(rot) * size;
+                for (k = 0; k < 3; k++) {
+                    r[k] = cg.refdef.viewaxis[1][k] * c + cg.refdef.viewaxis[2][k] * s;
+                    u[k] = cg.refdef.viewaxis[2][k] * c - cg.refdef.viewaxis[1][k] * s;
+                }
+                for (k = 0; k < 4; k++) {
+                    float su = (k == 1 || k == 2) ? 1.0f : -1.0f, sv = (k >= 2) ? 1.0f : -1.0f;
+
+                    VectorMA(o, su, r, v[k].xyz);
+                    VectorMA(v[k].xyz, sv, u, v[k].xyz);
+                    v[k].st[0]       = su > 0.0f ? 1.0f : 0.0f;
+                    v[k].st[1]       = sv > 0.0f ? 1.0f : 0.0f;
+                    v[k].modulate[0] = 196;
+                    v[k].modulate[1] = 202;
+                    v[k].modulate[2] = 201;
+                    v[k].modulate[3] = (byte)(al * 255.0f);
+                }
+                cgi.R_AddPolyToScene(sh[(int)(h2 * 2.999f)], 4, v, 0);
+                if (++polys >= 160) {
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -9449,6 +9737,12 @@ static int CG_CalcFov(void)
 
     // warp if underwater
     contents = CG_PointContents(cg.refdef.vieworg, -1);
+    {   // HZM [omahawater] Omaha's swell with real height: the drawn surface decides (crest over the eye, trough under it)
+        int swU = CG_HzmSwellEyeUnder(cg.refdef.vieworg);
+        if (swU >= 0) {
+            contents = swU ? (contents | CONTENTS_WATER) : (contents & ~CONTENTS_WATER);
+        }
+    }
     if (contents & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)) {
         phase = cg.time / 1000.0 * WAVE_FREQUENCY * M_PI * 2;
         v     = WAVE_AMPLITUDE * sin(phase);
@@ -10104,6 +10398,23 @@ static int CG_CalcViewValues(void)
         }
     }
     AnglesToAxis(cg.refdefViewAngles, cg.refdef.viewaxis);
+
+    // HZM [omahawater 2026-12-22] the ride: the local eye goes up with its man (CG_HzmSwellRide, above CG_CalcFov).
+    // Not a script camera's eye, and never the demo editor's free camera (that path returned above).
+    if (!(ps->pm_flags & PMF_CAMERA_VIEW) && cg.snap) {
+        qboolean can = (ps->stats[STAT_HEALTH] > 0 && ps->groundEntityNum != ENTITYNUM_NONE && ps->viewheight >= 40
+                        && !(ps->pm_flags & (PMF_TURRET | PMF_SPECTATING)))
+                         ? qtrue
+                         : qfalse;
+        float up = CG_HzmSwellRide(ps->clientNum, ps->origin, can, ps->origin[2] + ps->viewheight + 10.0f);
+
+        if (up > 0.0f) {
+            cg.refdef.vieworg[2] += up;
+            cg.currentViewPos[2] += up;
+            cg.playerHeadPos[2] += up;     // what CG_EyeOffset sends: his shots leave the lifted eye, where the crosshair is
+            cg.SoundOrg[2] += up;
+        }
+    }
 
     if (cg.hyperspace) {
         cg.refdef.rdflags |= RDF_NOWORLDMODEL | RDF_HYPERSPACE;
@@ -11405,7 +11716,28 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         CG_AddPacketEntities(); // after calcViewValues, so predicted player state is correct
         CG_AddMarks();
         CG_AddFootprints(); // HZM coop footprints (own pool, own toggle)
+        CG_HzmSurfSpray();  // HZM Omaha swell: spray off the breaking crests
+        CG_HzmSurfStrikes(); // ... and where they strike a hull or a post
         CG_CoopSquadAddScene(); // HZM coop [squad commands 2026-11-16] the placement marker on the ground
+    }
+
+    // HZM [omahawater] cg_hzmSwellDbg 1: ten times a second, the clock, where he stands, the drawn surface there and at two
+    // fixed places (two clients' logs can be laid side by side), the lift his model got and how far the eye that is DRAWN is
+    // over the water. Here, not in CG_CalcViewValues: CG_OffsetFirstPersonView rebuilds the eye in between (bug: the log said
+    // 15 u clear while the picture was under water)
+    {
+        static cvar_t *pDbg = NULL;
+        static int     s_next = 0;
+        if (!pDbg) { pDbg = cgi.Cvar_Get("cg_hzmSwellDbg", "0", 0); }
+        if (pDbg->integer && cg.snap && CG_HzmSwellOn(NULL) && (cg.time >= s_next || cg.time < s_next - 1000)) {
+            const playerState_t *ps = &cg.predicted_player_state;
+            float                wz = HzmSwell_WaterZ(&s_swSheet, cg.refdef.vieworg[1]);
+            float                et = CG_HzmSwellEta(cg.refdef.vieworg[0], cg.refdef.vieworg[1]);
+            s_next = cg.time - cg.time % 100 + 100;
+            cgi.Printf("^~^~^ SWELLDBG t=%d at %.0f %.0f feet %.1f eta %.2f lift %.2f eyeover %.1f ground %d fixed %.2f %.2f eye %.1f\n", cg.time,
+                       ps->origin[0], ps->origin[1], ps->origin[2], et, cg_hzmOwnLift, cg.refdef.vieworg[2] - wz - et, ps->groundEntityNum,
+                       CG_HzmSwellEta(300.0f, -1950.0f), CG_HzmSwellEta(-900.0f, -5000.0f), cg.refdef.vieworg[2] - ps->origin[2]);
+        }
     }
 
     // finish up the rest of the refdef

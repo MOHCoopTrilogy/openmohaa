@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "scriptthread.h"
+#include "../qcommon/hzm_swell.h" // HZM [omahawater]
 #include "scriptmaster.h"
 #include "scriptclass.h"
 #include "scriptvariable.h"
@@ -2294,6 +2295,16 @@ Event EV_ScriptThread_FS_ReadContent
 // the threat it covers from), "flags" int (AI_COVER 4, AI_CORNER_LEFT 16, AI_CORNER_RIGHT 32, AI_CRATE 128, ...),
 // "claimer" entity or NIL, "dist" float}. Nodes more than 'maxdz' (default 72) above or below the point are skipped.
 // The cvar sv_hzmCoverNodes (ROM, "1") tells a script this game.dll has the command.
+Event EV_ScriptThread_CoopSwell
+(
+    "coop_swell",
+    EV_DEFAULT,
+    "ffF",
+    "x y ahead",
+    "HZM coop [omahawater]: height of Omaha's swell above the still water at x y, 'ahead' seconds from now, on the clock the "
+    "clients draw it by. 0 on any other map and while sv_omahaSwell is 0.",
+    EV_RETURN
+);
 Event EV_ScriptThread_CoopCoverNodes
 (
     "coop_covernodes",
@@ -2597,6 +2608,7 @@ CLASS_DECLARATION(Listener, ScriptThread, NULL) {
     {&EV_ScriptThread_IsBot,                   &ScriptThread::IsPlayerBot             },
     {&EV_ScriptThread_FS_ReadContent,          &ScriptThread::FS_ReadContent          },
     {&EV_ScriptThread_CompileCensus,           &ScriptThread::CompileCensus           },
+    {&EV_ScriptThread_CoopSwell,               &ScriptThread::CoopSwell               },
     {&EV_ScriptThread_ForceAllTriggers,         &ScriptThread::ForceAllTriggers        },
     {&EV_ScriptThread_FS_WriteContent,         &ScriptThread::FS_WriteContent         },
     {&EV_ScriptThread_FS_OpenRead,             &ScriptThread::FS_OpenRead             },
@@ -7568,6 +7580,20 @@ void ScriptThread::GetTime(Event *ev)
     Com_sprintf(buff, sizeof(buff), "%02i:%02i:%02i", (int)timearray[0], (int)timearray[1], (int)timearray[2]);
 
     ev->AddString(buff);
+}
+
+// HZM coop [omahawater 2026-12-22] see EV_ScriptThread_CoopSwell. The sheet is m3l1a's waterline sheet, the one the
+// renderer measures at map load (log line HZMBEACH); cg.time on the clients is this level.svsTime.
+void ScriptThread::CoopSwell(Event *ev)
+{
+    static const hzmSwellSheet_t sheet = {-2160.0f, -768.0f, -520.0f, -479.0f};
+    float                        ahead = ev->NumArgs() >= 3 ? ev->GetFloat(3) : 0.0f;
+
+    if (!sv_omahaSwell->integer || !strstr(level.mapname.c_str(), "m3l1a")) {
+        ev->AddFloat(0.0f);
+        return;
+    }
+    ev->AddFloat(HzmSwell_Eta(&sheet, ev->GetFloat(1), ev->GetFloat(2), level.svsTime * 0.001 + ahead, HZM_SWELL_K));
 }
 
 // HZM coop [sqcover 2026-11-24] see EV_ScriptThread_CoopCoverNodes

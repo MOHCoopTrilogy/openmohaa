@@ -39,6 +39,7 @@ BUILT ONCE PER MAP LOAD (R_HZMWaterBuild, from R_HZMWetBuild), only on a non-Oma
 #include "tr_fbo.h"
 #include "../renderercommon/hzm_waterwet.h"
 #include "../renderercommon/hzm_storm.h" // HZM coop [2026-09-28] storm darkness
+#include "../qcommon/hzm_swell.h"        // HZM [omahawater] the Omaha swell as one function (renderer, client game, shaders)
 void R_HZM_StormWetUniforms( shaderProgram_t *sp );   // tr_hzm_wet.c
 qboolean RB_HZM_SceneDepthSnapshot( void );           // tr_backend.c
 void RB_HZM_BindSceneDepth( void );
@@ -1113,6 +1114,27 @@ static hzmFxBoat_t	s_fxBoat[8];
 static struct { const void *tiki; int boat; } s_fxTikiCache[64];
 static int			s_fxTikiN;
 static double		s_fxDbgHitT;
+#define HZM_FX_BLOOD 6
+typedef struct { float x, y, amt; double t0; int ent; float tx, ty; double holdT; double tf; } hzmFxBlood_t;     // ent: the floating body it belongs to (-1 none); tx ty: where it is being held, until holdT + 6 s
+static hzmFxBlood_t	s_fxBlood[HZM_FX_BLOOD];
+static vec4_t		s_fxBloodU[HZM_FX_BLOOD];
+static double		s_fxDbgBloodT;
+#define HZM_BLOOD_LIFE 80.0f
+// [2026-12-22, coordinator: 'far too much'] t0 = when the cloud began (its size and drift run from there and are capped in
+// hzmwater_fp HzmBloodB: 1 body length across at 3 s, 1.5 at 10 s, 2 from 25 s, wisps included), tf = when it was last fed.
+// A feed refreshes the core; it no longer makes the cloud young again (that popped its size back every 4 s). The cloud
+// thins from 6 s after its last feed and is gone at 36 s: for a body that bleeds for 20 s, as its 56 s hold ends.
+#define HZM_BLOOD_FADE0 6.0f
+#define HZM_BLOOD_FADE1 36.0f
+static qboolean HZM_BloodLive( const hzmFxBlood_t *b, double now )
+{
+	return ( b->amt > 0.0f && now >= b->t0 && now >= b->tf && now - b->tf < HZM_BLOOD_FADE1 ) ? qtrue : qfalse;
+}
+static float HZM_BloodFade( const hzmFxBlood_t *b, double now )
+{
+	float t = Com_Clamp( 0.0f, 1.0f, ( (float)( now - b->tf ) - HZM_BLOOD_FADE0 ) / ( HZM_BLOOD_FADE1 - HZM_BLOOD_FADE0 ) );
+	return 1.0f - t * t * ( 3.0f - 2.0f * t );
+}
 
 /*
 a water shader whose retail stages write depth (t1l3's canal_water) is already in the depth buffer - and so in the depth
@@ -1147,24 +1169,969 @@ static cvar_t	*r_hzmWaterSurf;
 AUTO = OFF: on the Omaha maps the pass draws exactly as v1.10.79 did (its presets only - no reworked body, no far sea,
 no extras, no surf, the occlusion map not bound). 1 = the new Omaha water. Live: everything it gates is read per draw.
 */
+/*
+[omahawater 2026-12-20, user: the Omaha ocean, waves, shoreline 'way better and more realistic', phase 1 approved] AUTO
+(-1) is now ON for m3l1a and m3l1b (s_omahaAuto) - the beach the surf zone below is fitted to - and stays OFF for the
+other maps of the Omaha list (e3l1, e3l2, obj_team3: nobody has looked at them with it). 0 = the v1.10.79 water exactly
+as it shipped until v1.10.109, 1 = on (any Omaha-list map). r_hzmWaterSurf: -1 = AUTO = on (m3l1a, m3l1b), 0 = the
+November body + far sea without the surf zone.
+THE BEACH (HZM_WaterSurfOn): the pass alone draws Omaha's water. hzmwater_fp: one 6.25 s swell train breaking with a
+white crest, the swash running up the sand and draining back on the same clock, wet sand and the foam line it leaves,
+water you see the sand through where it is thin, foam collars and lee streaks round what stands in it, depth colour by
+the distance offshore. The painted layers it replaces are not drawn while it is up (shader->hzmBeachHide, set here by
+image name, read in tr_shade.c): the sheet's tint, wash, break foam and crest (its blood stays), the sea's froth, sheen
+and painted crest, the sand strip's painted wet line and foam; and the sheet's flap hinge is not applied (it cut the
+water against the sand in one ruled line). With the pass off (r_hzmWater 0, gl1) all of them draw as before.
+*/
 static cvar_t	*r_hzmWaterOmaha;
+static cvar_t	*r_hzmWaterBlood;         // the beach: blood in the water. 1 = on (dark, small clouds), 2 = the strong bright blood of the 2026-12-21 stills (kept for comparison), 0 = none
+static cvar_t	*r_hzmWaterSurfDbg;       // debug: bits switch parts of the surf zone off (hzmwater_fp HzmDbgOff), 0 = all on
+/*
+[omahawater 2026-12-22, user: "Shouldn't waves also have more depth?"] ONE SWITCH, the server's: sv_omahaSwell (default 0;
+CVAR_SYSTEMINFO, so every client of that server gets it - the landing craft are moved by the server and must ride the same
+sea everybody sees). r_hzmWaterSwell -1 (default) follows it, 0 = never on this machine, 1 = always (test). Off: the
+beach water is a flat sheet with the waves in its lighting and foam, as before; on: the swell has real height. The
+surface is displaced in hzmwater_vp by qcommon/hzm_swell.h's function, times r_hzmWaterSwellK (1.45: a mean breaker of
+36 u = 3 ft). The waterline sheet has three rows of vertices, so the pass draws its own grid over it (built at map load
+from the sheet's faces: s_swellVao); the open-sea mesh is displaced as it comes (its rows are 122 u apart). Both write
+depth - a height field without it shows its far troughs through its near crests - and the sea mesh's own lid stage is
+not drawn. gl2 only; the client game's ride (cg_hzmSwellRide) reads the same cvars and r_hzmBeachSheet.
+*/
+static cvar_t	*r_hzmWaterSwell;
+static cvar_t	*sv_omahaSwell;
+static cvar_t	*r_hzmWaterSwellK;
+#define HZM_SWELL_CX      64            // cells of the grid along the shore per sheet face (41 u on m3l1a: the hummocks along a crest are 210 u and up)
+#define HZM_SWELL_CY      27            // ... and across it (25.8 u)
+#define HZM_SWELL_FACES   32
+typedef struct {
+	const shader_t	*shader;
+	int				firstIndex, numIndexes, view;
+} hzmSwellGroup_t;
+static vao_t			*s_swellVao;
+static hzmSwellGroup_t	s_swellGrp[HZM_SWELL_FACES];
+static int				s_swellGrpN;
+int						hzmSwellView;       // counts the views of the back end (tr_backend.c): each group is drawn once a view
+#define HZM_BEACH_SEAMESH 0x20000000      // shader->hzmBeachHide: the open-sea mesh (its lid stage gives way to the displaced surface)
+static cvar_t	*r_hzmWaterBelow;         // the beach: the pass draws the surface from below too (bright window overhead, dark mirror beyond it) and light patterns play on the bed while the eye is under water; 0 = the painted underside, as shipped
+static cvar_t	*r_hzmWaterReflect;       // the beach: screen-space reflections of what stands in the water: 0 off, 1 (5 steps), 2 (8 steps) - and off with the menu's Real Reflections row (r_hzmReflect 0)
+static qboolean	s_omahaAuto;              // m3l1a / m3l1b: r_hzmWaterOmaha -1 means on
 static qboolean HZM_WaterOmahaOn( void )
 {
-	return ( !tr.hzmOmahaWorld || ( r_hzmWaterOmaha && r_hzmWaterOmaha->integer > 0 ) ) ? qtrue : qfalse;
+	int v = r_hzmWaterOmaha ? r_hzmWaterOmaha->integer : 0;
+	return ( !tr.hzmOmahaWorld || v > 0 || ( v < 0 && s_omahaAuto ) ) ? qtrue : qfalse;
 }
 static qboolean	s_surfMap;                // this map has the fitted surf zone
+static float	s_surfEdgeY = -768.0f;    // the land edge of its waterline sheet (m3l1a -768, m3l1b -6736), read from the BSP
+static vec4_t	s_seaRect;                // xy bounds of the map's own sea surfaces: the far plane draws outside them only
+static float	s_surfSeamY = -2160.0f, s_surfSeamZ = -520.0f, s_surfEdgeZ = -479.0f;     // the sheet's seam with the sea, and its top
+#define HZM_BEACH_NODEFORM 0x40000000     // shader->hzmBeachHide: do not apply the CPU deform (the sheet's flap)
 shader_t		*hzmSurfHideShader;         // R_AddDrawSurf (tr_main.c) skips it while the surf zone draws
 qboolean		hzmSurfHideOn;
+int				hzmSurfHideDbg[3];          // r_hzmWaterFxDbg 16: [0] counting on, [1] draws skipped, [2] draws of the same name NOT skipped
 
 static qboolean HZM_WaterSurfOn( void )
 {
-	return ( s_surfMap && HZM_WaterOmahaOn() && r_hzmWaterSurf && ( r_hzmWaterSurf->integer < 0 ? 0 : r_hzmWaterSurf->integer ) && HZM_WaterFade() > 0.0f ) ? qtrue : qfalse;
+	return ( s_surfMap && HZM_WaterOmahaOn() && r_hzmWaterSurf && ( r_hzmWaterSurf->integer < 0 ? 1 : r_hzmWaterSurf->integer ) && HZM_WaterFade() > 0.0f ) ? qtrue : qfalse;
+}
+
+// the swell is drawn with real height: the switch, the surf zone it belongs to, and the grid it needs
+static qboolean HZM_WaterSwellOn( void )
+{
+	return ( s_swellVao && r_hzmWaterSwell && ( r_hzmWaterSwell->integer < 0 ? sv_omahaSwell->integer : r_hzmWaterSwell->integer ) > 0 && r_hzmWaterSwellK && r_hzmWaterSwellK->value > 0.0f && HZM_WaterSurfOn() ) ? qtrue : qfalse;
+}
+
+/*
+RB_HZMSwellHideStage - tr_shade.c, with RB_HZMBeachActive: the open-sea mesh's lid (stage 0: it writes the depth of the
+undisplaced mesh, and the displaced surface would fail against it in every trough) is not drawn while the swell is
+*/
+qboolean RB_HZMSwellHideStage( const shader_t *sh, int stage )
+{
+	return ( stage == 0 && ( sh->hzmBeachHide & HZM_BEACH_SEAMESH ) && HZM_WaterSwellOn() ) ? qtrue : qfalse;
+}
+
+/*
+THE APRON. The open-sea mesh (docs/tools/gen_coop_sea.py: 124 u columns, 123.9 u rows, from the seam out) is far too coarse
+for the breakers that stand on the bar where the landing craft stop: a crest cut across by its long triangles met the sheet's
+fine grid in a step of 15 to 25 u along the whole seam line (y -2160). So the first HZM_APRON_ROWS rows of it are drawn from
+this grid instead: the sheet grid's own columns (three to one of the mesh's), four rows to one. Its shore edge has the sheet's
+vertices, its sea edge the mesh's own (the last strip is stitched three cells to one), so neither edge can open; the mesh's
+rows under it are sunk below the bed in hzmwater_vp (u_HzmFar0.y). Drawn with the mesh's first batch of a view, and only if
+that batch really lies on this lattice (HZM_ApronFits): a regenerated mesh of another pitch falls back to the plain draw.
+*/
+#define HZM_APRON_ROWS    8             // rows of the open-sea mesh it stands for (to y -3151: beyond, a wave is 11 rows long)
+#define HZM_APRON_SUBY    4
+#define HZM_APRON_COLS    128           // the mesh's columns ...
+#define HZM_APRON_SUBX    3             // ... and the sheet grid's per column
+#define HZM_APRON_X0      ( -7872.0f )
+#define HZM_APRON_DX      124.0f
+#define HZM_APRON_DY      ( 11152.0f / 90.0f )
+static vao_t	*s_apronVao;
+static int		s_apronIdx;
+static int		s_apronView = -1;
+
+static void HZM_ApronBuild( void )
+{
+	const int	cx = HZM_APRON_COLS * HZM_APRON_SUBX, cy = HZM_APRON_ROWS * HZM_APRON_SUBY;
+	const int	maxV = ( cx + 1 ) * ( cy + 1 ) + 2 * ( HZM_APRON_COLS + 1 );
+	const int	maxI = cx * ( cy - 1 ) * 6 + HZM_APRON_COLS * ( HZM_APRON_SUBX + 1 ) * 3 + HZM_APRON_COLS * 6;
+	srfVert_t	*verts = ri.Hunk_AllocateTempMemory( maxV * sizeof( *verts ) );
+	glIndex_t	*idx = ri.Hunk_AllocateTempMemory( maxI * sizeof( *idx ) );
+	vec3_t		up = { 0.0f, 0.0f, 1.0f };
+	int			nv = 0, ni = 0, i, j, k;
+
+	Com_Memset( verts, 0, maxV * sizeof( *verts ) );
+	for ( j = 0; j <= cy + 1; j++ ) {     // the last one is a skirt under the mesh's edge: 60 u on, 3 u down
+		int step = ( j >= cy ) ? HZM_APRON_SUBX : 1;
+		for ( i = 0; i <= cx; i += step ) {
+			srfVert_t *o = &verts[nv++];
+			o->xyz[0] = HZM_APRON_X0 + i * ( HZM_APRON_DX / HZM_APRON_SUBX );
+			o->xyz[1] = s_surfSeamY - MIN( j, cy ) * ( HZM_APRON_DY / HZM_APRON_SUBY ) - ( j > cy ? 60.0f : 0.0f );
+			o->xyz[2] = s_surfSeamZ - ( j > cy ? 3.0f : 0.0f );
+			R_VaoPackNormal( o->normal, up );
+		}
+	}
+	for ( j = 0; j < cy - 1; j++ ) {
+		for ( i = 0; i < cx; i++ ) {
+			int a = j * ( cx + 1 ) + i, b = a + 1, e = a + cx + 1, g = e + 1;
+			idx[ni++] = a; idx[ni++] = b; idx[ni++] = g;
+			idx[ni++] = a; idx[ni++] = g; idx[ni++] = e;
+		}
+	}
+	for ( i = 0; i < HZM_APRON_COLS; i++ ) {
+		int a = ( cy - 1 ) * ( cx + 1 ) + i * HZM_APRON_SUBX, e = cy * ( cx + 1 ) + i, s = e + HZM_APRON_COLS + 1;
+		for ( k = 0; k < HZM_APRON_SUBX; k++ ) {     // a fan: the fine cells of a column share the mesh's vertex nearer them
+			idx[ni++] = a + k; idx[ni++] = a + k + 1; idx[ni++] = ( k < 2 ) ? e : e + 1;
+		}
+		idx[ni++] = a + 2; idx[ni++] = e + 1; idx[ni++] = e;
+		idx[ni++] = e; idx[ni++] = e + 1; idx[ni++] = s + 1;
+		idx[ni++] = e; idx[ni++] = s + 1; idx[ni++] = s;
+	}
+	s_apronVao = R_CreateVao2( "hzmSwellApron", nv, verts, ni, idx );
+	s_apronIdx = ni;
+	s_apronView = -1;
+	ri.Hunk_FreeTempMemory( idx );
+	ri.Hunk_FreeTempMemory( verts );
+	ri.Printf( PRINT_ALL, "^~^~^ HZMSWELL apron: %d of %d verts, %d of %d indexes, y %.0f to %.0f\n", nv, maxV, ni, maxI, s_surfSeamY, s_surfSeamY - HZM_APRON_ROWS * HZM_APRON_DY );
+}
+
+// does the batch in tess (the open-sea mesh, in its entity's space) lie on the apron's lattice
+static qboolean HZM_ApronFits( void )
+{
+	int		n, k;
+
+	if ( !s_apronVao || tess.numVertexes < 2 || fabs( backEnd.or.origin[2] - s_surfSeamZ ) > 0.25f ) {
+		return qfalse;
+	}
+	for ( n = 0; n < 2; n++ ) {
+		const float	*v = tess.xyz[n ? tess.numVertexes - 1 : 0];
+		float		w[2], c, r;
+		for ( k = 0; k < 2; k++ ) {
+			w[k] = backEnd.or.origin[k] + v[0] * backEnd.or.axis[0][k] + v[1] * backEnd.or.axis[1][k];
+		}
+		c = ( w[0] - HZM_APRON_X0 ) / HZM_APRON_DX;
+		r = ( s_surfSeamY - w[1] ) / HZM_APRON_DY;
+		if ( fabs( c - floor( c + 0.5f ) ) > 0.01f || fabs( r - floor( r + 0.5f ) ) > 0.01f ) {
+			static qboolean said = qfalse;
+			if ( !said ) {
+				ri.Printf( PRINT_ALL, "^~^~^ HZMSWELL apron off: the sea mesh is not on its lattice (%.1f %.1f)\n", w[0], w[1] );
+				said = qtrue;
+			}
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
+/*
+HZM_SwellGridBuild - map load: the waterline sheet's faces, each cut into HZM_SWELL_CX x HZM_SWELL_CY cells with every
+attribute interpolated (so the lightmap and the texture ramp stay the sheet's own), grouped by shader, plus a skirt that
+runs 48 u out under the open-sea mesh along the seam (the two grids do not share their vertices there). One static VAO.
+Any sheet surface that is not a four-cornered face: no grid, and the swell stays off on this map.
+*/
+static void HZM_SwellGridBuild( void )
+{
+	const srfBspSurface_t	*face[HZM_SWELL_FACES];
+	const shader_t			*fsh[HZM_SWELL_FACES];
+	srfVert_t				*verts;
+	glIndex_t				*idx;
+	int						nf = 0, i, j, k, f, nv = 0, ni = 0;
+	const int				perV = ( HZM_SWELL_CX + 1 ) * ( HZM_SWELL_CY + 2 ), perI = HZM_SWELL_CX * ( HZM_SWELL_CY + 1 ) * 6;
+	vec3_t					up = { 0.0f, 0.0f, 1.0f };
+
+	s_swellVao = NULL;
+	s_apronVao = NULL;
+	s_swellGrpN = 0;
+	if ( !s_surfMap || !tr.world ) {
+		return;
+	}
+	for ( i = 0; i < tr.world->numsurfaces; i++ ) {
+		const msurface_t *surf = &tr.world->surfaces[i];
+		const srfBspSurface_t *srf;
+		if ( !surf->shader || !surf->data || Q_stricmp( surf->shader->name, "textures/misc_outside/deepbluesea_shoreline" ) ) {
+			continue;
+		}
+		srf = (const srfBspSurface_t *)surf->data;
+		if ( *surf->data != SF_FACE || srf->numVerts != 4 || srf->numIndexes != 6 || nf >= HZM_SWELL_FACES ) {
+			ri.Printf( PRINT_ALL, "^~^~^ HZMSWELL no grid: a sheet surface is not a four-cornered face (type %d, %d verts, %d indexes)\n", (int)*surf->data, srf->numVerts, srf->numIndexes );
+			return;
+		}
+		face[nf] = srf;
+		fsh[nf] = surf->shader;
+		nf++;
+	}
+	if ( !nf || nf * perV > 65000 ) {
+		return;
+	}
+	// one group per shader: its faces in a row
+	for ( i = 0; i < nf; i++ ) {
+		for ( j = i + 1; j < nf; j++ ) {
+			if ( fsh[j] < fsh[i] ) {
+				const srfBspSurface_t *tf = face[i]; const shader_t *ts = fsh[i];
+				face[i] = face[j]; fsh[i] = fsh[j]; face[j] = tf; fsh[j] = ts;
+			}
+		}
+	}
+	verts = ri.Hunk_AllocateTempMemory( nf * perV * sizeof( *verts ) );
+	idx = ri.Hunk_AllocateTempMemory( nf * perI * sizeof( *idx ) );
+	for ( f = 0; f < nf; f++ ) {
+		const srfBspSurface_t *srf = face[f];
+		const srfVert_t *c[4];
+		int		t0[3], t1[3], d[2], o[2], nd = 0, no = 0, base = nv, cu, cv, seamRow = -1, faceFirst = ni;
+		qboolean uAlong;
+
+		// the two triangles share the diagonal; the corners in order round the face: a, d0, b, d1
+		for ( k = 0; k < 3; k++ ) {
+			t0[k] = srf->indexes[k];
+			t1[k] = srf->indexes[3 + k];
+		}
+		for ( k = 0; k < 3; k++ ) {
+			if ( t0[k] == t1[0] || t0[k] == t1[1] || t0[k] == t1[2] ) {
+				if ( nd < 2 ) { d[nd] = t0[k]; }
+				nd++;
+			} else {
+				if ( no < 2 ) { o[no] = t0[k]; }
+				no++;
+			}
+		}
+		for ( k = 0; k < 3; k++ ) {
+			if ( t1[k] != t0[0] && t1[k] != t0[1] && t1[k] != t0[2] ) {
+				if ( no < 2 ) { o[no] = t1[k]; }
+				no++;
+			}
+		}
+		if ( nd != 2 || no != 2 ) {
+			ri.Printf( PRINT_ALL, "^~^~^ HZMSWELL no grid: a sheet face is not two triangles on one diagonal\n" );
+			ri.Hunk_FreeTempMemory( idx );
+			ri.Hunk_FreeTempMemory( verts );
+			return;
+		}
+		c[0] = &srf->verts[o[0]]; c[1] = &srf->verts[d[0]]; c[2] = &srf->verts[o[1]]; c[3] = &srf->verts[d[1]];
+		// u runs c0 -> c1 (and c3 -> c2), v runs c0 -> c3: which of them is along the shore (x)
+		uAlong = ( fabs( c[1]->xyz[0] - c[0]->xyz[0] ) > fabs( c[1]->xyz[1] - c[0]->xyz[1] ) ) ? qtrue : qfalse;
+		cu = uAlong ? HZM_SWELL_CX : HZM_SWELL_CY;
+		cv = uAlong ? HZM_SWELL_CY : HZM_SWELL_CX;
+		for ( j = 0; j <= cv; j++ ) {
+			for ( i = 0; i <= cu; i++ ) {
+				float u = (float)i / cu, v = (float)j / cv;
+				float w0 = ( 1.0f - u ) * ( 1.0f - v ), w1 = u * ( 1.0f - v ), w2 = u * v, w3 = ( 1.0f - u ) * v;
+				srfVert_t *o2 = &verts[nv++];
+
+				*o2 = *c[0];
+				for ( k = 0; k < 3; k++ ) {
+					o2->xyz[k] = w0 * c[0]->xyz[k] + w1 * c[1]->xyz[k] + w2 * c[2]->xyz[k] + w3 * c[3]->xyz[k];
+				}
+				for ( k = 0; k < 2; k++ ) {
+					o2->st[k] = w0 * c[0]->st[k] + w1 * c[1]->st[k] + w2 * c[2]->st[k] + w3 * c[3]->st[k];
+					o2->lightmap[k] = w0 * c[0]->lightmap[k] + w1 * c[1]->lightmap[k] + w2 * c[2]->lightmap[k] + w3 * c[3]->lightmap[k];
+				}
+				R_VaoPackNormal( o2->normal, up );
+			}
+		}
+		for ( j = 0; j < cv; j++ ) {
+			for ( i = 0; i < cu; i++ ) {
+				int a = base + j * ( cu + 1 ) + i, b = a + 1, e = a + cu + 1, g = e + 1;
+				idx[ni++] = a; idx[ni++] = b; idx[ni++] = g;
+				idx[ni++] = a; idx[ni++] = g; idx[ni++] = e;
+			}
+		}
+		// the skirt: where an edge of this face lies on the seam, a strip from that edge 48 u out to sea and 4 u down
+		if ( uAlong ) {
+			if ( fabs( c[0]->xyz[1] - s_surfSeamY ) < 1.0f && fabs( c[1]->xyz[1] - s_surfSeamY ) < 1.0f ) {
+				seamRow = 0;
+			} else if ( fabs( c[3]->xyz[1] - s_surfSeamY ) < 1.0f && fabs( c[2]->xyz[1] - s_surfSeamY ) < 1.0f ) {
+				seamRow = cv;
+			}
+			if ( seamRow >= 0 ) {
+				int sk = nv;
+				for ( i = 0; i <= cu; i++ ) {
+					srfVert_t *o2 = &verts[nv++];
+					*o2 = verts[base + seamRow * ( cu + 1 ) + i];
+					o2->xyz[1] -= 48.0f;
+					o2->xyz[2] -= 4.0f;
+				}
+				for ( i = 0; i < cu; i++ ) {
+					int a = base + seamRow * ( cu + 1 ) + i, b = a + 1, e = sk + i, g = e + 1;
+					idx[ni++] = a; idx[ni++] = b; idx[ni++] = g;
+					idx[ni++] = a; idx[ni++] = g; idx[ni++] = e;
+				}
+			}
+		}
+		if ( !s_swellGrpN || s_swellGrp[s_swellGrpN - 1].shader != fsh[f] ) {
+			s_swellGrp[s_swellGrpN].shader = fsh[f];
+			s_swellGrp[s_swellGrpN].firstIndex = faceFirst;
+			s_swellGrp[s_swellGrpN].numIndexes = 0;
+			s_swellGrp[s_swellGrpN].view = -1;
+			s_swellGrpN++;
+		}
+		s_swellGrp[s_swellGrpN - 1].numIndexes = ni - s_swellGrp[s_swellGrpN - 1].firstIndex;
+	}
+	s_swellVao = R_CreateVao2( "hzmSwellGrid", nv, verts, ni, idx );
+	HZM_ApronBuild();
+	ri.Hunk_FreeTempMemory( idx );
+	ri.Hunk_FreeTempMemory( verts );
+	ri.Printf( PRINT_ALL, "^~^~^ HZMSWELL grid: %d faces, %d shaders, %d verts, %d tris\n", nf, s_swellGrpN, nv, ni / 3 );
+}
+
+// the pass's own grid in place of the sheet batch of this shader (once a view); qfalse = not ours, draw the batch
+static qboolean HZM_SwellDrawGrid( const shader_t *sh )
+{
+	int		g;
+	vao_t	*old = glState.currentVao;
+
+	for ( g = 0; g < s_swellGrpN; g++ ) {
+		if ( s_swellGrp[g].shader == sh ) {
+			break;
+		}
+	}
+	if ( g == s_swellGrpN ) {
+		return qfalse;
+	}
+	if ( s_swellGrp[g].view == hzmSwellView ) {
+		return qtrue;     // a second batch of the same shader in this view: the whole group is already drawn
+	}
+	s_swellGrp[g].view = hzmSwellView;
+	R_BindVao( s_swellVao );
+	GL_Cull( CT_TWO_SIDED );
+	hzmPerf.glDraws++;
+	qglDrawElements( GL_TRIANGLES, s_swellGrp[g].numIndexes, GL_INDEX_TYPE, BUFFER_OFFSET( s_swellGrp[g].firstIndex * sizeof( glIndex_t ) ) );
+	if ( old ) {
+		R_BindVao( old );
+	}
+	return qtrue;
+}
+
+/*
+HZM_WaterBeachTag - which stages of an Omaha shader the beach replaces (see r_hzmWaterOmaha). By the image each stage
+maps, not by its index, so a reordered or regenerated .shader keeps working; a stage whose image is not named here draws.
+*/
+static void HZM_WaterBeachTag( shader_t *sh )
+{
+	static const char *const sheet[] = { "oceandday1", "breakfoam", "wash2", "ocean2a_shore", "bloodwash" };     // its blood lay on the new water as dark blotches: the pass draws its own (r_hzmWaterBlood)
+	static const char *const sea[]   = { "froth2", "sky_sheen", "ocean2a_shore" };
+	static const char *const sand[]  = { "wetsand_swash", "wetsand_foam", "swashblood" };     // the blood rode the painted wet line: without it, it slid over dry sand
+	const char *const *list = NULL;
+	int		n = 0, i, k, first = 0;
+
+	sh->hzmBeachHide = 0;
+	if ( !s_surfMap ) {
+		return;
+	}
+	if ( !Q_stricmp( sh->name, "textures/misc_outside/deepbluesea_shoreline" ) ) {
+		list = sheet; n = 5;
+		sh->hzmBeachHide |= HZM_BEACH_NODEFORM;
+	} else if ( !Q_stricmp( sh->name, "textures/misc_outside/deepbluesea" ) || !Q_stricmp( sh->name, "coop_sea_deep" ) ) {
+		list = sea; n = 3; first = 1;     // stage 0 is the lid: it writes the depth and is what shows from below
+		if ( !Q_stricmp( sh->name, "coop_sea_deep" ) ) {
+			sh->hzmBeachHide |= HZM_BEACH_SEAMESH;     // ... and gives way to the displaced surface (RB_HZMSwellHideStage)
+		}
+	} else if ( !Q_stricmp( sh->name, "textures/mohtest/omaha_set4_shoreline" ) ) {
+		list = sand; n = 3; first = 1;
+	} else {
+		return;
+	}
+	for ( i = first; i < MAX_SHADER_STAGES; i++ ) {
+		const shaderStage_t *st = sh->stages[i];
+		if ( !st || !st->active ) {
+			break;
+		}
+		if ( i > 0 && ( list == sea ) && ( st->stateBits & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE ) {
+			sh->hzmBeachHide |= 1 << i;     // every additive layer of the sea (the pass covers them)
+			continue;
+		}
+		for ( k = 0; k < n; k++ ) {
+			if ( st->bundle[0].image[0] && strstr( st->bundle[0].image[0]->imgName, list[k] ) ) {
+				sh->hzmBeachHide |= 1 << i;
+				break;
+			}
+		}
+	}
+	ri.Printf( PRINT_DEVELOPER, "^~^~^ HZMBEACH %s hides stages 0x%x deform %d\n", sh->name, sh->hzmBeachHide & 0xff,
+	           ( sh->hzmBeachHide & HZM_BEACH_NODEFORM ) ? 0 : 1 );
+}
+
+/*
+RB_HZMBeachActive - the beach draws in THIS view: exactly the views RB_HZMWaterPass draws in (its early returns, kept in
+step by hand). Where the pass does not draw - the retail bypass, a portal, a cube face, the mirrored view - the painted
+layers must, or the sea there is bare. Asked only for the few shaders with hzmBeachHide set.
+*/
+qboolean RB_HZMBeachActive( void )
+{
+	float wz;
+
+	if ( !HZM_WaterSurfOn() || ( r_hzmWaterDbg && ( r_hzmWaterDbg->integer & 4 ) ) ) {
+		return qfalse;
+	}
+	// an eye under the surface: with r_hzmWaterBelow the pass draws the surface from below itself (hzmwater_fp, u_HzmFx1.y);
+	// without it the pass discards there and the painted layers draw, as shipped
+	wz = s_surfSeamZ + ( backEnd.viewParms.or.origin[1] - s_surfSeamY ) * ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
+	if ( backEnd.viewParms.or.origin[2] < Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) && !( r_hzmWaterBelow && r_hzmWaterBelow->integer ) ) {
+		return qfalse;
+	}
+	if ( backEnd.depthFill || backEnd.projection2D || ( backEnd.viewParms.flags & ( VPF_SHADOWMAP | VPF_DEPTHSHADOW | VPF_HZMPLANAR ) )
+	     || backEnd.viewParms.isPortal || backEnd.viewParms.isPortalSky
+	     || ( tr.renderCubeFbo && glState.currentFBO == tr.renderCubeFbo ) || r_lightmap->integer
+	     || !tr.hzmWaterShader[0].program || !tr.hzmWaterShader[1].program ) {
+		return qfalse;
+	}
+	return qtrue;
+}
+
+/*
+[omahawater 2026-12-22, user: "how would these waves impact the higgins boats that are near the shore and lightweight
+objects?" ... "implement that too"] WHAT STANDS IN THE SURF. A map of the beach water (9 u x 8 u texels) with, for every
+pixel of water, how near a post, a hedgehog leg, a ramp's log, a crate or a grounded hull stands (r), the streak of broken
+water that trails shoreward of it (g), the calm in a hull's lee (b) and the signed distance to the inside of a hull's well
+(a, 0.5 = its edge): hzmwater_fp throws foam round them as a crest passes and draws no water inside a boat. The fixed
+things are the map's own static models, drawn in once at load; the hulls come from the client game (r_hzmHulls, written by
+cg_hzmfloat.c when one comes to rest or leaves) and are drawn in again only when that list changes. Only read with the
+swell on. The list of the fixed things goes back to the client game (r_hzmSurfPosts) for the spray they throw.
+*/
+#define HZM_OBS_W	1024
+#define HZM_OBS_H	256
+#define HZM_OBS_X0	-4608.0f
+#define HZM_OBS_Y0	-2776.0f
+#define HZM_OBS_CX	9.0f
+#define HZM_OBS_CY	8.0f
+static image_t	*s_obsImage;
+static byte		s_obsBase[HZM_OBS_W * HZM_OBS_H * 4], s_obsNow[HZM_OBS_W * HZM_OBS_H * 4];
+static cvar_t	*r_hzmHulls;
+static int		s_obsMod;
+static int		s_obsRow0, s_obsRow1;           // rows the hulls of the last list touched
+
+static void HZM_ObsMax( byte *b, float v )
+{
+	int i = (int)( v * 255.0f + 0.5f );
+	if ( i > *b ) {
+		*b = (byte)MIN( i, 255 );
+	}
+}
+
+// a round thing of radius r at (x, y): the ring at it, the streak behind it
+static void HZM_ObsPost( byte *img, float x, float y, float r )
+{
+	int		i, j;
+	int		i0 = (int)floor( ( x - r - 60.0f - HZM_OBS_X0 ) / HZM_OBS_CX ), i1 = (int)ceil( ( x + r + 60.0f - HZM_OBS_X0 ) / HZM_OBS_CX );
+	int		j0 = (int)floor( ( y - r - 40.0f - HZM_OBS_Y0 ) / HZM_OBS_CY ), j1 = (int)ceil( ( y + r + 170.0f - HZM_OBS_Y0 ) / HZM_OBS_CY );
+
+	for ( j = MAX( j0, 1 ); j <= MIN( j1, HZM_OBS_H - 2 ); j++ ) {
+		for ( i = MAX( i0, 1 ); i <= MIN( i1, HZM_OBS_W - 2 ); i++ ) {
+			byte	*p = img + ( j * HZM_OBS_W + i ) * 4;
+			float	dx = HZM_OBS_X0 + ( i + 0.5f ) * HZM_OBS_CX - x, dy = HZM_OBS_Y0 + ( j + 0.5f ) * HZM_OBS_CY - y;
+			float	d = sqrtf( dx * dx + dy * dy ) - r;
+			HZM_ObsMax( p, d <= 0.0f ? 1.0f : expf( -d / 11.0f ) );
+			if ( dy > 0.0f && dy < 160.0f ) {
+				float w = r * 0.8f + 6.0f + 0.16f * dy, q = 1.0f - fabsf( dx ) / w;
+				if ( q > 0.0f ) {
+					HZM_ObsMax( p + 1, q * ( 2.0f - q ) * ( 1.0f - dy / 160.0f ) * MIN( 1.0f, dy / 14.0f + 0.4f ) );
+				}
+			}
+		}
+	}
+}
+
+// a hull: well 1 = an intact boat with a dry deck (no water is drawn in it)
+static void HZM_ObsHull( byte *img, float x, float y, float yaw, int well )
+{
+	const float	hx = 300.0f, hy = 104.0f;       // the outside at the waterline (higginslite.skd * 0.52)
+	float		c = cosf( DEG2RAD( yaw ) ), s = sinf( DEG2RAD( yaw ) );
+	int			i, j;
+	int			i0 = (int)floor( ( x - 520.0f - HZM_OBS_X0 ) / HZM_OBS_CX ), i1 = (int)ceil( ( x + 520.0f - HZM_OBS_X0 ) / HZM_OBS_CX );
+	int			j0 = (int)floor( ( y - 400.0f - HZM_OBS_Y0 ) / HZM_OBS_CY ), j1 = (int)ceil( ( y + 640.0f - HZM_OBS_Y0 ) / HZM_OBS_CY );
+
+	j0 = MAX( j0, 1 );
+	j1 = MIN( j1, HZM_OBS_H - 2 );
+	if ( j0 > j1 ) {
+		return;
+	}
+	s_obsRow0 = MIN( s_obsRow0, j0 );
+	s_obsRow1 = MAX( s_obsRow1, j1 );
+	for ( j = j0; j <= j1; j++ ) {
+		for ( i = MAX( i0, 1 ); i <= MIN( i1, HZM_OBS_W - 2 ); i++ ) {
+			byte	*p = img + ( j * HZM_OBS_W + i ) * 4;
+			float	dx = HZM_OBS_X0 + ( i + 0.5f ) * HZM_OBS_CX - x, dy = HZM_OBS_Y0 + ( j + 0.5f ) * HZM_OBS_CY - y;
+			float	l = dx * c + dy * s, w = -dx * s + dy * c;
+			float	ax = fabsf( l ) - hx, ay = fabsf( w ) - hy, d;
+			d = ( ax > 0.0f && ay > 0.0f ) ? sqrtf( ax * ax + ay * ay ) : MAX( ax, ay );
+			HZM_ObsMax( p, d <= 0.0f ? 1.0f : expf( -d / 17.0f ) );
+			// foam streams along both sides and off the bow's corners
+			if ( ay > -20.0f && l > -hx ) {
+				float	al = l + hx, w0 = 26.0f + 0.05f * al, q = 1.0f - fabsf( ay - 4.0f ) / w0;
+				if ( q > 0.0f && al < 2.0f * hx + 160.0f ) {
+					HZM_ObsMax( p + 1, 0.9f * q * ( 2.0f - q ) * ( al < 420.0f ? 1.0f : 1.0f - ( al - 420.0f ) / ( 2.0f * hx - 260.0f ) ) );
+				}
+			}
+			// the lee: shoreward of her, narrowing
+			if ( l > -60.0f ) {
+				float	q = 1.0f - fabsf( w ) / ( hy + 30.0f - 0.10f * MAX( l, 0.0f ) ), e = 1.0f - MAX( l - 200.0f, 0.0f ) / 420.0f;
+				if ( q > 0.0f && e > 0.0f ) {
+					HZM_ObsMax( p + 2, MIN( 1.0f, q * 2.2f ) * e * MIN( 1.0f, ( l + 60.0f ) / 160.0f ) );
+				}
+			}
+			if ( well ) {
+				float	wx = fabsf( l + 9.0f ) - 271.0f, wy = fabsf( w ) - 82.0f, wd = MAX( wx, wy );      // local x -280 .. 262, the ramp's hinge
+				int		a = (int)( 128.0f + wd * 2.0f );
+				a = MAX( 0, MIN( 255, a ) );
+				if ( a < p[3] ) {
+					p[3] = (byte)a;
+				}
+			}
+		}
+	}
+}
+
+static void HZM_ObsBuild( void )
+{
+	static char	list[4096];
+	int			i, n = 0, len = 0;
+
+	s_obsImage = NULL;
+	s_obsMod = -1;
+	for ( i = 0; i < HZM_OBS_W * HZM_OBS_H; i++ ) {
+		s_obsBase[i * 4] = s_obsBase[i * 4 + 1] = s_obsBase[i * 4 + 2] = 0;
+		s_obsBase[i * 4 + 3] = 255;
+	}
+	list[0] = 0;
+	for ( i = 0; i < tr.world->numStaticModels; i++ ) {
+		const cStaticModelUnpacked_t *sm = &tr.world->staticModels[i];
+		float	x = sm->origin[0], y = sm->origin[1], z = sm->origin[2], sc = sm->scale > 0.0f ? sm->scale : 1.0f;
+		float	c = cosf( DEG2RAD( sm->angles[1] ) ), s = sinf( DEG2RAD( sm->angles[1] ) ), wz, h, r;
+		float	cx = x, cy = y, cr = 10.0f;
+		int		k;
+
+		if ( y < HZM_OBS_Y0 || y > s_surfEdgeY || fabsf( x ) > 4500.0f ) {
+			continue;
+		}
+		wz = y <= s_surfSeamY ? s_surfSeamZ : s_surfSeamZ + ( s_surfEdgeZ - s_surfSeamZ ) * ( y - s_surfSeamY ) / ( s_surfEdgeY - s_surfSeamY );
+		h = ( wz - z ) / sc;          // where the still water cuts it, over its foot
+		if ( h < -4.0f ) {
+			continue;
+		}
+		if ( Q_stristr( sm->model, "hedgehog" ) ) {
+			if ( h > 108.0f ) {
+				continue;             // wholly under
+			}
+			r = 57.0f * fabsf( 1.0f - 2.0f * MAX( h, 0.0f ) / 97.0f );
+			for ( k = 0; k < 3; k++ ) {
+				float a = DEG2RAD( sm->angles[1] + 30.0f + 120.0f * k + ( h > 48.0f ? 60.0f : 0.0f ) );
+				HZM_ObsPost( s_obsBase, x + cosf( a ) * r * sc, y + sinf( a ) * r * sc, 9.0f );
+			}
+			cr = 14.0f + 0.5f * r;
+		} else if ( Q_stristr( sm->model, "minepole" ) ) {
+			if ( h > 108.0f ) {
+				continue;
+			}
+			r = ( -38.0f + 93.0f * MAX( h, 0.0f ) / 102.0f ) * sc;
+			cx = x + c * r;
+			cy = y + s * r;
+			HZM_ObsPost( s_obsBase, cx, cy, 8.0f );
+		} else if ( Q_stristr( sm->model, "ramp_" ) ) {
+			r = ( -239.0f + 393.0f * MIN( 1.0f, MAX( h, 0.0f ) / 140.0f ) ) * sc;
+			HZM_ObsPost( s_obsBase, x + c * r, y + s * r, 10.0f );
+			cx = x + c * 105.0f * sc;
+			cy = y + s * 105.0f * sc;
+			HZM_ObsPost( s_obsBase, cx - s * 36.0f * sc, cy + c * 36.0f * sc, 8.0f );
+			HZM_ObsPost( s_obsBase, cx + s * 36.0f * sc, cy - c * 36.0f * sc, 8.0f );
+			cr = 34.0f;
+		} else if ( Q_stristr( sm->model, "crate" ) ) {
+			if ( h > 26.0f ) {
+				continue;
+			}
+			HZM_ObsPost( s_obsBase, x, y, 13.0f );
+			cr = 14.0f;
+		} else {
+			continue;
+		}
+		if ( n < 96 && len < (int)sizeof( list ) - 32 ) {
+			len += Com_sprintf( list + len, sizeof( list ) - len, "%.0f %.0f %.0f;", cx, cy, cr );
+			n++;
+		}
+	}
+	ri.Cvar_Get( "r_hzmSurfPosts", "", 0 );
+	ri.Cvar_Set( "r_hzmSurfPosts", list );
+	Com_Memcpy( s_obsNow, s_obsBase, sizeof( s_obsNow ) );
+	s_obsRow0 = HZM_OBS_H;
+	s_obsRow1 = -1;
+	s_obsImage = R_CreateImage( "*hzmSurfObs", s_obsNow, HZM_OBS_W, HZM_OBS_H, IMGTYPE_COLORALPHA,
+	                            IMGFLAG_NO_COMPRESSION | IMGFLAG_NOLIGHTSCALE | IMGFLAG_CLAMPTOEDGE, GL_RGBA8 );
+	ri.Printf( PRINT_ALL, "^~^~^ HZMBEACH things standing in the surf: %d\n", n );
+}
+
+// once a frame with the swell on: has the list of grounded hulls changed
+static void HZM_ObsFrame( void )
+{
+	const char	*s;
+	int			a0 = s_obsRow0, a1 = s_obsRow1;
+
+	if ( !s_obsImage || !r_hzmHulls || r_hzmHulls->modificationCount == s_obsMod ) {
+		return;
+	}
+	s_obsMod = r_hzmHulls->modificationCount;
+	if ( a1 >= a0 ) {
+		Com_Memcpy( s_obsNow + a0 * HZM_OBS_W * 4, s_obsBase + a0 * HZM_OBS_W * 4, ( a1 - a0 + 1 ) * HZM_OBS_W * 4 );
+	}
+	s_obsRow0 = HZM_OBS_H;
+	s_obsRow1 = -1;
+	for ( s = r_hzmHulls->string; s && *s; ) {
+		float	x, y, yaw;
+		int		well;
+		if ( sscanf( s, "%f %f %f %d", &x, &y, &yaw, &well ) == 4 ) {
+			HZM_ObsHull( s_obsNow, x, y, yaw, well );
+		}
+		s = strchr( s, ';' );
+		if ( s ) {
+			s++;
+		}
+	}
+	a0 = MIN( a0, s_obsRow0 );
+	a1 = MAX( a1, s_obsRow1 );
+	if ( a1 >= a0 ) {
+		R_UpdateSubImage( s_obsImage, s_obsNow + a0 * HZM_OBS_W * 4, 0, a0, HZM_OBS_W, a1 - a0 + 1, GL_RGBA8 );
+	}
+}
+
+/*
+R_HZMWaterBeachBuild - map load: is this one of the two beach maps, where its waterline sheet ends on the sand, and the
+stages the beach replaces
+*/
+static void R_HZMWaterBeachBuild( void )
+{
+	static const char *const maps[] = { "m3l1a", "m3l1b" };
+	int		i, k, nv = 0;
+	float	ymax = -1.0e9f, ymin = 1.0e9f, zmin = 1.0e9f, zmax = -1.0e9f;
+	float	sx0 = 1.0e9f, sy0 = 1.0e9f, sx1 = -1.0e9f, sy1 = -1.0e9f;
+
+	s_omahaAuto = ( tr.world && HZM_WaterMapIn( tr.world->baseName, maps, 2 ) ) ? qtrue : qfalse;
+	s_surfMap = qfalse;
+	s_swellVao = NULL;
+	s_apronVao = NULL;
+	s_swellGrpN = 0;
+	s_obsImage = NULL;
+	if ( !s_omahaAuto ) {
+		return;
+	}
+	for ( i = 0; i < tr.world->numsurfaces; i++ ) {
+		const msurface_t *surf = &tr.world->surfaces[i];
+		const srfBspSurface_t *srf;
+		if ( !surf->shader || !surf->data || ( *surf->data != SF_FACE && *surf->data != SF_GRID && *surf->data != SF_TRIANGLES ) ) {
+			continue;
+		}
+		srf = (const srfBspSurface_t *)surf->data;
+		if ( !Q_stricmp( surf->shader->name, "textures/misc_outside/deepbluesea" )
+		     || !Q_stricmpn( surf->shader->name, "textures/misc_outside/deepbluesea_runup", 39 ) ) {
+			// the open sea's own sheets (brush models at the origin: their BSP coordinates are the world's)
+			for ( k = 0; k < srf->numVerts; k++ ) {
+				sx0 = MIN( sx0, srf->verts[k].xyz[0] );
+				sx1 = MAX( sx1, srf->verts[k].xyz[0] );
+				sy0 = MIN( sy0, srf->verts[k].xyz[1] );
+				sy1 = MAX( sy1, srf->verts[k].xyz[1] );
+			}
+			continue;
+		}
+		if ( Q_stricmp( surf->shader->name, "textures/misc_outside/deepbluesea_shoreline" ) ) {
+			continue;
+		}
+		for ( k = 0; k < srf->numVerts; k++ ) {
+			ymax = MAX( ymax, srf->verts[k].xyz[1] );
+			ymin = MIN( ymin, srf->verts[k].xyz[1] );
+			zmax = MAX( zmax, srf->verts[k].xyz[2] );
+			zmin = MIN( zmin, srf->verts[k].xyz[2] );
+			nv++;
+		}
+	}
+	if ( !nv ) {
+		return;     // no waterline sheet: no beach
+	}
+	s_surfMap = qtrue;
+	s_surfEdgeY = ymax;
+	s_surfSeamY = ymin;
+	s_surfSeamZ = zmin;
+	s_surfEdgeZ = zmax;
+	if ( sx1 > sx0 ) {
+		VectorSet4( s_seaRect, sx0 + 48.0f, sy0 + 48.0f, sx1 - 48.0f, sy1 + 48.0f );     // the land side reaches under the waterline sheet
+	} else {
+		VectorSet4( s_seaRect, 0.0f, 0.0f, 0.0f, 0.0f );
+	}
+	ri.Printf( PRINT_ALL, "^~^~^ HZMBEACH sea rect %.0f %.0f .. %.0f %.0f\n", s_seaRect[0], s_seaRect[1], s_seaRect[2], s_seaRect[3] );
+	for ( i = 0; i < tr.numShaders; i++ ) {
+		if ( tr.shaders[i] ) {
+			HZM_WaterBeachTag( tr.shaders[i] );
+		}
+	}
+	ri.Printf( PRINT_ALL, "^~^~^ HZMBEACH map %s sheet y %.0f..%.0f z %.0f..%.0f (%d verts)\n", tr.world->baseName, s_surfSeamY, s_surfEdgeY, s_surfSeamZ, s_surfEdgeZ, nv );
+	HZM_SwellGridBuild();
+	HZM_ObsBuild();
+}
+
+/*
+[omahawater, phase 2] LIVE BLOOD. A man hit at Omaha's water (cgame: every flesh impact, kind 2) starts a cloud in it, or
+feeds the one already there: six clouds, each spreading, drifting along the shore and thinning out over 80 s
+(hzmwater_fp HzmBlood). Only hits at the water of the beach maps count: between the sea's outer bound and the land edge
+of the waterline sheet, and from wading depth below the surface to a standing man's chest above it.
+*/
+static void HZM_WaterBloodAdd( float x, float y, float z, double now, int ent )
+{
+	int		i, best = 0, own = -1;
+	float	wz, bestS = 1e30f, bestW = 0.0f, nNew, dx, dy;
+	const float	*eye = backEnd.viewParms.or.origin;
+
+	if ( !s_surfMap || !HZM_WaterSurfOn() ) {
+		return;
+	}
+	if ( x < s_seaRect[0] || x > s_seaRect[2] || y < s_seaRect[1] || y > s_surfEdgeY - 24.0f ) {
+		return;
+	}
+	wz = ( y <= s_surfSeamY ) ? s_surfSeamZ
+	     : s_surfSeamZ + ( s_surfEdgeZ - s_surfSeamZ ) * ( y - s_surfSeamY ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
+	if ( z < wz - 70.0f || z > wz + 64.0f ) {
+		return;
+	}
+	// [2026-12-22] a body that has a cloud of its own feeds that one. (It fed the first cloud within 90 u: two bodies that
+	// came to rest 71 u apart both bled into the first one's cloud and the second one's own cloud starved, session s18.)
+	for ( i = 0; ent >= 0 && i < HZM_FX_BLOOD; i++ ) {
+		const hzmFxBlood_t	*b = &s_fxBlood[i];
+		float				age = (float)( now - b->t0 );
+		dx = b->x + 1.4f * age - x;
+		dy = b->y - y;
+		if ( HZM_BloodLive( b, now ) && b->ent == ent && dx * dx + dy * dy < 220.0f * 220.0f ) {
+			own = i;
+			break;
+		}
+	}
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		hzmFxBlood_t	*b = &s_fxBlood[i];
+		float			age = (float)( now - b->t0 ), w, d2, n;
+		qboolean		live = HZM_BloodLive( b, now );
+		dx = b->x + 1.4f * age - x;
+		dy = b->y - y;
+		d2 = dx * dx + dy * dy;
+		if ( live && ( own >= 0 ? i == own : d2 < 90.0f * 90.0f ) ) {
+			// the same man, or the man next to him: one cloud, fed
+			b->amt = MIN( b->amt + 0.35f, 2.0f );
+			b->tf = now;     // the core is refreshed; the cloud keeps its age and its size
+			// where it is held (HZM_WaterFxFrame eases it there, no jump): on its own body; a cloud no body owns is
+			// adopted by the first body that bleeds into it, or drawn a third of the way to a living man's wound
+			if ( ent >= 0 && ( b->ent < 0 || b->ent == ent ) ) {
+				b->ent = ent;
+				b->tx = x;
+				b->ty = y;
+				b->holdT = now;
+			} else if ( ent < 0 && b->ent < 0 ) {
+				float cx = b->x + 1.4f * age;
+				b->tx = cx + ( x - cx ) * 0.3f;
+				b->ty = b->y + ( y - b->y ) * 0.3f;
+				b->holdT = now;
+			}
+			if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+				ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD feed cloud %d amt %.2f at %.0f %.0f (water %.0f) ent %d, wound at %.0f %.0f (%.0f u off)\n", i, b->amt, b->x + 1.4f * age, b->y, wz, ent,
+				           x, y, sqrtf( ( b->x + 1.4f * age - x ) * ( b->x + 1.4f * age - x ) + ( b->y - y ) * ( b->y - y ) ) );
+			}
+			return;
+		}
+		// how much of this cloud is in the picture: its strength the way the shader fades it (out between 28 and 55 s),
+		// and how near the eye it is
+		w = live ? MIN( b->amt, 1.4f ) * HZM_BloodFade( b, now ) : -1.0f;
+		dx = b->x + 1.4f * age - eye[0];
+		dy = b->y - eye[1];
+		n = 1.0f / ( 1.0f + ( dx * dx + dy * dy ) / ( 600.0f * 600.0f ) );
+		if ( w * n < bestS ) {
+			bestS = w * n;
+			bestW = w;
+			best = i;
+		}
+	}
+	// [2026-12-21] which slot a new wound takes. A dead or nearly faded cloud (under 0.25) always; a cloud still in the
+	// picture only when it counts for far less at the eye than the new wound will (a man hit in front of the player
+	// bleeds, a cloud far down the beach goes). Otherwise the wound starts no cloud. Taking the weakest one whatever its
+	// strength made men hit at the same time steal one slot from each other (session s14: 'new cloud 5' at five places
+	// in one second, no blood at the place filmed); refusing every live cloud left the wading men without blood while
+	// six clouds far out held the slots (s15: 'no slot' sixteen times in four seconds).
+	dx = x - eye[0];
+	dy = y - eye[1];
+	nNew = 1.0f / ( 1.0f + ( dx * dx + dy * dy ) / ( 600.0f * 600.0f ) );
+	// [2026-12-22] 0.35 -> 0.8 of the new wound's own weight (it starts at 0.7). At 0.35 a man hit 200 u in front of
+	// the eye lost to every fed cloud nearer than 1400 u: on the landing that is all six, for the first half minute. At
+	// 0.8 he takes the cloud that counts least unless all six count for more than he will; men hit together still
+	// cannot steal one slot from each other (each would have to count a quarter more than the one before).
+	if ( bestW > 0.25f && bestS > 0.8f * 0.7f * nNew ) {
+		if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD no slot for %.0f %.0f (weakest %.2f, at the eye %.3f against %.3f)\n", x, y, bestW, bestS, 0.8f * 0.7f * nNew );
+		}
+		return;
+	}
+	if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+		ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD new cloud %d at %.0f %.0f (hit z %.0f, water %.0f) ent %d, took strength %.2f\n", best, x, y, z, wz, ent, bestW );
+	}
+	s_fxBlood[best].x = x;
+	s_fxBlood[best].y = y;
+	s_fxBlood[best].amt = 0.7f;
+	s_fxBlood[best].t0 = now;
+	s_fxBlood[best].tf = now;
+	s_fxBlood[best].ent = ent;
+	s_fxBlood[best].tx = x;
+	s_fxBlood[best].ty = y;
+	s_fxBlood[best].holdT = now;
+}
+
+/*
+[omahawater] kind 3 (cgame, a floating body after its bleeding stopped): the cloud that came from this body stays on it.
+No blood is added; the body's own cloud is held where the body lies (the drift would carry it 1.4 u/s down the shore
+while the body stays). A body holds only its own cloud: with 'the nearest cloud' three bodies at one ramp pulled one
+cloud to and fro between them (s15: 35 u, then 108 u, two seconds apart).
+*/
+static void HZM_WaterBloodAnchor( float x, float y, double now, int ent )
+{
+	int		i;
+
+	if ( !s_surfMap || !HZM_WaterSurfOn() || ent < 0 ) {
+		return;
+	}
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		hzmFxBlood_t	*b = &s_fxBlood[i];
+		float			age = (float)( now - b->t0 );
+		if ( !HZM_BloodLive( b, now ) || b->ent != ent ) {
+			continue;
+		}
+		if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+			float dx = b->x + 1.4f * age - x, dy = b->y - y;
+			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD hold cloud %d on body %d at %.0f %.0f (it is %.0f u off)\n", i, ent, x, y, sqrtf( dx * dx + dy * dy ) );
+		}
+		b->tx = x;
+		b->ty = y;
+		b->holdT = now;
+		return;
+	}
+}
+
+// once a frame: a held cloud glides to where it is held (time constant 1.5 s) and does not drift off it
+static void HZM_WaterBloodHoldFrame( double now )
+{
+	static double	s_last;
+	float			dt = (float)( now - s_last ), k;
+	int				i;
+
+	s_last = now;
+	if ( dt <= 0.0f || dt > 0.25f ) {
+		return;
+	}
+	k = 1.0f - expf( -dt / 1.5f );
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		hzmFxBlood_t	*b = &s_fxBlood[i];
+		float			age = (float)( now - b->t0 ), cx;
+		if ( !HZM_BloodLive( b, now ) || now - b->holdT > 6.0 ) {
+			continue;
+		}
+		cx = b->x + 1.4f * age;
+		cx += ( b->tx - cx ) * k;
+		b->y += ( b->ty - b->y ) * k;
+		b->x = cx - 1.4f * age;
+	}
+}
+
+/*
+[omahawater, phase 3] how much blood is in the water round a point, 0..1: the same spread, drift and budget as the cloud
+hzmwater_fp HzmBloodB draws, red only inside its dense middle.
+*/
+static float	s_fxBloodEye;                  // at the eye of the frame's scene (HZM_WaterFxFrame)
+static int		s_fxBloodEyeFrame = -1000;
+static vec3_t	s_fxBloodEyeOrg;
+
+static float HZM_BloodDensityAt( const float *o, double now )
+{
+	float	sum = 0.0f;
+	int		i;
+
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		const hzmFxBlood_t	*b = &s_fxBlood[i];
+		float				age = (float)( now - b->t0 ), r, dx, dy, k;
+		if ( !HZM_BloodLive( b, now ) ) {
+			continue;
+		}
+		r = MIN( 17.0f + 11.0f * sqrtf( age ), 72.0f );
+		dx = ( o[0] - b->x - 1.4f * age ) / r;
+		dy = ( o[1] - b->y ) / r;
+		k = HZM_BloodFade( b, now ) * expf( -( dx * dx + dy * dy ) / 0.37f ) * MIN( age * 1.5f, 1.0f );
+		sum = MAX( sum, k );
+	}
+	return Com_Clamp( 0.0f, 1.0f, sum * 1.2f );
+}
+
+/*
+RB_HZMWaterBloodNear - the blood round the eye for the underwater post pass (tr_postprocess.c, underwater_fp step 6b: a
+red-brown haze). The value is the one HZM_WaterFxFrame took at the scene's own eye this frame: read here from
+backEnd.refdef, at post-process time, it came out 0 with the eye in the middle of a cloud (session dc21, stills with and
+without blood identical to the pixel). 0 when the water pass did not run this frame or the last.
+*/
+float RB_HZMWaterBloodNear( void )
+{
+	static int	logMs;
+	float		k;
+
+	if ( !s_surfMap || !r_hzmWaterBlood || r_hzmWaterBlood->value <= 0.0f || !HZM_WaterSurfOn() ) {
+		return 0.0f;
+	}
+	k = ( tr.frameCount - s_fxBloodEyeFrame <= 1 ) ? s_fxBloodEye : 0.0f;
+	if ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 16 ) ) {
+		int ms = ri.Milliseconds();
+		if ( ms - logMs > 1000 || ms < logMs ) {
+			logMs = ms;
+			ri.Printf( PRINT_ALL, "^~^~^ HZMBLOOD eye density %.2f (taken %d frames ago at %.0f %.0f %.0f); at post time refdef says %.2f at %.0f %.0f %.0f, clock %.2f\n",
+			           k, tr.frameCount - s_fxBloodEyeFrame, s_fxBloodEyeOrg[0], s_fxBloodEyeOrg[1], s_fxBloodEyeOrg[2],
+			           HZM_BloodDensityAt( backEnd.refdef.vieworg, backEnd.refdef.floatTime ),
+			           backEnd.refdef.vieworg[0], backEnd.refdef.vieworg[1], backEnd.refdef.vieworg[2], (float)backEnd.refdef.floatTime );
+		}
+	}
+	return k;
+}
+
+/*
+RB_HZMWaterEyeUnderBeach - the eye is under Omaha's beach water and the pass draws that water from below (r_hzmWaterBelow).
+Backend only.
+*/
+qboolean RB_HZMWaterEyeUnderBeach( void )
+{
+	float wz;
+
+	if ( !HZM_WaterSurfOn() || !r_hzmWaterBelow || !r_hzmWaterBelow->integer ) {
+		return qfalse;
+	}
+	wz = s_surfSeamZ + ( backEnd.viewParms.or.origin[1] - s_surfSeamY ) * ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
+	return backEnd.viewParms.or.origin[2] < Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) ? qtrue : qfalse;
 }
 
 static int HZM_WaterFxCvar( const cvar_t *cv )
 {
-	if ( !cv || s_fxBlocked || !HZM_WaterOmahaOn() || ( tr.hzmOmahaWorld && cv == r_hzmWaterCaustics ) ) {
+	if ( !cv || s_fxBlocked || !HZM_WaterOmahaOn() ) {
 		return 0;
+	}
+	if ( tr.hzmOmahaWorld && cv == r_hzmWaterCaustics ) {
+		// Omaha: no caustic pass (a full-target pass the tuned frame has no room for) - except while the eye is under the
+		// beach water (r_hzmWaterBelow): light patterns on the sand and the obstacles' feet. Backend only.
+		float wz = s_surfSeamZ + ( backEnd.viewParms.or.origin[1] - s_surfSeamY ) * ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
+		if ( !HZM_WaterSurfOn() || !r_hzmWaterBelow || !r_hzmWaterBelow->integer
+		     || backEnd.viewParms.or.origin[2] >= Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) ) {
+			return 0;
+		}
+		return cv->integer ? 1 : 0;     // AUTO is OFF for caustics everywhere else (HZM_WATERFX_CAUSTICS_AUTO); here AUTO means on
 	}
 	return cv->integer < 0 ? ( cv == r_hzmWaterCaustics ? HZM_WATERFX_CAUSTICS_AUTO : HZM_WATERFX_AUTO ) : cv->integer;
 }
@@ -1358,6 +2325,16 @@ static void HZM_WaterFxFrame( void )
 			hzmSurfHideShader = sh;
 		}
 	}
+	hzmSurfHideDbg[0] = ( dbg & 16 ) ? 1 : 0;
+	if ( dbg & 16 ) {
+		static double s_hideLog;
+		if ( now < s_hideLog || now - s_hideLog >= 1.0 ) {
+			s_hideLog = now;
+			ri.Printf( PRINT_ALL, "^~^~^ HZMWATER surf mesh foam layer: hide %d, shader %s, skipped %d, still drawn %d (last second)\n", hzmSurfHideOn ? 1 : 0,
+			           hzmSurfHideShader ? "found" : "not found", hzmSurfHideDbg[1], hzmSurfHideDbg[2] );
+			hzmSurfHideDbg[1] = hzmSurfHideDbg[2] = 0;
+		}
+	}
 
 	// impacts: "id x y z kind;" newest last; a new id is a new hit, timed by this clock from the frame it arrived
 	if ( r_hzmWaterHits && r_hzmWaterHits->modificationCount != s_fxHitsMod ) {
@@ -1365,10 +2342,20 @@ static void HZM_WaterFxFrame( void )
 		int			maxId = s_fxHitLastId;
 		s_fxHitsMod = r_hzmWaterHits->modificationCount;
 		while ( s && *s ) {
-			int id, kind;
+			int id, kind, hent = -1, nf;
 			float x, y, z;
-			if ( sscanf( s, "%d %f %f %f %d", &id, &x, &y, &z, &kind ) == 5 ) {
-				if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
+			nf = sscanf( s, "%d %f %f %f %d %d", &id, &x, &y, &z, &kind, &hent );
+			if ( nf >= 5 ) {
+				if ( nf < 6 ) {
+					hent = -1;
+				}
+				if ( s_fxHitLastId >= 0 && id > s_fxHitLastId && kind == 2 ) {
+					HZM_WaterBloodAdd( x, y, z, now, hent );
+				} else if ( kind == 3 ) {
+					if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
+						HZM_WaterBloodAnchor( x, y, now, hent );
+					}
+				} else if ( s_fxHitLastId >= 0 && id > s_fxHitLastId ) {
 					hzmFxHit_t *hh = &s_fxHit[s_fxHitNext++ % HZM_FX_HITS];
 					VectorSet( hh->p, x, y, z );
 					hh->t0 = now;
@@ -1407,6 +2394,47 @@ static void HZM_WaterFxFrame( void )
 			HZM_V4( s_fxHitU[i], 0.0f, 0.0f, 0.0f, -1.0f );
 		}
 	}
+
+	// r_hzmWaterFxDbg 8: a wound in the water 260 u ahead of the eye every 9 s (captures without a firefight);
+	// with 64 every 0.6 s (two clouds in one capture: set the bits for less than that); with 32 the cloud is born
+	// 18.5 s old (a 25 s cloud in a recording 26 s long)
+	if ( ( dbg & 8 ) && s_surfMap && now - s_fxDbgBloodT > ( ( dbg & 64 ) ? 0.6 : 9.0 ) ) {
+		const float *o = backEnd.viewParms.or.origin, *f = backEnd.viewParms.or.axis[0];
+		float fl = sqrtf( f[0] * f[0] + f[1] * f[1] ) + 1e-4f;
+		float by = o[1] + f[1] / fl * 260.0f;
+		s_fxDbgBloodT = now;
+		HZM_WaterBloodAdd( o[0] + f[0] / fl * 260.0f, by,
+		                   ( by <= s_surfSeamY ) ? s_surfSeamZ : s_surfSeamZ + ( s_surfEdgeZ - s_surfSeamZ ) * ( by - s_surfSeamY ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f ), now, -1 );
+		if ( dbg & 32 ) {
+			for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+				if ( s_fxBlood[i].amt > 0.0f && s_fxBlood[i].t0 == now && s_fxBlood[i].ent == -1 ) {
+					s_fxBlood[i].t0 = now - 18.5;     // its last feed (tf) stays now: a body's last feed is 5 to 9 s before 25 s
+				}
+			}
+		}
+	}
+	HZM_WaterBloodHoldFrame( now );
+	for ( i = 0; i < HZM_FX_BLOOD; i++ ) {
+		const hzmFxBlood_t	*b = &s_fxBlood[i];
+		float				age = (float)( now - b->t0 );
+		if ( HZM_BloodLive( b, now ) ) {
+			float fade = HZM_BloodFade( b, now );
+			if ( r_hzmWaterBlood && r_hzmWaterBlood->value > 1.5f ) {
+				// the strong comparison look keeps its own spread: the age it reads is young again at a feed, as before
+				float oa = ( b->tf > b->t0 ) ? MIN( age, 8.0f + (float)( now - b->tf ) ) : age;
+				HZM_V4( s_fxBloodU[i], b->x + 1.4f * ( age - oa ), b->y, oa, b->amt * fade );
+			} else {
+				// w: 0.7 for one wound, 1 for a body that has bled its fill, times the fade
+				HZM_V4( s_fxBloodU[i], b->x, b->y, age, ( 0.7f + 0.3f * Com_Clamp( 0.0f, 1.0f, ( b->amt - 0.7f ) / 1.3f ) ) * fade );
+			}
+		} else {
+			HZM_V4( s_fxBloodU[i], 0.0f, 0.0f, 0.0f, 0.0f );
+		}
+	}
+	// the blood round this scene's eye, for the underwater post pass (RB_HZMWaterBloodNear)
+	s_fxBloodEye = HZM_BloodDensityAt( backEnd.viewParms.or.origin, now );
+	s_fxBloodEyeFrame = tr.frameCount;
+	VectorCopy( backEnd.viewParms.or.origin, s_fxBloodEyeOrg );
 
 	// rain on this map now (cgame); the debug bit rains everywhere
 	s_fxRain = ( dbg & 1 ) ? 1.0f : ( r_hzmRainNow ? Com_Clamp( 0.0f, 1.0f, r_hzmRainNow->value ) : 0.0f );
@@ -1491,9 +2519,9 @@ static void HZM_WaterFxFrame( void )
 			sp = sqrtf( b->v[0] * b->v[0] + b->v[1] * b->v[1] );
 			{
 				static int s_dbgT;
-				if ( ri.Milliseconds() - s_dbgT > 3000 ) {     // developer: which boat makes the wake (QA)
+				if ( ri.Milliseconds() - s_dbgT > ( ( dbg & 16 ) ? 1000 : 3000 ) ) {     // which boat makes the wake (QA): developer, or r_hzmWaterFxDbg 16
 					s_dbgT = ri.Milliseconds();
-					ri.Printf( PRINT_DEVELOPER, "^~^~^ HZMWATER fx boat ent %d at %.0f %.0f %.0f speed %.0f heading %.2f %.2f\n", b->ent,
+					ri.Printf( ( dbg & 16 ) ? PRINT_ALL : PRINT_DEVELOPER, "^~^~^ HZMWATER fx boat ent %d at %.0f %.0f %.0f speed %.0f heading %.2f %.2f\n", b->ent,
 					           b->p[0], b->p[1], b->p[2], sp, b->v[0] / sp, b->v[1] / sp );
 				}
 			}
@@ -1534,7 +2562,7 @@ static void RB_HZMWaterCaustics( void )
 			           backEnd.viewParms.viewportHeight, fbo ? fbo->width : 0, fbo ? fbo->height : 0, HZM_WaterFade() );
 		}
 	}
-	if ( !HZM_WaterFxCvar( r_hzmWaterCaustics ) || !sp->program || !tr.hzmWaterMaskImage || !tr.hdrDepthImage || !fbo
+	if ( !HZM_WaterFxCvar( r_hzmWaterCaustics ) || !sp->program || ( !tr.hzmWaterMaskImage && !tr.hzmOmahaWorld ) || !tr.hdrDepthImage || !fbo
 	     || backEnd.viewParms.viewportX != 0 || backEnd.viewParms.viewportY != 0
 	     || backEnd.viewParms.viewportWidth != fbo->width || backEnd.viewParms.viewportHeight != fbo->height
 	     || HZM_WaterFade() <= 0.0f ) {
@@ -1562,9 +2590,15 @@ static void RB_HZMWaterCaustics( void )
 			sun *= 1.0f - hs->sunFade;
 		}
 	}
-	HZM_V4( v, ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 64 ) ) ? 1.0f : 0.0f, 0.0f, 1.2f * HZM_WaterFade() * ( ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 32 ) ) ? 4.0f : 1.0f ), (float)fmod( backEnd.refdef.floatTime, HZM_WATER_TIMEWRAP ) );
+	HZM_V4( v, ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 64 ) ) ? 1.0f : 0.0f, tr.hzmOmahaWorld ? 1.0f : 0.0f, 1.2f * HZM_WaterFade() * ( ( r_hzmWaterFxDbg && ( r_hzmWaterFxDbg->integer & 32 ) ) ? 4.0f : 1.0f ), (float)fmod( backEnd.refdef.floatTime, HZM_WATER_TIMEWRAP ) );
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX0, v );
-	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, tr.hzmWaterMaskXform );
+	if ( tr.hzmOmahaWorld ) {
+		// the beach: no mask, the water height is the sloped sheet (seam y, seam z, slope, land-edge z)
+		HZM_V4( v, s_surfSeamY, s_surfSeamZ, ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f ), s_surfEdgeZ );
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, v );
+	} else {
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, tr.hzmWaterMaskXform );
+	}
 	HZM_V4( v, tr.hzmWaterMaskZ[0], tr.hzmWaterMaskZ[1], Com_Clamp( 0.0f, 1.0f, sun ), 0.60f );
 	GLSL_SetUniformVec4( sp, UNIFORM_HZMFX2, v );
 	if ( tr.hzmRainOccImage ) {
@@ -1576,7 +2610,7 @@ static void RB_HZMWaterCaustics( void )
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMWETOCC, zero );
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMWETOCCZ, zero );
 	}
-	GL_BindToTMU( tr.hzmWaterMaskImage, TB_DELUXEMAP );
+	GL_BindToTMU( tr.hzmWaterMaskImage ? tr.hzmWaterMaskImage : tr.whiteImage, TB_DELUXEMAP );
 	GL_BindToTMU( tr.hzmRainOccImage ? tr.hzmRainOccImage : tr.whiteImage, TB_HZMRAINOCC );
 	FBO_BlitFromTexture( R_MsaaDepthMinMaxOr( tr.hdrDepthImage ), NULL, NULL, fbo, NULL, sp, NULL,
 	                     GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE | GLS_DEPTHTEST_DISABLE );
@@ -1637,8 +2671,21 @@ void R_HZMWaterBuild( void )
 	r_hzmWaterHits = ri.Cvar_Get( "r_hzmWaterHits", "", 0 );
 	r_hzmRainNow = ri.Cvar_Get( "r_hzmRainNow", "0", 0 );
 	r_hzmWaterSurf = ri.Cvar_Get( "r_hzmWaterSurf", "-1", 0 );
-	r_hzmWaterOmaha = ri.Cvar_Get( "r_hzmWaterOmaha", "-1", 0 );     // -1 = AUTO = OFF (Omaha keeps the v1.10.79 water)     // -1 = AUTO = OFF until the user has seen it (2026-11-13)
-	s_surfMap = ( tr.world && !Q_stricmpn( tr.world->baseName, "m3l1a", 5 ) ) ? qtrue : qfalse;
+	r_hzmWaterOmaha = ri.Cvar_Get( "r_hzmWaterOmaha", "-1", 0 );     // -1 = AUTO = on for m3l1a / m3l1b (omahawater 2026-12-20), 0 = the v1.10.79 water
+	r_hzmWaterBlood = ri.Cvar_Get( "r_hzmWaterBlood", "1", 0 );
+	r_hzmWaterReflect = ri.Cvar_Get( "r_hzmWaterReflect", "1", 0 );
+	r_hzmWaterBelow = ri.Cvar_Get( "r_hzmWaterBelow", "1", 0 );
+	r_hzmWaterSurfDbg = ri.Cvar_Get( "r_hzmWaterSurfDbg", "0", 0 );
+	sv_omahaSwell = ri.Cvar_Get( "sv_omahaSwell", "0", CVAR_SYSTEMINFO );
+	r_hzmWaterSwell = ri.Cvar_Get( "r_hzmWaterSwell", "-1", 0 );
+	r_hzmWaterSwellK = ri.Cvar_Get( "r_hzmWaterSwellK", va( "%g", HZM_SWELL_K ), 0 );
+	r_hzmHulls = ri.Cvar_Get( "r_hzmHulls", "", 0 );
+	R_HZMWaterBeachBuild();
+	// for the client game's ride (cg_view.c CG_HzmSwellOn): the sheet of this map, and whether the grid stands
+	ri.Cvar_Get( "r_hzmBeachSheet", "", 0 );
+	ri.Cvar_Get( "r_hzmSwellGrid", "0", 0 );
+	ri.Cvar_Set( "r_hzmBeachSheet", s_surfMap ? va( "%g %g %g %g", s_surfSeamY, s_surfEdgeY, s_surfSeamZ, s_surfEdgeZ ) : "" );
+	ri.Cvar_Set( "r_hzmSwellGrid", s_swellVao ? "1" : "0" );
 	hzmSurfHideShader = NULL;
 	hzmSurfHideOn = qfalse;
 	s_fxBlocked = ( !tr.world || HZM_WaterExtrasBlocked( tr.world->baseName ) ) ? qtrue : qfalse;
@@ -1736,6 +2783,7 @@ void R_HZMWaterLazyTag( shader_t *sh )
 	if ( idx >= 0 ) {
 		sh->hzmWater = idx + 1;
 		sh->hzmWaterPreset = HZM_WaterPresetFor( sh->name, tr.world->baseName );
+		HZM_WaterBeachTag( sh );     // the coop sea mesh's painted layers give way to the beach too
 		ri.Printf( PRINT_ALL, "^~^~^ HZMWATER lazy-tag %s preset %d\n", sh->name, sh->hzmWaterPreset );
 	}
 }
@@ -1881,7 +2929,8 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	vec4_t			water, occz;
 	float			fade;
 	image_t			*lm = NULL;
-	qboolean		contactOn, coldFx;
+	qboolean		contactOn, coldFx, swellGrid, swellDisp, apron = qfalse;
+	vec4_t			swellFx1;
 
 	if ( r_hzmWaterDbg && ( r_hzmWaterDbg->integer & 4 ) ) {
 		return;     // instant retail bypass for before/after captures (no 1.5 s fade)
@@ -1919,6 +2968,24 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	sp = &tr.hzmWaterShader[deformGen != DGEN_NONE ? 1 : 0];
 	if ( !sp->program ) {
 		return;
+	}
+	// [omahawater] the swell as real height: this batch is the waterline sheet (the pass draws its own grid for it) or
+	// the open-sea mesh (displaced as it comes)
+	swellGrid = qfalse;
+	swellDisp = qfalse;
+	if ( !s_farDraw && tess.shader->hzmBeachHide && HZM_WaterSwellOn() ) {
+		if ( backEnd.currentEntity == &tr.worldEntity ) {
+			int g;
+			for ( g = 0; g < s_swellGrpN && ( tess.shader->hzmBeachHide & HZM_BEACH_NODEFORM ); g++ ) {
+				if ( s_swellGrp[g].shader == tess.shader ) {
+					swellGrid = swellDisp = qtrue;
+					break;
+				}
+			}
+		} else if ( tess.shader->hzmBeachHide & HZM_BEACH_SEAMESH ) {
+			swellDisp = qtrue;
+			apron = HZM_ApronFits();
+		}
 	}
 	// real water only: the far plane (s_farDraw) is drawn behind everything once any water shows and must not keep the
 	// mirrored view alive on its own. Counted in frames: backEnd.refdef.time and the frontend's fd->time are not one clock.
@@ -2047,7 +3114,8 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 
 		// the swell and chop of a small body are scaled down (hzmWaterScale, from the area its shader covers)
 		float					sc = ( tess.shader->hzmWaterPreset == HZM_WPRESET_COLD && tess.shader->hzmWaterScale > 0.0f ) ? tess.shader->hzmWaterScale : 1.0f;
-		HZM_V4( c0, on ? (float)pi : 0.0f, pr->cover, pr->swell * sc, pr->chop * ( 0.5f + 0.5f * sc ) );
+		qboolean				beach = ( coldFx && HZM_WaterSurfOn() ) ? qtrue : qfalse;     // [omahawater] the pass alone is the water: full cover, no painted ramp
+		HZM_V4( c0, on ? (float)pi : 0.0f, beach ? 1.0f : pr->cover, pr->swell * sc, pr->chop * ( 0.5f + 0.5f * sc ) );
 		float					bg = ( tess.shader->hzmWaterPreset != HZM_WPRESET_ICE && r_hzmWaterBody ) ? r_hzmWaterBody->value : 1.0f;
 		float					fg = r_hzmWaterFloe ? r_hzmWaterFloe->value : 1.0f;
 		HZM_V4( c1, pr->deep[0] * bg, pr->deep[1] * bg, pr->deep[2] * bg, pr->floe * fg * ( tr.hzmQuayImage ? 1.0f : 0.0f ) );
@@ -2060,12 +3128,16 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD0, c0 );
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD1, c1 );
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD2, c2 );
-		GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD3, tr.hzmQuayXform );
+		// the beach has no quay map (no floes): the far plane gets the sea's own bounds here and draws outside them only
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD3, beach ? s_seaRect : tr.hzmQuayXform );
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD4, c4 );
 		{
 			vec4_t c5;
 			float rmin, rmax;
 			int raxis = HZM_WaterRampFor( tess.shader->name, &rmin, &rmax );
+			if ( beach ) {
+				raxis = 0;     // the swash front ends the water, not the sheet's painted ramp
+			}
 			HZM_V4( c5, pr->whitecap, rmin, rmax, (float)raxis );
 			GLSL_SetUniformVec4( sp, UNIFORM_HZMCOLD5, c5 );
 			{
@@ -2103,10 +3175,15 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 					qboolean	shoreOn = ( coldFx && contactOn && hzmWaterColorSnapValid && tr.hzmWaterColorImage && HZM_WaterFxCvar( r_hzmWaterShore )
 					                        && !HZM_WaterWritesDepth( tess.shader ) && !HZM_WaterRampFor( tess.shader->name, &rmn, &rmx ) ) ? qtrue : qfalse;
 					qboolean	ripOn = ( coldFx && HZM_WaterFxCvar( r_hzmWaterRipples ) ) ? qtrue : qfalse;
+					// [omahawater] the beach sees through its own thin water (x = 3), the sheet included; r_hzmWaterShore 0 = opaque
+					qboolean	beachSee = ( beach && contactOn && hzmWaterColorSnapValid && tr.hzmWaterColorImage && HZM_WaterFxCvar( r_hzmWaterShore ) ) ? qtrue : qfalse;
 					static const vec4_t none = { 0.0f, 0.0f, 0.0f, -1.0f };
 					static const vec4_t zero = { 0.0f, 0.0f, 0.0f, 0.0f };
 					// z: 1 = the reworked body colour for a non-COLD preset (Omaha's sea, user-approved 2026-11-13)
-					HZM_V4( fx0, shoreOn ? ( tr.hzmOmahaWorld ? 2.0f : 1.0f ) : 0.0f, ripOn ? 1.0f : 0.0f,
+					if ( beach ) {
+						shoreOn = beachSee;
+					}
+					HZM_V4( fx0, beach ? ( beachSee ? 3.0f : 0.0f ) : shoreOn ? ( tr.hzmOmahaWorld ? 2.0f : 1.0f ) : 0.0f, ripOn ? 1.0f : 0.0f,
 					        ( coldFx && tr.hzmOmahaWorld ) ? 1.0f : 0.0f, ripOn ? s_fxRain : 0.0f );
 					GLSL_SetUniformVec4( sp, UNIFORM_HZMFX0, fx0 );
 					for ( h = 0; h < 8; h++ ) {
@@ -2115,16 +3192,38 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 					for ( h = 0; h < 4; h++ ) {
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMBOAT0 + h, ripOn ? s_fxBoatU[h] : zero );
 					}
+					{
+						vec4_t	fx1;
+						int		rq = r_hzmWaterReflect ? r_hzmWaterReflect->integer : 0;
+						// the player's switch is the menu's Real Reflections row (r_hzmReflect): Off there takes the beach
+						// mirror with it. r_hzmWaterReflect stays the mirror's own cvar (0 off, 1 five steps, 2 eight).
+						if ( R_HZM_ReflectLevel() < 1 ) {
+							rq = 0;
+						}
+						HZM_V4( fx1, ( beach && beachSee && rq > 0 ) ? ( rq > 1 ? 8.0f : 5.0f ) : 0.0f, ( beach && r_hzmWaterBelow && r_hzmWaterBelow->integer ) ? 1.0f : 0.0f,
+						        ( beach && r_hzmWaterSurfDbg ) ? (float)r_hzmWaterSurfDbg->integer : 0.0f,
+						        ( beach && HZM_WaterSwellOn() ) ? ( swellDisp ? r_hzmWaterSwellK->value + ( swellGrid ? 0.0f : 100.0f ) : -r_hzmWaterSwellK->value ) : 0.0f );
+						GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, fx1 );
+						VectorCopy4( fx1, swellFx1 );
+					}
+					for ( h = 0; h < HZM_FX_BLOOD; h++ ) {
+						GLSL_SetUniformVec4( sp, UNIFORM_HZMBLOOD0 + h, ( beach && r_hzmWaterBlood && r_hzmWaterBlood->value > 0.0f ) ? s_fxBloodU[h] : zero );
+					}
 					GL_BindToTMU( shoreOn ? tr.hzmWaterColorImage : tr.whiteImage, TB_NORMALMAP );
 					{
 						vec4_t fx2;
-						HZM_V4( fx2, ( coldFx && HZM_WaterSurfOn() ) ? 1.0f : 0.0f, -800.0f, 0.030f, 0.0f );
+						HZM_V4( fx2, beach ? 1.0f : 0.0f, s_surfEdgeY - 32.0f, 0.030f, r_hzmWaterBlood ? Com_Clamp( 0.0f, 2.0f, r_hzmWaterBlood->value ) : 1.0f );     // y: the still-water edge, 32 u seaward of the sheet's land edge
 						GLSL_SetUniformVec4( sp, UNIFORM_HZMFX2, fx2 );
 					}
 				}
 			}
 		}
-		GL_BindToTMU( tr.hzmQuayImage ? tr.hzmQuayImage : tr.whiteImage, TB_HZMQUAY );
+		if ( s_surfMap && s_obsImage && !tr.hzmQuayImage ) {
+			HZM_ObsFrame();
+			GL_BindToTMU( s_obsImage, TB_HZMQUAY );     // the beach has no quay map: what stands in the surf (read only with the swell on)
+		} else {
+			GL_BindToTMU( tr.hzmQuayImage ? tr.hzmQuayImage : tr.whiteImage, TB_HZMQUAY );
+		}
 		GL_BindToTMU( tr.hzmFloeImage ? tr.hzmFloeImage : tr.whiteImage, TB_HZMFLOE );
 		GL_BindToTMU( tr.hzmIceImage ? tr.hzmIceImage : tr.whiteImage, TB_HZMICE );
 		GL_BindToTMU( ( tr.hzmPlanarLive && tr.hzmPlanarImage ) ? tr.hzmPlanarImage : tr.whiteImage, TB_HZMPLANAR );
@@ -2135,12 +3234,31 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 	GL_BindToTMU( lm ? lm : tr.whiteImage, TB_LIGHTMAP );
 	GL_BindToTMU( ( s_farDraw && tr.hzmFarMaskImage ) ? tr.hzmFarMaskImage : tr.whiteImage, TB_HZMFARMASK );
 
-	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
+	{
+		// [omahawater] the beach surface seen from below writes depth. The under-water fog is a depth pass; without this it
+		// fogged each surface pixel by whatever stood BEHIND the surface, so the far murk covered the surface everywhere
+		// except in front of a near obstacle - whose shape then showed in the surface's colour (pale shapes in the murk,
+		// with the painted underside as shipped and with the pass's own alike).
+		unsigned long	st = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA;
+
+		if ( !s_farDraw && HZM_WaterSurfOn() && r_hzmWaterBelow && r_hzmWaterBelow->integer ) {
+			float wz = s_surfSeamZ + ( backEnd.viewParms.or.origin[1] - s_surfSeamY ) * ( s_surfEdgeZ - s_surfSeamZ ) / MAX( s_surfEdgeY - s_surfSeamY, 1.0f );
+
+			if ( backEnd.viewParms.or.origin[2] < Com_Clamp( s_surfSeamZ, s_surfEdgeZ, wz ) ) {
+				st |= GLS_DEPTHMASK_TRUE;
+			}
+		}
+		if ( swellDisp ) {
+			st |= GLS_DEPTHMASK_TRUE;     // a height field: the near crest hides the trough behind it whatever the draw order
+		}
+		GL_State( st );
+	}
 	{
 		vec4_t far0;
 		// z, w: the height the mirrored view was rendered for, and 1 = test it per fragment (one water shader can lie at two
 		// heights in one batch, so the test cannot be made per draw)
-		HZM_V4( far0, s_farDraw ? 1.0f : 0.0f, backEnd.viewParms.zFar, s_planarZ, ( s_farDraw && tr.hzmOmahaWorld ) ? 2.0f : ( backEnd.currentEntity == &tr.worldEntity ) ? 1.0f : 0.0f );     // w 2: Omaha's far sea only beyond the map (never over the beach, the surf or the shoreline ramp)
+		// y on the open-sea mesh: its rows shoreward of this are sunk, the apron is drawn there (1e9 = none)
+		HZM_V4( far0, s_farDraw ? 1.0f : 0.0f, s_farDraw ? backEnd.viewParms.zFar : apron ? s_surfSeamY - HZM_APRON_ROWS * HZM_APRON_DY + 10.0f : 1.0e9f, s_planarZ, ( s_farDraw && tr.hzmOmahaWorld ) ? 2.0f : ( backEnd.currentEntity == &tr.worldEntity ) ? 1.0f : 0.0f );     // w 2: Omaha's far sea only beyond the map (never over the beach, the surf or the shoreline ramp)
 		GLSL_SetUniformVec4( sp, UNIFORM_HZMFAR0, far0 );
 	}
 	if ( s_farDraw ) {
@@ -2154,6 +3272,9 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 
 		if ( r > 60000.0f ) {
 			r = 60000.0f;
+		}
+		if ( tr.hzmOmahaWorld ) {
+			r *= 2.2f;     // Omaha's plane ends at a view depth (a level horizon): toward the frame corners that is further than zFar from the eye
 		}
 		tess.numVertexes = 0;
 		tess.numIndexes = 0;
@@ -2172,6 +3293,35 @@ void RB_HZMWaterPass( int deformGen, const vec5_t deformParams )
 		RB_UpdateTessVao( ATTR_POSITION | ATTR_NORMAL | ATTR_TEXCOORD | ATTR_LIGHTCOORD );
 		R_DrawElements( tess.numIndexes, tess.firstIndex );
 		return;
+	}
+	if ( swellGrid && HZM_SwellDrawGrid( tess.shader ) ) {
+		s_wqPending = 0;
+		return;
+	}
+	if ( apron && s_apronView != hzmSwellView ) {
+		// world coordinates (the mesh hangs on an entity): the same batch with the world's matrices and the plain K
+		static const float	identity[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+		mat4_t				mvp;
+		vec4_t				f;
+		vao_t				*old = glState.currentVao;
+
+		s_apronView = hzmSwellView;
+		Mat4Multiply( glState.projection, backEnd.viewParms.world.modelMatrix, mvp );
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELVIEWPROJECTIONMATRIX, mvp );
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELMATRIX, identity );
+		VectorCopy4( swellFx1, f );
+		f[3] -= 100.0f;
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, f );
+		R_BindVao( s_apronVao );
+		GL_Cull( CT_TWO_SIDED );
+		hzmPerf.glDraws++;
+		qglDrawElements( GL_TRIANGLES, s_apronIdx, GL_INDEX_TYPE, BUFFER_OFFSET( 0 ) );
+		if ( old ) {
+			R_BindVao( old );
+		}
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELVIEWPROJECTIONMATRIX, glState.modelviewProjection );
+		GLSL_SetUniformMat4( sp, UNIFORM_MODELMATRIX, backEnd.or.transformMatrix );
+		GLSL_SetUniformVec4( sp, UNIFORM_HZMFX1, swellFx1 );
 	}
 	if ( s_wqPending && glRefConfig.occlusionQuery ) {
 		int slot = tr.frameCount % HZM_WQ_SLOTS;

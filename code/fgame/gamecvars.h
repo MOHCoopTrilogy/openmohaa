@@ -175,6 +175,7 @@ extern cvar_t *g_smoothClients;
 
 extern cvar_t *pmove_fixed;
 extern cvar_t *pmove_msec;
+extern cvar_t *sv_omahaSwell; // HZM [omahawater] the Omaha swell as real height (qcommon/hzm_swell.h)
 
 extern cvar_t *g_inactivespectate;
 extern cvar_t *g_inactivekick;

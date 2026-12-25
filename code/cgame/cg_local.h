@@ -615,6 +615,18 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     void CG_RagdollImpulse(const vec3_t pos, const vec3_t dir, float force, float radius, int limpMs);
     void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime);
     float CG_DrawnTerrainLift(const entityState_t *s1, const vec3_t origin); // HZM [dismember-66/72]
+    // HZM [omahawater 2026-12-22] the Omaha swell as real height, and the ride on it (cg_view.c)
+    qboolean CG_HzmSwellOn(qboolean *ride);
+    float    CG_HzmSwellEta(float x, float y);
+    void     CG_HzmSwellLiftPoint(vec3_t p); // a still-water surface point onto the drawn surface
+    const void *CG_HzmSwellSheet(float *K);  // the hzmSwellSheet_t (hzm_swell.h) and the height scale; valid while CG_HzmSwellOn
+    // HZM [omahawater 2026-12-22] hulls and light things in the swell, drawn only (cg_hzmfloat.c)
+    int      CG_HzmFloatPose(centity_t *cent, refEntity_t *model);
+    float    CG_HzmBodySurge(float x, float y, float d);
+    qboolean CG_HzmInHull(const vec3_t p);
+    void     CG_HzmSurfStrikes(void);
+    float    CG_HzmSwellRide(int num, const vec3_t feet, qboolean can, float headZ);
+    extern float cg_hzmOwnLift;
     // HZM coop [user 2026-09-04] true for another player's 2D "local" loop sound, which
     // this client must not emit. Defined in cg_ents.c.
     qboolean CG_LoopSoundIsForeignLocal(const entityState_t *s1);

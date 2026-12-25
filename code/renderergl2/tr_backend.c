@@ -963,6 +963,18 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			bStaticModel = qfalse;
         }
         //=========================
+		// [omahawater, debug] r_hzmSkipShader <part of a shader name>: surfaces with such a shader are not drawn (to name
+		// what draws a thing on screen: the thing is gone with exactly one name skipped). Default empty.
+		{
+			static cvar_t	*hzmSkip;
+			if ( !hzmSkip ) {
+				hzmSkip = ri.Cvar_Get( "r_hzmSkipShader", "", 0 );
+			}
+			if ( hzmSkip->string[0] && shader && Q_stristr( shader->name, hzmSkip->string ) ) {
+				oldSort = -1;     // the next surface decodes its own sort again
+				continue;
+			}
+		}
 		// HZM coop [scopes1025] the rifle layer (the scope's real body around the lens) never draws the ocular GLASS surface: it is a translucent sheen
 		// that showed as grey haze over the world, and the lens picture replaces it anyway
 		if ((backEnd.viewParms.flags & VPF_ONLYVIEWMODEL) && shader && ri.Cvar_Get("r_ppScopeCrash", "0", 0)->integer > 1) {
@@ -1301,6 +1313,12 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	// go back to the world modelview matrix
 
 	GL_SetModelviewMatrix( backEnd.viewParms.world.modelMatrix );
+
+	// HZM [omahawater]: an eye under the beach water that looks down at the bed has no water surface in view, so no water
+	// batch took the snapshot the light patterns on the sand ride on (they showed only with the surface in frame): take it here
+	if ( !hzmWaterSnapValid && !backEnd.depthFill && RB_HZMWaterEyeUnderBeach() ) {
+		RB_HZMWaterDepthSnapshot();
+	}
 
 	qglDepthRange (0, 1);
 }
@@ -1799,6 +1817,10 @@ const void	*RB_DrawSurfs( const void *data ) {
 	hzmWaterSnapValid = qfalse;     // HZM water presets: this view's scene-depth snapshot is not taken yet
 	hzmWaterColorSnapValid = qfalse;
 	hzmWaterFarDone = qfalse;
+	{
+		extern int hzmSwellView;     // HZM [omahawater] tr_hzm_water.c: the swell grid is drawn once a view
+		hzmSwellView++;
+	}
 
 	// HZM coop [scopes1025] the scope picture-in-picture's view weapon: not drawn here, kept and drawn last on top of the composited scene (tr_hzm_lens.c)
 	if ( backEnd.viewParms.flags & VPF_ONLYVIEWMODEL ) {
