@@ -1421,6 +1421,8 @@ public:
     bool         CoopRescueOn(void);
     Sentient    *CoopRescueBodyAt(const Vector& vAt, float fAir = 1.0f);
     Sentient    *CoopRescueInWay(const Vector& vFrom, const Vector& vTo);
+    bool         CoopRescuePast(int iPlayer, const Vector& vDest, Vector& vOut);
+    bool         CoopTouchesPlayer(void);
     bool         CoopRescueNear(const Vector& vAt, float fMax, Vector& vOut);
     bool         CoopRescueStart(const Vector& vDest, Vector& vSpot);
     bool         CoopRescueWait(const Vector& vTo);

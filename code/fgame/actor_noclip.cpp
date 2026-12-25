@@ -34,7 +34,7 @@ The move itself has no collision. So:
 - on the way he never steps into a living player, nor into a man who stands where he wants to end. Other men he passes,
   as in stock: two men in a corridor would hold each other for ever otherwise;
 - a comrade who has waited for the same player three times (about 5 s) changes places with him: he passes, and only to a
-  spot that is free. Without it a partisan on the lowest cellar step and a player who wants to go up held each other for
+  spot that is free, behind the player where there is one. For 15 s after that no comrade waits for this player again. Without it a partisan on the lowest cellar step and a player who wants to go up held each other for
   a minute (bug-14099). An enemy never does;
 - when he has to wait he leaves the move after a second and it is tried again; he never hangs in it;
 - somebody keeps standing where he wants to end: after four tries he goes to the nearest free spot beside him;
@@ -57,6 +57,17 @@ struct coopRescue_t {
 };
 
 static coopRescue_t s_rescue[MAX_GENTITIES];
+
+// a player whom a comrade had to change places with: for a while no comrade waits for him again. In a cellar stair the
+// whole squad comes one behind the other, and each of them held him for the five seconds
+static const int COOP_PASS_TIME = 15000;
+static int       s_passPlayer[MAX_CLIENTS];
+
+static bool CoopPassOpen(int entnum)
+{
+    return entnum >= 0 && entnum < MAX_CLIENTS && s_passPlayer[entnum] > level.inttime
+        && s_passPlayer[entnum] <= level.inttime + COOP_PASS_TIME;
+}
 
 static coopRescue_t& CoopRescueState(const Actor *self)
 {
@@ -138,6 +149,20 @@ Sentient *Actor::CoopRescueInWay(const Vector& vFrom, const Vector& vTo)
     return NULL;
 }
 
+// stock asked for client 0 only: a man in any other player stayed solid round him
+bool Actor::CoopTouchesPlayer(void)
+{
+    for (int i = 0; i < game.maxclients; i++) {
+        Entity *who = G_GetEntity(i);
+
+        if (who && who->IsSubclassOfPlayer() && who->getSolidType() != SOLID_NOT && IsTouching(who)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // the free spot nearest to vAt, at most fMax from it: room for his body, ground below, nobody there
 bool Actor::CoopRescueNear(const Vector& vAt, float fMax, Vector& vOut)
 {
@@ -153,6 +178,40 @@ bool Actor::CoopRescueNear(const Vector& vAt, float fMax, Vector& vOut)
             const float a = DEG2RAD(angles[1] + 30.0f * i);
 
             if (CoopRescueGround(vAt + Vector(cos(a), sin(a), 0) * d, 32, p) && CoopRescueFits(p) && !CoopRescueBodyAt(p)) {
+                vOut = p;
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// the place behind a player he changes places with, on his own way. His next way point is often nearer than that, and
+// then the two only stand before each other again
+bool Actor::CoopRescuePast(int iPlayer, const Vector& vDest, Vector& vOut)
+{
+    Entity *who = G_GetEntity(iPlayer);
+    Vector  vDir, vGo, p;
+
+    if (!who || !who->IsSubclassOfPlayer()) {
+        return false;
+    }
+
+    vDir    = who->origin - origin;
+    vDir[2] = 0;
+    vGo     = vDest - origin;
+    vGo[2]  = 0;
+    if (vDir.length() < 1.0f || Vector::Dot(vDir, vGo) <= 0.0f) {
+        return false;
+    }
+    vDir.normalize();
+
+    for (float d = 40; d <= 88; d += 16) {
+        for (int i = 0; i < 2; i++) {
+            // a stair may climb as steeply as 45 degrees
+            if (CoopRescueGround(who->origin + vDir * d, i ? 18.0f + d : 32.0f, p) && CoopRescueFits(p) && !CoopRescueBodyAt(p)
+                && CoopRescueWay(origin, p) >= 1.0f) {
                 vOut = p;
                 return true;
             }
@@ -189,10 +248,14 @@ bool Actor::CoopRescueStart(const Vector& vDest, Vector& vSpot)
         return true;
     }
 
-    if (r.gavePlayer >= 3 && level.inttime - r.gavePlayerLast < 5000 && CoopRescueNear(vDest, 64, vSpot)
-        && CoopRescueWay(origin, vSpot) >= 1.0f) {
+    if (r.gavePlayer >= (CoopPassOpen(r.pass) ? 1 : 3) && level.inttime - r.gavePlayerLast < 5000
+        && (CoopRescuePast(r.pass, vDest, vSpot)
+            || (CoopRescueNear(vDest, 64, vSpot) && CoopRescueWay(origin, vSpot) >= 1.0f))) {
         r.gavePlayer = 0;
         r.passUntil  = level.inttime + 4000;
+        if (r.pass < MAX_CLIENTS) {
+            s_passPlayer[r.pass] = level.inttime + COOP_PASS_TIME;
+        }
         Com_Printf(
             "^~^~^ RESCUE PASS ent=%d '%s' at %.0f %.0f %.0f changes places with entnum %d, to %.0f %.0f %.0f\n", entnum,
             targetname.c_str(), origin[0], origin[1], origin[2], r.pass, vSpot[0], vSpot[1], vSpot[2]
@@ -275,7 +338,12 @@ bool Actor::CoopRescueWait(const Vector& vTo)
     if (!who) {
         return false;
     }
-    if (who->entnum == r.pass && level.inttime < r.passUntil && !CoopBoxesMeet(this, Vector(m_NoClipDest), who)) {
+    if (((who->entnum == r.pass && level.inttime < r.passUntil)
+         || (who->IsSubclassOfPlayer() && who->m_Team == m_Team && CoopPassOpen(who->entnum)))
+        && !CoopBoxesMeet(this, Vector(m_NoClipDest), who)) {
+        if (r.passUntil < level.inttime + 250) {
+            r.passUntil = level.inttime + 250; // his pace, Think_NoClip
+        }
         return false; // changes places with him; the end of the way is clear of him
     }
 
