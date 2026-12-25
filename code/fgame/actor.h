@@ -1419,7 +1419,7 @@ public:
     bool         CoopRescueSpot(const Vector& vDest, Vector& vSpot);
     // the rule round it, bug-13985 and bug-14044 - see actor_noclip.cpp
     bool         CoopRescueOn(void);
-    Sentient    *CoopRescueBodyAt(const Vector& vAt);
+    Sentient    *CoopRescueBodyAt(const Vector& vAt, float fAir = 1.0f);
     Sentient    *CoopRescueInWay(const Vector& vFrom, const Vector& vTo);
     bool         CoopRescueNear(const Vector& vAt, float fMax, Vector& vOut);
     bool         CoopRescueStart(const Vector& vDest, Vector& vSpot);
