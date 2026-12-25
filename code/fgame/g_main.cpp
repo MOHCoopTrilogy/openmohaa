@@ -441,6 +441,10 @@ void G_InitGame(int levelTime, int randomSeed)
 
     // set some level globals
     level.svsStartTime = levelTime;
+    // HZM [omahawater] the wave clock for scripts: shader time on the clients is absolute server time, level.time is
+    // rebased to the level start. Every train of the coop sea mesh repeats in 100 s, so (level.time + coop_seaClock0)
+    // is its clock in script (m3l1a.scr higgins_wave_motions keeps the landing craft on the swell with it).
+    gi.cvar_set("coop_seaClock0", va("%.3f", fmod(levelTime / 1000.0, 100.0)));
 
     G_InitConsoleCommands();
 
@@ -1328,6 +1332,7 @@ void G_SetTime(int svsStartTime, int svsTime)
 
     level.svsStartTime = svsStartTime;
     level.setTime(svsTime);
+    gi.cvar_set("coop_seaClock0", va("%.3f", fmod(svsStartTime / 1000.0, 100.0)));     // HZM [omahawater] see G_InitGame
 }
 
 /*

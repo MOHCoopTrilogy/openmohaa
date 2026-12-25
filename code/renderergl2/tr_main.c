@@ -1706,8 +1706,13 @@ void R_AddDrawSurf( surfaceType_t *surface, shader_t *shader,
 	{
 		extern shader_t *hzmSurfHideShader;
 		extern qboolean hzmSurfHideOn;
+		extern int hzmSurfHideDbg[3];     // [0] counting on (r_hzmWaterFxDbg 16), [1] skipped, [2] same name but still drawn
 		if ( hzmSurfHideOn && shader == hzmSurfHideShader ) {
+			hzmSurfHideDbg[1]++;
 			return;
+		}
+		if ( hzmSurfHideDbg[0] && hzmSurfHideOn && !Q_stricmp( shader->name, "coop_surf_bore" ) ) {
+			hzmSurfHideDbg[2]++;
 		}
 	}
 

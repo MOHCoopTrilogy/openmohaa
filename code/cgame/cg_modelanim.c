@@ -3687,6 +3687,7 @@ static void CG_EaTankTreads(centity_t *cent, refEntity_t *model)
 
 void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
 {
+    vec3_t hzmPoseShift; // HZM [omahawater] how far the swell has moved this model from its entity's place
     entityState_t *s1;
     entityState_t *sNext = NULL;
     refEntity_t    model;
@@ -3695,6 +3696,8 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     const char    *szTagName;
     int            iAnimFlags;
     qboolean       bThirdPerson = qfalse;
+    int            hzmBleedKind = 0;     // [omahawater] a floating body's blood message of this frame, sent once its pose is known
+    float          hzmBleedZ = 0.0f;
     qboolean       bCoopHideDraw = qfalse; // HZM coop - process commands/sounds but do not render [219]
     qboolean       bCoopFpBody   = qfalse; // HZM coop [bug-2569] full-body first-person copies built this frame
     qboolean       bDemoPipBody  = qfalse; // HZM coop [demo-pip] the first-person player's body for the demo's corner view only
@@ -3903,6 +3906,100 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
             model.lightingOrigin[2] += lift;
         }
     }
+    // HZM [omahawater, phase 2] THE DEAD IN OMAHA'S SURF. A man killed in the water came to rest on the sea bed, up to 56 u
+    // under a surface that is no longer glass (the gl2 beach water is opaque offshore): out of sight. The dead float: a few
+    // seconds after the kill the body comes up to lie awash, and rises and falls with the 6.25 s swell, its phase running
+    // shoreward like the waves. Drawn only, like the terrain lift above: the server rest point is kept. Only with the
+    // reworked Omaha water (gl2, r_hzmWaterOmaha / r_hzmWaterSurf not 0), so the shipped look keeps its bodies on the bed.
+    // cg_hzmSurfBodies 0 = off.
+    {
+    static int s_deadT[MAX_GENTITIES];     // cg.time an entity was first seen dead, 0 while it lives
+    if (s1->number >= 0 && s1->number < MAX_GENTITIES && !(s1->eFlags & EF_DEAD)) {
+        s_deadT[s1->number] = 0;
+    } else if (s1->number >= 0 && s1->number < MAX_GENTITIES && strstr(cgs.mapname, "m3l1a")) {
+        static cvar_t *pOn = NULL, *pRen, *pOm, *pSf;
+        if (!pOn) {
+            pOn  = cgi.Cvar_Get("cg_hzmSurfBodies", "1", 0);
+            pRen = cgi.Cvar_Get("cl_renderer", "", 0);
+            pOm  = cgi.Cvar_Get("r_hzmWaterOmaha", "-1", 0);
+            pSf  = cgi.Cvar_Get("r_hzmWaterSurf", "-1", 0);
+        }
+        if (s_deadT[s1->number] <= 0 || cg.time < s_deadT[s1->number] || cg.time - s_deadT[s1->number] > 600000) {
+            s_deadT[s1->number] = cg.time;
+        }
+        // a man killed in the water bleeds into it: a cloud starts where he fell and is fed for 20 s (the water pass
+        // spreads it, drifts it and thins it: tr_hzm_water.c HZM_WaterBloodAdd; it takes only hits at the beach water).
+        // However he died - most of Omaha's dead are scripted kills that send no flesh impact.
+        {
+            float by  = model.origin[1];
+            float bwz = (by <= -2160.0f) ? -520.0f : -520.0f + 41.0f * (by + 2160.0f) / 1392.0f;
+            float bd  = bwz - model.origin[2];
+            int   a1  = (cg.time - s_deadT[s1->number]) / 4000;
+            int   a0  = (cg.time - cg.frametime - s_deadT[s1->number]) / 4000;
+            // [2026-12-21] sent from the body's chest, not its origin, once the pose is set (below, before the model is
+            // added): the death animation lays a man down up to a body length and a half from where he stood, and the
+            // cloud lay that far beside him. After the 20 s of bleeding the cloud is held on the body for another
+            // 36 s (kind 3: no more blood, the cloud's centre is pulled to him), or the 1.4 u/s drift carried it off.
+            if (bd > -8.0f && bd < 90.0f && a1 <= 14 && (a1 != a0 || s_deadT[s1->number] == cg.time)) {
+                hzmBleedKind = a1 <= 5 ? 2 : 3;
+                hzmBleedZ    = bwz;
+            }
+        }
+        if (pOn->integer && pOm->integer != 0 && pSf->integer != 0 && strstr(pRen->string, "opengl2")
+            && model.origin[1] > -7000.0f && model.origin[1] < -900.0f) {
+            float y   = model.origin[1];
+            float wz  = (y <= -2160.0f) ? -520.0f : -520.0f + 41.0f * (y + 2160.0f) / 1392.0f;
+            float d   = wz - model.origin[2];
+            float age = (cg.time - s_deadT[s1->number]) * 0.001f;
+            if (d > 14.0f && d < 80.0f && age > 2.5f && !(CG_HzmSwellOn(NULL) && ((s1->surfaces[30] & 0x01) || CG_HzmInHull(model.origin)))) {
+                float k  = (age - 2.5f) / 4.0f;
+                float up;
+                k  = k > 1.0f ? 1.0f : k;
+                k  = k * k * (3.0f - 2.0f * k);
+                up = (d - 11.0f) * k + 2.6f * k * (float)sin(6.2831853 * (cg.time / 6250.0 - (double)y / 1900.0) + s1->number * 0.7);
+                if (CG_HzmSwellOn(NULL)) {
+                    // the swell has real height: the body lies awash on that surface, not on a swell of its own
+                    float sg = k * CG_HzmBodySurge(model.origin[0], y, d);     // and is carried forward and back with it
+
+                    up = (d - 11.0f) * k + k * CG_HzmSwellEta(model.origin[0], y + sg);
+                    model.origin[1] += sg;
+                    model.oldorigin[1] += sg;
+                    model.lightingOrigin[1] += sg;
+                }
+                model.origin[2] += up;
+                model.oldorigin[2] += up;
+                model.lightingOrigin[2] += up;
+            }
+        }
+    }
+    }
+    // HZM [omahawater 2026-12-22] THE RIDE: a living man standing in deep enough water is drawn up with the crest that
+    // passes him (cg_view.c CG_HzmSwellRide; drawn only). Players and soldiers; not what is bound to something (a man in
+    // a boat, a gunner), and whatever he carries follows him (attachments are placed from the drawn parent).
+    // A man who dies on a crest sinks back with it instead of dropping in one frame (the lift eases out).
+    if (s1->number == cg.snap->ps.clientNum) {
+        cg_hzmOwnLift = 0.0f;
+    }
+    if (s1->number >= 0 && s1->number < MAX_GENTITIES && s1->parent == ENTITYNUM_NONE
+        && (s1->eType == ET_PLAYER || s1->eType == ET_MODELANIM || s1->eType == ET_MODELANIM_SKEL) && CG_HzmSwellOn(NULL)) {
+        qboolean man = (s1->eType == ET_PLAYER) ? qtrue : qfalse;
+
+        if (!man && s1->modelindex > 0) {
+            dtiki_t *tk = cgi.R_Model_GetHandle(cgs.model_draw[s1->modelindex]);
+            man = (tk && tk->name && strstr(tk->name, "models/human/")) ? qtrue : qfalse;
+        }
+        if (man) {
+            float up = CG_HzmSwellRide(s1->number, model.origin, (s1->eFlags & EF_DEAD) ? qfalse : qtrue, model.origin[2] + 94.0f);
+            if (s1->number == cg.snap->ps.clientNum) {
+                cg_hzmOwnLift = up;     // CG_OffsetFirstPersonView puts his eye there too
+            }
+            if (up > 0.0f) {
+                model.origin[2] += up;
+                model.oldorigin[2] += up;
+                model.lightingOrigin[2] += up;
+            }
+        }
+    }
     // calculate the radius
     VectorSubtract(vMins, vMaxs, vTmp);
     model.radius = VectorLength(vTmp) * 0.5;
@@ -3941,6 +4038,18 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
 
     // convert angles to axis
     AnglesToAxis(cent->lerpAngles, model.axis);
+
+    // HZM [omahawater 2026-12-22] a landing craft on the sand, whatever is aboard her, and light things afloat are drawn
+    // where the swell has them (cg_hzmfloat.c). The emitters below take the entity's own place: they get the same shift.
+    VectorClear(hzmPoseShift);
+    if (CG_HzmSwellOn(NULL)) {
+        vec3_t was;
+
+        VectorCopy(model.origin, was);
+        if (CG_HzmFloatPose(cent, &model)) {
+            VectorSubtract(model.origin, was, hzmPoseShift);
+        }
+    }
 
     // copy shader specific data
     if (s1->shader_data[0]) {
@@ -5804,6 +5913,20 @@ coopOthersDone:;
                 }
             }
         }
+        if (hzmBleedKind) {
+            vec3_t bp;
+            int    kB, iSp = cgi.Tag_NumForName(model.tiki, "Bip01 Spine1");
+            VectorCopy(model.origin, bp);
+            if (iSp >= 0) {
+                orientation_t oSp = cgi.TIKI_Orientation(&model, iSp);
+                for (kB = 0; kB < 3; kB++) {
+                    VectorMA(bp, oSp.origin[kB] * model.scale, model.axis[kB], bp);
+                }
+            }
+            bp[2] = hzmBleedZ;
+            void CG_HZMWaterHitEnt(const vec3_t pos, int kind, int ent);     // cg_view.c (not in cg_local.h: that would rebuild every file)
+            CG_HZMWaterHitEnt(bp, hzmBleedKind, s1->number);
+        }
         cgi.R_AddRefEntityToScene(&model, s1->parent);
         if (bCoopHandGun && cg.snap && s1->parent == cg.snap->ps.clientNum && (model.renderfx & RF_FIRST_PERSON)) {
             void CG_Engrave_AddToGun(const refEntity_t *gun);
@@ -5834,7 +5957,17 @@ coopOthersDone:;
         }
     }
 
-    CG_UpdateEntityEmitters(s1->number, &model, cent);
+    if (hzmPoseShift[0] != 0.0f || hzmPoseShift[1] != 0.0f || hzmPoseShift[2] != 0.0f) {
+        // HZM [omahawater] fire and smoke aboard a hull the swell lifts go with her
+        vec3_t keep;
+
+        VectorCopy(cent->lerpOrigin, keep);
+        VectorAdd(cent->lerpOrigin, hzmPoseShift, cent->lerpOrigin);
+        CG_UpdateEntityEmitters(s1->number, &model, cent);
+        VectorCopy(keep, cent->lerpOrigin);
+    } else {
+        CG_UpdateEntityEmitters(s1->number, &model, cent);
+    }
 
     // HZM coop [225] - the hidden 1P viewmodel still processes its frame commands for the FIRE
     // SOUND (bug-315 kept them), but its VISUAL commands (tagdlight + tagspawnlinked muzzle
