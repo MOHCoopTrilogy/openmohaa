@@ -89,11 +89,12 @@ bool Actor::CoopRescueOn(void)
     return !Q_stricmpn(mn, "coop_ea_", 8) || !Q_stricmpn(mn, "coop_fl_", 8) || !Q_stricmp(mn, "m3l1a");
 }
 
-// does his body box at vAt meet the box of that one? One unit of air, so that he is not left touching either
-static bool CoopBoxesMeet(const Actor *self, const Vector& vAt, const Entity *ent)
+// does his body box at vAt meet the box of that one? One unit of air, so that he is not left touching either; fAir -1 = only
+// when they are really in each other (a player who presses against him touches him)
+static bool CoopBoxesMeet(const Actor *self, const Vector& vAt, const Entity *ent, float fAir = 1.0f)
 {
-    return vAt[0] + self->mins[0] - 1 < ent->origin[0] + ent->maxs[0] && vAt[0] + self->maxs[0] + 1 > ent->origin[0] + ent->mins[0]
-        && vAt[1] + self->mins[1] - 1 < ent->origin[1] + ent->maxs[1] && vAt[1] + self->maxs[1] + 1 > ent->origin[1] + ent->mins[1]
+    return vAt[0] + self->mins[0] - fAir < ent->origin[0] + ent->maxs[0] && vAt[0] + self->maxs[0] + fAir > ent->origin[0] + ent->mins[0]
+        && vAt[1] + self->mins[1] - fAir < ent->origin[1] + ent->maxs[1] && vAt[1] + self->maxs[1] + fAir > ent->origin[1] + ent->mins[1]
         && vAt[2] + self->mins[2] < ent->origin[2] + ent->maxs[2] && vAt[2] + self->maxs[2] > ent->origin[2] + ent->mins[2];
 }
 
@@ -103,12 +104,12 @@ static bool CoopIsBody(const Actor *self, Sentient *who)
     return who && who != self && !who->IsDead() && who->getSolidType() != SOLID_NOT && who->edict->s.parent == ENTITYNUM_NONE;
 }
 
-Sentient *Actor::CoopRescueBodyAt(const Vector& vAt)
+Sentient *Actor::CoopRescueBodyAt(const Vector& vAt, float fAir)
 {
     for (int i = 1; i <= SentientList.NumObjects(); i++) {
         Sentient *who = SentientList.ObjectAt(i);
 
-        if (CoopIsBody(this, who) && CoopBoxesMeet(this, vAt, who)) {
+        if (CoopIsBody(this, who) && CoopBoxesMeet(this, vAt, who, fAir)) {
             return who;
         }
     }
@@ -280,7 +281,7 @@ bool Actor::CoopRescueWait(const Vector& vTo)
         return true;
     }
 
-    if (CoopRescueFits(origin) && !CoopRescueBodyAt(origin)) {
+    if (CoopRescueFits(origin) && !CoopRescueBodyAt(origin, -1.0f)) {
         // there is room where he is: out of the move, on his own feet, and again a little later
         if (!who->IsSubclassOfPlayer()) {
             r.gaveWay     = level.inttime - r.gaveWayLast < 5000 ? r.gaveWay + 1 : 1;
