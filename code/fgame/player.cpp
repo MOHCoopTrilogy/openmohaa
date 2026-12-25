@@ -5816,7 +5816,9 @@ void Player::TurretMove(usercmd_t *ucmd)
 
     if (m_pVehicle) {
         // Added in 2.30
-        m_pVehicle->PathDrive(current_ucmd);
+        if (m_pVehicle->MayPathDrive(this, current_ucmd)) { // HZM coop: one driver, not whoever comes last (bug-14166)
+            m_pVehicle->PathDrive(current_ucmd);
+        }
     }
 
     if (m_pTurret->IsSubclassOfTurretGun() && m_pTurret->UserAim(current_ucmd)) {

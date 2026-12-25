@@ -284,6 +284,8 @@ protected:
     Vector                          m_vSkidOrigin;
     qboolean                        drivable;
     qboolean                        pathDrivable;
+    float                           m_fFirstGunKeyTime; // HZM coop: last driving key of the player on the first gun
+    float                           m_fOtherGunKeyTime; // HZM coop: the same for a player on another gun
     qboolean                        locked;
     qboolean                        hasweapon;
     qboolean                        showweapon;
@@ -489,6 +491,9 @@ public:
     virtual void     DriverAdded(); // added in 2.0
     virtual qboolean Drive(usercmd_t *ucmd);
     virtual qboolean PathDrive(usercmd_t *ucmd);
+    // HZM coop: several players can sit on the guns of one vehicle
+    bool IsOwnGunner(const Entity *ent) const;
+    bool MayPathDrive(const Sentient *gunner, const usercmd_t *ucmd);
     void             AutoPilot(void);
     virtual qboolean HasWeapon(void);
     virtual qboolean ShowWeapon(void);
