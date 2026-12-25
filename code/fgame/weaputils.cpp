@@ -898,6 +898,21 @@ static float g_fHzmBlastRadius = 0.0f;
 // the FEET, full damage to a quarter of the radius, then damage x (1 - distance / radius); no damage only when all three
 // sight lines (head, waist, feet) are blocked. Unset: the stock blast.
 static float g_fHzmBlastFeet = 0.0f;
+// HZM coop [bug-14108] self.coop_blastHalf = a soldier's share of the damage (> 0, only next to coop_blastDamage): the rule
+// of the other original, Frontline (XBE 0x94e60), for this one blast: everyone in the radius with a clear line takes
+// damage x (1 - distance / radius), never less than half; nothing beyond the radius. Unset: the stock blast.
+static float g_fHzmBlastHalf = 0.0f;
+
+static float HzmBlastHalfPoints(const Vector& origin, Entity *ent, float damage, float radius, float share)
+{
+    float fFrac = (ent->centroid - origin).length() / radius;
+
+    if (fFrac > 1.0f) {
+        return 0.0f;
+    }
+
+    return damage * (ent->IsSubclassOfPlayer() ? 1.0f : share) * Q_max(0.5f, 1.0f - fFrac);
+}
 
 static float HzmBlastFeetPoints(const Vector& origin, Entity *inflictor, Entity *ent, float damage, float radius)
 {
@@ -1014,6 +1029,18 @@ void Projectile::Explode(Event *ev)
             g_fHzmBlastRadius        = (hide && hide->GetType() != VARIABLE_NONE) ? hide->floatValue() : 0.0f;
             hide                     = Vars()->GetVariable("coop_blastFeet");
             g_fHzmBlastFeet          = (g_fHzmBlastDamage > 0.0f && hide && hide->GetType() != VARIABLE_NONE) ? hide->floatValue() : 0.0f;
+            hide                     = Vars()->GetVariable("coop_blastHalf");
+            g_fHzmBlastHalf          = (g_fHzmBlastDamage > 0.0f && hide && hide->GetType() != VARIABLE_NONE) ? hide->floatValue() : 0.0f;
+
+            // [bug-14108] the one it struck has taken its hit damage and is left out of the blast: there a direct hit is the
+            // blast at no distance, so he takes what is missing to that
+            if (g_fHzmBlastHalf > 0.0f && ignoreEnt && ignoreEnt->IsSubclassOfSentient() && !ignoreEnt->IsDead()) {
+                const float fMore = g_fHzmBlastDamage * (ignoreEnt->IsSubclassOfPlayer() ? 1.0f : g_fHzmBlastHalf) - this->damage;
+
+                if (fMore > 0.0f) {
+                    ignoreEnt->Damage(this, owner, fMore, v, dir, vec_zero, 0, 0, meansofdeath);
+                }
+            }
         }
         g_pHzmSpareSplash = (m_bHzmSpareOwner && owner != world) ? owner : NULL;
         ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly);
@@ -1022,6 +1049,7 @@ void Projectile::Explode(Event *ev)
         g_fHzmBlastDamage        = 0.0f;
         g_fHzmBlastRadius        = 0.0f;
         g_fHzmBlastFeet          = 0.0f;
+        g_fHzmBlastHalf          = 0.0f;
     }
     g_iBotNadeDetId = 0;
 
@@ -4415,8 +4443,10 @@ void RadiusDamage(
     int                 i;
     Container<Entity *> ents;
     const float         fHzmFeet = g_fHzmBlastFeet; // [bug-14100] taken here: a blast set off by this one is a stock blast
+    const float         fHzmHalf = g_fHzmBlastHalf; // [bug-14108] the same
 
     g_fHzmBlastFeet = 0.0f;
+    g_fHzmBlastHalf = 0.0f;
 
     if (g_showdamage->integer) {
         Com_Printf("radiusdamage");
@@ -4574,6 +4604,8 @@ void RadiusDamage(
                 g_fHzmBlastFeet = fHzmFeet;
                 points          = HzmBlastFeetPoints(origin, inflictor, ent, damage, radius);
                 g_fHzmBlastFeet = 0.0f;
+            } else if (fHzmHalf > 0.0f && !constant_damage && radius > 0.0f && ent->IsSubclassOfSentient()) { // [bug-14108]
+                points = HzmBlastHalfPoints(origin, ent, damage, radius, fHzmHalf);
             }
 
             if (points > 0) {
