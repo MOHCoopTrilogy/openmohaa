@@ -1157,6 +1157,8 @@ Vehicle::Vehicle()
     steerinplace               = false;
     drivable                   = false;
     pathDrivable               = false;
+    m_fFirstGunKeyTime         = 0;
+    m_fOtherGunKeyTime         = 0;
     jumpable                   = false;
     showweapon                 = false;
     m_iProjectileHitsRemaining = 0;
@@ -2598,7 +2600,9 @@ Vehicle::PathDrivable
 */
 void Vehicle::PathDrivable(Event *ev)
 {
-    pathDrivable = ev->GetBoolean(1);
+    pathDrivable       = ev->GetBoolean(1);
+    m_fFirstGunKeyTime = level.time;
+    m_fOtherGunKeyTime = 0;
 }
 
 /*
@@ -3164,6 +3168,74 @@ qboolean Vehicle::Drive(usercmd_t *ucmd)
     turnimpulse += angledist(SHORT2ANGLE(ucmd->angles[1]) - driver.ent->client->cmd_angles[1]) * 8;
 
     return true;
+}
+
+/*
+====================
+Vehicle::IsOwnGunner
+
+HZM coop: a player on one of this vehicle's own guns. His body is solid and stands inside the vehicle,
+in co-op it must not stop the vehicle (bug-14167).
+====================
+*/
+bool Vehicle::IsOwnGunner(const Entity *ent) const
+{
+    const Sentient *sent;
+
+    if (g_gametype->integer == GT_SINGLE_PLAYER || !ent || !ent->IsSubclassOfPlayer()) {
+        return false;
+    }
+
+    sent = static_cast<const Sentient *>(ent);
+    // a gunner on a pedestal gun has no turret of his own set, only the vehicle
+    return sent->GetVehicle() == this && ent != driver.ent;
+}
+
+/*
+====================
+Vehicle::MayPathDrive
+
+HZM coop: whose keys drive a vehicle with several player gunners (the AB41 of e3l3)? The player on the first gun.
+The others only when nobody is on the first gun, or when he has not pressed a driving key for 5 seconds.
+Without this the last gunner in the player list decided, and his "no key" stopped the vehicle (bug-14166).
+====================
+*/
+bool Vehicle::MayPathDrive(const Sentient *gunner, const usercmd_t *ucmd)
+{
+    static const float IDLE_TIME = 5.0f;
+    const Entity      *firstGun  = Turrets[0].ent;
+    bool               bFirstManned = false;
+    int                i;
+
+    if (g_gametype->integer == GT_SINGLE_PLAYER) {
+        return true;
+    }
+
+    if (firstGun && gunner->GetTurret() == firstGun) {
+        if (ucmd->forwardmove) {
+            m_fFirstGunKeyTime = level.time;
+            return true;
+        }
+
+        // idle: his "no key" doesn't stop somebody who has taken over
+        return level.time - m_fFirstGunKeyTime < IDLE_TIME || level.time - m_fOtherGunKeyTime > 0.25f;
+    }
+
+    if (ucmd->forwardmove) {
+        m_fOtherGunKeyTime = level.time;
+    }
+
+    for (i = 0; i < game.maxclients && firstGun; i++) {
+        const gentity_t *ed = &g_entities[i];
+
+        if (ed->inuse && ed->entity && ed->entity->IsSubclassOfPlayer() && !ed->entity->IsDead()
+            && static_cast<const Sentient *>(ed->entity)->GetTurret() == firstGun) {
+            bFirstManned = true;
+            break;
+        }
+    }
+
+    return !bFirstManned || level.time - m_fFirstGunKeyTime >= IDLE_TIME;
 }
 
 /*
@@ -4299,6 +4371,7 @@ void Vehicle::SlidePush(Vector vPush)
                 if ((other->entity->groundentity
                     && (other->entity->groundentity == edict
                         || m_pCollisionEntity && other->entity->groundentity->entity == m_pCollisionEntity))
+                    || IsOwnGunner(other->entity)
                     || (other->entity->m_pGlueMaster && other->entity->IsSubclassOfPlayer())) { // HZM coop: also skip glued riders (their groundentity is the seat dummy, not the vehicle) so the slide-move doesn't grind them
                     // save the entity
                     pSkippedEntities[iNumSkipped]  = other->entity;
@@ -4476,9 +4549,10 @@ void Vehicle::MoveVehicle(void)
 
                     tr.ent->entity->CheckGround();
 
-                    if (!tr.ent->entity->groundentity
+                    if (!IsOwnGunner(tr.ent->entity)
+                        && (!tr.ent->entity->groundentity
                         || (tr.ent->entity->groundentity != edict
-                            && (!m_pCollisionEntity || tr.ent->entity->groundentity->entity != m_pCollisionEntity))) {
+                            && (!m_pCollisionEntity || tr.ent->entity->groundentity->entity != m_pCollisionEntity)))) {
                         Event *event = new Event(EV_Touch);
                         event->AddEntity(this);
                         tr.ent->entity->ProcessEvent(event);
@@ -4566,9 +4640,10 @@ void Vehicle::MoveVehicle(void)
 
                 tr.ent->entity->CheckGround();
 
-                if (!tr.ent->entity->groundentity
+                if (!IsOwnGunner(tr.ent->entity)
+                    && (!tr.ent->entity->groundentity
                     || (tr.ent->entity->groundentity != edict
-                        && (!m_pCollisionEntity || tr.ent->entity->groundentity->entity != m_pCollisionEntity))) {
+                        && (!m_pCollisionEntity || tr.ent->entity->groundentity->entity != m_pCollisionEntity)))) {
                     Event *event = new Event(EV_Touch);
                     event->AddEntity(this);
                     tr.ent->entity->ProcessEvent(event);
@@ -4655,9 +4730,10 @@ void Vehicle::MoveVehicle(void)
 
                 tr.ent->entity->CheckGround();
 
-                if (!tr.ent->entity->groundentity
+                if (!IsOwnGunner(tr.ent->entity)
+                    && (!tr.ent->entity->groundentity
                     || (tr.ent->entity->groundentity != edict
-                        && (!m_pCollisionEntity || tr.ent->entity->groundentity->entity != m_pCollisionEntity))) {
+                        && (!m_pCollisionEntity || tr.ent->entity->groundentity->entity != m_pCollisionEntity)))) {
                     Event *event = new Event(EV_Touch);
                     event->AddEntity(this);
                     tr.ent->entity->ProcessEvent(event);

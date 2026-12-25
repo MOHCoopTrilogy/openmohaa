@@ -411,6 +411,15 @@ void VehicleTurretGun::P_UserAim(usercmd_t *ucmd)
 
             existing = static_cast<VehicleTurretGun *>(slotEnt);
 
+            if (g_gametype->integer != GT_SINGLE_PLAYER && existing->GetSentientOwner()
+                && existing->GetSentientOwner() != owner) {
+                // HZM coop: somebody else is on that gun. Changing over left one of the two
+                // without a gun, hanging in the air where the vehicle had been (bug-14171).
+                // The wish is used up: he doesn't jump over by himself once that gun is free
+                m_bLockedAim = true;
+                return;
+            }
+
             wasThisLocked       = m_bLocked;
             wasExistingLocked   = existing->m_bLocked;
             m_bLocked           = false;
