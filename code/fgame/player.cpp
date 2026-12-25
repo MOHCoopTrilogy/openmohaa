@@ -12452,6 +12452,10 @@ void Player::ArmorDamage(Event *ev)
 {
     int mod = ev->GetInteger(9);
 
+    if (G_CoopBadDamage(this, ev->GetEntity(1), ev->GetFloat(2), mod)) {
+        return; // HZM coop [bug-14128]
+    }
+
     // HZM coop [user 2026-08-23, bug-2083] DAMAGE ATTRIBUTION, at the only place it is knowable.
     //
     // "Do you have a way to tell what the hell is hurting me right now / Myself and the paradroopers

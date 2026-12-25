@@ -34,6 +34,17 @@ static cvar_t *cg_engraveFaceCheck;
 static qhandle_t s_shSlot1[8]; // [benchsize] the own-words shaders, kind * 2 + metal
 static cvar_t *cl_engrave, *cl_engraveText, *cg_engraveDev, *cg_engraveDebug, *cg_engraveLift, *cg_engraveCheck, *cl_custEditKey, *cl_custEdit;
 
+// [bug-14037] what is known about a world gun's tiki (a small direct-mapped cache: the use table has 1700 lines)
+typedef struct {
+    const void *tiki;
+    const char *key; // NULL = no finish emblem on it
+    int         index;
+} engraveWorld_t;
+static engraveWorld_t s_world[128];
+static void CG_Engrave_PublishOff(void);
+
+static void CG_Engrave_DrawQuads(const refEntity_t *gun, const char *key, const hzeQuad_t *quads, int nq, int useSlot1, float scale);
+
 static void CG_Engrave_ReadInto(const char *path, void (*parse)(hzeTables_t *, const char *))
 {
     char *buf;
@@ -51,8 +62,10 @@ static void CG_Engrave_Load(void)
     int i;
     memset(&s_t, 0, sizeof(s_t));
     CG_Engrave_ReadInto("scripts/hzm_engrave_anchors.txt", HZE_ParseAnchors);
+    CG_Engrave_ReadInto("scripts/hzm_finish_spots.txt", HZE_ParseAnchors);
     CG_Engrave_ReadInto("scripts/hzm_decals.txt", HZE_ParseDecals);
     CG_Engrave_ReadInto("scripts/hzm_finish_decals.txt", HZE_ParseFinishDecals);
+    memset(s_world, 0, sizeof(s_world));
     for (i = 0; i < s_t.numDecals; i++) {
         // MOH series art is read from the player's own paks: a missing image hides the emblem
         s_t.decals[i].missing = s_t.decals[i].need[0] && cgi.FS_ReadFile(s_t.decals[i].need, NULL, qtrue) <= 0;
@@ -342,11 +355,12 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
 {
     hzeQuad_t   quads[HZE_MAX_QUADS];
     const char *name, *key, *cust = "";
-    int         nq, k, i, useSlot1 = 0;
+    int         nq, useSlot1 = 0;
 
     if (!s_loaded || !gun || !gun->tiki) {
         return;
     }
+    CG_Engrave_PublishOff();
     if (cg_engraveDebug->integer) {
         CG_Engrave_Debug(gun);
     }
@@ -409,6 +423,91 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
         }
     }
 
+    CG_Engrave_DrawQuads(gun, key, quads, nq, useSlot1, 1.0f);
+}
+
+// [bug-14037] the guns whose finish emblem this player took off, for the others (userinfo u_finoff -> the server puts it
+// into the player's configstring as "fe"): a hex digit per four guns, empty when none
+static void CG_Engrave_PublishOff(void)
+{
+    static int     s_next;
+    static cvar_t *s_cv;
+    char           hex[28];
+    int            bits[24], i, n = 0, last = -1;
+    if (cg.time < s_next && cg.time > s_next - 5000) {
+        return;
+    }
+    s_next = cg.time + 2000;
+    if (!s_cv) {
+        s_cv = cgi.Cvar_Get("u_finoff", "", CVAR_USERINFO);
+    }
+    memset(bits, 0, sizeof(bits));
+    for (i = 0; i < s_t.numUses && n < 96; i++) {
+        const char *e = s_t.uses[i].tiki + strlen(s_t.uses[i].tiki);
+        if (e - s_t.uses[i].tiki <= 17 || Q_stricmp(e - 17, "_fs2_airborne.tik")) {
+            continue;
+        }
+        if (strstr(cgi.Cvar_Get(va("cl_cust_%s", s_t.uses[i].key), "", 0)->string, "nofinish")) {
+            bits[n >> 2] |= 1 << (n & 3);
+            last = n >> 2;
+        }
+        n++;
+    }
+    for (i = 0; i <= last; i++) {
+        hex[i] = "0123456789abcdef"[bits[i]];
+    }
+    hex[last + 1] = 0;
+    if (Q_stricmp(hex, s_cv->string)) {
+        cgi.Cvar_Set("u_finoff", hex);
+    }
+}
+
+// [bug-14037] any gun that is not the one in the player's own first-person hands: a comrade's, one's own in third person,
+// one on the ground. Only the finish's emblem: words and picked emblems stay the player's own view.
+void CG_Engrave_AddToWorldGun(const refEntity_t *gun, int owner)
+{
+    hzeQuad_t       quads[HZE_MAX_QUADS];
+    engraveWorld_t *w;
+    vec3_t          d;
+    int             nq;
+
+    if (!s_loaded || !cl_engrave->integer) {
+        return;
+    }
+    w = &s_world[((size_t)gun->tiki >> 4) & 127];
+    if (w->tiki != gun->tiki) {
+        const char *name = cgi.TIKI_Name(gun->tiki), *key = name ? HZE_KeyForTiki(&s_t, name) : "";
+        w->tiki  = gun->tiki;
+        w->key   = (key[0] && HZE_FinishHasEmblem(&s_t, name, key)) ? key : NULL;
+        w->index = w->key ? HZE_FinishGunIndex(&s_t, key) : -1;
+    }
+    if (!w->key) {
+        return;
+    }
+    VectorSubtract(gun->origin, cg.refdef.vieworg, d);
+    if (DotProduct(d, d) > 1200.0f * 1200.0f) {
+        return; // a 4 cm patch: nothing to see at 30 m
+    }
+    if (cg.snap && owner == cg.snap->ps.clientNum) {
+        if (strstr(cgi.Cvar_Get(va("cl_cust_%s", w->key), "", 0)->string, "nofinish")) {
+            return;
+        }
+    } else if (owner >= 0 && owner < MAX_CLIENTS && w->index >= 0) {
+        const char *off = cg.clientinfo[owner].finOff;
+        int         k = w->index >> 2, c = k < (int)strlen(off) ? off[k] : '0';
+        c = c >= 'a' ? c - 'a' + 10 : c - '0';
+        if (c & (1 << (w->index & 3))) {
+            return;
+        }
+    }
+    nq = HZE_Build(&s_t, cgi.TIKI_Name(gun->tiki), "", 0, quads, HZE_MAX_QUADS);
+    CG_Engrave_DrawQuads(gun, w->key, quads, nq, 0, gun->scale > 0 ? gun->scale : 1.0f);
+}
+
+static void CG_Engrave_DrawQuads(const refEntity_t *gun, const char *key, const hzeQuad_t *quads, int nq, int useSlot1, float scale)
+{
+    int k, i;
+
     for (k = 0; k < nq; k++) {
         const hzeQuad_t *hq = &quads[k];
         refEntity_t      q;
@@ -420,7 +519,7 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
         VectorClear(v);
         VectorClear(sn);
         for (i = 0; i < 3; i++) {
-            VectorMA(o, hq->o[i], gun->axis[i], o);
+            VectorMA(o, hq->o[i] * scale, gun->axis[i], o);
             VectorMA(u, hq->u[i], gun->axis[i], u);
             VectorMA(v, hq->v[i], gun->axis[i], v);
             VectorMA(sn, hq->n[i], gun->axis[i], sn); // the surface's outward normal (a mirrored quad's own normal points in)
@@ -448,7 +547,7 @@ void CG_Engrave_AddToGun(const refEntity_t *gun)
         VectorCopy(v, q.axis[2]);
         VectorCopy(o, q.origin);
         VectorCopy(o, q.oldorigin);
-        q.scale     = hq->width;
+        q.scale     = hq->width * scale;
         q.renderfx  = gun->renderfx & (RF_FIRST_PERSON | RF_THIRD_PERSON | RF_DEPTHHACK | RF_LIGHTING_ORIGIN);
         q.renderfx |= RF_NOSHADOW;
         VectorCopy(gun->lightingOrigin, q.lightingOrigin);
