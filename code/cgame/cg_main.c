@@ -1065,7 +1065,7 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
     // forced max-injury effect to disk.
     {
         static const char *const hzmClearFx[] = {
-            "r_ppHeat", "r_ppSuppress", "r_ppHit", "r_ppRainWet", "coop_dbnoView", "coop_medkitView",
+            "r_ppHeat", "r_ppSuppress", "r_ppHit", "r_ppRainWet", "coop_dbnoView", "coop_dbnoRise", "coop_medkitView",
             // [2026-09-27] rain wetness (cg_view.c CG_HZMWorldWetness): the world film + puddle levels
             "r_hzmWetNow", "r_hzmPuddleNow",
             // [2026-11-13] water extras (cg_view.c CG_HZMWaterHit / CG_HZMWorldWetness): impact rings, rain rings

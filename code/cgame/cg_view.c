@@ -828,6 +828,100 @@ static void CG_ApplyShellShock(vec3_t vAngles)
     vAngles[1] += sin(fT * 2.9f + 2.1f) * 1.6f * fS;
 }
 
+// HZM coop [getup 2026-12-25] how high the head is over the length of the get-up clip (coop_dbno_getup.skc, Bip01 Head z,
+// lying = 0, standing = 1): low for the first third, up to sitting, a wait in the crouch, then to the feet.
+static const float s_dbnoRiseTab[][2] = {
+    {0.00f, 0.00f}, {0.30f, 0.05f}, {0.45f, 0.28f}, {0.58f, 0.41f}, {0.77f, 0.48f}, {0.84f, 0.69f}, {0.92f, 0.97f}, {1.00f, 1.00f}
+};
+#define DBNO_RISE_N ((int)(sizeof(s_dbnoRiseTab) / sizeof(s_dbnoRiseTab[0])))
+
+static float CG_DbnoRiseSlope(int i)
+{
+    float a, b;
+
+    if (i <= 0 || i >= DBNO_RISE_N - 1) {
+        return 0.0f;
+    }
+    a = (s_dbnoRiseTab[i][1] - s_dbnoRiseTab[i - 1][1]) / (s_dbnoRiseTab[i][0] - s_dbnoRiseTab[i - 1][0]);
+    b = (s_dbnoRiseTab[i + 1][1] - s_dbnoRiseTab[i][1]) / (s_dbnoRiseTab[i + 1][0] - s_dbnoRiseTab[i][0]);
+    return (a > 0.0f && b > 0.0f) ? 2.0f * a * b / (a + b) : 0.0f; // never overshoots, never goes back down
+}
+
+static float CG_DbnoRiseHeight(float x)
+{
+    int   i = 0;
+    float h, u, u2, u3;
+
+    if (x <= 0.0f) { return 0.0f; }
+    if (x >= 1.0f) { return 1.0f; }
+    while (i < DBNO_RISE_N - 2 && x >= s_dbnoRiseTab[i + 1][0]) { i++; }
+    h  = s_dbnoRiseTab[i + 1][0] - s_dbnoRiseTab[i][0];
+    u  = (x - s_dbnoRiseTab[i][0]) / h;
+    u2 = u * u;
+    u3 = u2 * u;
+    return (2.0f * u3 - 3.0f * u2 + 1.0f) * s_dbnoRiseTab[i][1] + (u3 - 2.0f * u2 + u) * h * CG_DbnoRiseSlope(i)
+         + (3.0f * u2 - 2.0f * u3) * s_dbnoRiseTab[i + 1][1] + (u3 - u2) * h * CG_DbnoRiseSlope(i + 1);
+}
+
+/*
+=================
+CG_DbnoRise
+
+HZM coop [getup 2026-12-25] - a revived player gets up in about two seconds, but the ease below had the eye at standing
+height after a quarter of a second. The script sets coop_dbnoRise <seconds> (0-5) just before coop_dbnoView 0; the
+envelope then follows the head of the get-up clip over that time. The cvar is used up at once and never archived.
+Returns qfalse when there is nothing to follow: the old quick ease runs - without the cvar (older mod paks), and from the
+moment he dies, goes down again, mans a gun or a vehicle, spectates, changes map, or runs off out of the clip.
+=================
+*/
+static qboolean CG_DbnoRise(qboolean bDown)
+{
+    static cvar_t  *pRise = NULL;
+    static qboolean bWasDown = qfalse;
+    static int      iStart = 0, iLen = 0, iClient = -1;
+    static float    fFrom = 0.0f;
+    playerState_t  *ps = cg.snap ? &cg.snap->ps : NULL;
+    float           v;
+
+    if (!pRise) { pRise = cgi.Cvar_Get("coop_dbnoRise", "0", 0); }
+
+    if (bDown) {
+        // going down: a value left over from anything earlier does not count, but the one for this revive may already be
+        // here a frame before coop_dbnoView 0, so it is only cleared on the way in
+        if (!bWasDown && pRise->value != 0.0f) { cgi.Cvar_Set("coop_dbnoRise", "0"); }
+        bWasDown = qtrue;
+        iLen     = 0;
+        return qfalse;
+    }
+
+    if (pRise->value != 0.0f) {
+        v = pRise->value;
+        if (!(v > 0.0f)) { v = 0.0f; }
+        if (v > 5.0f) { v = 5.0f; }
+        if (bWasDown && ps) {
+            iLen    = (int)(v * 1000.0f);
+            iStart  = cg.time;
+            iClient = ps->clientNum;
+            fFrom   = s_dbnoCamEnv;
+        }
+        cgi.Cvar_Set("coop_dbnoRise", "0");
+    }
+    bWasDown = qfalse;
+
+    if (!iLen) {
+        return qfalse;
+    }
+    if (!ps || cg.time < iStart || cg.time >= iStart + iLen || ps->clientNum != iClient || ps->pm_type == PM_DEAD
+        || ps->stats[STAT_HEALTH] <= 0 || ps->stats[STAT_VEHICLE_HEALTH] > 0
+        || (ps->pm_flags & (PMF_TURRET | PMF_SPECTATING | PMF_INTERMISSION | PMF_CAMERA_VIEW))
+        || ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1] > 60.0f * 60.0f) {
+        iLen = 0;
+        return qfalse;
+    }
+    s_dbnoCamEnv = fFrom * (1.0f - CG_DbnoRiseHeight((float)(cg.time - iStart) / (float)iLen));
+    return qtrue;
+}
+
 /*
 =================
 CG_UpdateDbnoCam
@@ -844,6 +938,8 @@ static void CG_UpdateDbnoCam(void)
 
     if (!pDbnoV) { pDbnoV = cgi.Cvar_Get("coop_dbnoView",     "0",  0); }
     if (!pSpeed) { pSpeed = cgi.Cvar_Get("cg_dbnoCamSpeed",   "6",  CVAR_ARCHIVE); }
+
+    if (CG_DbnoRise(pDbnoV->integer ? qtrue : qfalse)) { return; } // HZM coop [getup 2026-12-25]
 
     tgt  = (pDbnoV->integer) ? 1.0f : 0.0f;
     dt   = (cg.frametime > 0) ? (float)cg.frametime / 1000.0f : 0.0f;
