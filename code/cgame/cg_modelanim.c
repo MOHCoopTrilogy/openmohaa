@@ -3993,6 +3993,20 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
             if (s1->number == cg.snap->ps.clientNum) {
                 cg_hzmOwnLift = up;     // CG_OffsetFirstPersonView puts his eye there too
             }
+            if (s1->eType == ET_PLAYER && s1->number != cg.snap->ps.clientNum) {
+                // cg_hzmSwellDbg: how high the other players are drawn on this machine
+                static cvar_t *pMan = NULL;
+                static int     s_manNext[MAX_CLIENTS];
+
+                if (!pMan) {
+                    pMan = cgi.Cvar_Get("cg_hzmSwellDbg", "0", 0);
+                }
+                if (pMan->integer && s1->number < MAX_CLIENTS && (cg.time >= s_manNext[s1->number] || cg.time < s_manNext[s1->number] - 1000)) {
+                    s_manNext[s1->number] = cg.time - cg.time % 100 + 100;
+                    cgi.Printf("^~^~^ SWELLMAN t=%d ent %d at %.0f %.0f feet %.1f eta %.2f lift %.2f\n", cg.time, s1->number, model.origin[0], model.origin[1],
+                               model.origin[2], CG_HzmSwellEta(model.origin[0], model.origin[1]), up);
+                }
+            }
             if (up > 0.0f) {
                 model.origin[2] += up;
                 model.oldorigin[2] += up;

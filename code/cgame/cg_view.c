@@ -11741,6 +11741,13 @@ void CG_DrawActiveFrame(int serverTime, int frameTime, stereoFrame_t stereoView,
         static cvar_t *pDbg = NULL;
         static int     s_next = 0;
         if (!pDbg) { pDbg = cgi.Cvar_Get("cg_hzmSwellDbg", "0", 0); }
+        if (pDbg->integer && cg.snap && s_swSheet.edgeY > s_swSheet.seamY && !CG_HzmSwellOn(NULL) && (cg.time >= s_next || cg.time < s_next - 1000)) {
+            // this machine draws no waves (Water Reflections off, the older renderer, or the server has no swell)
+            const playerState_t *ps = &cg.predicted_player_state;
+            s_next = cg.time - cg.time % 100 + 100;
+            cgi.Printf("^~^~^ SWELLOFF t=%d at %.0f %.0f feet %.1f lift %.2f eye %.1f vh %d\n", cg.time, ps->origin[0], ps->origin[1], ps->origin[2], cg_hzmOwnLift,
+                       cg.refdef.vieworg[2] - ps->origin[2], ps->viewheight);
+        }
         if (pDbg->integer && cg.snap && CG_HzmSwellOn(NULL) && (pDbg->integer > 1 || cg.time >= s_next || cg.time < s_next - 1000)) {
             const playerState_t *ps = &cg.predicted_player_state;
             float                wz = HzmSwell_WaterZ(&s_swSheet, cg.refdef.vieworg[1]);
