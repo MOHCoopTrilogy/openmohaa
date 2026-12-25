@@ -504,6 +504,26 @@ void CG_Engrave_AddToWorldGun(const refEntity_t *gun, int owner)
     CG_Engrave_DrawQuads(gun, w->key, quads, nq, 0, gun->scale > 0 ? gun->scale : 1.0f);
 }
 
+// [bug-14081] a piece on the magazine goes away with it: a reload hides the magazine's surface, and the words or the emblem
+// stayed in the air where it had been
+static qboolean CG_Engrave_PartGone(const refEntity_t *gun, const char *key, const float *o)
+{
+    int i, sn;
+
+    for (i = 0; i < s_t.numClips; i++) {
+        const hzeClip_t *c = &s_t.clips[i];
+        if (o[0] < c->mins[0] || o[1] < c->mins[1] || o[2] < c->mins[2] || o[0] > c->maxs[0] || o[1] > c->maxs[1]
+            || o[2] > c->maxs[2] || Q_stricmp(c->key, key)) {
+            continue;
+        }
+        sn = cgi.Surface_NameToNum(gun->tiki, c->surf);
+        if (sn >= 0 && sn < MAX_MODEL_SURFACES && (gun->surfaces[sn] & MDL_SURFACE_NODRAW)) {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
 static void CG_Engrave_DrawQuads(const refEntity_t *gun, const char *key, const hzeQuad_t *quads, int nq, int useSlot1, float scale)
 {
     int k, i;
@@ -513,6 +533,9 @@ static void CG_Engrave_DrawQuads(const refEntity_t *gun, const char *key, const 
         refEntity_t      q;
         vec3_t           o, u, v, n, sn;
 
+        if (CG_Engrave_PartGone(gun, key, hq->o)) {
+            continue;
+        }
         // the quad in world space, from the gun as drawn this frame
         VectorCopy(gun->origin, o);
         VectorClear(u);

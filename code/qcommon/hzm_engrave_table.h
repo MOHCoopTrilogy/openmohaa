@@ -9,6 +9,8 @@ Inputs (all text, read by the caller and handed in as buffers):
       spot <key> <name> o(3) u(3) v(3) width wood|metal lines sq du0 du1 dv0 dv1
                                                                      - named spots; du/dv = how far the centre may move
       use <tiki> <key>
+      clip <key> <surface> min(3) max(3)                              - (gen_engrave_clips.py) the part a reload hides, a magazine:
+                                                                     what lies in this box goes away with it (bug-14081)
   scripts/hzm_decals.txt           (GENERATED, docs/tools/engrave/gen_engrave_decals.py)
       decalinfo <name> <quad aspect w:h> <long side units> <category> <need image path | -> <label words...>
   scripts/hzm_finish_spots.txt     (GENERATED, docs/tools/engrave/gen_finish_spots.py)
@@ -43,6 +45,7 @@ An empty value = the defaults: the engraving on its anchor + the equipped finish
 #define HZE_MAX_USES    4096   // [benchfix] every finish variant has its own use line (1569 at v1.10.71): 1024 silently dropped guns
 #define HZE_MAX_DECALS  64
 #define HZE_MAX_FDECALS 160
+#define HZE_MAX_CLIPS   256
 #define HZE_MAX_QUADS   6
 #define HZE_MAX_PLAYER  2
 #define HZE_SCALE_MIN   0.5f   // [benchsize] SIZE range; the face is the real limit above 100 %
@@ -97,12 +100,19 @@ typedef struct {
 } hzeFDecal_t;
 
 typedef struct {
+    char  key[48];
+    char  surf[32];
+    float mins[3], maxs[3];       // in the gun's entity space
+} hzeClip_t;
+
+typedef struct {
     hzeSpot_t   spots[HZE_MAX_SPOTS];
     hzeUse_t    uses[HZE_MAX_USES];
     hzeDecal_t  decals[HZE_MAX_DECALS];
     hzeFDecal_t fdecals[HZE_MAX_FDECALS];
     hzeBounds_t bounds[HZE_MAX_SPOTS / 4];
-    int         numSpots, numUses, numDecals, numFDecals, numBounds;
+    hzeClip_t   clips[HZE_MAX_CLIPS];
+    int         numSpots, numUses, numDecals, numFDecals, numBounds, numClips;
 } hzeTables_t;
 
 typedef struct {
@@ -257,6 +267,13 @@ static void HZE_ParseAnchors(hzeTables_t *t, const char *buf)
             hze_cpy(bd->key, a, sizeof(bd->key));
             memcpy(bd->mins, f, 3 * sizeof(float));
             memcpy(bd->maxs, f + 3, 3 * sizeof(float));
+        } else if (!hze_stricmp(kw, "clip") && t->numClips < HZE_MAX_CLIPS
+                   && sscanf(line, "%*s %47s %31s %f %f %f %f %f %f", a, b, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5]) == 8) {
+            hzeClip_t *c = &t->clips[t->numClips++];
+            hze_cpy(c->key, a, sizeof(c->key));
+            hze_cpy(c->surf, b, sizeof(c->surf));
+            memcpy(c->mins, f, 3 * sizeof(float));
+            memcpy(c->maxs, f + 3, 3 * sizeof(float));
         } else if (!hze_stricmp(kw, "use") && t->numUses < HZE_MAX_USES && sscanf(line, "%*s %63s %47s", a, b) == 2) {
             hze_cpy(t->uses[t->numUses].tiki, a, sizeof(t->uses[0].tiki));
             hze_cpy(t->uses[t->numUses].key, b, sizeof(t->uses[0].key));
