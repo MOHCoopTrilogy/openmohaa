@@ -681,6 +681,7 @@ static void CL_Bench_Load(void)
     }
     memset(s_bt, 0, sizeof(hzeTables_t));
     CL_Bench_ReadInto("scripts/hzm_engrave_anchors.txt", HZE_ParseAnchors);
+    CL_Bench_ReadInto("scripts/hzm_finish_spots.txt", HZE_ParseAnchors);
     CL_Bench_ReadInto("scripts/hzm_decals.txt", HZE_ParseDecals);
     CL_Bench_ReadInto("scripts/hzm_finish_decals.txt", HZE_ParseFinishDecals);
     for (i = 0; i < s_bt->numDecals; i++) {
@@ -845,7 +846,7 @@ static void CL_Engrave_ShowDesignSide(refEntity_t *ent, const refdef_t *rd)
         return;
     }
     key = HZE_KeyForTiki(s_bt, name);
-    if (!key[0] || (!CL_Engrave_LettersKey(key) && !Cvar_VariableString(va("cl_cust_%s", key))[0])) {
+    if (!key[0]) {
         return;
     }
     {
@@ -1175,7 +1176,7 @@ static void CL_Bench_CycleDecal(hzeItem_t *it, int dir)
         } else if (k < -1) {
             k = n - 1;
         }
-        if (k < 0 || !s_bt->decals[k].missing) {
+        if (k < 0 || (!s_bt->decals[k].missing && Q_stricmp(s_bt->decals[k].category, "finish"))) { // [bug-14037] not the finishes' own
             break;
         }
     }
@@ -1276,6 +1277,23 @@ static void CL_Bench_Turn(int turned)
         Cvar_Set("cl_custXfm", Cvar_VariableString("coop_loXfmHero"));
     }
     Cvar_Set("cl_custTurned", turned ? "1" : "0");
+}
+
+// [bug-14037] the emblem that comes with the finish is put on or taken off: show the side it sits on
+static void CL_Bench_TurnToFinish(void)
+{
+    hzeQuad_t quads[HZE_MAX_QUADS];
+    hzeCust_t c = s_edit;
+    char      buf[HZE_CUST_MAX];
+    int       nq;
+
+    c.nofinish = 0;
+    HZE_WriteCust(s_bt, &c, buf, sizeof(buf));
+    nq = HZE_Build(s_bt, s_editTiki, buf, CL_Engrave_LettersKey(s_editKey), quads, HZE_MAX_QUADS);
+    if (nq > 0 && !Q_stricmpn(quads[nq - 1].spot, "fin_", 4)) {
+        CL_Bench_Turn(quads[nq - 1].n[1] < 0.0f); // 1 = the left side
+        Cvar_Set("cl_custSpin", "0");
+    }
 }
 
 // [benchfix] build this gun's quads with the edit and read back where the edited piece landed (the face clamp in
@@ -2205,6 +2223,7 @@ static void CL_Bench_f(void)
         it->mirror = !it->mirror;
     } else if (!Q_stricmp(a, "finish")) {
         s_edit.nofinish = !s_edit.nofinish;
+        CL_Bench_TurnToFinish();
     } else if (!Q_stricmp(a, "text")) {
         s_edit.notext = !s_edit.notext;
     } else if (!Q_stricmp(a, "turn")) {

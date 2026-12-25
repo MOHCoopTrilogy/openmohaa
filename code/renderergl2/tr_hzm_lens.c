@@ -388,6 +388,9 @@ void RB_HZMLensComposite(FBO_t *srcFbo, ivec4_t srcBox)
 		s_lateGunValid = qfalse;   // the weapon view queued with this frame must not be drawn on a later one
 		return;
 	}
+	// HZM coop [bug-14089] with MSAA on, bloom and the exposure measure read the LINEAR copy of the scene, resolved before this composite: the magnified picture
+	// without the weapon. Its glow came back over the eyepiece and the rifle (bright walls "through" the upper half of the ring). From here on the scene buffer is right.
+	backEnd.msaaLinearValid = qfalse;
 
 	VectorSet4(color, st[0] > 1.0f ? 1.0f : st[0], st[1], st[2], st[3]);
 	VectorSet4(params, st[4], st[5], r_ppScopeCA->value, r_ppScopeOutside->value);

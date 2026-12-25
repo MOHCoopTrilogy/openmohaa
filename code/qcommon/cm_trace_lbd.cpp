@@ -129,12 +129,25 @@ LineSegmentToSphereIntersect(trace_t *pTrace, float fRadius, const vec3_t vCntr,
     fDSqrd = DotProduct(vDiff, vDir);
     fDist  = VectorLengthSquared(vDiff);
 
+    // HZM coop [bug-14128] a trace without length, from inside the sphere, got the fraction -r / 0 = minus infinity. That
+    // is less than any other hit, so it was taken, and its end point (start + -inf * 0) was not a number. BulletAttack
+    // makes such a trace when a round strikes the same man twice at one point (through a prop whose box he stands behind):
+    // the damage became NaN and the man unkillable. A point inside the sphere is a hit at the start.
+    if (!(fLength > 0.0001f)) {
+        if (!(fDist <= fRSqrd)) {
+            return qfalse;
+        }
+        pTrace->fraction = 0;
+        return qtrue;
+    }
+
     if (fDSqrd < 0 && fDist > fRSqrd) {
         return qfalse;
     }
 
     fLSqrd = fDist - fDSqrd * fDSqrd;
-    if (fLSqrd > fRSqrd || fDSqrd > fLength && fDSqrd - fLength > fRadius) {
+    // written this way round, a bone position that is not a number is no hit; a radius of 0 = no second sphere [bug-14128]
+    if (!(fLSqrd <= fRSqrd) || !(fRadius > 0) || fDSqrd > fLength && fDSqrd - fLength > fRadius) {
         return qfalse;
     }
 

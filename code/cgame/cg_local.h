@@ -170,6 +170,7 @@ extern "C" {
     typedef struct {
         int  team;
         char name[64];
+        char finOff[28]; // [bug-14037] guns whose finish emblem this player took off (hex, HZE_FinishGunIndex order)
     } clientInfo_t;
 
     typedef struct cobjective_s {
@@ -841,6 +842,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     qboolean CG_HZM_RendererIsGl2(void);    // cl_renderer names a gl2 build ("opengl2", "opengl2flip")
     // HZM coop [bug-3462] modern scope view (cg_hzmscope.c)
     int      CG_HzmScopeWeaponOptic(const char *wpn);
+    qboolean CG_HzmScopeIronVariant(const char *wpn);   // [armory 1.10.115] iron sights under a scoped rifle's name
     qboolean CG_HzmScopeWorldFov(float camFov, float *outFov);
     qboolean CG_HzmScopeActive(void);
     qboolean CG_HzmScopeHeld(void);

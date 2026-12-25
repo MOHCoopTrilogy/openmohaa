@@ -5808,6 +5808,9 @@ coopOthersDone:;
         if (bCoopHandGun && cg.snap && s1->parent == cg.snap->ps.clientNum && (model.renderfx & RF_FIRST_PERSON)) {
             void CG_Engrave_AddToGun(const refEntity_t *gun);
             CG_Engrave_AddToGun(&model); // HZM coop [engraving] the player's words on the gun in hand (cg_engrave.c)
+        } else if (model.tiki && !(model.renderfx & (RF_FIRST_PERSON | RF_THIRD_PERSON | RF_DONTDRAW))) {
+            void CG_Engrave_AddToWorldGun(const refEntity_t *gun, int owner);
+            CG_Engrave_AddToWorldGun(&model, s1->parent); // HZM coop [bug-14037] the emblem of a finish on every other gun
         }
 
         // HZM coop [bug-2569] THE BODY COPIES GO IN AFTER THE RIG, AND ONLY WITH IT. RE_GetRenderEntity returns the FIRST

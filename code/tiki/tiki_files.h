@@ -56,7 +56,7 @@ extern "C" {
 
 #ifdef __cplusplus
     bool SkeletorCacheFindFilename(const char *path, int *indexPtr);
-    bool SkeletorCacheLoadData(const char *path, bool precache, int newIndex);
+    bool SkeletorCacheLoadData(const char *path, bool precache, int *newIndex);
     void SkeletorCacheUnloadData(int index);
     void SkeletorCacheCleanCache();
     void TikiAddToBounds(dtikianim_t *tiki, SkelVec3 *newBounds);

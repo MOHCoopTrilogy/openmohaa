@@ -172,6 +172,13 @@ static qhandle_t CG_HzmScopeReticle(int o)
     return s_hRet[o];
 }
 
+// HZM coop [armory 1.10.115] model variants of a scoped rifle that have NO scope on the model. The name keeps the base gun ("<Base Gun> (<Variant>)": kills,
+// hands and challenges go by it), so the suffix strip below handed the M1903 the Springfield's lens and hid its own iron sights.
+qboolean CG_HzmScopeIronVariant(const char *wpn)
+{
+    return (wpn && !Q_stricmp(wpn, "Springfield '03 Sniper (M1903 Springfield)")) ? qtrue : qfalse;
+}
+
 /*
 CG_HzmScopeWeaponOptic - optic index of a weapon name, -1 if it is not a known scope. Also used by cg_view.c's
 CG_ActiveWeaponHasScope, whose own list predates the imported snipers (bug-256 coverage).
@@ -181,7 +188,7 @@ int CG_HzmScopeWeaponOptic(const char *wpn)
     char   vb[64];
     size_t i;
 
-    if (!wpn || !wpn[0]) {
+    if (!wpn || !wpn[0] || CG_HzmScopeIronVariant(wpn)) {
         return -1;
     }
     if (CoopStripSkinSuffix(wpn, vb, sizeof(vb))) {

@@ -295,6 +295,47 @@ void PM_StepSlideMove(qboolean gravity)
 
     PM_SlideMove(gravity);
 
+    if (pm_hzmCapsuleStep) {
+        // HZM [bug-14073] capsule step: the highest step that fits where he stands can put his head against the lintel
+        // of the door in front of him (Anchor & Anvil 8100 3644: a 2u sill, 38u steps, lintel 21u over his head, a wall
+        // for good). When the raised move gets no farther than the plain one, lower steps are tried, down to 2u; when
+        // none does, the first one stands, as before.
+        const float fPlain = Square(nostep_o[0] - start_o[0]) + Square(nostep_o[1] - start_o[1]);
+        vec3_t      first_o, first_v;
+        qboolean    bGained = qfalse;
+
+        VectorCopy(pm->ps->origin, first_o);
+        VectorCopy(pm->ps->velocity, first_v);
+
+        for (;;) {
+            const float fGot = Square(pm->ps->origin[0] - start_o[0]) + Square(pm->ps->origin[1] - start_o[1]);
+
+            if (fGot > fPlain + 0.01f) {
+                bGained = qtrue;
+                break;
+            }
+
+            up[2] -= 4.0f;
+            if (up[2] <= start_o[2] + 2.0f) {
+                break;
+            }
+
+            pm->trace(&trace, up, pm->mins, pm->maxs, up, pm->ps->clientNum, pm->tracemask, qtrue, qfalse);
+            if (trace.allsolid) {
+                continue;
+            }
+
+            VectorCopy(up, pm->ps->origin);
+            VectorCopy(start_v, pm->ps->velocity);
+            PM_SlideMove(gravity);
+        }
+
+        if (!bGained) {
+            VectorCopy(first_o, pm->ps->origin);
+            VectorCopy(first_v, pm->ps->velocity);
+        }
+    }
+
     // push down the final amount
     VectorCopy(pm->ps->origin, down);
     down[2] -= pm_hzmStepSize;

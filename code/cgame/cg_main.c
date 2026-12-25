@@ -699,6 +699,9 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
             } else {
                 cg.clientinfo[num - CS_PLAYERS].team = TEAM_NONE;
             }
+
+            value = Info_ValueForKey(str, "fe"); // [bug-14037]
+            Q_strncpyz(cg.clientinfo[num - CS_PLAYERS].finOff, value ? value : "", sizeof(cg.clientinfo[num - CS_PLAYERS].finOff));
         }
     }
 }
