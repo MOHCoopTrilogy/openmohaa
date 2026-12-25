@@ -1422,9 +1422,20 @@ void main()
 			// pixel has something just below the surface (that is the object itself showing through).
 			float rpx = clamp(u_HzmCont4.y * ((u_HzmCold0.x < 1.5) ? 0.45 : 1.0) * (beach ? 0.55 + 0.75 * surge : 1.0) * u_HzmCont4.x / max(myD, 1.0), 2.0, 40.0);     // pens: a thin rim only; beach: the collar swells as a crest passes
 			float acc = 0.0;
+			// [omahawater, bug-14196] close to the eye the ring is wide and its eight taps are eight copies of the object's outline: where two
+			// of them overlapped (a leg at the surface) a hard-edged pale tile lay on the water beside it. Near the eye the ring is
+			// now bent and stretched by a fine pattern lying on the water, so its edge is ragged like foam. Bit 262144 = the old ring.
+			float rgN = beach ? smoothstep(7.0, 14.0, rpx) * HzmDbgOff(262144.0) : 0.0;
+			vec2  rgT = vec2(0.5);
+			if (rgN > 0.0)
+			{
+				rgT = vec2(texture2D(u_HzmFloeMap, P.xy / 23.0).g, texture2D(u_HzmFloeMap, P.yx / 17.0 + vec2(0.41, 0.13)).g);
+			}
+			float rgA = (rgT.x - 0.5) * 2.4 * rgN;
+			rpx *= 1.0 + (rgT.y - 0.65) * 1.1 * rgN;
 			for (int k = 0; k < 8; k++)
 			{
-				float ang = 0.7853982 * float(k) + 0.3;
+				float ang = 0.7853982 * float(k) + 0.3 + rgA;
 				vec2  nuv = suv + vec2(cos(ang), sin(ang)) * rpx * u_HzmCont3.zw;
 				// [omahawater] a tap off the screen fetched nothing (depth 0 = at the camera) and counted as an occluder: with
 				// the eye low over the water a pale frame ran along the bottom and side edges of the screen
