@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "g_local.h"
+#include "VehicleCollisionEntity.h"
 #include "g_utils.h"
 #include "ctype.h"
 #include "worldspawn.h"
@@ -960,6 +961,15 @@ qboolean KillBox(Entity *ent)
 
         if (!hit->inuse || (hit->entity == ent) || !hit->entity || (hit->entity == world)
             || (!hit->entity->edict->solid)) {
+            continue;
+        }
+
+        // HZM coop [bug-14200]: a vehicle that stands on or passes a spawn point (or its gun or collision box, which hand the
+        // hit on to it) is not cleared away by a player who spawns there: t3l2's tank and t2l2's truck were gone at once,
+        // mission failed for everybody
+        if (g_gametype->integer != GT_SINGLE_PLAYER && ent->IsSubclassOfPlayer()
+            && (hit->entity->IsSubclassOfVehicle() || hit->entity->IsSubclassOfVehicleTurretGun()
+                || hit->entity->isSubclassOf(VehicleCollisionEntity))) {
             continue;
         }
 
