@@ -4113,7 +4113,7 @@ void Actor::CoopSolidWatch(void)
     }
 
     if ((origin - s.last).length() > 64.0f) {
-        if (!IsDead() && !edict->s.parent && CoopSeenByPlayer()) {
+        if (!IsDead() && edict->s.parent == ENTITYNUM_NONE && CoopSeenByPlayer()) {
             gi.Printf(
                 "^~^~^ SOLIDWATCH SEEN ent=%d tn='%s' t=%d jumps from %.0f %.0f %.0f to %.0f %.0f %.0f\n",
                 entnum, targetname.c_str(), level.inttime, s.last[0], s.last[1], s.last[2], origin[0], origin[1], origin[2]

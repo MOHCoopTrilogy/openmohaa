@@ -100,7 +100,7 @@ static bool CoopBoxesMeet(const Actor *self, const Vector& vAt, const Entity *en
 // a living player or man whose body is really there
 static bool CoopIsBody(const Actor *self, Sentient *who)
 {
-    return who && who != self && !who->IsDead() && who->getSolidType() != SOLID_NOT && !who->edict->s.parent;
+    return who && who != self && !who->IsDead() && who->getSolidType() != SOLID_NOT && who->edict->s.parent == ENTITYNUM_NONE;
 }
 
 Sentient *Actor::CoopRescueBodyAt(const Vector& vAt)
