@@ -1523,10 +1523,10 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
             if (lvl >= 0 || !R_PshadowCharGate()) {
                 // P3: the stable cascades are RADIAL - admission by distance only (r_charShadowDist); the level cap
                 // would drop every soldier past cascade 1's radius
-                if (lvl < 0 || (!(tr.viewParms.flags & VPF_SUNSTABLE) && lvl > r_charShadowCascade->integer)) {
+                if (lvl < 0 || (!(tr.viewParms.flags & VPF_SUNSTABLE) && lvl > (R_OmahaShadowFar() > 0.0f ? 2 : r_charShadowCascade->integer))) {
                     return;
                 }
-                if (r_charShadowDist->value > 0.0f) {
+                if (r_charShadowDist->value > 0.0f && !(R_OmahaShadowFar() > 0.0f)) {     // [omahawater] there the range itself is the limit
                     vec3_t d;
                     VectorSubtract(ent->e.origin, tr.refdef.vieworg, d);
                     if (DotProduct(d, d) > r_charShadowDist->value * r_charShadowDist->value) {

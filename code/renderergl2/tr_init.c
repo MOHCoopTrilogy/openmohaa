@@ -218,6 +218,7 @@ cvar_t  *r_shadowCascadeZBias;
 // HZM gl2 real character shadows (see tr_local.h). r_charShadows is the master, default 0.
 cvar_t  *r_charShadows;
 cvar_t  *r_charShadowCascade;
+cvar_t  *r_hzmOmahaShadowFar;
 cvar_t  *r_charShadowDist;
 cvar_t  *r_charShadowLod;
 cvar_t  *r_charShadowBiasFactor;
@@ -1838,6 +1839,11 @@ void R_Register( void )
 	// while the sun direction is static, so admitting characters there would bake frozen
 	// silhouettes at their map-load positions. Do not default this to 3.
 	r_charShadowCascade = ri.Cvar_Get( "r_charShadowCascade", "1", CVAR_ARCHIVE );
+	// HZM coop [omahawater 2026-12-25, bug-14129] the Omaha maps keep the old sun shadows (the stable ones leave them alone),
+	// and with those a man casts a shadow only near the eye (232 units at r_shadowCascadeZFar 512): kneeling men farther off
+	// look as if they hang over the sand. > 0: on the Omaha maps only, how far the moving cascades reach, men included.
+	// Live, no restart. 0 = as shipped.
+	r_hzmOmahaShadowFar = ri.Cvar_Get( "r_hzmOmahaShadowFar", "0", 0 );
 
 	// Caster distance cap from the viewer, in world units. 0 = no cap.
 	r_charShadowDist = ri.Cvar_Get( "r_charShadowDist", "512", CVAR_ARCHIVE );
