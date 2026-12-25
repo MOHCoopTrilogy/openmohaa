@@ -1415,6 +1415,7 @@ public:
     int          CoopRescueMask(void);
     bool         CoopRescueFits(const Vector& vAt);
     float        CoopRescueWay(const Vector& vFrom, const Vector& vTo);
+    bool         CoopRescueWalk(const Vector& vFrom, const Vector& vTo);
     bool         CoopRescueGround(const Vector& vAt, float fRise, Vector& vOut);
     bool         CoopRescueSpot(const Vector& vDest, Vector& vSpot);
     // the rule round it, bug-13985 and bug-14044 - see actor_noclip.cpp

@@ -3952,6 +3952,50 @@ float Actor::CoopRescueWay(const Vector& vFrom, const Vector& vTo)
     return (tr.startsolid || tr.allsolid) ? 0.0f : tr.fraction;
 }
 
+// the same way on foot, along the ground: a staircase stops the straight sweep, although he only has to climb it (cellar of
+// Their Dying Breath: men waited on the stairs and held the player up, up to 48 s). Not on m3l1a: the low end of a leaning
+// obstacle would count as a stair there
+bool Actor::CoopRescueWalk(const Vector& vFrom, const Vector& vTo)
+{
+    const Vector vLift(0, 0, COOP_RESCUE_LIFT);
+    const Vector vTop(MAXS[0], MAXS[1], 94 - COOP_RESCUE_LIFT);
+    Vector       vGo = vTo - vFrom;
+    Vector       p   = vFrom;
+    float        fLeft;
+
+    if (!Q_stricmp(level.mapname.c_str(), "m3l1a")) {
+        return false;
+    }
+
+    vGo[2] = 0;
+    fLeft  = vGo.length();
+    if (fLeft > 512.0f) {
+        return false;
+    }
+    if (fLeft > 0) {
+        vGo *= 1.0f / fLeft;
+    }
+
+    while (fLeft > 0) {
+        const float  fStep = Q_min(fLeft, 12.0f);
+        const Vector vNext = p + vGo * fStep;
+        trace_t      tr;
+
+        tr = G_Trace(p + vLift, MINS, vTop, vNext + vLift, this, CoopRescueMask(), true, "Actor::CoopRescueWalk");
+        if (tr.startsolid || tr.allsolid || tr.fraction < 1.0f) {
+            return false;
+        }
+        tr = G_Trace(vNext + vLift, MINS, vTop, vNext - vLift, this, CoopRescueMask(), true, "Actor::CoopRescueWalk down");
+        if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f) {
+            return false; // no step, but a drop
+        }
+        p = tr.endpos;
+        fLeft -= fStep;
+    }
+
+    return fabs(p[2] - vTo[2]) <= COOP_RESCUE_LIFT;
+}
+
 // the ground his body comes to rest on at vAt, at most fRise above or 128 below that height
 bool Actor::CoopRescueGround(const Vector& vAt, float fRise, Vector& vOut)
 {
@@ -3987,7 +4031,7 @@ bool Actor::CoopRescueSpot(const Vector& vDest, Vector& vSpot)
     CoopRescueGround(vDest, 32, vEnd);
     bInside = !CoopRescueFits(origin);
 
-    if (CoopRescueFits(vEnd) && (bInside ? (vEnd - origin).length() <= 96.0f : CoopRescueWay(origin, vEnd) >= 1.0f)) {
+    if (CoopRescueFits(vEnd) && (bInside ? (vEnd - origin).length() <= 96.0f : CoopRescueWay(origin, vEnd) >= 1.0f || CoopRescueWalk(origin, vEnd))) {
         // nothing in the way but people: exactly as before
         vSpot = vDest;
         return true;
