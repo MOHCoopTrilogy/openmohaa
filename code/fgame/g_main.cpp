@@ -809,6 +809,16 @@ void G_RunFrame(int levelTime, int frameTime)
         level.setFrametime(frameTime);
         level.setTime(levelTime);
 
+        // HZM coop [sofix 2026-12-24] the exe raises the frame number once per loop pass, but a server that is behind runs
+        // several ticks in one pass. Every tag read in the later ticks (a gun held in the hand, a hit box) then came from
+        // the pose of the first: the gun stood still for two ticks and jumped 20 degrees in the third (bug-14145).
+        // The animations have moved on, so each tick asks for the pose again.
+        static int iLastSkelIndex = -1;
+        if (level.frame_skel_index == iLastSkelIndex) {
+            memset(level.skel_index, 0xff, sizeof(level.skel_index));
+        }
+        iLastSkelIndex = level.frame_skel_index;
+
         // HZM coop [2026-09-27] realistic lightning: publish a strike the script handed over (inert when none)
         G_HzmLtPublish(levelTime);
         G_HzmWindPublish(); // HZM coop [2026-11-24] the map's wind (PLAN 6b)
