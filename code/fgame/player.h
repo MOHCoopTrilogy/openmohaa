@@ -576,6 +576,10 @@ public:
     // HZM coop [user 08-02]: DBNO state published to the engine so turret/vehicle mount can
     // refuse a downed player. Mirrors the coop_setcover setter directly below.
     bool  m_bCoopDbno;
+    bool  m_bCoopDbnoHelped;     // [downed 2026-12-25] he is being revived (coop_setdbno 2): stays / turns on his back
+    bool  m_bCoopDbnoOneByOne;   // downed and loading a revolver round by round: that is done on the back
+    float m_fCoopDbnoArmT;       // pistol up until this time: fire, aim or a reload while downed
+    float m_fCoopDbnoPitch;      // eased share of the view pitch his spine takes while downed
     // HZM coop [user 2026-10-05] BLEED-OUT RING: the script's countdown, published on the player's own
     // entityState (beam_entnum, unused on ET_PLAYER) so the downed player AND teammates can draw it. See
     // Player::TickCoopBleed for the packing and the self-expiring lease.
@@ -843,6 +847,8 @@ public:
     qboolean CondAttackButtonPrimary(Conditional& condition);
     qboolean CondAttackButtonSecondary(Conditional& condition);
     qboolean CondCoopAds(Conditional& condition); // HZM coop - aim down sights (dedicated bind)
+    qboolean CondCoopDownedArmed(Conditional& condition);  // HZM coop - downed, pistol up
+    qboolean CondCoopDownedOnBack(Conditional& condition); // HZM coop - downed, has to lie on his back
     qboolean CondCoopDowned(Conditional& condition);    // HZM coop - down but not out (m_bCoopDbno)
     qboolean CondCoopCrouchSprint(Conditional& condition); // HZM coop - sprinting crouched, not sliding
     qboolean CondCoopSprinting(Conditional& condition); // HZM coop - sprinting this frame (legs statemap)

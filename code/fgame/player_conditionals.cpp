@@ -1082,6 +1082,18 @@ qboolean Player::CondCoopDowned(Conditional& condition)
     return m_bCoopDbno;
 }
 
+// HZM coop [downed 2026-12-25] he fired, aimed or reloaded within the last 1.5 s: the DBNO_AIM legs state
+qboolean Player::CondCoopDownedArmed(Conditional& condition)
+{
+    return (qboolean)(m_bCoopDbno && m_fCoopDbnoArmT > level.time);
+}
+
+// being revived, or loading a revolver: both start from the back pose, so a man on his belly rolls over first
+qboolean Player::CondCoopDownedOnBack(Conditional& condition)
+{
+    return (qboolean)(m_bCoopDbno && (m_bCoopDbnoHelped || m_bCoopDbnoOneByOne));
+}
+
 // HZM coop [user 2026-08-24] PRONE. The engine decides and guards (Player::TickCoopProne); the
 // STATEMAP owns height, pose and moveposflags, because `height prone` and `moveposflags prone` are
 // statemap commands. This condition is the single bridge between the two halves.
@@ -2368,6 +2380,8 @@ Condition<Player> Player::m_conditions[] = {
     {"ATTACK_SECONDARY_BUTTON",         &Player::CondAttackButtonSecondary   },
     {"COOP_RELOAD_VAR",                 &Player::CondCoopReloadVar           }, // HZM coop [stress reload] the picked reload variant
     {"COOP_ADS",                        &Player::CondCoopAds                 }, // HZM coop - aim down sights (dedicated bind), see CondCoopAds
+    {"COOP_DOWNED_ARMED",               &Player::CondCoopDownedArmed         }, // HZM coop - downed, pistol up
+    {"COOP_DOWNED_ONBACK",              &Player::CondCoopDownedOnBack        }, // HZM coop - downed, has to lie on his back
     {"COOP_DOWNED",                     &Player::CondCoopDowned              }, // HZM coop - down but not out
     {"COOP_CROUCH_SPRINT",              &Player::CondCoopCrouchSprint        }, // HZM coop - crouched sprint
     {"COOP_SPRINTING",                  &Player::CondCoopSprinting           }, // HZM coop - sprint state for the legs statemap

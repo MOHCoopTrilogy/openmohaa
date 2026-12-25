@@ -2622,6 +2622,10 @@ Player::Player()
     m_fCoopPeekFrac    = 0.0f;     // HZM coop - eased peek step-out fraction [216]
     m_bCoopGearLoop  = false; // HZM coop - gear rattle off
     m_bCoopDbno           = false;   // HZM coop [user 08-02]
+    m_bCoopDbnoHelped     = false;
+    m_bCoopDbnoOneByOne   = false;
+    m_fCoopDbnoArmT       = 0.0f;
+    m_fCoopDbnoPitch      = 0.0f;
     m_fCoopBleedLeft      = 0.0f;    // HZM coop [user 2026-10-05] bleed-out ring - player memory is not zeroed
     m_fCoopBleedTotal     = 0.0f;
     m_fCoopBleedStamp     = 0.0f;
@@ -6319,6 +6323,18 @@ void Player::ClientThink(void)
     // class of bug this codebase has already paid for twice (bugs 319 / 554).
     TickLimp();
     TickSprint();
+    // HZM coop [downed 2026-12-25] a downed man's pistol stays up for 1.5 s after the last shot, aim or reload (COOP_DOWNED_ARMED)
+    if (m_bCoopDbno) {
+        const char *pszTorso = currentState_Torso ? currentState_Torso->getName() : "";
+
+        m_bCoopDbnoOneByOne = !Q_stricmpn(pszTorso, "RELOAD_WEBLEY", 13) || !Q_stricmpn(pszTorso, "RELOAD_NAGANTREV", 16)
+                           || !Q_stricmpn(pszTorso, "RELOAD_M10", 10);
+        if ((last_ucmd.buttons & (BUTTON_ATTACKLEFT | BUTTON_COOPADS)) || !Q_stricmpn(pszTorso, "RELOAD_", 7)) {
+            m_fCoopDbnoArmT = level.time + 1.5f;
+        } else if (m_fCoopDbnoArmT > level.time + 1.5f) {
+            m_fCoopDbnoArmT = 0.0f; // the clock went back (map load)
+        }
+    }
     TickSlide(); // HZM coop - MUST follow TickSprint: it reads m_bCoopSprinting for THIS frame
     TickCoopNade(); // HZM coop - quick grenade (bind g "+coopnade")
     TickCoopCoverThrow(); // [coverlook2] cover throw pose: release at the hand's peak (after TickCoopNade asks for it)
@@ -14566,7 +14582,8 @@ void Player::EventCoopMarkWall(Event *ev)
 // a crawling player was previously able to man paks, cannons, flaks and MG42s.
 void Player::EventCoopSetDbno(Event *ev)
 {
-    m_bCoopDbno = ev->GetInteger(1) ? true : false;
+    m_bCoopDbno       = ev->GetInteger(1) ? true : false;
+    m_bCoopDbnoHelped = (ev->GetInteger(1) == 2); // [downed 2026-12-25] 2 = down and being revived
 
     // If they went down while already manning something, evict them.
     if (m_bCoopDbno) {
@@ -17959,6 +17976,20 @@ void Player::ApplyCoopBoneOffsets()
         // poses the spine from a STANDING animation and the correction needed jumps to tens of degrees.
         // edict->s.actionWeight is the engine's own 0..1 blend for exactly that slot (animate.cpp:762),
         // so it is 0 while the legs drive and ramps to 1 as the action takes the torso over.
+        // HZM coop [downed 2026-12-25] the view pitch bends the spine, and on a man lying down that folds him up off the ground.
+        // Pistol up: a third of it, at most 12 degrees; writhing or crawling: none. Eased, so the two never snap.
+        if (m_bCoopDbno) {
+            float fWant = (m_fCoopDbnoArmT > level.time) ? 0.33f : 0.0f;
+            float fEase = Q_clamp_float(level.frametime * 8.0f, 0.0f, 1.0f);
+
+            m_fCoopDbnoPitch += (fWant - m_fCoopDbnoPitch) * fEase;
+            vTorso[0] = Q_clamp_float(vTorso[0] * m_fCoopDbnoPitch, -12.0f, 12.0f);
+            vArms[0]  = Q_clamp_float(vArms[0] * m_fCoopDbnoPitch, -12.0f, 12.0f);
+            vHead[0]  = Q_clamp_float(vHead[0] * 0.5f, -20.0f, 20.0f);
+        } else {
+            m_fCoopDbnoPitch = 1.0f;
+        }
+
         if (bProne && (pProneSpine->value != 0.0f || pAct->value != 0.0f)) {
             // THIRD TIER, RELOAD ONLY.
             //
@@ -19623,6 +19654,19 @@ void Player::PostAnimate(void)
         if (name && pCRef->value > 1.0f && !Q_stricmpn(name, "coop_crouchsprint", 17)) {
             float hs   = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
             float rate = Q_clamp_float(hs / pCRef->value, 0.5f, 1.5f);
+            float t    = edict->s.frameInfo[slot].time + level.frametime * (rate - 1.0f);
+            edict->s.frameInfo[slot].time = (t < 0.0f) ? 0.0f : t;
+        }
+    }
+
+    // HZM coop [downed 2026-12-25] the downed man's crawl (belly, forward) and scoot (back, backward): 62.6 u/s at rate 1
+    if (m_bCoopDbno && edict->tiki && slot >= 0 && slot < MAX_FRAMEINFOS && edict->s.frameInfo[slot].weight > 0.0f
+        && !(animFlags[slot] & (ANIM_PAUSED | ANIM_SYNC)) && animtimes[slot] > 0.0f) {
+        const char *name = AnimName(slot);
+
+        if (name && (!Q_stricmp(name, "coop_dbno_drag") || !Q_stricmp(name, "coop_dbno_scoot"))) {
+            float hs   = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+            float rate = Q_clamp_float(hs / 62.6f, 0.3f, 2.5f);
             float t    = edict->s.frameInfo[slot].time + level.frametime * (rate - 1.0f);
             edict->s.frameInfo[slot].time = (t < 0.0f) ? 0.0f : t;
         }
