@@ -840,6 +840,7 @@ public:
     qboolean CondAttackButtonPrimary(Conditional& condition);
     qboolean CondAttackButtonSecondary(Conditional& condition);
     qboolean CondCoopAds(Conditional& condition); // HZM coop - aim down sights (dedicated bind)
+    qboolean CondCoopDowned(Conditional& condition);    // HZM coop - down but not out (m_bCoopDbno)
     qboolean CondCoopSprinting(Conditional& condition); // HZM coop - sprinting this frame (legs statemap)
     qboolean CondCoopProne(Conditional& condition);     // HZM coop - prone this frame (legs/torso statemap)
     qboolean CondCoopSupine(Conditional& condition);
