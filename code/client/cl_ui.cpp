@@ -5574,6 +5574,12 @@ qboolean CL_FinishedIntro(void)
     return cls.startStage == 0;
 }
 
+qboolean UI_LeftMainMenu(void) // [bug-14361] connecting, loading a map or in a game (cl_uiscene.cpp UI_SceneLoadCoverCheck)
+{
+    return cls.loading == SS_LOADING || cls.loading == SS_LOADING2
+        || (clc.state >= CA_CONNECTING && clc.state <= CA_ACTIVE);
+}
+
 // [user 2026-11-16, bug-11286] "intro screen and loading screen have two of the spinning icons. We just need one."
 // The launch memorial (UI_MemorialDraw) and the map loading screen (ui/loadingbar.txt hzm_loadmedal) each draw their
 // own turning medal; the menu-load veil (uiwinman.cpp UpdateViews) drew a second, centred one whenever the 3D menu's
