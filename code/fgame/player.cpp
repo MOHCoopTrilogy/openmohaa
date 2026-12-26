@@ -19615,6 +19615,11 @@ void Player::TickSlide()
 // advanced by the extra (mult / ref - 1) * frametime before the normal advance, so its cadence scales
 // with the speed. Only the CURRENT legs slot, and only a sprint clip, so the crossblend-out of the
 // previous state and every other clip are untouched. coop_sprintAnimRef 0 = off (native rate).
+//
+// [sprint 2026-12-25] The per-weapon clips and the two-hand clip follow the speed he REALLY does (weapon class, wounds,
+// slope, walls), so the feet stay put: played by the multiplier alone the new clips, which cover 312 u/s, ran 1.8 times too
+// fast for the 186 u/s of a Garand sprint. The two-hand clip covers 160 u/s, which is why the old rule fitted it. The
+// mine detector's clip (alert_sprint, 470 u/s) stays on the old rule: at its real speed it would run in slow motion.
 //====
 void Player::PostAnimate(void)
 {
@@ -19633,6 +19638,19 @@ void Player::PostAnimate(void)
         && animtimes[slot] > 0.0f) {
         const char *name = AnimName(slot);
         float       rate = Q_clamp_float(pSM->value / pRef->value, 0.75f, 1.5f);
+        float       covers = 0.0f; // u/s of the clip at rate 1
+
+        if (name && !Q_stricmp(name, "coop_sprint_2h")) {
+            covers = 160.0f;
+        } else if (name) {
+            static const char *const own[] = {"rifle", "smg", "mg", "mp40", "mp44", "shotgun", "bazooka", "pistol", "grenade"};
+            for (size_t i = 0; i < ARRAY_LEN(own) && !Q_stricmpn(name, "coop_sprint_", 12); i++) {
+                if (!Q_stricmp(name + 12, own[i])) { covers = 312.0f; break; }
+            }
+        }
+        if (covers > 0.0f) {
+            rate = Q_clamp_float(sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]) / covers, 0.3f, 1.6f);
+        }
 
         if (name && !Q_stricmpn(name, "coop_sprint", 11) && (rate > 1.001f || rate < 0.999f)) {
             float t = edict->s.frameInfo[slot].time + level.frametime * (rate - 1.0f);
@@ -19650,10 +19668,10 @@ void Player::PostAnimate(void)
         static cvar_t *pCRef = NULL;
         const char    *name  = AnimName(slot);
 
-        if (!pCRef) { pCRef = gi.Cvar_Get("coop_crouchSprintAnimRef", "321", CVAR_ARCHIVE); }
+        if (!pCRef) { pCRef = gi.Cvar_Get("coop_crouchSprintAnimRef", "160", CVAR_ARCHIVE); }
         if (name && pCRef->value > 1.0f && !Q_stricmpn(name, "coop_crouchsprint", 17)) {
             float hs   = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
-            float rate = Q_clamp_float(hs / pCRef->value, 0.5f, 1.5f);
+            float rate = Q_clamp_float(hs / pCRef->value, 0.3f, 1.6f);
             float t    = edict->s.frameInfo[slot].time + level.frametime * (rate - 1.0f);
             edict->s.frameInfo[slot].time = (t < 0.0f) ? 0.0f : t;
         }
