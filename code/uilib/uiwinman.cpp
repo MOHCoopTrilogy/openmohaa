@@ -279,6 +279,8 @@ void UIWindowManager::UpdateViews(void)
     }
 
     {   // [HZM attic-main] the dip between an attic camera move and a flat menu: a full-screen black veil over every menu
+        extern void UI_SceneLoadCoverCheck(void); // [bug-14361] a room's loading veil does not follow the client into the game
+        UI_SceneLoadCoverCheck();
         const float veilA = UIWidget::VeilAlphaNow();
 
         if (veilA >= 0.004f) {

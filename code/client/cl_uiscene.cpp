@@ -1842,6 +1842,8 @@ static void SceneBenchPump(void)
 static bool s_sceneBootAll = true;
 bool        s_sceneBgPending = true;
 static int  s_bgStart;
+static bool s_loadCoverUp;    // [bug-14361] the full veil belongs to a room that is still loading
+static bool s_loadCoverDrawn; // ... and that room was drawn in this frame
 
 // one loading step: this scene first, then every other one; returns what is left over all of them.
 // budgetMs 0 = exactly one model (the background pump)
@@ -2964,6 +2966,25 @@ int UI_SceneBootPump(int budgetMs)
     return left;
 }
 
+// [bug-14361] Only the room itself lifts its loading veil, in the draw after its last model. A client that connects or
+// loads a map before that (+connect, a console join, the memorial skipped or off) never draws the room again: the veil
+// stayed up, black over the whole game, until the menu came back. Called once a frame between the menus and the veil:
+// once the client is on its way into a game, a loading veil whose room was not drawn in this frame goes. A 3D menu
+// opened in the game draws every frame while it loads and keeps its veil; the `uiveil` dips never set s_loadCoverUp.
+// The load itself is left as it is: the room resumes it, behind a fresh veil, when it is drawn again.
+void UI_SceneLoadCoverCheck(void)
+{
+    const bool drawn = s_loadCoverDrawn;
+
+    s_loadCoverDrawn = false;
+    if (!s_loadCoverUp || drawn || !UI_LeftMainMenu()) {
+        return;
+    }
+    s_loadCoverUp = false;
+    UIWidget::VeilSnap(0.0f);
+    Com_Printf("^~^~^ MENULOAD cover lifted: the client left the menu before its room was loaded\n");
+}
+
 void UIScene3D::OnClick(Event *ev)
 {
     if (m_hover >= 0 && m_hover < m_hots.NumObjects() && !UIWidget::CamMoveActive()) {
@@ -2988,13 +3009,16 @@ void UIScene3D::Draw(void)
         s_sceneBgPending = left > 0;
         if (m_readyEpoch != s_sceneRendererEpoch || s_sceneBootAll) {
             UIWidget::VeilSnap(1.0f);
-            m_loadVeil = true;
+            m_loadVeil       = true;
+            s_loadCoverUp    = true;
+            s_loadCoverDrawn = true;
             return;
         }
         s_bgStart = Sys_Milliseconds();
         s_loadProgress = -1.0f;
         if (m_loadVeil) {
-            m_loadVeil = false;
+            m_loadVeil    = false;
+            s_loadCoverUp = false;
             UIWidget::VeilSnap(1.0f);
             UIWidget::VeilTo(0.0f, 0.3f);
         }
