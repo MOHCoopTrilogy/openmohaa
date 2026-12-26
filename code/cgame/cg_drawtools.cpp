@@ -1647,8 +1647,13 @@ void CG_DrawSpectatorView_ver_15()
     }
 
     if (!bOnTeam) {
-        cgi.Key_GetKeysForCommand("+attackprimary", &iKey1, &iKey2);
-        pszString = cgi.LV_ConvertString(va("Press Fire(%s) to join the battle!", CG_KeyText(iKey1)));
+        // HZM coop [.119, bug-14351] whoever is out of lives cannot join by firing: main.scr sets coop_lmsOut, CG_Init clears it
+        if (cgi.Cvar_Get("coop_lmsOut", "0", 0)->integer) {
+            pszString = cgi.LV_ConvertString("You are out until the mission restarts or the next one begins.");
+        } else {
+            cgi.Key_GetKeysForCommand("+attackprimary", &iKey1, &iKey2);
+            pszString = cgi.LV_ConvertString(va("Press Fire(%s) to join the battle!", CG_KeyText(iKey1)));
+        }
         fX        = (float)(cgs.glconfig.vidWidth
                      - cgi.UI_FontStringWidth(cgs.media.attackerFont, pszString, -1) * cgs.uiHiResScale[0])
            * 0.5;

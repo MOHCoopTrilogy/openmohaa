@@ -1116,6 +1116,7 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
         // HZM coop [user 2026-10-21] lobby-only binds (cg_coopfeed.c CG_DrawLobbyKeys): back to the in-game meaning on every map
         // change / reconnect; the lobby script sets them after this point
         cgi.Cvar_Set("coop_lbKeys", "0");
+        cgi.Cvar_Set("coop_lmsOut", "0"); // HZM coop [bug-14351] out of lives: set by main.scr, read in CG_DrawSpectatorView_ver_15
         cgi.Cvar_Set("coop_lbLoadout", "");
         cgi.Cvar_Set("coop_lbRecord", "");
         cgi.Cvar_Set("coop_padX", "reload");
