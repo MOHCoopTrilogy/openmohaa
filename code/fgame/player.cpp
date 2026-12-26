@@ -6941,8 +6941,14 @@ void Player::Think(void)
                         UserSelectWeapon(false);
                     }
                 } else if (m_fWeapSelectTime < level.time) {
+                    // HZM coop [.119, bug-14351] whoever is out of lives cannot pick a team until the mission restarts:
+                    // main.scr::lmsForceSpectatorHandle sets this variable, so fire does not open the team menu for them
+                    ScriptVariable *pOut = Vars()->GetVariable("coop_lmsOut");
+
                     m_fWeapSelectTime = level.time + 1.0;
-                    gi.SendServerCommand(edict - g_entities, "stufftext \"pushmenu_teamselect\"");
+                    if (!pOut || pOut->GetType() != VARIABLE_INTEGER || !pOut->intValue()) {
+                        gi.SendServerCommand(edict - g_entities, "stufftext \"pushmenu_teamselect\"");
+                    }
                 }
             }
             // Removed in 2.0
