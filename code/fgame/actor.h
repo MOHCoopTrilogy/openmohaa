@@ -692,6 +692,7 @@ public:
     float           m_fCoopStopDist;
     float           m_fCoopStopTime;
     float           m_fCoopGoalSpeed = 0.0f; // [bug-14256] the speed he had when he began to slow down at his goal
+    float           CoopDiscSpread(void); // [bug-14261] scatter factor of a disc soldier against a player
     void            EventCoopFlStop(Event *ev);
     void            EventCoopDevGrenade(Event *ev);
     void            EventCoopDevShot(Event *ev);
