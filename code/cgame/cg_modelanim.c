@@ -5469,7 +5469,8 @@ coopOthersDone:;
                 }
                 Q_strcat(fpsname, sizeof(fpsname), "_fps.tik");
 
-                hModel = cgi.R_RegisterModel(fpsname);
+                // (some uniforms have no arms: ask first, a failed registration prints an error)
+                hModel = cgi.FS_ReadFile(fpsname, NULL, qtrue) > 0 ? cgi.R_RegisterModel(fpsname) : 0;
                 if (hModel) {
                     cg.hPlayerFPSModelHandle = hModel;
                     cg.pPlayerFPSModel       = cgi.R_Model_GetHandle(hModel);
