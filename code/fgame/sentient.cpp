@@ -3666,6 +3666,9 @@ void Sentient::CoopGoreDeathKinetics(const Vector &pos, const Vector &dir, float
     if (CoopGoreTier() <= 0) {
         return; // [gore112] Gore Off keeps the head on (the same rule as CoopGoreTryDecapitate)
     }
+    if (CoopLimbBits() & 0x3000) {
+        return; // [bug-14367] cut at the neck or the waist: hiding the head surface would take the stump's cap away
+    }
     if (!pDec->integer || G_Random(100.0f) >= pChance->value) {
         return;
     }
@@ -4437,8 +4440,12 @@ void Sentient::CoopGoreTryDecapitate(int meansofdeath, Entity *inflictor, int lo
     if (!edict->tiki || !com_blood->integer) {
         return;
     }
-    if (CoopLimbBits() & 0x1000) {
-        return; // [dismember C3] split at the waist: the head left with the torso
+    if (CoopLimbBits() & (0x1000 | COOP_LIMB_NECKBIT)) {
+        // [dismember C3] split at the waist: the head left with the torso.
+        // [bug-14367] the head is off already: every pellet of a shotgun rolls, and the second one that won went on to the
+        // old head gib below, which hides the head surfaces - the neck stump with its cap is one of them - and throws a
+        // second head. One looked through the collar at the floor.
+        return;
     }
     if (!pOn) {
         pOn     = gi.Cvar_Get("coop_decap", "1", CVAR_ARCHIVE);
