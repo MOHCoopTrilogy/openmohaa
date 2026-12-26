@@ -5459,9 +5459,18 @@ coopOthersDone:;
                 char      fpsname[128];
 
                 COM_StripExtension(model.tiki->a->name, fpsname, sizeof(fpsname));
+                {
+                    // HZM coop [bug-14439] the hatless twin (<skin>_nohat, bug-1545) has no arms of its own: it wears the
+                    // sleeves of <skin>. Without this every uniform of the Armory got the US jacket of american_army.
+                    size_t iLen = strlen(fpsname);
+                    if (iLen > 6 && !Q_stricmp(fpsname + iLen - 6, "_nohat")) {
+                        fpsname[iLen - 6] = 0;
+                    }
+                }
                 Q_strcat(fpsname, sizeof(fpsname), "_fps.tik");
 
-                hModel = cgi.R_RegisterModel(fpsname);
+                // (some uniforms have no arms: ask first, a failed registration prints an error)
+                hModel = cgi.FS_ReadFile(fpsname, NULL, qtrue) > 0 ? cgi.R_RegisterModel(fpsname) : 0;
                 if (hModel) {
                     cg.hPlayerFPSModelHandle = hModel;
                     cg.pPlayerFPSModel       = cgi.R_Model_GetHandle(hModel);
