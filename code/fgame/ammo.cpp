@@ -157,7 +157,8 @@ Ammo::Ammo()
 
 void Ammo::setAmount(int a)
 {
-    amount = a;
+    // HZM coop [2026-12-26, bug-14442] never below zero: a count of -1 made the grenades unusable
+    amount = a < 0 ? 0 : a;
 
     if ((maxamount > 0) && (amount > maxamount)) {
         amount = maxamount;

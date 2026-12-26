@@ -4528,6 +4528,33 @@ void Weapon::AddStartItem(Event *ev)
     m_startItems.AddObject(ev->GetString(1));
 }
 
+/*
+HZM coop [2026-12-26, bug-14442] A GUN BRINGS NO GRENADES IN COOP. The gun tiks of the multiplayer campaigns carry
+"additionalstartammo grenade N" and "smokegrenade N": the grenades that belong to the gun's kit in a match. In coop
+the kit, the crates and the resupply hand out grenades. The script took a gun's grenades back by adding six and
+removing six again; the six up stop at the maximum of five, the six down do not, and everyone who carried German
+grenades was left with a count of -1 and could not throw one.
+Every nation's grenade is one of these three types (agrenade = the US frag and the Mills of the campaigns, grenade =
+all the others, smokegrenade = all smoke). Grenades themselves and a gun's own ammunition are not touched.
+No test of g_gametype: the kit is handed out while the script has it at 0.
+*/
+static bool HZM_CoopGunBringsNoGrenades(const Weapon *pWeapon, const str& type, Entity *pOwner)
+{
+    ScriptVariable *pCoop;
+
+    if (!pOwner || !pOwner->IsSubclassOfPlayer() || !level.vars) {
+        return false;
+    }
+    if (str::icmp(type, "grenade") && str::icmp(type, "agrenade") && str::icmp(type, "smokegrenade")) {
+        return false;
+    }
+    if (pWeapon->GetWeaponClass() & WEAPON_CLASS_GRENADE) {
+        return false;
+    }
+    pCoop = level.vars->GetVariable("coop_mainScriptLoaded");
+    return pCoop && pCoop->GetType() != VARIABLE_NONE;
+}
+
 //======================
 //Weapon::GiveStartingAmmoToOwner
 //======================
@@ -4572,7 +4599,7 @@ void Weapon::GiveStartingAmmoToOwner(Event *ev)
             const str& type            = m_additionalStartAmmoTypes.ObjectAt(i);
             int        startAmmoAmount = m_additionalStartAmmoAmounts.ObjectAt(i);
 
-            if (type.length() && startAmmoAmount) {
+            if (type.length() && startAmmoAmount && !HZM_CoopGunBringsNoGrenades(this, type, owner)) {
                 owner->GiveAmmo(type, startAmmoAmount);
             }
         }
