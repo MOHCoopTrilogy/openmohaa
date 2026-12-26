@@ -6575,15 +6575,31 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
 
             VectorCopy(origin, from);
             VectorCopy(origin, to);
-            to[2] -= drop;
+            to[2] -= drop + 7.0f; // the 7 it keeps, so that it settles there without a step
 
             CG_Trace(&tr, from, vec3_origin, vec3_origin, to, cg.snap->ps.clientNum,
                      MASK_CAMERASOLID, qfalse, qfalse, "DbnoEyeDrop");
             if (tr.fraction < 1.0f) {
-                // back off a hair so the eye sits just short of the plane, never coplanar with it
-                drop *= tr.fraction;
-                drop -= 2.0f;
+                // stay 7 above the plane [downed 2026-12-25]: at 2 the ground in the lower half of the picture was
+                // nearer than r_znear (4) and cut away, and what was left of it ran through the pistol
+                drop = (drop + 7.0f) * tr.fraction - 7.0f;
                 if (drop < 0.0f) { drop = 0.0f; }
+                // no room for that under something low: 5 clear of it (more than r_znear), but never under the old 2
+                {
+                    float floorZ = tr.endpos[2], eyeZ = origin[2] - drop, topZ;
+
+                    VectorCopy(origin, from);
+                    from[2] = floorZ + 1.0f;
+                    VectorCopy(from, to);
+                    to[2] = eyeZ + 5.0f;
+                    CG_Trace(&tr, from, vec3_origin, vec3_origin, to, cg.snap->ps.clientNum,
+                             MASK_CAMERASOLID, qfalse, qfalse, "DbnoEyeRoom");
+                    if (tr.fraction < 1.0f && !tr.startsolid) {
+                        topZ = tr.endpos[2] - 5.0f;
+                        if (topZ < floorZ + 2.0f) { topZ = floorZ + 2.0f; }
+                        if (topZ < eyeZ) { drop += eyeZ - topZ; }
+                    }
+                }
             }
         }
 
