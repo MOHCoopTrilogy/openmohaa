@@ -380,6 +380,9 @@ public:
     int   m_iCoopReloadVar;   // HZM coop [stress reload] the reload variant picked at the torso state entry: 0 calm, 1 stress, 2 mishap
     int   m_iCoopSuppHits;    // near-miss events since the last probe print
     bool  m_bCoopSprinting;
+    bool  m_bCoopCrouchSprint;   // [crouch sprint 2026-12-25] sprinting while already crouched (set in TickSprint)
+    bool  m_bCoopSprintUpright;  // upright sprint with the crouch key up when he last stood on the ground: a press now is a slide
+    bool  m_bCoopSlideArm;       // the crouch key went down out of an upright sprint and is still held
     // HZM coop [bug-3372] EXHAUSTION LATCH: set the moment the pool hits 0, cleared only once it has
     // refilled to coop_sprintReArm AND the sprint key has been released since - so an empty pool ends the
     // sprint state (3P SPRINT_FORWARD, 1P gun-lower) instead of flapping at 0 while Shift is held.
@@ -573,6 +576,12 @@ public:
     // HZM coop [user 08-02]: DBNO state published to the engine so turret/vehicle mount can
     // refuse a downed player. Mirrors the coop_setcover setter directly below.
     bool  m_bCoopDbno;
+    bool  m_bCoopReviveSafe;     // [getup 2026-12-25] no damage while he gets up
+    int   m_iCoopReviveSafeWas;  // what takedamage is afterwards
+    bool  m_bCoopDbnoHelped;     // [downed 2026-12-25] he is being revived (coop_setdbno 2): stays / turns on his back
+    bool  m_bCoopDbnoOneByOne;   // downed and loading a revolver round by round: that is done on the back
+    float m_fCoopDbnoArmT;       // pistol up until this time: fire, aim or a reload while downed
+    float m_fCoopDbnoPitch;      // eased share of the view pitch his spine takes while downed
     // HZM coop [user 2026-10-05] BLEED-OUT RING: the script's countdown, published on the player's own
     // entityState (beam_entnum, unused on ET_PLAYER) so the downed player AND teammates can draw it. See
     // Player::TickCoopBleed for the packing and the self-expiring lease.
@@ -840,6 +849,10 @@ public:
     qboolean CondAttackButtonPrimary(Conditional& condition);
     qboolean CondAttackButtonSecondary(Conditional& condition);
     qboolean CondCoopAds(Conditional& condition); // HZM coop - aim down sights (dedicated bind)
+    qboolean CondCoopDownedArmed(Conditional& condition);  // HZM coop - downed, pistol up
+    qboolean CondCoopDownedOnBack(Conditional& condition); // HZM coop - downed, has to lie on his back
+    qboolean CondCoopDowned(Conditional& condition);    // HZM coop - down but not out (m_bCoopDbno)
+    qboolean CondCoopCrouchSprint(Conditional& condition); // HZM coop - sprinting crouched, not sliding
     qboolean CondCoopSprinting(Conditional& condition); // HZM coop - sprinting this frame (legs statemap)
     qboolean CondCoopProne(Conditional& condition);     // HZM coop - prone this frame (legs/torso statemap)
     qboolean CondCoopSupine(Conditional& condition);
@@ -1421,6 +1434,8 @@ public:
     bool  IsInvulnerable();
     void  CancelInvulnerable();
     void  NoDamageEvent(Event *ev); // bug-14281
+    void  TakeDamageEvent(Event *ev);     // [getup 2026-12-25]
+    void  EventCoopReviveSafe(Event *ev); // [getup 2026-12-25] coop_revivesafe
     void  InitInvulnerable();
     void  TickTeamSpawn();
     bool  ShouldForceSpectatorOnDeath() const;

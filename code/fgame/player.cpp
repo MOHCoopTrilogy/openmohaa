@@ -1482,6 +1482,14 @@ Event EV_Player_CoopSetDbno // HZM coop - DBNO state [user 08-02]
      "active",
      "HZM coop - publish DBNO (down-but-not-out) state to the engine so turret mount can refuse it"
 );
+Event EV_Player_CoopReviveSafe // HZM coop [getup 2026-12-25]
+(
+    "coop_revivesafe",
+     EV_DEFAULT,
+     "i",
+     "active",
+     "HZM coop - no damage while a revived player gets up; 0 puts back whatever a script or the spawn timer wanted meanwhile"
+);
 Event EV_Player_CoopSetBleed // HZM coop [user 2026-10-05] - bleed-out ring
 (
     "coop_setbleed",
@@ -2156,6 +2164,8 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Pain,                            &Player::Pain                         },
     {&EV_Killed,                          &Player::Killed                       },
     {&EV_NoDamage,                        &Player::NoDamageEvent                },
+    {&EV_TakeDamage,                      &Player::TakeDamageEvent              },
+    {&EV_Player_CoopReviveSafe,           &Player::EventCoopReviveSafe          }, // HZM coop [getup 2026-12-25]
     {&EV_GotKill,                         &Player::GotKill                      },
     {&EV_Player_TestThread,               &Player::TestThread                   },
     {&EV_Player_PowerupTimer,             &Player::SetPowerupTimer              },
@@ -2433,6 +2443,9 @@ Player::Player()
     m_iCoopReloadVar  = 0;
     m_iCoopSuppHits   = 0;
     m_bCoopSprinting  = false;
+    m_bCoopCrouchSprint   = false;
+    m_bCoopSprintUpright  = false;
+    m_bCoopSlideArm       = false;
     m_bCoopSprintSpent    = false;
     m_bCoopSprintSpentRel = true;
     m_fCoopSprintProbeTime = 0.0f;
@@ -2620,6 +2633,12 @@ Player::Player()
     m_fCoopPeekFrac    = 0.0f;     // HZM coop - eased peek step-out fraction [216]
     m_bCoopGearLoop  = false; // HZM coop - gear rattle off
     m_bCoopDbno           = false;   // HZM coop [user 08-02]
+    m_bCoopDbnoHelped     = false;
+    m_bCoopReviveSafe     = false;   // [getup 2026-12-25]
+    m_iCoopReviveSafeWas  = DAMAGE_AIM;
+    m_bCoopDbnoOneByOne   = false;
+    m_fCoopDbnoArmT       = 0.0f;
+    m_fCoopDbnoPitch      = 0.0f;
     m_fCoopBleedLeft      = 0.0f;    // HZM coop [user 2026-10-05] bleed-out ring - player memory is not zeroed
     m_fCoopBleedTotal     = 0.0f;
     m_fCoopBleedStamp     = 0.0f;
@@ -3029,6 +3048,7 @@ void Player::InitState(void)
     pain_type     = MOD_NONE;
     pain_location = -2;
     takedamage    = DAMAGE_AIM;
+    m_bCoopReviveSafe = false; // [getup 2026-12-25] a new life
     deadflag      = DEAD_NO;
     flags &= ~FL_TEAMSLAVE;
     flags |= (FL_POSTTHINK | FL_THINK | FL_DIE_EXPLODE | FL_BLOOD);
@@ -5208,6 +5228,20 @@ void Player::ClientMove(usercmd_t *ucmd)
             client->ps.speed = (float)client->ps.speed * sv_crouchspeedmult->value;
         }
 
+        // HZM coop [crouch sprint 2026-12-25, user "keep the other sprint for sprinting while crouched ... add it"]
+        // coop_crouchSprintSpeed = share of the upright sprint speed, in place of the crouch multiplier: 0.74 is about
+        // 260 u/s where the upright sprint does 350. Never below the crouch run, never above the sprint. It goes out in
+        // ps.speed like every other row here, so the client predicts the same speed.
+        if (m_bCoopCrouchSprint && !m_bCoopSliding && (m_iMovePosFlags & MPF_POSITION_CROUCHING)) {
+            static cvar_t *pCSpd = NULL;
+            float          fCs, fCr = sv_crouchspeedmult->value;
+            if (!pCSpd) { pCSpd = gi.Cvar_Get("coop_crouchSprintSpeed", "0.74", CVAR_ARCHIVE); }
+            fCs = pCSpd->value;
+            if (fCs < fCr) { fCs = fCr; }
+            if (fCs > 1.0f) { fCs = 1.0f; }
+            if (fCr > 0.01f) { client->ps.speed = (float)client->ps.speed * (fCs / fCr); }
+        }
+
         // HZM coop [user 2026-08-24] SLIDE SPEED. Placed immediately AFTER the crouch multiplier
         // deliberately: a slide IS a crouched state, so without this the crouch penalty would be exactly
         // the thing the slide exists to carry you through. Everything downstream (dmspeedmult, the
@@ -6303,6 +6337,18 @@ void Player::ClientThink(void)
     // class of bug this codebase has already paid for twice (bugs 319 / 554).
     TickLimp();
     TickSprint();
+    // HZM coop [downed 2026-12-25] a downed man's pistol stays up for 1.5 s after the last shot, aim or reload (COOP_DOWNED_ARMED)
+    if (m_bCoopDbno) {
+        const char *pszTorso = currentState_Torso ? currentState_Torso->getName() : "";
+
+        m_bCoopDbnoOneByOne = !Q_stricmpn(pszTorso, "RELOAD_WEBLEY", 13) || !Q_stricmpn(pszTorso, "RELOAD_NAGANTREV", 16)
+                           || !Q_stricmpn(pszTorso, "RELOAD_M10", 10);
+        if ((last_ucmd.buttons & (BUTTON_ATTACKLEFT | BUTTON_COOPADS)) || !Q_stricmpn(pszTorso, "RELOAD_", 7)) {
+            m_fCoopDbnoArmT = level.time + 1.5f;
+        } else if (m_fCoopDbnoArmT > level.time + 1.5f) {
+            m_fCoopDbnoArmT = 0.0f; // the clock went back (map load)
+        }
+    }
     TickSlide(); // HZM coop - MUST follow TickSprint: it reads m_bCoopSprinting for THIS frame
     TickCoopNade(); // HZM coop - quick grenade (bind g "+coopnade")
     TickCoopCoverThrow(); // [coverlook2] cover throw pose: release at the hand's peak (after TickCoopNade asks for it)
@@ -8631,7 +8677,9 @@ void Player::DamageFeedback(void)
         damage_blend += (damage_blood / realcount) * bcolor;
     }
 
-    if (g_target_game >= target_game_e::TG_MOHTA) {
+    // HZM coop [downed 2026-12-25] no pain clip for a man who is down: he counts as crouched, so every hit stood the whole
+    // body up on its knees (pistol_crouch_hit_back) for over a second. Sound, view kick, blood and damage are untouched.
+    if (g_target_game >= target_game_e::TG_MOHTA && !m_bCoopDbno) {
         //
         // Since 2.0: Try to find and play pain animation
         //
@@ -14550,10 +14598,18 @@ void Player::EventCoopMarkWall(Event *ev)
 // a crawling player was previously able to man paks, cannons, flaks and MG42s.
 void Player::EventCoopSetDbno(Event *ev)
 {
-    m_bCoopDbno = ev->GetInteger(1) ? true : false;
+    m_bCoopDbno       = ev->GetInteger(1) ? true : false;
+    m_bCoopDbnoHelped = (ev->GetInteger(1) == 2); // [downed 2026-12-25] 2 = down and being revived
 
     // If they went down while already manning something, evict them.
     if (m_bCoopDbno) {
+        // the flinch of the hit that put him down must not go on over the collapse
+        if (m_fPainBlend != 0) {
+            StopAnimating(ANIMSLOT_PAIN);
+            edict->s.frameInfo[ANIMSLOT_PAIN].weight = 0;
+            m_fPainBlend                             = 0;
+            animdone_Pain                            = false;
+        }
         RemoveFromVehiclesAndTurrets();
     }
     if (!m_bCoopDbno) {
@@ -15939,6 +15995,11 @@ void Player::TickCoopProne()
     // [spec A9] a leftover from the first elapsed-time design assigned level.time into what is
     // now a SECONDS accumulator - on a zero-length frame that poisoned the hold with a huge
     // timestamp and entered prone instantly. The accumulator needs no seeding; deleted.
+    // HZM coop [crouch sprint 2026-12-25] crouch held together with the sprint key and forward is the crouched sprint, not a
+    // request to lie down: the hold only counts from the moment that ends
+    if (m_bCoopCrouchSprint && m_fCoopCrouchHeld != 0.0f) {
+        m_fCoopCrouchHeld = level.time;
+    }
     if (m_fCoopCrouchHeld != 0.0f && (level.time - m_fCoopCrouchHeld) >= pHold->value) {
         // [bug-3560] THE HOLD HAS MATURED: this is a prone REQUEST, and from here it is either
         // granted, or it WAITS with a named reason. A waiting request stays armed while the key is
@@ -17938,6 +17999,20 @@ void Player::ApplyCoopBoneOffsets()
         // poses the spine from a STANDING animation and the correction needed jumps to tens of degrees.
         // edict->s.actionWeight is the engine's own 0..1 blend for exactly that slot (animate.cpp:762),
         // so it is 0 while the legs drive and ramps to 1 as the action takes the torso over.
+        // HZM coop [downed 2026-12-25] the view pitch bends the spine, and on a man lying down that folds him up off the ground.
+        // Pistol up: a third of it, at most 12 degrees; writhing or crawling: none. Eased, so the two never snap.
+        if (m_bCoopDbno) {
+            float fWant = (m_fCoopDbnoArmT > level.time) ? 0.33f : 0.0f;
+            float fEase = Q_clamp_float(level.frametime * 8.0f, 0.0f, 1.0f);
+
+            m_fCoopDbnoPitch += (fWant - m_fCoopDbnoPitch) * fEase;
+            vTorso[0] = Q_clamp_float(vTorso[0] * m_fCoopDbnoPitch, -12.0f, 12.0f);
+            vArms[0]  = Q_clamp_float(vArms[0] * m_fCoopDbnoPitch, -12.0f, 12.0f);
+            vHead[0]  = Q_clamp_float(vHead[0] * 0.5f, -20.0f, 20.0f);
+        } else {
+            m_fCoopDbnoPitch = 1.0f;
+        }
+
         if (bProne && (pProneSpine->value != 0.0f || pAct->value != 0.0f)) {
             // THIRD TIER, RELOAD ONLY.
             //
@@ -19489,6 +19564,26 @@ void Player::TickSlide()
     if (!pCool) { pCool = gi.Cvar_Get("coop_slideCooldown", "1.2", CVAR_ARCHIVE); }
     if (!pCost) { pCost = gi.Cvar_Get("coop_slideStamina", "0.55", CVAR_ARCHIVE); }
 
+    // HZM coop [crouch sprint 2026-12-25] a slide needs the crouch key pressed OUT OF an upright sprint. The test below only
+    // asked "sprinting and crouch held", which also threw a man who was already crouched into a slide the moment he pressed
+    // the sprint key. The press arms it (kept while airborne: sprint, jump, crouch, land = slide, as before); letting go or
+    // ending the sprint disarms it, and so does a refusal on the ground (cooldown, stamina): that press is a crouch now.
+    {
+        static cvar_t *pCrSpr = NULL;
+        bool           bDown  = (last_ucmd.upmove < 0);
+        if (!pCrSpr) { pCrSpr = gi.Cvar_Get("coop_crouchSprint", "1", CVAR_ARCHIVE); }
+        if (bDown && m_bCoopSprintUpright && m_bCoopSprinting) { m_bCoopSlideArm = true; }
+        if (!bDown || !m_bCoopSprinting) { m_bCoopSlideArm = false; }
+        if (!pCrSpr->integer) { m_bCoopSlideArm = true; } // off: the old rule
+        // Judged on the ground, by the hull (54 / 60 = crouched), and kept while airborne: a running jump carries
+        // MPF_POSITION_CROUCHING (JUMP_FORWARD_RUN) and falls with the low hull (FALL_DUCKED_WANT_STAND).
+        if (!m_bCoopSprinting) {
+            m_bCoopSprintUpright = false;
+        } else if (groundentity) {
+            m_bCoopSprintUpright = (!bDown && maxs.z > 70.0f);
+        }
+    }
+
     // Exit is tested BEFORE entry, so a slide ending this frame cannot also re-enter on the same tick.
     if (m_bCoopSliding) {
         if (m_fCoopSlideEnd <= level.time || deadflag || !groundentity || m_pVehicle || m_pTurret
@@ -19503,7 +19598,8 @@ void Player::TickSlide()
                 static cvar_t *pS2P = NULL, *pHoldS = NULL;
                 if (!pS2P)   { pS2P   = gi.Cvar_Get("coop_slideToProne", "1", CVAR_ARCHIVE); }
                 if (!pHoldS) { pHoldS = gi.Cvar_Get("coop_proneHold", "0.35", CVAR_ARCHIVE); }
-                if (pS2P->integer) {
+                // [crouch sprint] sprint still held as well: he comes out of the slide running, not lying down
+                if (pS2P->integer && !m_bCoopCrouchSprint) {
                     m_fCoopCrouchHeld = level.time - pHoldS->value; // timestamp model: already satisfied
                 }
             }
@@ -19527,7 +19623,7 @@ void Player::TickSlide()
     // ever reversed this silently reads a stale frame and the slide fires a tick late.
     // Wounded is excluded for the same reason sprint excludes it (bugs 1291/1324): a limping player who
     // could still slide would be faster hurt than healthy.
-    if (m_bCoopSprinting && bCrouch && groundentity && !deadflag && !m_pVehicle && !m_pTurret
+    if (m_bCoopSprinting && bCrouch && m_bCoopSlideArm && groundentity && !deadflag && !m_pVehicle && !m_pTurret
         && !m_bCoopWounded && level.time >= m_fCoopSlideNext && m_fCoopStamina >= pCost->value) {
         float dur = (pDur->value > 0.05f) ? pDur->value : 0.75f;
 
@@ -19537,6 +19633,7 @@ void Player::TickSlide()
         m_fCoopStamina -= pCost->value;
         if (m_fCoopStamina < 0.0f) { m_fCoopStamina = 0.0f; }
     }
+    if (groundentity) { m_bCoopSlideArm = false; } // used, or refused on the ground
 }
 
 //====
@@ -19547,6 +19644,11 @@ void Player::TickSlide()
 // advanced by the extra (mult / ref - 1) * frametime before the normal advance, so its cadence scales
 // with the speed. Only the CURRENT legs slot, and only a sprint clip, so the crossblend-out of the
 // previous state and every other clip are untouched. coop_sprintAnimRef 0 = off (native rate).
+//
+// [sprint 2026-12-25] The per-weapon clips and the two-hand clip follow the speed he REALLY does (weapon class, wounds,
+// slope, walls), so the feet stay put: played by the multiplier alone the new clips, which cover 312 u/s, ran 1.8 times too
+// fast for the 186 u/s of a Garand sprint. The two-hand clip covers 160 u/s, which is why the old rule fitted it. The
+// mine detector's clip (alert_sprint, 470 u/s) stays on the old rule: at its real speed it would run in slow motion.
 //====
 void Player::PostAnimate(void)
 {
@@ -19565,6 +19667,19 @@ void Player::PostAnimate(void)
         && animtimes[slot] > 0.0f) {
         const char *name = AnimName(slot);
         float       rate = Q_clamp_float(pSM->value / pRef->value, 0.75f, 1.5f);
+        float       covers = 0.0f; // u/s of the clip at rate 1
+
+        if (name && !Q_stricmp(name, "coop_sprint_2h")) {
+            covers = 160.0f;
+        } else if (name) {
+            static const char *const own[] = {"rifle", "smg", "mg", "mp40", "mp44", "shotgun", "bazooka", "pistol", "grenade"};
+            for (size_t i = 0; i < ARRAY_LEN(own) && !Q_stricmpn(name, "coop_sprint_", 12); i++) {
+                if (!Q_stricmp(name + 12, own[i])) { covers = 312.0f; break; }
+            }
+        }
+        if (covers > 0.0f) {
+            rate = Q_clamp_float(sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]) / covers, 0.3f, 1.6f);
+        }
 
         if (name && !Q_stricmpn(name, "coop_sprint", 11) && (rate > 1.001f || rate < 0.999f)) {
             float t = edict->s.frameInfo[slot].time + level.frametime * (rate - 1.0f);
@@ -19572,6 +19687,35 @@ void Player::PostAnimate(void)
             // no wrap here: Animate::PostAnimate's own advance wraps the loop, raises ANIM_FINISHED and
             // takes the root-motion delta across the boundary exactly as it does at native rate
             edict->s.frameInfo[slot].time = t;
+        }
+    }
+
+    // HZM coop [crouch sprint 2026-12-25] coop_crouchsprint* clips: authored for coop_crouchSprintAnimRef u/s at rate 1, played
+    // at the speed he really does (weapon class, slope, walls), so the feet stay put. Own prefix: the rule above skips them.
+    if (m_bCoopCrouchSprint && edict->tiki && slot >= 0 && slot < MAX_FRAMEINFOS && edict->s.frameInfo[slot].weight > 0.0f
+        && !(animFlags[slot] & (ANIM_PAUSED | ANIM_SYNC)) && animtimes[slot] > 0.0f) {
+        static cvar_t *pCRef = NULL;
+        const char    *name  = AnimName(slot);
+
+        if (!pCRef) { pCRef = gi.Cvar_Get("coop_crouchSprintAnimRef", "160", CVAR_ARCHIVE); }
+        if (name && pCRef->value > 1.0f && !Q_stricmpn(name, "coop_crouchsprint", 17)) {
+            float hs   = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+            float rate = Q_clamp_float(hs / pCRef->value, 0.3f, 1.6f);
+            float t    = edict->s.frameInfo[slot].time + level.frametime * (rate - 1.0f);
+            edict->s.frameInfo[slot].time = (t < 0.0f) ? 0.0f : t;
+        }
+    }
+
+    // HZM coop [downed 2026-12-25] the downed man's crawl (belly, forward) and scoot (back, backward): 62.6 u/s at rate 1
+    if (m_bCoopDbno && edict->tiki && slot >= 0 && slot < MAX_FRAMEINFOS && edict->s.frameInfo[slot].weight > 0.0f
+        && !(animFlags[slot] & (ANIM_PAUSED | ANIM_SYNC)) && animtimes[slot] > 0.0f) {
+        const char *name = AnimName(slot);
+
+        if (name && (!Q_stricmp(name, "coop_dbno_drag") || !Q_stricmp(name, "coop_dbno_scoot"))) {
+            float hs   = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+            float rate = Q_clamp_float(hs / 62.6f, 0.3f, 2.5f);
+            float t    = edict->s.frameInfo[slot].time + level.frametime * (rate - 1.0f);
+            edict->s.frameInfo[slot].time = (t < 0.0f) ? 0.0f : t;
         }
     }
 
@@ -19735,6 +19879,15 @@ void Player::TickSprint()
                 m_fCoopStamina += dt * regen;
                 if (m_fCoopStamina > maxStam) { m_fCoopStamina = maxStam; }
             }
+        }
+
+        // HZM coop [crouch sprint 2026-12-25] already crouched, then sprint key + forward: the same sprint (stamina, no fire,
+        // everything that ends it) at the crouch, legs state CROUCH_SPRINT, crouch hull. coop_crouchSprint 0 = as before.
+        {
+            static cvar_t *pCS = NULL;
+            if (!pCS) { pCS = gi.Cvar_Get("coop_crouchSprint", "1", CVAR_ARCHIVE); }
+            m_bCoopCrouchSprint = (m_bCoopSprinting && pCS->integer && !m_bCoopDbno && !m_bCoopProne
+                                   && (m_iMovePosFlags & MPF_POSITION_CROUCHING));
         }
 
         // HZM coop - GEAR RATTLE: a soft equipment-rattle loop rides the sprint state (3D on the player,
@@ -21892,7 +22045,11 @@ void Player::TickInvulnerable()
 void Player::SetVulnerable()
 {
     if (IsInvulnerable()) {
-        takedamage              = DAMAGE_AIM;
+        if (m_bCoopReviveSafe) {
+            m_iCoopReviveSafeWas = DAMAGE_AIM;
+        } else {
+            takedamage = DAMAGE_AIM;
+        }
         m_fLastInvulnerableTime = 0;
     }
 }
@@ -21909,7 +22066,33 @@ void Player::NoDamageEvent(Event *ev)
 {
     m_fLastInvulnerableTime      = 0;
     m_iInvulnerableTimeRemaining = -1;
+    m_iCoopReviveSafeWas         = DAMAGE_NO;
     Entity::NoDamageEvent(ev);
+}
+
+// HZM coop [getup 2026-12-25] a revived player takes no damage until he can move (dbno.scr::dbno_getup). Kept apart from
+// nodamage / takedamage: a ride, a finale or a spawn protection may switch those before or during the get-up. What they
+// asked for last is remembered here and holds from the end of the get-up on.
+void Player::TakeDamageEvent(Event *ev)
+{
+    if (m_bCoopReviveSafe) {
+        m_iCoopReviveSafeWas = DAMAGE_YES;
+        return;
+    }
+    Entity::TakeDamageEvent(ev);
+}
+
+void Player::EventCoopReviveSafe(Event *ev)
+{
+    bool bOn = ev->GetInteger(1) != 0 && !IsDead() && !IsSpectator();
+
+    if (bOn && !m_bCoopReviveSafe) {
+        m_iCoopReviveSafeWas = takedamage;
+        takedamage           = DAMAGE_NO;
+    } else if (!bOn && m_bCoopReviveSafe && !IsDead() && !IsSpectator()) {
+        takedamage = (damage_t)m_iCoopReviveSafeWas;
+    }
+    m_bCoopReviveSafe = bOn;
 }
 
 void Player::CancelInvulnerable()
