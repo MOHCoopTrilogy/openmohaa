@@ -6632,7 +6632,9 @@ void Player::ClientThink(void)
         client->cmd_angles[1] = SHORT2ANGLE(current_ucmd->angles[1]);
         client->cmd_angles[2] = SHORT2ANGLE(current_ucmd->angles[2]);
 
-        if (g_gametype->integer != GT_SINGLE_PLAYER && g_smoothClients->integer) {
+        // HZM coop [.118]: whoever is carried by a vehicle does not move by their own speed. It keeps the value from when they
+        // got on, so other clients drew the gunner of a jeep running ahead of it, up to 100 units off the gun
+        if (g_gametype->integer != GT_SINGLE_PLAYER && g_smoothClients->integer && !m_pVehicle) {
             VectorCopy(client->ps.velocity, edict->s.pos.trDelta);
             edict->s.pos.trTime = client->ps.commandTime;
         } else {
@@ -9475,7 +9477,7 @@ void Player::FinishMove(void)
     DamageFeedback();
     CalcBlend();
 
-    if (g_gametype->integer != GT_SINGLE_PLAYER && g_smoothClients->integer) {
+    if (g_gametype->integer != GT_SINGLE_PLAYER && g_smoothClients->integer && !m_pVehicle) {
         VectorCopy(client->ps.velocity, edict->s.pos.trDelta);
         edict->s.pos.trTime = client->ps.commandTime;
     } else {
