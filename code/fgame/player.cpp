@@ -1482,6 +1482,14 @@ Event EV_Player_CoopSetDbno // HZM coop - DBNO state [user 08-02]
      "active",
      "HZM coop - publish DBNO (down-but-not-out) state to the engine so turret mount can refuse it"
 );
+Event EV_Player_CoopReviveSafe // HZM coop [getup 2026-12-25]
+(
+    "coop_revivesafe",
+     EV_DEFAULT,
+     "i",
+     "active",
+     "HZM coop - no damage while a revived player gets up; 0 puts back whatever a script or the spawn timer wanted meanwhile"
+);
 Event EV_Player_CoopSetBleed // HZM coop [user 2026-10-05] - bleed-out ring
 (
     "coop_setbleed",
@@ -2156,6 +2164,8 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Pain,                            &Player::Pain                         },
     {&EV_Killed,                          &Player::Killed                       },
     {&EV_NoDamage,                        &Player::NoDamageEvent                },
+    {&EV_TakeDamage,                      &Player::TakeDamageEvent              },
+    {&EV_Player_CoopReviveSafe,           &Player::EventCoopReviveSafe          }, // HZM coop [getup 2026-12-25]
     {&EV_GotKill,                         &Player::GotKill                      },
     {&EV_Player_TestThread,               &Player::TestThread                   },
     {&EV_Player_PowerupTimer,             &Player::SetPowerupTimer              },
@@ -2624,6 +2634,8 @@ Player::Player()
     m_bCoopGearLoop  = false; // HZM coop - gear rattle off
     m_bCoopDbno           = false;   // HZM coop [user 08-02]
     m_bCoopDbnoHelped     = false;
+    m_bCoopReviveSafe     = false;   // [getup 2026-12-25]
+    m_iCoopReviveSafeWas  = DAMAGE_AIM;
     m_bCoopDbnoOneByOne   = false;
     m_fCoopDbnoArmT       = 0.0f;
     m_fCoopDbnoPitch      = 0.0f;
@@ -3036,6 +3048,7 @@ void Player::InitState(void)
     pain_type     = MOD_NONE;
     pain_location = -2;
     takedamage    = DAMAGE_AIM;
+    m_bCoopReviveSafe = false; // [getup 2026-12-25] a new life
     deadflag      = DEAD_NO;
     flags &= ~FL_TEAMSLAVE;
     flags |= (FL_POSTTHINK | FL_THINK | FL_DIE_EXPLODE | FL_BLOOD);
@@ -22026,7 +22039,11 @@ void Player::TickInvulnerable()
 void Player::SetVulnerable()
 {
     if (IsInvulnerable()) {
-        takedamage              = DAMAGE_AIM;
+        if (m_bCoopReviveSafe) {
+            m_iCoopReviveSafeWas = DAMAGE_AIM;
+        } else {
+            takedamage = DAMAGE_AIM;
+        }
         m_fLastInvulnerableTime = 0;
     }
 }
@@ -22043,7 +22060,33 @@ void Player::NoDamageEvent(Event *ev)
 {
     m_fLastInvulnerableTime      = 0;
     m_iInvulnerableTimeRemaining = -1;
+    m_iCoopReviveSafeWas         = DAMAGE_NO;
     Entity::NoDamageEvent(ev);
+}
+
+// HZM coop [getup 2026-12-25] a revived player takes no damage until he can move (dbno.scr::dbno_getup). Kept apart from
+// nodamage / takedamage: a ride, a finale or a spawn protection may switch those before or during the get-up. What they
+// asked for last is remembered here and holds from the end of the get-up on.
+void Player::TakeDamageEvent(Event *ev)
+{
+    if (m_bCoopReviveSafe) {
+        m_iCoopReviveSafeWas = DAMAGE_YES;
+        return;
+    }
+    Entity::TakeDamageEvent(ev);
+}
+
+void Player::EventCoopReviveSafe(Event *ev)
+{
+    bool bOn = ev->GetInteger(1) != 0 && !IsDead() && !IsSpectator();
+
+    if (bOn && !m_bCoopReviveSafe) {
+        m_iCoopReviveSafeWas = takedamage;
+        takedamage           = DAMAGE_NO;
+    } else if (!bOn && m_bCoopReviveSafe && !IsDead() && !IsSpectator()) {
+        takedamage = (damage_t)m_iCoopReviveSafeWas;
+    }
+    m_bCoopReviveSafe = bOn;
 }
 
 void Player::CancelInvulnerable()

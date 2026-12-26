@@ -576,6 +576,8 @@ public:
     // HZM coop [user 08-02]: DBNO state published to the engine so turret/vehicle mount can
     // refuse a downed player. Mirrors the coop_setcover setter directly below.
     bool  m_bCoopDbno;
+    bool  m_bCoopReviveSafe;     // [getup 2026-12-25] no damage while he gets up
+    int   m_iCoopReviveSafeWas;  // what takedamage is afterwards
     bool  m_bCoopDbnoHelped;     // [downed 2026-12-25] he is being revived (coop_setdbno 2): stays / turns on his back
     bool  m_bCoopDbnoOneByOne;   // downed and loading a revolver round by round: that is done on the back
     float m_fCoopDbnoArmT;       // pistol up until this time: fire, aim or a reload while downed
@@ -1432,6 +1434,8 @@ public:
     bool  IsInvulnerable();
     void  CancelInvulnerable();
     void  NoDamageEvent(Event *ev); // bug-14281
+    void  TakeDamageEvent(Event *ev);     // [getup 2026-12-25]
+    void  EventCoopReviveSafe(Event *ev); // [getup 2026-12-25] coop_revivesafe
     void  InitInvulnerable();
     void  TickTeamSpawn();
     bool  ShouldForceSpectatorOnDeath() const;
