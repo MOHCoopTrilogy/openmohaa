@@ -2155,6 +2155,7 @@ CLASS_DECLARATION(Sentient, Player, "player") {
     {&EV_Player_DoUse,                    &Player::DoUse                        },
     {&EV_Pain,                            &Player::Pain                         },
     {&EV_Killed,                          &Player::Killed                       },
+    {&EV_NoDamage,                        &Player::NoDamageEvent                },
     {&EV_GotKill,                         &Player::GotKill                      },
     {&EV_Player_TestThread,               &Player::TestThread                   },
     {&EV_Player_PowerupTimer,             &Player::SetPowerupTimer              },
@@ -22033,6 +22034,16 @@ void Player::SetVulnerable()
 bool Player::IsInvulnerable()
 {
     return m_fLastInvulnerableTime != 0;
+}
+
+// [sofix 2026-12-25, bug-14281] `nodamage` from a script takes the player over from the spawn timer (sv_invulnerabletime, 2 s).
+// The timer used to run on and switch damage back ON at its end, in the middle of coop_mod/player.scr::spawnProtection's 8 s:
+// the script asserts it again every 0.25 s only, and a hit got through in between.
+void Player::NoDamageEvent(Event *ev)
+{
+    m_fLastInvulnerableTime      = 0;
+    m_iInvulnerableTimeRemaining = -1;
+    Entity::NoDamageEvent(ev);
 }
 
 void Player::CancelInvulnerable()

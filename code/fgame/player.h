@@ -1431,6 +1431,7 @@ public:
     void  SetVulnerable();
     bool  IsInvulnerable();
     void  CancelInvulnerable();
+    void  NoDamageEvent(Event *ev); // bug-14281
     void  InitInvulnerable();
     void  TickTeamSpawn();
     bool  ShouldForceSpectatorOnDeath() const;

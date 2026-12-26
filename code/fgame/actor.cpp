@@ -7303,6 +7303,27 @@ void Actor::MovePathGoal(float fMoveSpeed)
         return;
     }
 
+    // HZM coop [bug-14256] a disc man is moved by his newest clip alone (CoopDiscRootGate). The slowdown starts the standing
+    // clip, which has no travel, so the check below took him for too slow, dropped the slowdown and started the run again, over
+    // and over: he ran on the spot 28 to 57 units before his goal. He keeps the speed he came with, as the blend of both clips
+    // gives it to a stock man. His standing clip also takes over at once, so he stops in half the time and half the distance:
+    // that way he glides no further on standing legs than a stock man. g_hzmDiscStop 0 = as before
+    float fSlowTime = 0.5f;
+
+    if (m_bCoopDiscRoot) {
+        static cvar_t *pStop = NULL;
+
+        if (!pStop) {
+            pStop = gi.Cvar_Get("g_hzmDiscStop", "1", 0);
+        }
+        if (pStop->integer) {
+            fSlowTime = 0.25f;
+            if (fTimeToGo > -0.001f && fMoveSpeed < m_fCoopGoalSpeed) {
+                fMoveSpeed = m_fCoopGoalSpeed;
+            }
+        }
+    }
+
     if (fTimeToGo > -0.001f) {
         fSlowdownSpeed = sqrt(fDeltaSquareLen) * (2.f / (fTimeToGo + level.frametime));
 
@@ -7316,9 +7337,10 @@ void Actor::MovePathGoal(float fMoveSpeed)
                 m_eAnimMode = ANIM_MODE_NORMAL;
             }
         }
-    } else if (fDeltaSquareLen < Square(fMoveSpeed * 0.5 * 0.5)) {
-        fTimeToGo       = 0.5f;
+    } else if (fDeltaSquareLen < Square(fMoveSpeed * fSlowTime * 0.5)) {
+        fTimeToGo       = fSlowTime;
         m_fPathGoalTime = level.time + fTimeToGo;
+        m_fCoopGoalSpeed = fMoveSpeed;
         if (m_csPathGoalEndAnimScript == STRING_EMPTY) {
             m_csPathGoalEndAnimScript = STRING_ANIM_IDLE_SCR;
         }
@@ -13288,6 +13310,55 @@ bool Actor::CoopLeansOverRail(void)
 
 /*
 ===============
+Actor::CoopDiscSpread
+
+HZM coop [bug-14261] the scatter of a disc soldier's rounds round a player. Up to v1.10.115 his barrel stood 18 degrees
+(middle value) beside the man he shot at in Sealed Orders and part of the rounds went there. Since bug-14004 they go where
+he aims, and 1.8 times as many hit. The rounds still leave the barrel towards his target, only the scatter there is wider,
+so that he hits as often as before. Measured per mission with men at fixed places. Not for guns named "Sniper", rockets and
+mounted guns, which have their own rules, not against our soldiers. The G 43 of the discs has "airange sniper" but is an
+ordinary soldier's rifle: go by the name, not by the range.
+g_hzmDiscSpread 0 = the mission's own value, 1 = no change, any other number = that factor on every disc mission.
+===============
+*/
+float Actor::CoopDiscSpread(void)
+{
+    static cvar_t *pSpread = NULL;
+    Weapon        *weapon;
+
+    if (!pSpread) {
+        pSpread = gi.Cvar_Get("g_hzmDiscSpread", "0", 0);
+    }
+
+    if (!m_bCoopDiscRoot || CurrentThink() == THINK_MACHINEGUNNER) {
+        return 1.0f;
+    }
+
+    weapon = GetActiveWeapon(WEAPON_MAIN);
+    if (!weapon || weapon->GetFireType(FIRE_PRIMARY) != FT_BULLET
+        || strstr(weapon->getName().c_str(), "Sniper")) {
+        return 1.0f;
+    }
+
+    if (pSpread->value > 0.0f) {
+        return pSpread->value;
+    }
+
+    if (!Q_stricmp(level.mapname.c_str(), "coop_fl_1_1")) {
+        return 1.5f;
+    }
+    if (!Q_stricmp(level.mapname.c_str(), "coop_fl_1_3")) {
+        return 1.5f;
+    }
+    if (!Q_stricmp(level.mapname.c_str(), "coop_fl_3_1")) {
+        return 1.65f;
+    }
+
+    return 1.0f;
+}
+
+/*
+===============
 Actor::GunTarget
 ===============
 */
@@ -13427,6 +13498,10 @@ Vector Actor::GunTarget(bool bNoCollision, const vec3_t position, const vec3_t f
     }
 
     Vector error(0, 0, 0);
+
+    if (player) {
+        scatterMult *= CoopDiscSpread();
+    }
 
     fAccuracy = (1.0 - fCoverFactor) * 2 * scatterMult;
     if (fAccuracy < 0) {
