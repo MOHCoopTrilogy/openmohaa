@@ -6685,7 +6685,31 @@ void Entity::EventGetClassname(Event *ev)
 
 void Entity::SetModelEvent(Event *ev)
 {
+    // HZM coop [bug-14376] what hangs on this man (the gun in his hand, his helmet) keeps its bone as a NUMBER, and the
+    // number of the same bone differs from uniform to uniform: tag_weapon_right is 22 on american_army, 52 on
+    // allied_british_tank_corporal, where american_army has a finger of the left hand. Sentient::setModel binds the weapons
+    // anew, but a script's `model` command lands in Entity::setModel. Remember the names and look the numbers up again.
+    str  sTag[MAX_MODEL_CHILDREN];
+    int  i;
+    bool bBind = IsSubclassOfSentient() && edict->tiki;
+
+    for (i = 0; bBind && i < MAX_MODEL_CHILDREN; i++) {
+        if (children[i] != ENTITYNUM_NONE && g_entities[children[i]].inuse && g_entities[children[i]].s.tag_num >= 0) {
+            const char *name = gi.Tag_NameForNum(edict->tiki, g_entities[children[i]].s.tag_num & TAG_MASK);
+            sTag[i]          = name ? name : "";
+        }
+    }
+
     setModel(ev->GetString(1));
+
+    for (i = 0; bBind && edict->tiki && i < MAX_MODEL_CHILDREN; i++) {
+        if (sTag[i].length() && children[i] != ENTITYNUM_NONE && g_entities[children[i]].inuse) {
+            int num = gi.Tag_NumForName(edict->tiki, sTag[i].c_str());
+            if (num >= 0) {
+                g_entities[children[i]].s.tag_num = (g_entities[children[i]].s.tag_num & ~TAG_MASK) | num;
+            }
+        }
+    }
 }
 
 void Entity::EventSetRadnum(Event *ev)
