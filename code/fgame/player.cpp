@@ -19575,7 +19575,13 @@ void Player::TickSlide()
         if (bDown && m_bCoopSprintUpright && m_bCoopSprinting) { m_bCoopSlideArm = true; }
         if (!bDown || !m_bCoopSprinting) { m_bCoopSlideArm = false; }
         if (!pCrSpr->integer) { m_bCoopSlideArm = true; } // off: the old rule
-        m_bCoopSprintUpright = (m_bCoopSprinting && !bDown && !(m_iMovePosFlags & MPF_POSITION_CROUCHING));
+        // Judged on the ground, by the hull (54 / 60 = crouched), and kept while airborne: a running jump carries
+        // MPF_POSITION_CROUCHING (JUMP_FORWARD_RUN) and falls with the low hull (FALL_DUCKED_WANT_STAND).
+        if (!m_bCoopSprinting) {
+            m_bCoopSprintUpright = false;
+        } else if (groundentity) {
+            m_bCoopSprintUpright = (!bDown && maxs.z > 70.0f);
+        }
     }
 
     // Exit is tested BEFORE entry, so a slide ending this frame cannot also re-enter on the same tick.

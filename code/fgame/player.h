@@ -381,7 +381,7 @@ public:
     int   m_iCoopSuppHits;    // near-miss events since the last probe print
     bool  m_bCoopSprinting;
     bool  m_bCoopCrouchSprint;   // [crouch sprint 2026-12-25] sprinting while already crouched (set in TickSprint)
-    bool  m_bCoopSprintUpright;  // last tick was an upright sprint with the crouch key up: a press now is a slide
+    bool  m_bCoopSprintUpright;  // upright sprint with the crouch key up when he last stood on the ground: a press now is a slide
     bool  m_bCoopSlideArm;       // the crouch key went down out of an upright sprint and is still held
     // HZM coop [bug-3372] EXHAUSTION LATCH: set the moment the pool hits 0, cleared only once it has
     // refilled to coop_sprintReArm AND the sprint key has been released since - so an empty pool ends the
