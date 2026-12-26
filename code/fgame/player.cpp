@@ -8663,7 +8663,9 @@ void Player::DamageFeedback(void)
         damage_blend += (damage_blood / realcount) * bcolor;
     }
 
-    if (g_target_game >= target_game_e::TG_MOHTA) {
+    // HZM coop [downed 2026-12-25] no pain clip for a man who is down: he counts as crouched, so every hit stood the whole
+    // body up on its knees (pistol_crouch_hit_back) for over a second. Sound, view kick, blood and damage are untouched.
+    if (g_target_game >= target_game_e::TG_MOHTA && !m_bCoopDbno) {
         //
         // Since 2.0: Try to find and play pain animation
         //
@@ -14587,6 +14589,13 @@ void Player::EventCoopSetDbno(Event *ev)
 
     // If they went down while already manning something, evict them.
     if (m_bCoopDbno) {
+        // the flinch of the hit that put him down must not go on over the collapse
+        if (m_fPainBlend != 0) {
+            StopAnimating(ANIMSLOT_PAIN);
+            edict->s.frameInfo[ANIMSLOT_PAIN].weight = 0;
+            m_fPainBlend                             = 0;
+            animdone_Pain                            = false;
+        }
         RemoveFromVehiclesAndTurrets();
     }
     if (!m_bCoopDbno) {
