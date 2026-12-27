@@ -4764,6 +4764,7 @@ typedef struct {
 	int height;
 	char *fileName;
 	qboolean jpeg;
+	qboolean film; // HZM coop [bug-14585] fileName is a demo's name: its two Film Room pictures
 } screenshotCommand_t;
 
 typedef struct {
@@ -4892,6 +4893,7 @@ void RE_BeginFrame( stereoFrame_t stereoFrame );
 void RE_EndFrame( int *frontEndMsec, int *backEndMsec );
 void RE_SaveJPG(char * filename, int quality, int image_width, int image_height,
                 unsigned char *image_buffer, int padding);
+void R_SaveFilmPictures(const char *demoName, int quality, int width, int height, const byte *rgb, int padding); // HZM coop [bug-14585]
 size_t RE_SaveJPGToBuffer(byte *buffer, size_t bufSize, int quality,
 		          int image_width, int image_height, byte *image_buffer, int padding);
 void RE_TakeVideoFrame( int width, int height,

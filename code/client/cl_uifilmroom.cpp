@@ -6,6 +6,9 @@ Every demos/*.dm_<protocol>, with what its .dmi says (cl_filmroom.cpp / sv_demo.
 demo they make; an older demo shows its file name and size only). Selecting a row puts its picture on the
 "FilmShot" label (demos/<name>.jpg, else the map's loading art) and fills ui_frTitle / ui_frLine1..4.
 
+[bug-14585] The folder is read when the room opens, on `refresh` and after a rename or a delete; a filter works on what was
+read. A .dmi is read again only when it changed. The pictures come from cl_filmpics.cpp, off the game's thread.
+
 widgetcommand FilmList <cmd>:
   playdemo, renderdemo (F10's recipe: plays it straight into an AVI), removedemo (asks first),
   renamedemo (to ui_frNewName), refresh, filter <0 all | 1 recordings | 2 replays | 3 clips | 4 server>,
@@ -15,7 +18,68 @@ widgetcommand FilmList <cmd>:
 
 #include "cl_ui.h"
 #include "cl_uifilmroom.h"
+#include "cl_filmpics.h"
 #include "../qcommon/localization.h"
+
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <chrono>
+
+// [bug-14585] measuring, for developers (0 = off, nothing is printed): `set ui_frStats <n>` prints a summary of the frames since the last change of <n> and starts again
+static double FR_Now(void)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static struct {
+    int    phase;
+    int    frames, over33;
+    double last, worst, sum;
+    double openAt;
+    int    openFrames;
+} s_frs;
+static cvar_t *ui_frStats;
+
+static void FR_StatFrame(void)
+{
+    double now = FR_Now();
+
+    if (!ui_frStats) {
+        ui_frStats = Cvar_Get("ui_frStats", "0", 0);
+    }
+    if (ui_frStats->integer != s_frs.phase) {
+        if (s_frs.phase) {
+            int    pics;
+            double ms, worst;
+
+            FilmPics_Stats(&pics, &ms, &worst);
+            Com_Printf("^~^~^ FRSTAT phase=%d frames=%d worst=%.1f avg=%.1f over33=%d pics=%d picms=%.1f picworst=%.1f\n",
+                s_frs.phase, s_frs.frames, s_frs.worst, s_frs.frames ? s_frs.sum / s_frs.frames : 0.0, s_frs.over33,
+                pics, ms, worst);
+        }
+        s_frs.phase  = ui_frStats->integer;
+        s_frs.frames = s_frs.over33 = 0;
+        s_frs.worst = s_frs.sum = 0;
+        s_frs.last = 0;
+    }
+    if (!s_frs.phase) {
+        s_frs.last = 0;
+        return;
+    }
+    if (s_frs.last > 0) {
+        double dt = now - s_frs.last;
+        s_frs.frames++;
+        s_frs.sum += dt;
+        s_frs.worst  = dt > s_frs.worst ? dt : s_frs.worst;
+        s_frs.over33 += dt > 33.4;
+    }
+    if (s_frs.openAt > 0 && ++s_frs.openFrames == 2) {
+        Com_Printf("^~^~^ FRSTAT open_to_first_frame=%.1f\n", now - s_frs.openAt);
+        s_frs.openAt = 0;
+    }
+    s_frs.last = now;
+}
 
 enum { FRC_TITLE, FRC_KIND, FRC_MAP, FRC_LENGTH, FRC_DATE, FRC_FILE, FRC_NUM };
 
@@ -25,8 +89,9 @@ public:
     str strings[FRC_NUM];
     int kindGroup;
     int players;   // [v1.10.62] the grid's card: how many players the .dmi names
-    int shot;      // its picture: 0 = not looked up yet, -1 = none
-    str shotPath;
+    int shot;      // its picture: 0 = not looked up yet, 1 = shotSrc says where, -1 = none
+    str shotArt;
+    filmPicSource_t shotSrc;
 
     int            getListItemValue(int which) const override { return atoi(strings[which]); }
     griditemtype_t getListItemType(int which) const override { return griditemtype_t::TYPE_STRING; }
@@ -121,6 +186,8 @@ void UIHZMDemoList::UpdateUIElement(void)
 {
     float width;
 
+    s_frs.openAt     = FR_Now();
+    s_frs.openFrames = 0;
     setFont("verdana-12"); // the urc's font line is not applied to list rows
     RemoveAllColumns();
     width = getClientFrame().size.width;
@@ -165,49 +232,216 @@ static const char *FR_KindLabel(const char *kind, int *group)
     return "DEMO";
 }
 
-void UIHZMDemoList::SetupFiles(void)
-{
-    char      **list;
-    int         num, i, shown = 0, filter = Cvar_VariableIntegerValue("ui_frFilter");
-    char        ext[16];
-    long        totalBytes = 0;
+/*
+[bug-14585] What the last look into demos/ found. Sizes and times come from the folder itself (FS_ListFileStats), not from
+opening every demo; a .dmi whose size and time are the same as before is not read again. demos/thumbs/index keeps what the .dmi
+files said for the next start of the game: "<size> <time> <length of the text> <name>\n<text>\n" for each. It may be deleted.
+*/
+typedef struct {
+    std::string name;
+    std::string info; // the .dmi
+    long long   bytes;
+    long long   dmiSize, dmiTime; // -1 = it has none
+} frEntry_t;
 
-    DeleteAllItems();
+static std::vector<frEntry_t> s_entries;
+static long long              s_totalBytes;
+
+#define FR_INDEX "demos/thumbs/index"
+
+static void FR_LoadIndex(std::unordered_map<std::string, frEntry_t>& into)
+{
+    char *buf = NULL;
+    long  len = FS_ReadFileEx(FR_INDEX, (void **)&buf, qtrue);
+    char *p, *end;
+
+    if (!buf) {
+        return;
+    }
+    p   = buf;
+    end = buf + (len > 0 ? len : 0);
+    while (p < end) {
+        frEntry_t e;
+        int       n = 0, text = -1;
+        char     *nl = (char *)memchr(p, '\n', end - p);
+
+        if (!nl) {
+            break;
+        }
+        *nl = 0;
+        if (sscanf(p, "%lld %lld %d %n", &e.dmiSize, &e.dmiTime, &text, &n) != 3 || !n || text < 0 || text >= end - nl - 1) {
+            break;
+        }
+        e.name  = p + n;
+        e.info  = std::string(nl + 1, text);
+        e.bytes = 0;
+        p       = nl + 1 + text + 1;
+        into[e.name] = e;
+    }
+    FS_FreeFile(buf);
+}
+
+static void FR_SaveIndex(void)
+{
+    std::string out;
+
+    for (const frEntry_t& e : s_entries) {
+        if (e.dmiSize >= 0) {
+            out += va("%lld %lld %d ", e.dmiSize, e.dmiTime, (int)e.info.size());
+            out += e.name + "\n" + e.info + "\n";
+        }
+    }
+    FS_WriteFile(FR_INDEX, out.data(), (int)out.size());
+}
+
+typedef struct {
+    long long size, time;
+} frStat_t;
+
+static std::string FR_Key(const char *name)
+{
+    std::string k = name;
+
+#ifdef _WIN32
+    for (char& c : k) {
+        c = (char)tolower((unsigned char)c);
+    }
+#endif
+    return k;
+}
+
+static void FR_Found(const char *name, long long size, long long mtime, void *ctx)
+{
+    ((std::unordered_map<std::string, frStat_t> *)ctx)->insert({FR_Key(name), {size, mtime}});
+}
+
+static void FR_ScanFiles(void)
+{
+    static bool                               indexRead;
+    bool                                      changed = false;
+    std::unordered_map<std::string, frStat_t> files;
+    std::unordered_map<std::string, frEntry_t> old;
+    char                                     **list;
+    int                                        num, i;
+    char                                       ext[16];
+
+    for (frEntry_t& e : s_entries) {
+        std::string key = e.name;
+        old[key]        = std::move(e);
+    }
+    if (!indexRead) {
+        indexRead = true;
+        FR_LoadIndex(old);
+    }
+    FS_ListFileStats("demos", FR_Found, &files);
+    s_entries.clear();
+    s_totalBytes = 0;
     Com_sprintf(ext, sizeof(ext), ".dm_%d", com_protocol->integer);
     list = FS_ListFiles("demos", ext, qfalse, &num);
+    s_entries.reserve(num);
     for (i = 0; i < num; i++) {
-        HZMDemoItem *it = new HZMDemoItem;
-        char         base[MAX_QPATH], path[MAX_OSPATH], info[1024];
-        char        *dot, *buf = NULL;
-        long         len;
-        const char  *maps;
+        frEntry_t e;
+        char      base[MAX_QPATH];
+        char     *dot;
 
         Q_strncpyz(base, list[i], sizeof(base));
         dot = strrchr(base, '.');
         if (dot) {
             *dot = 0;
         }
-        Com_sprintf(path, sizeof(path), "demos/%s", list[i]);
-        len = FS_ReadFileEx(path, NULL, qtrue);
-        totalBytes += len > 0 ? len : 0;
-
-        info[0] = 0;
-        if (FS_ReadFileEx(va("demos/%s.dmi", base), (void **)&buf, qtrue) > 0 && buf) {
-            Q_strncpyz(info, buf, sizeof(info));
-            FS_FreeFile(buf);
+        e.name  = base;
+        e.bytes = 0;
+        auto onDisk = files.find(FR_Key(list[i]));
+        if (onDisk != files.end()) {
+            e.bytes = onDisk->second.size;
+        } else {
+            long len = FS_ReadFileEx(va("demos/%s", list[i]), NULL, qtrue); // in a pak
+            e.bytes  = len > 0 ? len : 0;
         }
-        it->strings[FRC_TITLE]  = base;
+        s_totalBytes += e.bytes;
+        e.dmiSize = e.dmiTime = -1;
+        onDisk                = files.find(FR_Key(va("%s.dmi", base)));
+        if (onDisk != files.end()) {
+            e.dmiSize = onDisk->second.size;
+            e.dmiTime = onDisk->second.time;
+        }
+        auto was = old.find(e.name);
+        if (was != old.end() && was->second.dmiSize == e.dmiSize && was->second.dmiTime == e.dmiTime) {
+            e.info = was->second.info;
+        } else {
+            char *buf = NULL;
+            char  info[1024];
+
+            changed = changed || e.dmiSize >= 0;
+            if (FS_ReadFileEx(va("demos/%s.dmi", base), (void **)&buf, qtrue) > 0 && buf) {
+                Q_strncpyz(info, buf, sizeof(info));
+                e.info = info;
+            }
+            if (buf) {
+                FS_FreeFile(buf);
+            }
+        }
+        s_entries.push_back(std::move(e));
+    }
+    FS_FreeFileList(list);
+    if (changed) {
+        FR_SaveIndex();
+    }
+}
+
+static const frEntry_t *FR_Entry(const char *name)
+{
+    for (const frEntry_t& e : s_entries) {
+        if (!Q_stricmp(e.name.c_str(), name)) {
+            return &e;
+        }
+    }
+    return NULL;
+}
+
+void UIHZMDemoList::SetupFiles(void)
+{
+    double t0 = FR_Now();
+
+    FR_ScanFiles();
+    if (Cvar_VariableIntegerValue("ui_frStats")) {
+        Com_Printf("^~^~^ FRSTAT scan=%.1f files=%d\n", FR_Now() - t0, (int)s_entries.size());
+    }
+    FillList();
+}
+
+// the rows of the picked filter, out of what the last look found
+void UIHZMDemoList::FillList(void)
+{
+    int                    i, shown = 0, filter = Cvar_VariableIntegerValue("ui_frFilter"), num = (int)s_entries.size();
+    double                 t0 = FR_Now();
+    std::vector<HZMDemoItem *> gone;
+
+    for (i = 1; i <= m_itemlist.NumObjects(); i++) {
+        gone.push_back((HZMDemoItem *)m_itemlist.ObjectAt(i));
+    }
+    DeleteAllItems(); // empties the list, the rows themselves are ours
+    for (HZMDemoItem *it : gone) {
+        delete it;
+    }
+    for (const frEntry_t& e : s_entries) {
+        HZMDemoItem *it = new HZMDemoItem;
+        char         info[1024];
+        const char  *maps;
+
+        Q_strncpyz(info, e.info.c_str(), sizeof(info));
+        it->strings[FRC_TITLE]  = e.name.c_str();
         it->strings[FRC_KIND]   = FR_KindLabel(Info_ValueForKey(info, "kind"), &it->kindGroup);
         maps                    = Info_ValueForKey(info, "maps");
         {
             char first[64];
             const char *sp = strchr(maps, ' ');
-            Q_strncpyz(first, maps, sp ? (int)(sp - maps) + 1 : (int)sizeof(first));
+            Q_strncpyz(first, maps, sp ? Q_min((int)(sp - maps) + 1, (int)sizeof(first)) : (int)sizeof(first));
             it->strings[FRC_MAP] = sp ? va("%s +", first) : first;
         }
         it->strings[FRC_LENGTH] = info[0] ? Info_ValueForKey(info, "length") : "0";
         it->strings[FRC_DATE]   = info[0] ? Info_ValueForKey(info, "time") : "0";
-        it->strings[FRC_FILE]   = base;
+        it->strings[FRC_FILE]   = e.name.c_str();
         it->shot                = 0;
         it->players             = 0;
         {
@@ -227,11 +461,10 @@ void UIHZMDemoList::SetupFiles(void)
         AddItem(it);
         shown++;
     }
-    FS_FreeFileList(list);
 
     Cvar_Set(
         "ui_frCount",
-        va("%d %s  /  %.0f MB on disk", num, num == 1 ? "FILM" : "FILMS", totalBytes / (1024.0 * 1024.0))
+        va("%d %s  /  %.0f MB on disk", num, num == 1 ? "FILM" : "FILMS", s_totalBytes / (1024.0 * 1024.0))
     );
     SortByColumn(FRC_DATE);
     if (shown) {
@@ -239,6 +472,9 @@ void UIHZMDemoList::SetupFiles(void)
         SelectDemo(NULL);
     } else {
         ShowNothing();
+    }
+    if (Cvar_VariableIntegerValue("ui_frStats")) {
+        Com_Printf("^~^~^ FRSTAT fill=%.1f files=%d\n", FR_Now() - t0, num);
     }
 }
 
@@ -252,6 +488,7 @@ void UIHZMDemoList::ShowNothing(void)
     Cvar_Set("ui_frLine2", "F8 saves what just happened (instant replay).");
     Cvar_Set("ui_frLine3", "Dedicated servers record every map on their own.");
     Cvar_Set("ui_frLine4", "");
+    FilmPics_WantShot(NULL, 0);
     if (wid) {
         wid->setMaterial(uWinMan.RegisterShader("textures/mohmenu/filmroom/fr_nofilm.tga"));
     }
@@ -270,48 +507,80 @@ static qboolean FR_Exists(const char *path)
     return FS_ReadFileEx(path, NULL, qtrue) > 0 ? qtrue : qfalse;
 }
 
+// where a row's picture comes from: its own, else the map's loading art, else none
+static bool FR_ShotFor(HZMDemoItem *it)
+{
+    if (it->shot == 0) {
+        const char *base = it->strings[FRC_FILE].c_str();
+        char        map[64];
+        char       *sp;
+        long long   size = 0;
+
+        Q_strncpyz(map, it->strings[FRC_MAP].c_str(), sizeof(map));
+        sp = strchr(map, ' ');
+        if (sp) {
+            *sp = 0;
+        }
+        it->shot            = 1;
+        it->shotArt         = "";
+        it->shotSrc.stamp   = 0;
+        it->shotSrc.osPath[0] = 0;
+        if (FS_StatFile(va("demos/%s.jpg", base), &size, &it->shotSrc.stamp, it->shotSrc.osPath, sizeof(it->shotSrc.osPath)) && size > 0) {
+        } else if (map[0] && FR_Exists(va("textures/mohmenu/dmloading/%s.jpg", map))) {
+            it->shotArt = va("textures/mohmenu/dmloading/%s.jpg", map);
+        } else if (map[0] && FR_Exists(va("ui/coop_tiles/%s.jpg", map))) {
+            it->shotArt = va("ui/coop_tiles/%s.jpg", map);
+        } else {
+            it->shot = -1;
+        }
+    }
+    it->shotSrc.demo = it->strings[FRC_FILE].c_str();
+    it->shotSrc.art  = it->shotArt.c_str();
+    return it->shot > 0;
+}
+
+// the details' screen follows the picked row: the picture is asked for every frame until it is in, and until then the last one
+// stays up (nothing on the first)
+void UIHZMDemoList::UpdateShot(void)
+{
+    UIWidget    *wid = findSibling("FilmShot");
+    HZMDemoItem *it;
+    const char  *mat;
+
+    if (!wid || getCurrentItem() <= 0 || getCurrentItem() > getNumItems()) {
+        return;
+    }
+    it = (HZMDemoItem *)GetItem(getCurrentItem());
+    if (!FR_ShotFor(it)) {
+        FilmPics_WantShot(NULL, 0);
+        wid->setMaterial(uWinMan.RegisterShader("textures/mohmenu/filmroom/fr_nofilm.tga"));
+        return;
+    }
+    {
+        UIRect2D r = wid->getFrame();
+        FilmPics_WantShot(&it->shotSrc, r.size.height > 0 ? r.size.width / r.size.height : 16.0f / 9.0f);
+    }
+    mat = FilmPics_ShotMaterial();
+    wid->setMaterial(mat ? uWinMan.RegisterShader(mat) : NULL);
+}
+
 void UIHZMDemoList::SelectDemo(Event *ev)
 {
-    UIWidget   *wid;
-    str         name = SelectedFile();
-    char        info[1024], firstMap[64], players[256], mapsBuf[256], kind[32], date[32], pov[64];
-    char       *buf = NULL;
-    const char *shot;
-    const char *maps, *sp;
-    long        bytes;
-    int         len;
+    str              name = SelectedFile();
+    char             info[1024], players[256], mapsBuf[256], kind[32], date[32], pov[64];
+    const frEntry_t *e;
+    const char      *maps;
+    int              len;
 
     if (!name.length()) {
         ShowNothing();
         return;
     }
-    info[0] = 0;
-    if (FS_ReadFileEx(va("demos/%s.dmi", name.c_str()), (void **)&buf, qtrue) > 0 && buf) {
-        Q_strncpyz(info, buf, sizeof(info));
-        FS_FreeFile(buf);
-    }
+    e = FR_Entry(name.c_str());
+    Q_strncpyz(info, e ? e->info.c_str() : "", sizeof(info));
     Q_strncpyz(mapsBuf, Info_ValueForKey(info, "maps"), sizeof(mapsBuf));
     maps = mapsBuf;
-    sp   = strchr(maps, ' ');
-    Q_strncpyz(firstMap, maps, sp ? (int)(sp - maps) + 1 : (int)sizeof(firstMap));
-
-    // the picture: its own, else the map's loading art, else the film leader
-    if (FR_Exists(va("demos/%s.jpg", name.c_str()))) {
-        shot = va("demos/%s.jpg", name.c_str());
-    } else if (firstMap[0] && FR_Exists(va("textures/mohmenu/dmloading/%s.jpg", firstMap))) {
-        shot = va("textures/mohmenu/dmloading/%s.jpg", firstMap);
-    } else if (firstMap[0] && FR_Exists(va("ui/coop_tiles/%s.jpg", firstMap))) {
-        shot = va("ui/coop_tiles/%s.jpg", firstMap);
-    } else {
-        shot = "textures/mohmenu/filmroom/fr_nofilm.tga";
-    }
-    wid = findSibling("FilmShot");
-    if (wid) {
-        wid->setMaterial(uWinMan.RegisterShader(shot)); // RefreshShader on an image already up released it: a black screen on the 2nd pick
-    }
-
-    bytes = FS_ReadFileEx(va("demos/%s.dm_%d", name.c_str(), com_protocol->integer), NULL, qtrue);
-    len   = atoi(Info_ValueForKey(info, "length"));
+    len  = atoi(Info_ValueForKey(info, "length"));
     Q_strncpyz(players, Info_ValueForKey(info, "players"), sizeof(players));
     {
         char *p;
@@ -337,12 +606,12 @@ void UIHZMDemoList::SelectDemo(Event *ev)
         Cvar_Set("ui_frLine1", va("%s   %d:%02d   %s", FR_KindLabel(kind, &g), len / 60, len % 60, date));
         Cvar_Set("ui_frLine2", va("MAPS  %s", maps[0] ? maps : "-"));
         Cvar_Set("ui_frLine3", va("PLAYERS  %s", players[0] ? players : "-"));
-        Cvar_Set("ui_frLine4", va("%s%s   %.1f MB", pov[0] ? "FILMED BY  " : "", pov, bytes / (1024.0 * 1024.0)));
+        Cvar_Set("ui_frLine4", va("%s%s   %.1f MB", pov[0] ? "FILMED BY  " : "", pov, (e ? e->bytes : 0) / (1024.0 * 1024.0)));
     } else {
         Cvar_Set("ui_frLine1", "DEMO");
         Cvar_Set("ui_frLine2", "Recorded before the Film Room - no details kept.");
         Cvar_Set("ui_frLine3", "");
-        Cvar_Set("ui_frLine4", va("%.1f MB", bytes / (1024.0 * 1024.0)));
+        Cvar_Set("ui_frLine4", va("%.1f MB", (e ? e->bytes : 0) / (1024.0 * 1024.0)));
     }
 }
 
@@ -398,6 +667,7 @@ static void FR_ForEachFile(const char *base, const char *newBase)
     int         i;
     char        ext[16];
 
+    FilmPics_Forget(base); // the loader may be reading or making one of them
     for (i = 0; i < 3; i++) {
         Com_sprintf(ext, sizeof(ext), exts[i], com_protocol->integer);
         if (newBase) {
@@ -407,6 +677,13 @@ static void FR_ForEachFile(const char *base, const char *newBase)
         } else {
             FS_HomeRemove(va("demos/%s.%s", base, ext));
         }
+    }
+    // the card's small picture. One left under the new name by an older film would pass for this one's: it goes first
+    if (newBase) {
+        FS_HomeRemove(va("demos/thumbs/%s.jpg", newBase));
+        FS_Rename(va("demos/thumbs/%s.jpg", base), va("demos/thumbs/%s.jpg", newBase));
+    } else {
+        FS_HomeRemove(va("demos/thumbs/%s.jpg", base));
     }
     // the demo editor's camera path and player names for it
     if (newBase) {
@@ -476,7 +753,7 @@ void UIHZMDemoList::Refresh(Event *ev)
 void UIHZMDemoList::Filter(Event *ev)
 {
     Cvar_Set("ui_frFilter", va("%d", ev->NumArgs() > 0 ? ev->GetInteger(1) : 0));
-    SetupFiles();
+    FillList();
 }
 
 void UIHZMDemoList::ReplayLength(Event *ev)
@@ -569,8 +846,7 @@ or Enter to play; arrows move, the wheel scrolls. G (or the GRID button: widgetc
 old list, which still sorts by its column headers.
 */
 static cvar_t  *ui_frGrid;
-static int      s_gridTop;
-static qboolean FR_Exists(const char *path); // the first card row on show
+static int      s_gridTop; // the first card row on show
 
 static bool FR_GridOn(void)
 {
@@ -578,33 +854,6 @@ static bool FR_GridOn(void)
         ui_frGrid = Cvar_Get("ui_frGrid", "1", CVAR_ARCHIVE);
     }
     return ui_frGrid->integer != 0;
-}
-
-static int FR_ShotFor(HZMDemoItem *it)
-{
-    if (it->shot == 0) {
-        const char *base = it->strings[FRC_FILE].c_str();
-        char        map[64];
-        const char *sp;
-        Q_strncpyz(map, it->strings[FRC_MAP].c_str(), sizeof(map));
-        sp = strchr(map, ' ');
-        if (sp) {
-            map[sp - map] = 0;
-        }
-        it->shot = -1;
-        if (FR_Exists(va("demos/%s.jpg", base))) {
-            it->shotPath = va("demos/%s.jpg", base);
-        } else if (map[0] && FR_Exists(va("textures/mohmenu/dmloading/%s.jpg", map))) {
-            it->shotPath = va("textures/mohmenu/dmloading/%s.jpg", map);
-        } else if (map[0] && FR_Exists(va("ui/coop_tiles/%s.jpg", map))) {
-            it->shotPath = va("ui/coop_tiles/%s.jpg", map);
-        }
-        if (it->shotPath.length()) {
-            int h = uii.Rend_RegisterMaterial(it->shotPath.c_str());
-            it->shot = h > 0 ? h : -1;
-        }
-    }
-    return it->shot;
 }
 
 // the card layout, shared by the drawing and the mouse
@@ -623,6 +872,7 @@ void UIHZMDemoList::DrawGrid(void)
 {
     const float *vs = getVirtualScale();
     int          cols, n = m_itemlist.NumObjects(), i, rows, vis;
+    bool         allIn = true;
     float        cw, ch, gap, top = 22.0f * vs[1];
     UColor       amber(0.91f, 0.72f, 0.38f, 1.0f);
 
@@ -660,7 +910,11 @@ void UIHZMDemoList::DrawGrid(void)
         int          g = it->kindGroup >= 0 && it->kindGroup < 5 ? it->kindGroup : 0;
 
         DrawBox(UIRect2D(x, y, cw, ch), sel ? UColor(0.91f, 0.72f, 0.38f, 0.28f) : UColor(1.0f, 0.9f, 0.7f, 0.06f), m_local_alpha);
-        shot = FR_ShotFor(it);
+        shot = FR_ShotFor(it) ? FilmPics_Card(&it->shotSrc) : -1;
+        if (shot < 0) {
+            it->shot = -1; // nothing there, or not a picture: not asked for again
+        }
+        allIn = allIn && shot != 0;
         if (shot > 0) {
             vec4_t white = {1.0f, 1.0f, 1.0f, 1.0f};
             white[3]     = m_local_alpha;
@@ -700,6 +954,16 @@ void UIHZMDemoList::DrawGrid(void)
                 line2 = va("%s  %s", it->strings[FRC_MAP].c_str(), it->getListItemString(FRC_LENGTH).c_str());
             }
             FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph + 15.0f * vs[1], cw - 10.0f * vs[0], line2, vs);
+        }
+    }
+    // everything on show is in: the row below and the row above are next, so a step of the arrows finds them ready
+    for (i = 0; allIn && i < 2 * cols; i++) {
+        int k = i < cols ? (s_gridTop + vis) * cols + i : (s_gridTop - 1) * cols + i - cols;
+        if (k >= 0 && k < n) {
+            HZMDemoItem *it = (HZMDemoItem *)m_itemlist.ObjectAt(k + 1);
+            if (FR_ShotFor(it) && FilmPics_Card(&it->shotSrc) < 0) {
+                it->shot = -1;
+            }
         }
     }
     if (rows > vis) {
@@ -751,6 +1015,9 @@ void UIHZMDemoList::GridPressed(Event *ev)
 
 void UIHZMDemoList::Draw(void)
 {
+    FR_StatFrame();
+    FilmPics_Frame();
+    UpdateShot();
     if (FR_GridOn()) {
         m_bDrawHeader = qfalse;
         if (m_vertscroll) {

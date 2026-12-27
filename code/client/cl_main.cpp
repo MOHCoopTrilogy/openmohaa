@@ -3497,6 +3497,8 @@ void CL_StartHunkUsers( qboolean rendererOnly ) {
 			// HZM coop [engraving 2026-11-09] the carved-text image, before the UI / cgame register the shaders that sample it
 			void CL_Engrave_RendererStarted(void);
 			CL_Engrave_RendererStarted();
+			void FilmPics_RendererStarted(void); // [bug-14585] cl_filmpics.cpp: the Film Room's picture images
+			FilmPics_RendererStarted();
 		}
 		UI_ResolutionChange();
 		// [HZM mpui 2026-11-03] every (re-)registration invalidates the menu's 3D model handles, not only vid_restart: leaving a

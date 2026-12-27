@@ -641,6 +641,31 @@ void RB_TakeScreenshotJPEG( int x, int y, int width, int height, char *fileName 
 
 /*
 ==================
+RB_TakeFilmPictures
+
+HZM coop [bug-14585] the Film Room's pictures of a demo: demos/<name>.jpg and the card's demos/thumbs/<name>.jpg, neither
+at the screen's full size any more
+==================
+*/
+static void RB_TakeFilmPictures(int x, int y, int width, int height, const char *demoName)
+{
+	byte *buffer;
+	size_t offset = 0, memcount;
+	int padlen;
+
+	buffer = RB_ReadPixels(x, y, width, height, &offset, &padlen);
+	memcount = (width * 3 + padlen) * height;
+
+	// gamma correct
+	if(glConfig.deviceSupportsGamma)
+		R_GammaCorrect(buffer + offset, memcount);
+
+	R_SaveFilmPictures(demoName, r_screenshotJpegQuality->integer, width, height, buffer + offset, padlen);
+	ri.Hunk_FreeTempMemory(buffer);
+}
+
+/*
+==================
 RB_TakeScreenshotCmd
 ==================
 */
@@ -649,7 +674,9 @@ const void *RB_TakeScreenshotCmd( const void *data ) {
 	
 	cmd = (const screenshotCommand_t *)data;
 	
-	if (cmd->jpeg)
+	if (cmd->film)
+		RB_TakeFilmPictures( cmd->x, cmd->y, cmd->width, cmd->height, cmd->fileName);
+	else if (cmd->jpeg)
 		RB_TakeScreenshotJPEG( cmd->x, cmd->y, cmd->width, cmd->height, cmd->fileName);
 	else
 		RB_TakeScreenshot( cmd->x, cmd->y, cmd->width, cmd->height, cmd->fileName);
@@ -679,6 +706,7 @@ void R_TakeScreenshot( int x, int y, int width, int height, char *name, qboolean
 	Q_strncpyz( fileName, name, sizeof(fileName) );
 	cmd->fileName = fileName;
 	cmd->jpeg = jpeg;
+	cmd->film = qfalse;
 }
 
 /* 
@@ -952,16 +980,28 @@ RB_TakeScreenshot
 ==================
 */
 /*
-HZM coop [film room] demothumb <demo name>: the next frame as demos/<name>.jpg, the Film Room's picture
+HZM coop [film room] demothumb <demo name>: the next frame as the Film Room's pictures (R_SaveFilmPictures)
 */
 void R_DemoThumb_f( void ) {
-	char name[MAX_OSPATH];
+	static char	name[MAX_OSPATH]; // read when the frame is drawn
+	screenshotCommand_t	*cmd;
 
 	if ( ri.Cmd_Argc() < 2 ) {
 		return;
 	}
-	Com_sprintf( name, sizeof( name ), "demos/%s.jpg", ri.Cmd_Argv( 1 ) );
-	R_TakeScreenshot( 0, 0, glConfig.vidWidth, glConfig.vidHeight, name, qtrue );
+	cmd = R_GetCommandBuffer( sizeof( *cmd ) );
+	if ( !cmd ) {
+		return;
+	}
+	Q_strncpyz( name, ri.Cmd_Argv( 1 ), sizeof( name ) );
+	cmd->commandId = RC_SCREENSHOT;
+	cmd->x = 0;
+	cmd->y = 0;
+	cmd->width = glConfig.vidWidth;
+	cmd->height = glConfig.vidHeight;
+	cmd->fileName = name;
+	cmd->jpeg = qtrue;
+	cmd->film = qtrue;
 }
 
 void R_ScreenShotJPEG_f (void) {

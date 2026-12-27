@@ -40,4 +40,6 @@ public:
 private:
     str  SelectedFile(void);
     void ShowNothing(void);
+    void FillList(void);   // [bug-14585]
+    void UpdateShot(void);
 };

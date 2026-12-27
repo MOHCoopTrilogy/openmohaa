@@ -820,6 +820,8 @@ void	Com_ByoGunTokens( char *out, int size ); // HZM coop [discguns] own-disc gu
 qboolean Com_ByoMission( const char *map, const char **title, const char **game ); // HZM coop [bug-11617] own-disc mission name + game (common.c)
 
 qboolean FS_FileExists( const char *file );
+qboolean FS_StatFile( const char *qpath, long long *size, long long *mtime, char *ospath, int ospathSize ); // HZM coop [bug-14585]
+void FS_ListFileStats( const char *qdir, void ( *found )( const char *name, long long size, long long mtime, void *ctx ), void *ctx ); // HZM coop [bug-14585]
 
 void FS_CorrectCase(char* path);
 
