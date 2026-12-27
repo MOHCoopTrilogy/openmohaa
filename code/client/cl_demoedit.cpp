@@ -75,7 +75,7 @@ typedef struct {
     deWaypoint_t wp[DE_MAX_WP];
     int          numWp;
     qboolean     pathPlaying;
-    qboolean     pathRealtime; // waypoints share times: play them on a path clock instead
+    qboolean     pathRealtime; // the timed path (demo_path timed): even steps on a path clock, the waypoints' times unused
     double       pathClock;    // ms, realtime-mode clock
     float        pathRate;     // the waypoint speed ramp's factor this frame (1 off a path)
     int          lockMode;     // DE_LOCK_*
@@ -104,6 +104,8 @@ static struct {
 // asked again while it waits only moves the target), and keep a running F10 / Film Room render open across it:
 // the disconnect must not close the video, and nothing is captured - picture or sound - until the seek lands.
 static qboolean s_reloadQueued;
+static qboolean s_ctrlChord; // [bug-14616] Ctrl is held for Ctrl+Z, not to sink the free camera
+static float    s_ctrlCamZ;
 static qboolean s_keepVideo;
 
 qboolean CL_DemoEd_KeepVideo(void)
@@ -128,6 +130,7 @@ static int s_hudMode;
 static cvar_t *demo_status;
 
 static void DE_SaveCam(void);
+static void PE_Undo(qboolean redo);
 static void DE_TacticalOff(void);      // HZM coop [film room]
 static void DE_ToggleTactical(void);
 static void DE_LoadCam(void);
@@ -305,6 +308,7 @@ static float DE_Hermite(float p0, float m0, float p1, float m1, float u, float d
     return (2 * u3 - 3 * u2 + 1) * p0 + (u3 - 2 * u2 + u) * dt * m0 + (-2 * u3 + 3 * u2) * p1 + (u3 - u2) * dt * m1;
 }
 
+// the moment waypoint i is reached on the clock a path PLAYS on. The timeline and every jump use de.wp[i].time itself
 static float DE_WpTime(int i)
 {
     if (de.pathRealtime) {
@@ -380,16 +384,67 @@ static qboolean DE_EvalPath(float t, vec3_t org, vec3_t ang, float *fov)
     return qtrue;
 }
 
-static void DE_DecidePathMode(void)
+/*
+HZM coop [bug-14616] "sometimes all the waypoints get put at the start". Two waypoints less than 50 ms apart used to switch the
+WHOLE path to the timed mode by themselves, and the timeline then drew every marker at i x demo_pathSegTime from the
+start of the demo, with no word about it and no way to drag them. Now the timeline always shows the stored times, the timed
+path is on only when asked for (demo_path timed, F1 > Path; `timed` in the .cam file), and without it a waypoint that would land
+on another one goes the shortest step later that keeps them apart.
+*/
+#define DE_WP_GAP 50
+
+static int TL_TotalMs(void);
+static void PE_CamLoaded(void);
+
+static qboolean DE_WpTimeFree(int t, int skip)
 {
     int i;
-    de.pathRealtime = qfalse;
-    for (i = 1; i < de.numWp; i++) {
-        if (de.wp[i].time - de.wp[i - 1].time < 50) {
-            de.pathRealtime = qtrue;
-            return;
+    for (i = 0; i < de.numWp; i++) {
+        if (i != skip && abs(de.wp[i].time - t) < DE_WP_GAP) {
+            return qfalse;
         }
     }
+    return qtrue;
+}
+
+// the first free moment at or after t (before it at the very end of the demo); skip: the waypoint being moved
+static int DE_FreeWpTime(int t, int skip)
+{
+    int i, best = -1, end = TL_TotalMs(), k;
+
+    if (de.pathRealtime || DE_WpTimeFree(t, skip)) {
+        return t;
+    }
+    for (i = 0; i < de.numWp; i++) {
+        k = de.wp[i].time + DE_WP_GAP;
+        if (i != skip && k > t && k <= end && DE_WpTimeFree(k, skip) && (best < 0 || k < best)) {
+            best = k;
+        }
+    }
+    if (best >= 0) {
+        return best;
+    }
+    for (i = 0; i < de.numWp; i++) {
+        k = de.wp[i].time - DE_WP_GAP;
+        if (i != skip && k < t && k >= 0 && DE_WpTimeFree(k, skip) && k > best) {
+            best = k;
+        }
+    }
+    return best >= 0 ? best : t;
+}
+
+// waypoints that share a moment (a path from an older version, or one that was timed): later ones step aside
+static qboolean DE_SpreadWps(void)
+{
+    qboolean moved = qfalse;
+    int      i;
+    for (i = 1; i < de.numWp; i++) {
+        if (de.wp[i].time < de.wp[i - 1].time + DE_WP_GAP) {
+            de.wp[i].time = de.wp[i - 1].time + DE_WP_GAP;
+            moved         = qtrue;
+        }
+    }
+    return moved;
 }
 
 /*
@@ -708,6 +763,7 @@ static void DE_SaveCam(void)
     // v2 adds the waypoint speed (older builds skip the extra field) and the aim lock line
     FS_Printf(f, "// HZM demo camera path v2 - wp <time_ms> <x> <y> <z> <pitch> <yaw> <roll> <fov> <speed>\n");
     FS_Printf(f, "fov %g\n", demo_fov->value);
+    FS_Printf(f, "timed %d\n", de.pathRealtime ? 1 : 0); // [bug-14616] older builds skip the line
     for (i = 0; i < de.numWp; i++) {
         deWaypoint_t *w = &de.wp[i];
         FS_Printf(
@@ -729,8 +785,11 @@ static void DE_LoadCam(void)
     char *p, *tok;
     int   len;
 
-    de.numWp    = 0;
-    de.lockMode = DE_LOCK_OFF;
+    int   timed = -1;
+
+    de.numWp        = 0;
+    de.pathRealtime = qfalse;
+    de.lockMode     = DE_LOCK_OFF;
     if (!de.baseName[0]) {
         return;
     }
@@ -746,6 +805,8 @@ static void DE_LoadCam(void)
         }
         if (!Q_stricmp(tok, "fov")) {
             Cvar_Set("demo_fov", COM_ParseExt(&p, qfalse));
+        } else if (!Q_stricmp(tok, "timed")) {
+            timed = atoi(COM_ParseExt(&p, qfalse));
         } else if (!Q_stricmp(tok, "wp") && de.numWp < DE_MAX_WP) {
             deWaypoint_t *w = &de.wp[de.numWp];
             int           k;
@@ -792,7 +853,20 @@ static void DE_LoadCam(void)
         SkipRestOfLine(&p);
     }
     FS_FreeFile(buf);
-    DE_DecidePathMode();
+    if (timed < 0 && de.numWp > 1) {
+        // from before the line was written: a path that is all one moment was meant to be timed, one that has times was not
+        int i;
+        for (i = 1, timed = 1; i < de.numWp; i++) {
+            if (de.wp[i].time - de.wp[i - 1].time >= DE_WP_GAP) {
+                timed = 0;
+            }
+        }
+    }
+    de.pathRealtime = timed > 0 ? qtrue : qfalse;
+    if (!de.pathRealtime && DE_SpreadWps()) {
+        Com_Printf("Demo editor: waypoints that shared a moment were set %.2f s apart\n", DE_WP_GAP / 1000.0f);
+    }
+    PE_CamLoaded();
     if (de.numWp) {
         Com_Printf("Demo editor: loaded %d waypoint(s) from demos/cameras/%s.cam\n", de.numWp, de.baseName);
     }
@@ -1634,7 +1708,7 @@ static void DE_MoveFreecam(float dtSec)
     if (keys[K_SPACE].down) {
         um += 1;
     }
-    if (keys[K_CTRL].down) {
+    if (keys[K_CTRL].down && !s_ctrlChord) {
         um -= 1;
     }
     if (keys[K_SHIFT].down) {
@@ -1958,17 +2032,45 @@ static void DE_Step(int n)
     }
 }
 
+static void DE_Toast(const char *fmt, ...);
+
+// a level of the demo is on its way: the clock and the camera are not the ones the user will see
+static qboolean DE_Loading(void)
+{
+    if (!s_pend.active && !s_reloadQueued) {
+        return qfalse;
+    }
+    DE_Toast("One moment: the demo is loading that level");
+    Com_Printf("Demo editor: not now, a level is loading\n");
+    return qtrue;
+}
+
+static void DE_ToastMoved(int k, int by)
+{
+    DE_Toast("WAYPOINT %d set %.2f s %s: another one is on this moment", k + 1, abs(by) / 1000.0f, by > 0 ? "later" : "earlier");
+}
+
 static void DE_AddWaypoint(void)
 {
     deWaypoint_t w;
-    int          i;
+    int          i, now;
 
+    // KP + and KP Enter together (the player's trigger): the path had just jumped to its first waypoint, and the new one landed on it
+    if (de.pathPlaying) {
+        DE_Toast("The path is playing: stop it first (KP +), then add");
+        Com_Printf("Demo editor: no waypoint added, the path is playing\n");
+        return;
+    }
+    if (DE_Loading()) {
+        return;
+    }
     if (de.numWp >= DE_MAX_WP) {
         Com_Printf("Demo editor: waypoint limit (%d) reached\n", DE_MAX_WP);
         return;
     }
     DE_CurrentCamera(w.org, w.ang, &w.fov);
-    w.time  = (int)DE_DisplayMs();
+    now     = (int)DE_DisplayMs();
+    w.time  = DE_FreeWpTime(now, -1);
     w.speed = 1.0f;
     // keep the list in time order; a waypoint at the same time goes after the ones already there
     for (i = de.numWp; i > 0 && de.wp[i - 1].time > w.time; i--) {
@@ -1976,9 +2078,13 @@ static void DE_AddWaypoint(void)
     }
     de.wp[i] = w;
     de.numWp++;
-    DE_DecidePathMode();
     DE_SaveCam();
-    Com_Printf("Demo editor: waypoint %d of %d added at %.1f s\n", i + 1, de.numWp, DE_Clock());
+    if (w.time != now) {
+        DE_ToastMoved(i, w.time - now);
+    } else {
+        DE_Toast("WAYPOINT %d of %d added   U or Ctrl+Z undoes", i + 1, de.numWp);
+    }
+    Com_Printf("Demo editor: waypoint %d of %d added at %.2f s\n", i + 1, de.numWp, w.time / 1000.0f);
 }
 
 static void DE_PathPlay(void)
@@ -1987,7 +2093,6 @@ static void DE_PathPlay(void)
         Com_Printf("Demo editor: no waypoints - press KP Enter to add some.\n");
         return;
     }
-    DE_DecidePathMode();
     DE_SetDirector(qfalse); // one camera owner at a time
     de.freecam = qtrue;
     if (!de.pathRealtime && de.numWp > 1) {
@@ -2135,6 +2240,25 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
     if (!CL_DemoMenu_IsOpen() && CL_DemoMontage_Key(key, down)) {
         return qtrue;
     }
+    // HZM coop [bug-14616] Ctrl+Z undoes, Ctrl+Y / Ctrl+Shift+Z redoes, as everywhere else. It used to zoom (Z) while Ctrl
+    // sank the camera: the height it had when Ctrl went down is given back
+    if (key == K_CTRL && (!down || !s_ctrlChord)) {
+        if (!down) {
+            s_ctrlChord = qfalse;
+        } else if (keys[key].repeats <= 1) {
+            s_ctrlCamZ = de.camOrg[2];
+        }
+    }
+    if (keys[K_CTRL].down && (key == 'z' || key == 'Z' || key == 'y' || key == 'Y')) {
+        if (down) {
+            if (!s_ctrlChord && de.freecam && !de.pathPlaying) {
+                de.camOrg[2] = s_ctrlCamZ;
+            }
+            s_ctrlChord = qtrue;
+            PE_Undo((key == 'y' || key == 'Y' || keys[K_SHIFT].down) ? qtrue : qfalse);
+        }
+        return qtrue;
+    }
     // HZM coop [v1.10.57] [ ] \ Y, Del / Enter on a selection (after the menu: a key it used never gets here)
     if (TL_CutKey(key, down, qfalse)) {
         return qtrue;
@@ -2259,7 +2383,9 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
         Com_Printf("Demo editor: %s\n", de.paused ? "paused" : "playing");
         break;
     case K_KP_ENTER:
-        DE_AddWaypoint();
+        if (keys[key].repeats <= 1) { // held a little long: still one waypoint
+            DE_AddWaypoint();
+        }
         break;
     case K_KP_PLUS:
         if (de.pathPlaying) {
@@ -2522,7 +2648,7 @@ static void DE_Waypoint_f(void)
         }
         DE_CurrentCamera(de.wp[n].org, de.wp[n].ang, &de.wp[n].fov);
         if (Cmd_Argc() > 3 && !Q_stricmp(Cmd_Argv(3), "retime")) {
-            de.wp[n].time = (int)DE_DisplayMs();
+            de.wp[n].time = DE_FreeWpTime((int)DE_DisplayMs(), n);
         }
         // re-sort after a time change
         {
@@ -2538,7 +2664,6 @@ static void DE_Waypoint_f(void)
             de.numWp++;
             Com_Printf("Demo editor: waypoint updated (now %d of %d)\n", i + 1, de.numWp);
         }
-        DE_DecidePathMode();
         DE_SaveCam();
     } else if (!Q_stricmp(a, "delete") || !Q_stricmp(a, "del")) {
         if (n < 0) {
@@ -2552,7 +2677,6 @@ static void DE_Waypoint_f(void)
             de.wp[i] = de.wp[i + 1];
         }
         de.numWp--;
-        DE_DecidePathMode();
         DE_SaveCam();
         Com_Printf("Demo editor: waypoint %d deleted, %d left\n", n + 1, de.numWp);
     } else if (!Q_stricmp(a, "goto")) {
@@ -2625,6 +2749,24 @@ static void DE_Path_f(void)
         } else {
             DE_PathPlay();
         }
+    } else if (!Q_stricmp(a, "timed")) {
+        // timed [on | off]: even steps of demo_pathSegTime seconds, whatever moments the waypoints are on
+        qboolean on = !de.pathRealtime;
+        if (Cmd_Argc() > 2) {
+            on = (!Q_stricmp(Cmd_Argv(2), "on") || atoi(Cmd_Argv(2))) ? qtrue : qfalse;
+        }
+        DE_PathStop();
+        de.pathRealtime = on;
+        if (!on) {
+            DE_SpreadWps();
+        }
+        DE_SaveCam();
+        if (on) {
+            DE_Toast("TIMED PATH   on: %.1f s from waypoint to waypoint", demo_pathSegTime->value);
+        } else {
+            DE_Toast("TIMED PATH   off: the waypoints' own moments count");
+        }
+        Com_Printf("Demo editor: timed path %s\n", on ? "on" : "off");
     } else if (!Q_stricmp(a, "follow")) {
         // follow [slot | off]: the camera keeps that player centred while the path moves it
         if (Cmd_Argc() > 2 && !Q_stricmp(Cmd_Argv(2), "off")) {
@@ -2669,7 +2811,7 @@ static void DE_Path_f(void)
         }
         DE_SaveCam();
     } else {
-        Com_Printf("demo_path [play|stop|toggle|follow [slot|off]|lookat [x y z|off]]\n");
+        Com_Printf("demo_path [play|stop|toggle|timed [on|off]|follow [slot|off]|lookat [x y z|off]]\n");
     }
 }
 
@@ -2678,8 +2820,9 @@ static void DE_CameraClear_f(void)
     if (!DE_Ready()) {
         return;
     }
-    de.numWp       = 0;
-    de.pathPlaying = qfalse;
+    de.numWp        = 0;
+    de.pathRealtime = qfalse;
+    de.pathPlaying  = qfalse;
     DE_SaveCam();
     Com_Printf("Demo editor: all waypoints cleared\n");
 }
@@ -3943,7 +4086,7 @@ static void TL_GetMark(int i, int *ms, int *kind, char *label, int size)
         return;
     }
     i -= tl.numMark;
-    *ms   = (int)DE_WpTime(i);
+    *ms   = de.wp[i].time;
     *kind = TLM_WP;
     Com_sprintf(label, size, "Camera waypoint %d", i + 1);
 }
@@ -5420,6 +5563,7 @@ static void DE_PublishMirrors(void)
     DE_Mirror("demo_speedNow", va("%g", de.speed));
     DE_Mirror("demo_cleanOn", s_hudMode == 3 ? "1" : "0");
     DE_Mirror("demo_roll", va("%g", de.camAng[ROLL]));
+    DE_Mirror("demo_pathTimed", de.pathRealtime ? "1" : "0");
     DE_Mirror("demo_lockOn", de.lockMode != DE_LOCK_OFF ? "1" : "0");
     DE_Mirror("demo_tacticalOn", s_tactical ? "1" : "0");
 }
@@ -5476,6 +5620,8 @@ static void DE_RegisterMenu(void)
         {"Camera", "Next player's eyes", "P", DMK_ACTION, "", "demo_pov next", 0, 0, 0, NULL},
         {"Path", "Add waypoint", "KP Enter", DMK_ACTION, "", "demo_menu waypoint", 0, 0, 0, NULL},
         {"Path", "Play path", "KP +", DMK_TOGGLE, "demo_pathOn", "demo_menu path", 0, 0, 0, NULL},
+        {"Path", "Timed path (even steps)", "", DMK_TOGGLE, "demo_pathTimed", "demo_path timed", 0, 0, 0, NULL},
+        {"Path", "Timed path: seconds a step", "", DMK_VALUE, "demo_pathSegTime", "", 0.5f, 10, 0.5f, "%.1f"},
         {"Path", "Aim lock (follow player)", "", DMK_TOGGLE, "demo_lockOn", "demo_menu lock", 0, 0, 0, NULL},
         {"Path", "Clear waypoints", "", DMK_ACTION, "", "demo_camera_clear", 0, 0, 0, NULL},
         {"Playback", "Pause", "Del", DMK_TOGGLE, "demo_pausedOn", "demo_menu pause", 0, 0, 0, NULL},
@@ -6218,7 +6364,7 @@ static void TL_CutHover(const tlLayout_t *L)
     }
     // HZM coop [v1.10.59] camera waypoints: select / drag to retime (clip brackets on the same spot still win)
     for (i = 0; i < de.numWp; i++) {
-        if ((d = fabs(TL_MsToX(L, (int)DE_WpTime(i)) - tlc.x)) < best) {
+        if ((d = fabs(TL_MsToX(L, de.wp[i].time) - tlc.x)) < best) {
             best      = d;
             s_cut.hWp = i;
         }
@@ -6252,7 +6398,7 @@ static qboolean TL_CutHoverLabel(int *ms, char *label, int size)
         *ms = de.wp[s_cut.selWp].time;
         Com_sprintf(label, size, "Waypoint %d (drag to retime)", s_cut.selWp + 1);
     } else if (s_cut.hWp >= 0) {
-        *ms = (int)DE_WpTime(s_cut.hWp);
+        *ms = de.wp[s_cut.hWp].time;
         Com_sprintf(label, size, "Waypoint %d  %s", s_cut.hWp + 1,
                     s_cut.sel == 4 && s_cut.selWp == s_cut.hWp ? "drag to retime, Enter moves it here, Del deletes"
                                                                : "click to select, drag to retime");
@@ -6284,7 +6430,9 @@ static qboolean TL_CutMouseDown(void)
     }
     if (s_cut.hWp >= 0) {
         PE_SelectWp(s_cut.hWp, qfalse);
-        if (!de.pathRealtime) { // a timed path (all on one moment) has no times to drag
+        if (de.pathRealtime) {
+            DE_Toast("TIMED PATH: its steps are even, no moments to drag (F1 > Path turns it off)");
+        } else {
             s_cut.drag          = 3;
             s_cut.dragWasPaused = de.paused;
             s_cut.dragMoved     = qfalse;
@@ -6292,7 +6440,7 @@ static qboolean TL_CutMouseDown(void)
             s_cut.dragWpMs      = de.wp[s_cut.selWp].time;
             de.paused           = qtrue;
         }
-        TL_Seek((int)DE_WpTime(s_cut.selWp), "marker");
+        TL_Seek(de.wp[s_cut.selWp].time, "marker");
         return qtrue;
     }
     if (s_cut.hCap >= 0) {
@@ -6320,8 +6468,8 @@ static qboolean TL_CutMouseUp(void)
         s_cut.drag = 0;
         de.paused  = s_cut.dragWasPaused;
         if (s_cut.dragMoved && s_cut.selWp < de.numWp) {
-            DE_DecidePathMode();
             DE_SaveCam();
+            DE_Toast("WAYPOINT %d moved   U or Ctrl+Z undoes", s_cut.selWp + 1);
             Com_Printf("^~^~^ DEMOED waypoint %d retimed %d -> %d\n", s_cut.selWp + 1, s_cut.dragWpMs,
                        de.wp[s_cut.selWp].time);
         }
@@ -6365,6 +6513,9 @@ static void TL_CutDragFrame(void)
         }
         if (k < de.numWp - 1 && ms > de.wp[k + 1].time - 50) {
             ms = de.wp[k + 1].time - 50;
+        }
+        if (k > 0 && ms < de.wp[k - 1].time + DE_WP_GAP) {
+            return; // no room between the two
         }
         de.wp[k].time = ms < 0 ? 0 : ms;
     } else if (s_cut.drag == 1) {
@@ -6481,7 +6632,7 @@ static void TL_CutDrawTrack(const tlLayout_t *L)
             continue;
         }
         big = sel ? 1.5f : 1.3f;
-        x   = TL_MsToX(L, (int)DE_WpTime(k));
+        x   = TL_MsToX(L, de.wp[k].time);
         TL_Box(x - 5.0f * s * big, L->ty - 5.0f * s * big, 10.0f * s * big, 10.0f * s * big, black);
         TL_Box(x - 4.0f * s * big, L->ty - 4.0f * s * big, 8.0f * s * big, 8.0f * s * big, sel ? wpSel : wpHov);
         TL_Text(va("%d", k + 1), x - 3.0f * s, L->ty - 22.0f * s, s * 0.7f, sel ? wpSel : wpHov);
@@ -6751,7 +6902,7 @@ retime (it stays between its neighbours). N / Shift+N select the next / previous
 on it. With one selected: Enter moves it to where the camera is now (and its zoom / tilt), Shift+Enter also
 retimes it to the current moment, Del deletes it.
 
-U undoes and Shift+U redoes any edit to the path, the clip points or the captions (from the keys, the menu,
+U (or Ctrl+Z) undoes and Shift+U (or Ctrl+Y) redoes any edit to the path, the clip points or the captions (from the keys, the menu,
 the timeline or the console): the editor keeps the state from before every change, per demo, 48 steps deep.
 ===========================================================================
 */
@@ -6761,6 +6912,7 @@ the timeline or the console): the editor keeps the state from before every chang
 typedef struct {
     deWaypoint_t wp[DE_MAX_WP];
     int          numWp;
+    int          timed;
     int          lockMode, lockSlot;
     vec3_t       lockPoint;
     int          in, out;
@@ -6820,6 +6972,7 @@ static void PE_Capture(peState_t *st)
     Com_Memset(st, 0, sizeof(*st));
     memcpy(st->wp, de.wp, de.numWp * sizeof(de.wp[0]));
     st->numWp    = de.numWp;
+    st->timed    = de.pathRealtime;
     st->lockMode = de.lockMode;
     st->lockSlot = de.lockSlot;
     VectorCopy(de.lockPoint, st->lockPoint);
@@ -6832,7 +6985,7 @@ static void PE_Capture(peState_t *st)
 static void PE_Apply(const peState_t *st)
 {
     qboolean camChanged = (st->numWp != de.numWp || memcmp(st->wp, de.wp, st->numWp * sizeof(de.wp[0]))
-                           || st->lockMode != de.lockMode)
+                           || st->lockMode != de.lockMode || st->timed != de.pathRealtime)
                             ? qtrue
                             : qfalse;
     qboolean cutChanged = (st->in != s_cut.in || st->out != s_cut.out) ? qtrue : qfalse;
@@ -6842,6 +6995,7 @@ static void PE_Apply(const peState_t *st)
     memcpy(de.wp, st->wp, sizeof(de.wp));
     de.numWp    = st->numWp;
     de.lockMode = st->lockMode;
+    de.pathRealtime = st->timed ? qtrue : qfalse;
     de.lockSlot = st->lockSlot;
     VectorCopy(st->lockPoint, de.lockPoint);
     s_cut.in  = st->in;
@@ -6851,7 +7005,6 @@ static void PE_Apply(const peState_t *st)
     if (s_cut.sel != 4 || s_cut.selWp >= de.numWp) {
         s_cut.sel = 0;
     }
-    DE_DecidePathMode();
     if (de.pathPlaying && de.numWp < 2) {
         DE_PathStop();
     }
@@ -6873,6 +7026,32 @@ static void PE_Push(peState_t *stack, int *n, const peState_t *st)
         *n = PE_UNDO_MAX - 1;
     }
     stack[(*n)++] = *st;
+}
+
+// the .cam file was read again (a level of the demo loaded, or the demo was restarted for a seek). It holds rounded numbers: taken
+// as they are, the first look at them made an undo step that changed nothing, and dropped the redo steps
+static void PE_CamLoaded(void)
+{
+    int i, k, n = (int)strlen(de.baseName);
+
+    if (Q_strncmp(s_peKey, de.baseName, n) || s_peKey[n] != '|' || s_peBase.numWp != de.numWp || s_peBase.timed != (int)de.pathRealtime
+        || s_peBase.lockMode != de.lockMode) {
+        return;
+    }
+    for (i = 0; i < de.numWp; i++) {
+        const deWaypoint_t *a = &s_peBase.wp[i], *b = &de.wp[i];
+        for (k = 0; k < 3; k++) {
+            if (fabs(a->org[k] - b->org[k]) > 0.02f || fabs(a->ang[k] - b->ang[k]) > 0.002f) {
+                return;
+            }
+        }
+        if (a->time != b->time || fabs(a->fov - b->fov) > 0.02f || fabs(a->speed - b->speed) > 0.001f) {
+            return;
+        }
+    }
+    memcpy(de.wp, s_peBase.wp, sizeof(de.wp));
+    de.lockSlot = s_peBase.lockSlot;
+    VectorCopy(s_peBase.lockPoint, de.lockPoint);
 }
 
 static void PE_PublishUndo(void)
@@ -6915,6 +7094,9 @@ static void PE_Undo(qboolean redo)
     peState_t *from = redo ? s_peRedo : s_peUndo, *to = redo ? s_peUndo : s_peRedo;
     int       *nf = redo ? &s_peNumRedo : &s_peNumUndo, *nt = redo ? &s_peNumUndo : &s_peNumRedo;
 
+    if (DE_Loading()) {
+        return; // the edit before the jump is not on the stack yet, and the waypoints are read again when it lands
+    }
     PE_UndoFrame(); // anything not yet taken goes on the stack first
     if (s_cut.drag || s_capEd.open) {
         return;
@@ -6954,7 +7136,7 @@ static void PE_SelectWp(int n, qboolean jump)
             DE_PathStop();
         }
         DE_TacticalOff();
-        DE_SeekDisplay((int)DE_WpTime(n));
+        DE_SeekDisplay(de.wp[n].time);
         VectorCopy(de.wp[n].org, de.camOrg);
         VectorCopy(de.wp[n].ang, de.camAng);
         if (de.wp[n].fov > 0) {
@@ -6986,7 +7168,7 @@ static int PE_Resort(int k)
 
 static void PE_MoveSel(qboolean retime)
 {
-    int k = s_cut.selWp;
+    int k = s_cut.selWp, by = 0;
     if (s_cut.sel != 4 || k >= de.numWp) {
         DE_Toast("Select a waypoint first (N, or click it on the timeline)");
         return;
@@ -6995,15 +7177,23 @@ static void PE_MoveSel(qboolean retime)
         DE_Toast("Free camera first (KP0): the waypoint moves to the camera");
         return;
     }
+    if (DE_Loading()) {
+        return;
+    }
     DE_CurrentCamera(de.wp[k].org, de.wp[k].ang, &de.wp[k].fov);
     if (retime) {
-        de.wp[k].time = (int)DE_DisplayMs();
+        int now       = (int)DE_DisplayMs();
+        de.wp[k].time = DE_FreeWpTime(now, k);
+        by            = de.wp[k].time - now;
         k             = PE_Resort(k);
         s_cut.selWp   = k;
     }
-    DE_DecidePathMode();
     DE_SaveCam();
-    DE_Toast("WAYPOINT %d %s", k + 1, retime ? "moved here, now" : "moved here");
+    if (by) {
+        DE_ToastMoved(k, by);
+    } else {
+        DE_Toast("WAYPOINT %d %s   U or Ctrl+Z undoes", k + 1, retime ? "moved here, now" : "moved here");
+    }
     Com_Printf("^~^~^ DEMOED waypoint %d moved%s\n", k + 1, retime ? " + retimed" : "");
 }
 
@@ -7021,9 +7211,8 @@ static void PE_DeleteSel(void)
     if (de.pathPlaying && de.numWp < 2) {
         DE_PathStop();
     }
-    DE_DecidePathMode();
     DE_SaveCam();
-    DE_Toast("WAYPOINT %d deleted   U undoes", k + 1);
+    DE_Toast("WAYPOINT %d deleted   U or Ctrl+Z undoes", k + 1);
     Com_Printf("^~^~^ DEMOED waypoint %d deleted, %d left\n", k + 1, de.numWp);
 }
 
@@ -7042,7 +7231,7 @@ static void PE_Cycle(int dir)
         n       = dir > 0 ? 0 : de.numWp - 1;
         for (int i = 0; i < de.numWp; i++) {
             int j = dir > 0 ? i : de.numWp - 1 - i;
-            if (dir > 0 ? DE_WpTime(j) >= now - 1 : DE_WpTime(j) <= now + 1) {
+            if (dir > 0 ? de.wp[j].time >= now - 1 : de.wp[j].time <= now + 1) {
                 n = j;
                 break;
             }
@@ -7154,7 +7343,8 @@ void CL_DemoEd_DrawPath(void)
     s = cls.glconfig.vidHeight / 720.0f;
     // the curve is sampled again only when the waypoints change
     PE_Capture(&now);
-    if (now.numWp != key.numWp || memcmp(now.wp, key.wp, sizeof(now.wp)) || keySeg != demo_pathSegTime->value) {
+    if (now.numWp != key.numWp || memcmp(now.wp, key.wp, sizeof(now.wp)) || now.timed != key.timed
+        || keySeg != demo_pathSegTime->value) {
         key    = now;
         keySeg = demo_pathSegTime->value;
         numPts = 0;
@@ -10137,8 +10327,8 @@ static void PE_Init(void)
         {"Path", "Move waypoint to camera", "Enter", DMK_ACTION, NULL, "demo_wp move", 0, 0, 0, NULL},
         {"Path", "Move + retime to now", "Shift+Enter", DMK_ACTION, NULL, "demo_wp retime", 0, 0, 0, NULL},
         {"Path", "Delete waypoint", "Del", DMK_ACTION, NULL, "demo_wp delete", 0, 0, 0, NULL},
-        {"Path", "Undo (path, clips, captions)", "U", DMK_ACTION, "demo_undoNow", "demo_undo", 0, 0, 0, NULL},
-        {"Path", "Redo", "Shift+U", DMK_ACTION, NULL, "demo_redo", 0, 0, 0, NULL},
+        {"Path", "Undo (path, clips, captions)", "U / Ctrl+Z", DMK_ACTION, "demo_undoNow", "demo_undo", 0, 0, 0, NULL},
+        {"Path", "Redo", "Shift+U / Ctrl+Y", DMK_ACTION, NULL, "demo_redo", 0, 0, 0, NULL},
     };
     int i;
     demo_pathShow = Cvar_Get("demo_pathShow", "1", CVAR_ARCHIVE);
