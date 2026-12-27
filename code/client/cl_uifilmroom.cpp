@@ -157,6 +157,10 @@ static const char *FR_KindLabel(const char *kind, int *group)
         *group = 4;
         return "SERVER";
     }
+    if (!Q_stricmp(kind, "old")) { // [bug-14707] CL_FR_DemoErrorDrop
+        *group = 1;
+        return "TOO OLD";
+    }
     *group = 1;
     return "DEMO";
 }
@@ -323,7 +327,12 @@ void UIHZMDemoList::SelectDemo(Event *ev)
     Cvar_Set("ui_frSel", name.c_str());
     Cvar_Set("ui_frNewName", name.c_str());
     Cvar_Set("ui_frTitle", name.c_str());
-    if (info[0]) {
+    if (!Q_stricmp(kind, "old")) {
+        Cvar_Set("ui_frLine1", "TOO OLD TO PLAY");
+        Cvar_Set("ui_frLine2", "Recorded before version 1.5 (early September 2026).");
+        Cvar_Set("ui_frLine3", "This game can no longer read it.");
+        Cvar_Set("ui_frLine4", va("%.1f MB", bytes / (1024.0 * 1024.0)));
+    } else if (info[0]) {
         int g;
         Cvar_Set("ui_frLine1", va("%s   %d:%02d   %s", FR_KindLabel(kind, &g), len / 60, len % 60, date));
         Cvar_Set("ui_frLine2", va("MAPS  %s", maps[0] ? maps : "-"));

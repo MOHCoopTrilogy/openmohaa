@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "./bg_compat.h"
 #include "./qcommon.h"
+#include "../fgame/bg_public.h" // CS_SOUNDS
 
 static size_t CPT_NormalizeConfigstring_ver_6(size_t num)
 {
@@ -43,13 +44,24 @@ static size_t CPT_DenormalizeConfigstring_ver_6(size_t num)
     return num + 2;
 }
 
+// HZM coop [bug-14707] a recording made before v1.10.94 (MSG_GetHzmWire 1) has 2048 sound config strings: everything after
+// them (images, light styles, players, weapons, teams) sits that much lower than in this build's layout. A clip cut
+// from such a recording is written with its numbers, so the two halves of the file agree.
+static const size_t WIRE1_MAX_SOUNDS = 2048;
+
 static size_t CPT_NormalizeConfigstring_ver_15(size_t num)
 {
+    if (MSG_GetHzmWire() < 2 && num >= CS_SOUNDS + WIRE1_MAX_SOUNDS) {
+        return num + (MAX_SOUNDS - WIRE1_MAX_SOUNDS);
+    }
     return num;
 }
 
 static size_t CPT_DenormalizeConfigstring_ver_15(size_t num)
 {
+    if (MSG_GetHzmWire() < 2 && num >= CS_SOUNDS + MAX_SOUNDS) {
+        return num - (MAX_SOUNDS - WIRE1_MAX_SOUNDS);
+    }
     return num;
 }
 

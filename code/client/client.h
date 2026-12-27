@@ -900,6 +900,9 @@ void CL_FR_Disconnected( void );
 void CL_FR_RecordStarted( const char *name, qboolean whole );
 void CL_FR_RecordStopped( void );
 void CL_FR_DemoStarted( const char *path );
+void CL_FR_OldGamestate( qboolean reading );  // [bug-14707] a gamestate from before v1.10.94 is being read
+void CL_FR_DemoRefused( void );               // [bug-14707] the recording cannot play: com_errorMessage in a box
+void CL_FR_DemoErrorDrop( void );             // [bug-14707] from CL_AbnormalDisconnect
 void CL_FR_DemoStopped( void );
 void CL_FR_ParseExtension( msg_t *msg );
 void CL_FR_InvalidateExtension( void );

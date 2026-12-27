@@ -631,11 +631,18 @@ void CL_ParseGamestate( msg_t *msg ) {
                 {
                     const char *w  = Info_ValueForKey(s, "sv_hzmwire");
                     int         sw = (w && *w) ? atoi(w) : 1;
-                    if (sw != HZM_WIRE) {
+                    // [bug-14707] a recording from before the stamp still plays: the reader takes 11-bit sound numbers and
+                    // CPT_NormalizeConfigstring moves the config strings that sat behind the smaller sound block
+                    MSG_SetHzmWire(clc.demoplaying && sw == 1 ? 1 : HZM_WIRE);
+                    CL_FR_OldGamestate(MSG_GetHzmWire() < 2 ? qtrue : qfalse);
+                    if (sw != HZM_WIRE && clc.demoplaying && sw != 1) {
+                        CL_FR_DemoRefused(); // the text below, in a box
+                    }
+                    if (sw != HZM_WIRE && !(clc.demoplaying && sw == 1)) {
                         Com_Error(ERR_DROP, "%s %s HaZardModding Coop build (network revision %i, yours is %i).\n\n"
                                   "Update %s.", clc.demoplaying ? "This demo was recorded on" : "This server runs",
                                   sw < HZM_WIRE ? "an older" : "a newer", sw, HZM_WIRE,
-                                  sw < HZM_WIRE ? "the server (or play it with the matching build)" : "your game");
+                                  sw < HZM_WIRE ? "the server" : "your game");
                     }
                 }
             }
@@ -653,6 +660,8 @@ void CL_ParseGamestate( msg_t *msg ) {
 		}
 	}
 
+
+	CL_FR_OldGamestate( qfalse ); // [bug-14707] read whole
 
 	clc.clientNum = MSG_ReadLong(msg);
 	// read the checksum feed

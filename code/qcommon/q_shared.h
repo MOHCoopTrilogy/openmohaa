@@ -1836,7 +1836,8 @@ typedef enum
 // key is missing; 2 = 12 bits). The client sends it in userinfo "hzmwire", the server in serverinfo "sv_hzmwire";
 // SV_DirectConnect refuses a different client with a droperror, CL_ParseGamestate drops from a different server before
 // any snapshot. Raise it with EVERY future wire change (SOUND_INDEX_BITS, GENTITYNUM_BITS, a netfield width, the CS
-// layout) - old builds then refuse new ones instead of misreading them.
+// layout) - old builds then refuse new ones instead of misreading them. [bug-14707] Recordings outlive the build that made
+// them: raising it needs a reader for the recordings of every revision before it (MSG_SetHzmWire, bg_compat.cpp).
 #define	HZM_WIRE			2
 #if SOUND_INDEX_BITS != 12 && HZM_WIRE == 2
 	#error "SOUND_INDEX_BITS changed: raise HZM_WIRE"

@@ -168,6 +168,21 @@ int MSG_GetWideCoords(void)
 	return msg_wideCoords;
 }
 
+// HZM coop [bug-14707] the wire revision of the stream being read: HZM_WIRE, or 1 while a recording made before v1.10.94
+// (30 Nov 2026) plays - 11-bit sound numbers and a sound block of 2048 config strings (bg_compat.cpp moves those after
+// it). CL_ParseGamestate sets it, CL_Disconnect puts it back. Nothing is ever sent on an old revision.
+static int msg_hzmWire = HZM_WIRE;
+
+void MSG_SetHzmWire(int wire)
+{
+	msg_hzmWire = wire;
+}
+
+int MSG_GetHzmWire(void)
+{
+	return msg_hzmWire;
+}
+
 qboolean MSG_IsProtocolVersion15()
 {
 	return com_protocol->integer >= protocol_e::PROTOCOL_MOHTA_MIN;
@@ -3251,7 +3266,7 @@ void MSG_ReadSounds(msg_t* msg, server_sound_t* sounds, int* snapshot_number_of_
 					// HZM COOP: 9->10->11 bits (MAX_SOUNDS 512->1024->1280->1600); must match
 					// MSG_WriteSounds. Now driven by SOUND_INDEX_BITS in q_shared.h, which carries
 					// a #error tying it to MAX_SOUNDS - the literal could drift silently.
-					sounds[i].sound_index = MSG_ReadBits(msg, SOUND_INDEX_BITS);
+					sounds[i].sound_index = MSG_ReadBits(msg, msg_hzmWire < 2 ? 11 : SOUND_INDEX_BITS); // [bug-14707]
 
 					if (MSG_ReadBits(msg, 1) == 1) {
 						sounds[i].volume = MSG_ReadFloat(msg);

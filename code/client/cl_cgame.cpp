@@ -383,6 +383,11 @@ CL_ProcessServerCommand
 */
 qboolean CL_ProcessServerCommand(const char* origString, const char* cmd, qboolean differentServer) {
     if (!strcmp(cmd, "disconnect")) {
+        // HZM coop [bug-14707] in a recording it is the filmed player leaving: the file goes on to its end (it ended the
+        // playback with the "Server Disconnected" screen)
+        if (clc.demoplaying) {
+            return qfalse;
+        }
 		// Execute the disconnect command in the main loop
 		// Never call Com_Error there:
 		// because this function might be called from a module that would be unloaded

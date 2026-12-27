@@ -1322,6 +1322,7 @@ void CL_Disconnect() {
 
 	// wipe the client connection
 	Com_Memset( &clc, 0, sizeof( clientConnection_t ) );
+	MSG_SetHzmWire( HZM_WIRE ); // HZM coop [bug-14707] an old recording's layout ends with it
 
 	clc.state = CA_DISCONNECTED;
 
@@ -1346,6 +1347,7 @@ CL_AbnormalDisconnect
 ===================
 */
 void CL_AbnormalDisconnect() {
+    CL_FR_DemoErrorDrop(); // HZM coop [bug-14707] a recording too old to read says so
     CL_Disconnect();
     UI_ServerLoaded();
 

@@ -22,6 +22,7 @@ HZM coop - the Film Room, client side.
 */
 
 #include "client.h"
+#include "cl_ui.h"
 #include "cl_demomenu.h" // HZM coop [v1.10.62] the split screen's F1 row
 #include "../qcommon/bg_compat.h"
 #include "../qcommon/demo_animtab.h" // HZM coop [bug-10330]
@@ -573,6 +574,48 @@ void CL_FR_DemoStarted( const char *path )
 	}
 	xps.pov  = -1;
 	xps.seen = qfalse;
+}
+
+/*
+A recording that cannot play. [bug-14707] An error drop prints to the console and shows the menu again, so the player saw
+nothing happen: the reason goes into the text box on the next frame (as CL_ByoJoinFrame does). Recordings from before
+v1.5.0 (4 Sep 2026) have 11-bit entity numbers where 12 are read, so their gamestate does not decode; they had no .dmi yet
+(the Film Room came in November), and one of kind "old" makes the list say so on that row.
+*/
+static qboolean s_refusedBox;
+static qboolean s_oldGamestate;
+
+void CL_FR_OldGamestate( qboolean reading )
+{
+	s_oldGamestate = reading;
+}
+
+void CL_FR_DemoRefused( void )
+{
+	s_refusedBox = qtrue;
+}
+
+void CL_FR_DemoErrorDrop( void )
+{
+	char  path[MAX_OSPATH];
+	char *dot;
+
+	if ( !s_oldGamestate ) {
+		return;
+	}
+	s_oldGamestate = qfalse;
+	CL_FR_DemoRefused();
+	Cvar_Set( "com_errorMessage", "This recording was made before version 1.5 (early September 2026).\n\n"
+		"It stores the game in an older form that can no longer be played." );
+	Q_strncpyz( path, frDemoPath, sizeof( path ) );
+	dot = strrchr( path, '.' );
+	if ( dot ) {
+		*dot = 0;
+		Q_strcat( path, sizeof( path ), ".dmi" );
+		if ( FS_ReadFileEx( path, NULL, qtrue ) <= 0 ) {
+			FS_WriteFile( path, "\\kind\\old", 9 );
+		}
+	}
 }
 
 /*
@@ -1216,6 +1259,11 @@ void CL_FR_Frame( void )
 	static int last = -1;
 	int        onServer = clc.state == CA_ACTIVE && !clc.demoplaying && !CL_RecordIsHost() ? 1 : 0;
 
+	if ( s_refusedBox ) {
+		s_refusedBox = qfalse;
+		UI_ForceMenuOff( qtrue );
+		UI_PushMenu( "errormessage" );
+	}
 	FR_RecordFrame();
 	if ( onServer != last ) {
 		last = onServer;
