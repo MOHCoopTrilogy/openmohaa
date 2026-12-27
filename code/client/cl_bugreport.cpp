@@ -2290,7 +2290,7 @@ static void BR_Release( brrelease_t *r, const char *modver, const brscrub_t *ctx
 		started = BR_FileTimeToUnix( ct );
 	}
 	if ( !Q_stricmp( lv, "updater" ) ) {
-		Q_strncpyz( r->launcher, "yes - started by the MOH Coop Trilogy shortcut (updater)", sizeof( r->launcher ) );
+		Q_strncpyz( r->launcher, "yes - started by the game's shortcut (updater)", sizeof( r->launcher ) );
 		Q_strncpyz( r->launchShort, "yes", sizeof( r->launchShort ) );
 	} else if ( BR_FileSize( ulog, &um ) >= 0 ) {
 		long d = (long)( started - um );
@@ -2650,7 +2650,7 @@ static int  BR_IsSeeded( const char *name );
 
 static void BR_ControlsHud( const brscrub_t *ctx, brbuf_t *out, char *hudLine, size_t hsz ) {
 	BR_LoadSeeded();
-	BR_Puts( out, "// MOH Coop report - your key binds and HUD / crosshair / view / input settings (scrubbed)\r\n\r\n=== key binds ===\r\n" );
+	BR_Puts( out, "// Ultimate Assault report - your key binds and HUD / crosshair / view / input settings (scrubbed)\r\n\r\n=== key binds ===\r\n" );
 	for ( int k = 0; k < MAX_KEYS; k++ ) {
 		const char *b = Key_GetBinding( k );
 		if ( b && b[0] ) {
@@ -2813,7 +2813,7 @@ static void BR_Settings( const brscrub_t *ctx, brbuf_t *out ) {
 	if ( arr ) {
 		qsort( arr, k, sizeof( char * ), BR_CmpStrI );
 	}
-	BR_Puts( out, "// MOH Coop in-game report - live settings, scrubbed. '*' = differs from its default.\r\n"
+	BR_Puts( out, "// Ultimate Assault in-game report - live settings, scrubbed. '*' = differs from its default.\r\n"
 				  "// Included: engine/renderer/sound/client cvars and coop_* settings the engine registers or the shipped\r\n"
 				  "// cfgs seed. Never included: passwords, keys, tokens, webhook, GUIDs, IPs, your name, progress/unlocks.\r\n" );
 	for ( int i = 0; arr && i < k; i++ ) {
@@ -3026,7 +3026,7 @@ static void CL_BugReportPrepare_f( void ) {
 
 	// ---- report_info.txt
 	brbuf_t info = {0};
-	BR_Printf( &info, "=== MOH Coop Trilogy report %s (in-game) ===\r\nReport #%s\r\n", s_stamp, in.tag );
+	BR_Printf( &info, "=== Medal of Honor Ultimate Assault report %s (in-game) ===\r\nReport #%s\r\n", s_stamp, in.tag );
 	BR_Printf( &info, "CurrentBuild=%s\r\nModVersion=%s\r\nEngine=%s\r\nGame=%s\r\n", in.build, in.modver, in.engine,
 			   in.game );
 	BR_Printf( &info, "\r\n=== session ===\r\nState=%s\r\nRole=%s\r\n", in.state, in.role );
@@ -3241,7 +3241,7 @@ static void CL_BugReportPrepare_f( void ) {
 	// the Discord message. Server-supplied strings (map title, server name) go in code spans: no markdown, no
 	// masked links; allowed_mentions (payload) stops pings, flags 4 stops link previews.
 	brbuf_t msg = {0};
-	BR_Printf( &msg, "**MOH Coop report** #%s (%s) - in-game%s%s%s\n", in.tag, s_stamp,
+	BR_Printf( &msg, "**Ultimate Assault report** #%s (%s) - in-game%s%s%s\n", in.tag, s_stamp,
 			   br_category->integer > 0 ? " - **" : "", br_category->integer > 0 ? cat : "", br_category->integer > 0 ? "**" : "" );
 	BR_Printf( &msg, "%s\n", rel.header );
 	if ( in.map[0] ) {

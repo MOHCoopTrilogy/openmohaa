@@ -81,8 +81,9 @@ extern "C" {
 #define HOMEPATH_NAME_WIN		"openmohaa"
 #define HOMEPATH_NAME_MACOSX	HOMEPATH_NAME_WIN
 
-#define CLIENT_WINDOW_TITLE		PRODUCT_NAME
-#define CLIENT_WINDOW_MIN_TITLE PRODUCT_NAME
+// [HZM] the window's name is the mod's; PRODUCT_NAME stays OpenMoHAA (version string, wire, credits)
+#define CLIENT_WINDOW_TITLE		"Medal of Honor Ultimate Assault"
+#define CLIENT_WINDOW_MIN_TITLE CLIENT_WINDOW_TITLE
     
 #define MAX_MASTER_SERVERS      5	// number of supported master servers
 

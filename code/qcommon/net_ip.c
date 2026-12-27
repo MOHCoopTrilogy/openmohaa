@@ -1476,7 +1476,7 @@ void NET_OpenIP( void ) {
 	{
 		// HZM coop [bug-11450] stock ioq3 moves to port+1..+9 when the port is taken - silently, so a dedicated
 		// server started while the game is open (its client socket binds 12203 too) lands on 12204 and friends
-		// joining by IP alone reach nothing. net_portStrict 1 (the MOH Coop Server app sets it) stops instead.
+		// joining by IP alone reach nothing. net_portStrict 1 (the Ultimate Assault Server app sets it) stops instead.
 		for( i = 0 ; i < ( net_portStrict->integer ? 1 : 10 ) ; i++ ) {
 			ip_socket = NET_IPSocket( net_ip->string, port + i, &err );
 			if (ip_socket != INVALID_SOCKET) {

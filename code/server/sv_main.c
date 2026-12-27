@@ -1489,7 +1489,7 @@ the missed ticks back to back on its next frame (catch-up). Two things are repor
       a frame arrived at least one whole tick late: <behind> ms late (worst in the window), <n> catch-up ticks run
       to make it up (summed), <frame> the longest gap between server frames. At most one line per 5 s.
   ^~^~^ SVTPS target=<tps> actual=<tps> avg=<ms> max=<ms> gap=<ms> late=<k> dropped=<n> players=<p> secs=<s>
-      every sv_tpsLogInterval s (60; the MOH Coop Server app sets 10 for its live graph): ticks the game really ran per second of wall time, the server's own work per game tick (avg / max ms,
+      every sv_tpsLogInterval s (60; the Ultimate Assault Server app sets 10 for its live graph): ticks the game really ran per second of wall time, the server's own work per game tick (avg / max ms,
       the CPU cost - the budget is 1000/sv_fps), the longest frame gap, how many late frames, and ticks LOST for
       good (wall time the game never simulated: hitches over the engine's 5 s clamp, or a server so slow that its
       catch-up could not keep up).

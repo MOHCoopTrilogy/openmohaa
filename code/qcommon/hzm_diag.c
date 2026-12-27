@@ -905,7 +905,7 @@ static void HZ_WdWrite( void ) {
 
 	GetLocalTime( &st );
 	if ( s_wdSample == 1 ) {
-		HZ_WdCat( &n, "MOH Coop freeze report - written by the watchdog while the game was not finishing frames.\r\n"
+		HZ_WdCat( &n, "Ultimate Assault freeze report - written by the watchdog while the game was not finishing frames.\r\n"
 									   "Raw addresses only: symbolicate module+offset with that build's .map / .pdb.\r\n" );
 	}
 	HZ_WdCat( &n, "\r\n--- sample %d ---\r\nwhen=%04d-%02d-%02d %02d:%02d:%02d (local)\r\nstalled_so_far=%.1f s\r\n"

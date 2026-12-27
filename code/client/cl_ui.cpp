@@ -2059,7 +2059,7 @@ static void UI_HzmUpdateNotice(void)
     if (modVer->string[0] && UI_HzmVerCmp(latest, modVer->string) > 0) {
         Cvar_Set(
             "coop_updateNotice",
-            va(autoUpd->integer ? "Update v%s available - restart via the MOH Coop Trilogy shortcut"
+            va(autoUpd->integer ? "Update v%s available - restart from the desktop shortcut"
                                 : "Update v%s available - Automatic Updates is off in Coop Options",
                latest)
         );

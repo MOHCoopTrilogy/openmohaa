@@ -385,7 +385,7 @@ static void CL_DedStart_f( void ) {
 		hostName[--i] = 0;
 	}
 	if ( !hostName[0] || hostName[0] == ' ' ) {
-		Q_strncpyz( hostName, "HZM Coop Server", sizeof( hostName ) );
+		Q_strncpyz( hostName, "Ultimate Assault Server", sizeof( hostName ) );
 	}
 
 	// password: refused rather than altered, so it always matches what the joining players type
