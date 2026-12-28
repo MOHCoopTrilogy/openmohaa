@@ -2572,10 +2572,15 @@ void CG_DrawCoopAct(void)
     if (!name[0]) {
         return;
     }
-    // [bug-14726] the prompts that belong to a man (treat, revive, take him in) go with the head icons; a prop's stay
+    // [bug-14726] the prompts that belong to a man (treat, revive, take him in) go with the head icons; a prop's stay,
+    // and so does the progress of a hold under way: that is HUD
     if (!CG_DemoShowIcons() && (!Q_stricmp(name, "heal") || !Q_stricmp(name, "revive") || !Q_stricmp(name, "recruit"))) {
 #ifdef COOP_HDRING
         CG_ActHoldIcon(NULL);
+        if (hold && !dim && fillA > 0.0f) {
+            CG_HdHoldRing(frac, HD_FAM_USE, alpha, 1, 0);
+            CG_HdHoldRing(frac, HD_FAM_USE, alpha * fillA, 0, 1);
+        }
 #endif
         return;
     }

@@ -150,8 +150,8 @@ void CG_DemoPipDraw2D(void)
     cgi.R_DrawBox(x + w, y, t, h);
     cgi.R_SetColor(NULL);
 
-    if (CG_DemoHudMode() == 2) {
-        return;   // no HUD: the frame only, for clean captures
+    if (CG_DemoHudMode() == 2 || !CG_DemoShowNames()) {
+        return;   // no HUD, or player names hidden [bug-14726]: the frame only, for clean captures
     }
     if (!font) {
         font = cgi.R_LoadFont("verdana-14");

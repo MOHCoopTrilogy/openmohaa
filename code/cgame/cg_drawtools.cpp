@@ -1442,7 +1442,7 @@ void CG_UpdateAttackerDisplay()
         return;
     }
 
-    if (!cg.snap || cg.snap->ps.stats[STAT_ATTACKERCLIENT] == -1) {
+    if (!cg.snap || cg.snap->ps.stats[STAT_ATTACKERCLIENT] == -1 || !CG_DemoShowNames()) {
         return;
     }
 

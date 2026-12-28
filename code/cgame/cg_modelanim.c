@@ -3709,6 +3709,15 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
 
     s1 = &cent->currentState;
 
+    // HZM coop [bug-14726] the see-through squad order previews (men and sandbags) are markers in the world: hidden with the
+    // editor's "Head icons"
+    if (s1->modelindex > 0 && !CG_DemoShowIcons()) {
+        const char *mdl = CG_ConfigString(CS_MODELS + s1->modelindex);
+        if (Q_stristr(mdl, "coop/sqghost") || Q_stristr(mdl, "coop/sqbags_ghost")) {
+            bCoopHideDraw = qtrue;
+        }
+    }
+
     // HZM coop - STAGED ADS: first person is forced only when the ADS system asks for it (instant for
     // first-person players / cg_adsShoulder 0; for third-person players the over-the-shoulder aim stage
     // KEEPS the body drawn, and the wheel-up handoff flips this in LOCKSTEP with cg.renderingThirdPerson
