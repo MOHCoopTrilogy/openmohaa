@@ -158,6 +158,8 @@ void MSG_SetWideCoords(int wide); // HZM [flpolish] converted maps: entity coord
 int MSG_GetWideCoords(void);
 void MSG_SetHzmWire(int wire); // HZM coop [bug-14707] recordings from before v1.10.94 (msg.cpp)
 int MSG_GetHzmWire(void);
+void MSG_Probe(qboolean on);
+qboolean MSG_ProbeBad(void);
 int MSG_PackCoordExtra(float coord);
 qboolean MSG_DeltaNeeded(const void* fromField, const void* toField, int fieldType, int bits, int size);
 
@@ -820,6 +822,8 @@ void	Com_ByoGunTokens( char *out, int size ); // HZM coop [discguns] own-disc gu
 qboolean Com_ByoMission( const char *map, const char **title, const char **game ); // HZM coop [bug-11617] own-disc mission name + game (common.c)
 
 qboolean FS_FileExists( const char *file );
+qboolean FS_StatFile( const char *qpath, long long *size, long long *mtime, char *ospath, int ospathSize ); // HZM coop [bug-14585]
+void FS_ListFileStats( const char *qdir, void ( *found )( const char *name, long long size, long long mtime, void *ctx ), void *ctx ); // HZM coop [bug-14585]
 
 void FS_CorrectCase(char* path);
 

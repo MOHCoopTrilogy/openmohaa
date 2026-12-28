@@ -474,3 +474,73 @@ void RE_SaveJPG(char * filename, int quality, int image_width, int image_height,
 
   ri.Hunk_FreeTempMemory(out);
 }
+
+/*
+=================
+HZM coop [bug-14585] a recording's Film Room pictures, from the screen (RGB, bottom row first, `padding` bytes a row):
+  demos/<name>.jpg          the details' picture: the whole screen, at most FILM_PIC_W wide
+  demos/thumbs/<name>.jpg   the card's: FILM_THUMB_W x FILM_THUMB_H out of the middle (cl_filmpics.cpp makes the same one
+                            for older recordings)
+It was one screenshot at the screen's own size (3440x1440), which every card then loaded whole.
+=================
+*/
+#define FILM_PIC_W       1280
+#define FILM_THUMB_W     512
+#define FILM_THUMB_H     288
+#define FILM_THUMB_Q     85
+
+static void R_FilmPicture(const char *fileName, int quality, const byte *rgb, int rowBytes, float x0, float y0, float cw, float ch,
+                          int srcW, int srcH, int w, int h)
+{
+  byte *out = ri.Malloc(w * h * 3);
+  int x, y;
+
+  for (y = 0; y < h; y++) {
+    int ay = (int)(y0 + ch * y / h), by = (int)(y0 + ch * (y + 1) / h + 0.5f);
+    ay = ay > srcH - 1 ? srcH - 1 : ay;
+    by = by <= ay ? ay + 1 : (by > srcH ? srcH : by);
+    for (x = 0; x < w; x++) {
+      int ax = (int)(x0 + cw * x / w), bx = (int)(x0 + cw * (x + 1) / w + 0.5f), i, j, n, r = 0, g = 0, b = 0;
+      ax = ax > srcW - 1 ? srcW - 1 : ax;
+      bx = bx <= ax ? ax + 1 : (bx > srcW ? srcW : bx);
+      for (j = ay; j < by; j++) {
+        const byte *p = rgb + (size_t)j * rowBytes + ax * 3;
+        for (i = ax; i < bx; i++, p += 3) {
+          r += p[0];
+          g += p[1];
+          b += p[2];
+        }
+      }
+      n = (bx - ax) * (by - ay);
+      out[(y * w + x) * 3 + 0] = (byte)((r + n / 2) / n);
+      out[(y * w + x) * 3 + 1] = (byte)((g + n / 2) / n);
+      out[(y * w + x) * 3 + 2] = (byte)((b + n / 2) / n);
+    }
+  }
+  RE_SaveJPG((char *)fileName, quality, w, h, out, 0);
+  ri.Free(out);
+}
+
+void R_SaveFilmPictures(const char *demoName, int quality, int width, int height, const byte *rgb, int padding)
+{
+  char name[MAX_OSPATH];
+  int rowBytes = width * 3 + padding, w = width, h = height;
+  float cw = (float)width, ch = (float)height;
+
+  if (w > FILM_PIC_W) {
+    h = (int)((float)height * FILM_PIC_W / width + 0.5f);
+    h = h < 1 ? 1 : h;
+    w = FILM_PIC_W;
+  }
+  Com_sprintf(name, sizeof(name), "demos/%s.jpg", demoName);
+  R_FilmPicture(name, quality, rgb, rowBytes, 0, 0, cw, ch, width, height, w, h);
+
+  if (cw * FILM_THUMB_H > ch * FILM_THUMB_W) {
+    cw = ch * FILM_THUMB_W / FILM_THUMB_H;
+  } else {
+    ch = cw * FILM_THUMB_H / FILM_THUMB_W;
+  }
+  // written second: the Film Room makes a card picture that is older than the recording's picture again
+  Com_sprintf(name, sizeof(name), "demos/thumbs/%s.jpg", demoName);
+  R_FilmPicture(name, FILM_THUMB_Q, rgb, rowBytes, (width - cw) * 0.5f, (height - ch) * 0.5f, cw, ch, width, height, FILM_THUMB_W, FILM_THUMB_H);
+}

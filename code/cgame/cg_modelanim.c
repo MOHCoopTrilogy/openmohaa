@@ -442,7 +442,7 @@ void CG_PlayerTeamIcon(refEntity_t *pModel, entityState_t *pPlayerState)
         }
     }
 
-    if (pPlayerState->number == cg.snap->ps.clientNum || CG_DemoHudMode() == 3) {
+    if (pPlayerState->number == cg.snap->ps.clientNum || CG_DemoHudMode() == 3 || !CG_DemoShowIcons()) {
         return; // HZM coop - demo clean shot: no team icons over heads
     }
 
@@ -603,7 +603,7 @@ static void CG_ActorOverheadIcon(refEntity_t *pModel, int iconType)
     refEntity_t iconEnt;
     const char *sprName;
 
-    if (CG_DemoHudMode() == 3) {
+    if (CG_DemoHudMode() == 3 || !CG_DemoShowIcons()) {
         return; // HZM coop - demo clean shot: no overhead markers
     }
     if (iconType == 3) {
@@ -3708,6 +3708,15 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     static refEntity_t s_coopFpBodyShadow;
 
     s1 = &cent->currentState;
+
+    // HZM coop [bug-14726] the see-through squad order previews (men and sandbags) are markers in the world: hidden with the
+    // editor's "Head icons"
+    if (s1->modelindex > 0 && !CG_DemoShowIcons()) {
+        const char *mdl = CG_ConfigString(CS_MODELS + s1->modelindex);
+        if (Q_stristr(mdl, "coop/sqghost") || Q_stristr(mdl, "coop/sqbags_ghost")) {
+            bCoopHideDraw = qtrue;
+        }
+    }
 
     // HZM coop - STAGED ADS: first person is forced only when the ADS system asks for it (instant for
     // first-person players / cg_adsShoulder 0; for third-person players the over-the-shoulder aim stage

@@ -910,7 +910,7 @@ static void SVR_WriteSnapshot( svrStream_t *s, playerState_t *ps ) {
 SVR_Rotate
 
 Keep the auto demos under sv_autoRecordMax files and sv_autoRecordMaxMB megabytes: oldest go first.
-Names start with the date, so name order is age order. The .dmi and .jpg beside a demo go with it.
+Names start with the date, so name order is age order. The .dmi, the .jpg and the card's small picture go with it.
 ===============
 */
 static int QDECL SVR_StrCmp( const void *a, const void *b ) {
@@ -938,6 +938,7 @@ static void SVR_RemoveDemo( const char *path ) {
 	}
 	FS_HomeRemove( va( "%s.dmi", base ) );
 	FS_HomeRemove( va( "%s.jpg", base ) );
+	FS_HomeRemove( va( "demos/thumbs/%s.jpg", COM_SkipPath( base ) ) ); // HZM coop [bug-14585] the Film Room's card picture
 	DemoAnimTab_Remove( path ); // HZM coop [bug-10330]
 }
 

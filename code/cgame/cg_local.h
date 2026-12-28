@@ -796,6 +796,8 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     qboolean CG_DemoCamActive(void);
     int      CG_DemoCamView(void);
     int      CG_DemoHudMode(void);
+    qboolean CG_DemoShowIcons(void); // [bug-14726] markers at a character (always outside a demo)
+    qboolean CG_DemoShowNames(void); // [bug-14726] player names
     qboolean CG_DemoEdDraw2D(void);
     void     CG_DemoEdDraw2DTail(void);
     void     CG_DemoEdNeutralLens(void);

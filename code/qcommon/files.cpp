@@ -34,9 +34,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "unzip.h"
 #include "hzm_diag.h" // HZM coop [bug-3486]
 
-#ifndef _WIN32
-#   include <sys/types.h>
-#   include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#   include <io.h>
+#else
 #   include <errno.h>
 #   include <dirent.h>
 #endif
@@ -718,6 +720,116 @@ void FS_Remove( const char *osPath ) {
 	FS_CheckFilenameIsMutable( osPath, __func__ );
 
 	remove( osPath );
+}
+
+/*
+===========
+FS_StatFile
+
+HZM coop [bug-14585] size and time of a file on disk without opening it (a listing of many files), found the way
+FS_FOpenFileRead looks through the game's folders. qfalse: not on disk (it may still be in a pak).
+===========
+*/
+qboolean FS_StatFile( const char *qpath, long long *size, long long *mtime, char *ospath, int ospathSize ) {
+	searchpath_t	*search;
+
+	if ( !fs_searchpaths || !qpath || !qpath[0] || strstr( qpath, ".." ) || strstr( qpath, "::" ) ) {
+		return qfalse;
+	}
+	for ( search = fs_searchpaths; search; search = search->next ) {
+		const char	*path;
+#ifdef _WIN32
+		struct _stat64	st;
+#else
+		struct stat	st;
+#endif
+
+		if ( !search->dir ) {
+			continue;
+		}
+		path = FS_BuildOSPath( search->dir->path, search->dir->gamedir, qpath );
+#ifdef _WIN32
+		if ( _stat64( path, &st ) != 0 || !( st.st_mode & _S_IFREG ) ) {
+#else
+		if ( stat( path, &st ) != 0 || !S_ISREG( st.st_mode ) ) {
+#endif
+			continue;
+		}
+		if ( size ) {
+			*size = st.st_size;
+		}
+		if ( mtime ) {
+			*mtime = st.st_mtime;
+		}
+		if ( ospath ) {
+			Q_strncpyz( ospath, path, ospathSize );
+		}
+		return qtrue;
+	}
+	return qfalse;
+}
+
+/*
+===========
+FS_ListFileStats
+
+HZM coop [bug-14585] name, size and time of every file straight in a folder, from one pass over each of the game's folders
+(asking file by file costs about a millisecond each). In search order: a name that comes twice counts the first time.
+Files in paks are not in it.
+===========
+*/
+void FS_ListFileStats( const char *qdir, void ( *found )( const char *name, long long size, long long mtime, void *ctx ), void *ctx ) {
+	searchpath_t	*search;
+
+	if ( !qdir || !qdir[0] || strstr( qdir, ".." ) || strstr( qdir, "::" ) ) {
+		return;
+	}
+	for ( search = fs_searchpaths; search; search = search->next ) {
+		char	path[MAX_OSPATH];
+
+		if ( !search->dir ) {
+			continue;
+		}
+		Q_strncpyz( path, FS_BuildOSPath( search->dir->path, search->dir->gamedir, qdir ), sizeof( path ) );
+#ifdef _WIN32
+		{
+			char				pattern[MAX_OSPATH + 4];
+			struct __finddata64_t	fd;
+			intptr_t			h;
+
+			Com_sprintf( pattern, sizeof( pattern ), "%s\\*", path );
+			h = _findfirst64( pattern, &fd );
+			if ( h == -1 ) {
+				continue;
+			}
+			do {
+				if ( !( fd.attrib & _A_SUBDIR ) ) {
+					found( fd.name, fd.size, fd.time_write, ctx );
+				}
+			} while ( _findnext64( h, &fd ) == 0 );
+			_findclose( h );
+		}
+#else
+		{
+			DIR				*d = opendir( path );
+			struct dirent	*e;
+
+			if ( !d ) {
+				continue;
+			}
+			while ( ( e = readdir( d ) ) != NULL ) {
+				struct stat	st;
+				char		file[MAX_OSPATH * 2];
+
+				Com_sprintf( file, sizeof( file ), "%s/%s", path, e->d_name );
+				if ( stat( file, &st ) == 0 && S_ISREG( st.st_mode ) ) {
+					found( e->d_name, st.st_size, st.st_mtime, ctx );
+				}
+			}
+			closedir( d );
+		}
+#endif
+	}
 }
 
 /*

@@ -38,6 +38,7 @@ void     CL_BeginDownload( const char *localName, const char *remoteName ); // c
 
 static cvar_t *cl_replay;
 static char    frDemoPath[MAX_OSPATH];	// the demo playing (CL_PlayDemo_f's path)
+static frProbe_t s_demoProbe;	// [bug-14707] ... and what CL_FR_ProbeDemo said of it
 
 /*
 =================================================================
@@ -558,6 +559,7 @@ void CL_FR_InvalidateExtension( void )
 void CL_FR_DemoStarted( const char *path )
 {
 	Q_strncpyz( frDemoPath, path, sizeof( frDemoPath ) );
+	s_demoProbe = CL_FR_ProbeDemo( path, qtrue );
 	CL_FR_InvalidateExtension();
 	{
 		// HZM coop [bug-10540] the F1 menu's "Recording names" line shows the file playing
@@ -577,13 +579,168 @@ void CL_FR_DemoStarted( const char *path )
 }
 
 /*
+CL_FR_ProbeDemo - [bug-14707] can this build read the recording? Decided by reading it, because the older builds put
+nothing in the file that names its layout. The first message (the gamestate) says it all for most: a stamp, or none and
+entity records that do not decode, which is a build before v1.5.0 (4 Sep 2026: 11-bit entity numbers, 12 are read). Of the
+rest, v1.5.0 and v1.5.1 differ only inside the sound records, so the first messages with sounds are read both ways and the
+way that lands on a valid next command wins (sounds = qfalse: the list only asks whether it plays).
+*/
+static qboolean FR_ProbeReadMsg( fileHandle_t f, msg_t *m, byte *data )
+{
+	int head[2];
+
+	if ( FS_Read( head, 8, f ) != 8 ) {
+		return qfalse;
+	}
+	head[1] = LittleLong( head[1] );
+	if ( head[1] <= 0 || head[1] > MAX_MSGLEN || FS_Read( data, head[1], f ) != head[1] ) {
+		return qfalse;
+	}
+	MSG_Init( m, data, MAX_MSGLEN );
+	m->cursize = head[1];
+	MSG_Bitstream( m );
+	MSG_ReadLong( m ); // reliable acknowledge
+	return qtrue;
+}
+
+// after a snapshot's sounds: do the bytes go on as a message does?
+static qboolean FR_ProbeTail( msg_t m, int wire )
+{
+	static server_sound_t snd[64];
+	int                   n = 0, cmd;
+
+	MSG_SetHzmWire( wire );
+	MSG_ReadSounds( &m, snd, &n );
+	for ( ;; ) {
+		if ( m.readcount > m.cursize ) {
+			return qfalse;
+		}
+		cmd = MSG_ReadByte( &m );
+		switch ( cmd ) {
+		case svc_nop:
+			continue;
+		case svc_centerprint:
+			MSG_ReadScrambledString( &m );
+			continue;
+		case svc_cgameMessage:	// read by the cgame only
+		case svc_EOF:
+			return qtrue;
+		default:
+			return qfalse;
+		}
+	}
+}
+
+static frProbe_t FR_Probe( fileHandle_t f, byte *data, qboolean sounds )
+{
+	entityState_t        null, es;
+	static playerState_t ps;
+	msg_t                m;
+	int                  cmd, i, tries, asNew = 0, asV15 = 0, stamp = -1;
+
+	if ( !FR_ProbeReadMsg( f, &m, data ) || MSG_ReadByte( &m ) != svc_gamestate ) {
+		return FRP_UNKNOWN;
+	}
+	MSG_ReadLong( &m );
+	MSG_GetNullEntityState( &null );
+	for ( ;; ) {
+		if ( m.readcount > m.cursize ) {
+			return stamp < 0 ? FRP_UNKNOWN : FRP_OLD;
+		}
+		cmd = MSG_ReadByte( &m );
+		if ( cmd == svc_EOF ) {
+			break;
+		}
+		if ( cmd == svc_configstring ) {
+			i             = MSG_ReadShort( &m );
+			const char *s = MSG_ReadScrambledBigString( &m );
+			if ( i == CS_SERVERINFO && stamp < 0 ) {
+				const char *w = Info_ValueForKey( s, "sv_hzmwire" );
+				if ( !strstr( s, "mapname" ) ) {
+					return FRP_UNKNOWN;
+				}
+				stamp = *w ? atoi( w ) : 1;
+				if ( stamp > 1 ) {
+					return stamp > HZM_WIRE ? FRP_NEWER : FRP_PLAYS;
+				}
+			}
+		} else if ( cmd == svc_baseline ) {
+			i = MSG_ReadEntityNum( &m );
+			MSG_ReadDeltaEntity( &m, &null, &es, i, cls.serverFrameTime );
+			if ( i >= MAX_GENTITIES || MSG_ProbeBad() ) {
+				return stamp < 0 ? FRP_UNKNOWN : FRP_OLD;
+			}
+		} else {
+			return stamp < 0 ? FRP_UNKNOWN : FRP_OLD;
+		}
+	}
+	if ( stamp < 0 ) {
+		return FRP_UNKNOWN;
+	}
+	for ( tries = 0; sounds && tries < 2000 && abs( asNew - asV15 ) < 3 && FR_ProbeReadMsg( f, &m, data ); tries++ ) {
+		while ( ( cmd = MSG_ReadByte( &m ) ) == svc_serverCommand && m.readcount <= m.cursize ) {
+			MSG_ReadLong( &m );
+			MSG_ReadScrambledString( &m );
+		}
+		if ( cmd != svc_snapshot ) {
+			continue;
+		}
+		MSG_ReadLong( &m );
+		MSG_ReadByte( &m );
+		MSG_ReadByte( &m );
+		MSG_ReadByte( &m );
+		for ( i = MSG_ReadByte( &m ); i > 0 && m.readcount <= m.cursize; i-- ) {
+			MSG_ReadByte( &m );
+		}
+		// how many bits a delta takes does not depend on its base
+		MSG_ReadDeltaPlayerstate( &m, NULL, &ps, cls.serverFrameTime );
+		while ( m.readcount <= m.cursize && !MSG_ProbeBad() && ( i = MSG_ReadEntityNum( &m ) ) != MAX_GENTITIES - 1 ) {
+			MSG_ReadDeltaEntity( &m, &null, &es, i, cls.serverFrameTime );
+		}
+		if ( m.readcount > m.cursize || MSG_ProbeBad() ) {
+			break;
+		}
+		asNew += FR_ProbeTail( m, 1 ) ? 1 : 0;
+		asV15 += FR_ProbeTail( m, 0 ) ? 1 : 0;
+	}
+	Com_DPrintf( "^~^~^ FRPROBE unstamped: %d messages read, sounds fit %d as v1.5.2+, %d as v1.5.0/1\n", tries, asNew, asV15 );
+	return asV15 > asNew ? FRP_V15 : FRP_PLAYS;
+}
+
+frProbe_t CL_FR_ProbeDemo( const char *path, qboolean sounds )
+{
+	fileHandle_t f = 0;
+	frProbe_t    r = FRP_UNKNOWN;
+	int          wire = MSG_GetHzmWire();
+	byte        *data;
+
+	if ( FS_FOpenFileRead( path, &f, qtrue, qtrue ) <= 0 || !f ) {
+		return r;
+	}
+	data = (byte *)calloc( 1, MAX_MSGLEN + 16 );
+	if ( data ) {
+		MSG_Probe( qtrue );
+		r = FR_Probe( f, data, sounds );
+		MSG_Probe( qfalse );
+		MSG_SetHzmWire( wire );
+		free( data );
+	}
+	FS_FCloseFile( f );
+	return r;
+}
+
+/*
 A recording that cannot play. [bug-14707] An error drop prints to the console and shows the menu again, so the player saw
-nothing happen: the reason goes into the text box on the next frame (as CL_ByoJoinFrame does). Recordings from before
-v1.5.0 (4 Sep 2026) have 11-bit entity numbers where 12 are read, so their gamestate does not decode; they had no .dmi yet
-(the Film Room came in November), and one of kind "old" makes the list say so on that row.
+nothing happen: the reason goes into the text box on the next frame (as CL_ByoJoinFrame does). Any error that ends a
+playback does this, not only the ones named here.
 */
 static qboolean s_refusedBox;
 static qboolean s_oldGamestate;
+
+qboolean CL_FR_DemoV15( void )
+{
+	return s_demoProbe == FRP_V15 ? qtrue : qfalse;
+}
 
 void CL_FR_OldGamestate( qboolean reading )
 {
@@ -597,25 +754,15 @@ void CL_FR_DemoRefused( void )
 
 void CL_FR_DemoErrorDrop( void )
 {
-	char  path[MAX_OSPATH];
-	char *dot;
-
-	if ( !s_oldGamestate ) {
+	if ( !clc.demoplaying || Cvar_VariableIntegerValue( "com_errorCode" ) != ERR_DROP ) {
 		return;
 	}
-	s_oldGamestate = qfalse;
 	CL_FR_DemoRefused();
-	Cvar_Set( "com_errorMessage", "This recording was made before version 1.5 (early September 2026).\n\n"
-		"It stores the game in an older form that can no longer be played." );
-	Q_strncpyz( path, frDemoPath, sizeof( path ) );
-	dot = strrchr( path, '.' );
-	if ( dot ) {
-		*dot = 0;
-		Q_strcat( path, sizeof( path ), ".dmi" );
-		if ( FS_ReadFileEx( path, NULL, qtrue ) <= 0 ) {
-			FS_WriteFile( path, "\\kind\\old", 9 );
-		}
+	if ( s_oldGamestate || s_demoProbe == FRP_OLD ) {
+		Cvar_Set( "com_errorMessage", "This recording was made before version 1.5 (early September 2026).\n\n"
+			"It stores the game in an older form that can no longer be played." );
 	}
+	s_oldGamestate = qfalse;
 }
 
 /*
@@ -1107,6 +1254,7 @@ static void FR_Export_f( void )
 	len = clip.outMs - clip.inMs;
 	CL_FR_WriteInfo( path, "clip", FR_MapName(), Com_RealTime( &t ), len > 0 ? len : 0, players, pov );
 	FR_Thumb( name );
+	CL_DemoEd_ClipSaved( name );
 	Com_Printf( "^2Film Room: saved the clip (%.1f s) -> %s\n", len / 1000.0f, path );
 	Com_Printf( "^~^~^ FRCLIP file=%s ms=%d bytes=%d\n", path, len, clip.keyLen + clip.outOffset - clip.inOffset );
 }

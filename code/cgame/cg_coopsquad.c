@@ -560,7 +560,7 @@ void CG_CoopSquadAddScene(void)
     vec4_t           col, rim;
     float            pulse, k;
 
-    if (!s_pmOn || !cg.snap) {
+    if (!s_pmOn || !cg.snap || !CG_DemoShowIcons()) {
         return;
     }
     if (!sh) {
@@ -1036,6 +1036,7 @@ void CG_DrawCoopSquad(qboolean draw)
 
     CG_SquadParse();
     CG_SqKeyTick();
+    draw = (draw && CG_DemoShowIcons()) ? qtrue : qfalse;
     if (cg.snap && cgi.Cvar_Get("coop_sqDebug", "0", 0)->integer) {
         // [squadghost] proof line: how many preview ghosts this client is being sent (0 on every client but the commander's)
         static int next;

@@ -544,7 +544,11 @@ void CL_DemoMenu_Draw(void)
             case DMK_TOGGLE: {
                 qboolean v = DM_Value(it) != 0.0f;
                 DM_Box(cx0, cy, 64.0f * s, bh, v ? on : off);
-                DM_Text(v ? "ON" : "OFF", cx0 + (v ? 20.0f : 16.0f) * s, ry + 4.0f * s, ts, v ? black : dim);
+                const char *w = v ? "ON" : "OFF";
+                if (!strcmp(it->fmt, "SHOW|HIDE")) { // [bug-14726]
+                    w = v ? "SHOW" : "HIDE";
+                }
+                DM_Text(w, cx0 + (64.0f * s - DM_TextW(w, ts)) * 0.5f, ry + 4.0f * s, ts, v ? black : dim);
                 break;
             }
             case DMK_VALUE: {

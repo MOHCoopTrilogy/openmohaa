@@ -414,5 +414,7 @@ void CG_DrawCoopBleed(void)
         return;
     }
     CG_BleedDrawSelf(dt);
-    CG_BleedDrawMates();
+    if (CG_DemoShowIcons()) {
+        CG_BleedDrawMates();
+    }
 }

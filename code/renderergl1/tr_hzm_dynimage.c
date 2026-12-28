@@ -15,7 +15,7 @@ and the client sends the pixels again after every renderer start.
 */
 #include "tr_local.h"
 
-#define HZM_DYNIMG_MAX 32 // [benchsize] 3 images x 8 word slots (per-gun words) + room
+#define HZM_DYNIMG_MAX 64 // [benchsize] 3 images x 8 word slots (per-gun words), [bug-14585] 25 of the Film Room, + room
 
 typedef struct {
     char  name[MAX_QPATH];
