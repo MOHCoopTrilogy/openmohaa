@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //
 
 #include "g_phys.h"
+#include "fixedturret.h"
 #include "vehicleturret.h"
 #include "player.h"
 #include "explosion.h"
@@ -1602,8 +1603,40 @@ void VehicleTurretGun::IdleToRestPosition()
     }
 }
 
+/*
+HZM coop [ammohud 2026-12-27] the player whose trigger heats this gun, or NULL.
+coop_autoCannonHeat 0 (default): as it always was - any gun with under 0.3 s between shots, for the player ON it.
+coop_autoCannonHeat 1 (prepared, waits for the user's word): automatic guns only, and that is what the gun fires, not its delay:
+bullets = automatic (every machine gun, the Flakvierling 38); a shell = single-shot, however short its delay (the T-34, the
+Carro P40 and the Churchill have 0.01 s and a reload), except the AB 41's 20 mm. And the man in a fixed gun counts too:
+he sits there as its driver, so he is the remote owner and not the owner.
+*/
+Player *VehicleTurretGun::CoopHeatGunner()
+{
+    static cvar_t *pAuto = NULL;
+    Sentient      *pMan  = owner;
+
+    if (FireDelay(FIRE_PRIMARY) >= 0.3f) {
+        return NULL;
+    }
+    if (!pAuto) {
+        pAuto = gi.Cvar_Get("coop_autoCannonHeat", "0", 0);
+    }
+    if (pAuto->integer) {
+        if (projectileModel[FIRE_PRIMARY].length() && Q_stricmp(item_name.c_str(), "AbTurretMain")) {
+            return NULL;
+        }
+        if (!pMan && m_pVehicleOwner && m_pVehicleOwner->isSubclassOf(FixedTurret)) {
+            pMan = m_pRemoteOwner;
+        }
+    }
+    return (pMan && pMan->IsSubclassOfPlayer()) ? static_cast<Player *>(pMan) : NULL;
+}
+
 void VehicleTurretGun::UpdateFireControl()
 {
+    Player *pHeatMan = CoopHeatGunner();
+
     // HZM coop (bug-1946): "I could literally sometimes just hold the button down and it would
     // never really overheat at all" - the MG heat cycle lived ONLY in TurretGun::P_ThinkActive,
     // and VehicleTurretGun overrides Think() with its own fire path, so every vehicle-mounted MG
@@ -1612,7 +1645,7 @@ void VehicleTurretGun::UpdateFireControl()
     // re-peg while firing hot, 25/s cool locked / 8/s idle bleed, same steam hiss + red HUD bar.
     // Scoped by fire rate so tank CANNONS never heat, and to PLAYER gunners so AI vehicle
     // balance is untouched.
-    if (owner && owner->IsSubclassOfPlayer() && FireDelay(FIRE_PRIMARY) < 0.3f) {
+    if (pHeatMan) {
         qboolean bTrig = (m_iFiring != TURRETFIRESTATE_NONE);
 
         if (m_bOverheated && level.time < m_fOverheatLockUntil) {
@@ -1661,7 +1694,7 @@ void VehicleTurretGun::UpdateFireControl()
             } else {
                 beltField = (m_iCoopAmmo > 510) ? 511 : m_iCoopAmmo + 1;
             }
-            static_cast<Player *>(owner.Pointer())->client->ps.stats[STAT_MGHEAT] =
+            pHeatMan->client->ps.stats[STAT_MGHEAT] =
                 beltField | (heat6 << 9);
         }
     }
