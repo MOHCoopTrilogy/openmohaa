@@ -1011,11 +1011,8 @@ CG_Init
 Called after every level change or subsystem restart
 =================
 */
-extern int g_hzmCgInitMs; // cg_consolecmds.c - map-entry guard for the auto team / weapon pickers
-
 void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverCommandSequence, int clientNum)
 {
-    g_hzmCgInitMs = imported->Milliseconds ? imported->Milliseconds() : 0;
     imported->Cvar_Set("cg_wheelOpen", "0"); // [v1.10.46] a wheel held across a map change must not freeze the view
     imported->Cvar_Set("coop_recoilPatOn", "0"); // HZM coop [recoil] the server republishes it per gun; an old server never does
     // HZM coop - ragdoll: renderer table must start clean (plan section-5)
