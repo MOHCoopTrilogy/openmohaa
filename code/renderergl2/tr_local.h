@@ -3461,7 +3461,6 @@ extern  cvar_t  *r_coopSunPublish;
 // off, backEnd.charLight.active is never set, every guarded path is skipped, and the
 // renderer behaves exactly as it does today. The rest are inert until it is 1.
 extern  cvar_t  *r_charLighting;
-extern  cvar_t  *r_charLightFlashWrap; // [bug-14785]
 extern  cvar_t  *r_charLightWrap;
 extern  cvar_t  *r_charLightShadow;
 extern  cvar_t  *r_charLightDebug;
