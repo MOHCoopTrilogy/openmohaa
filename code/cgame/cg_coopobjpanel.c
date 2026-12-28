@@ -655,11 +655,11 @@ void CG_DrawCoopObjPanel(void)
     target = (panel && op.open->integer && gate) ? 1.0f : 0.0f;
     if (cg.frametime > 0) {
         float step = (float)cg.frametime / 150.0f;
-        op.fade += (target > op.fade) ? step : -step;
-        if (op.fade > 1.0f) {
-            op.fade = 1.0f;
-        } else if (op.fade < 0.0f) {
-            op.fade = 0.0f;
+        // it stops at the target: always one step up or down let the open panel flicker, worse the slower the picture came
+        if (target > op.fade) {
+            op.fade = op.fade + step > target ? target : op.fade + step;
+        } else {
+            op.fade = op.fade - step < target ? target : op.fade - step;
         }
     }
     a = op.fade * op.fade * (3.0f - 2.0f * op.fade);
