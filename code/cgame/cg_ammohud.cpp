@@ -540,8 +540,11 @@ void CG_AmmoHudHeat(float heat, qboolean hot, qboolean locked, qboolean mounted,
         }
         lastEnt  = ent;
         lastTime = cg.time;
-        if (heat > 0.03f) {
-            seen = qtrue;
+        if (heat > 0.01f) {
+            seen = qtrue; // a vehicle gun that heats sends at least 1 of 63, cold too (VehicleTurretGun::UpdateFireControl)
+        }
+        if (heat < 0.02f) {
+            heat = 0.0f;
         }
         if (kind == MK_CANNON || (kind != MK_MOUNT && !seen)) {
             return;

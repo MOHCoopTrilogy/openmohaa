@@ -2636,7 +2636,7 @@ static void CG_DrawMGHeat(void)
             s_refT = cg.time;
             s_ref  = heat;
         }
-        if (heat <= 0) {
+        if (heat <= 1) { // a vehicle gun rests at 1
             s_hot = 0;
         }
         left = s_lockEnd - cg.time;

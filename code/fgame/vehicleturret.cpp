@@ -516,6 +516,7 @@ void VehicleTurretGun::TurretEndUsed(void)
         // idempotent (SetFov(selectedfov) + m_iInZoomMode = 0), and a conditional here is what
         // the bug was.
         player->ZoomOff();
+        player->client->ps.stats[STAT_MGHEAT] = 0; // [ammohud] the next seat may have a gun without heat
 
         RemoveUserCamera();
         player->ExitTurret();
@@ -1684,8 +1685,8 @@ void VehicleTurretGun::UpdateFireControl()
         {
             int heat6 = (int)(m_fHeat * 63.0f / 100.0f);
             int beltField;
-            if (heat6 < 0) {
-                heat6 = 0;
+            if (heat6 < 1) {
+                heat6 = 1; // [ammohud] never 0: the value 1 tells the client "a gun that heats, cold", so the barrel is there at once
             } else if (heat6 > 63) {
                 heat6 = 63;
             }
