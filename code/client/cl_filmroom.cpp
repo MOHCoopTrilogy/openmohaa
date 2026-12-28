@@ -1253,6 +1253,7 @@ static void FR_Export_f( void )
 	len = clip.outMs - clip.inMs;
 	CL_FR_WriteInfo( path, "clip", FR_MapName(), Com_RealTime( &t ), len > 0 ? len : 0, players, pov );
 	FR_Thumb( name );
+	CL_DemoEd_ClipSaved( name );
 	Com_Printf( "^2Film Room: saved the clip (%.1f s) -> %s\n", len / 1000.0f, path );
 	Com_Printf( "^~^~^ FRCLIP file=%s ms=%d bytes=%d\n", path, len, clip.keyLen + clip.outOffset - clip.inOffset );
 }

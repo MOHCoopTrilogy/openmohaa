@@ -93,6 +93,25 @@ int CG_DemoHudMode(void)
     return s_demoHud->integer;
 }
 
+// HZM coop [bug-14726] the editor's "Head icons" and "Player names" (cl_demoedit.cpp): only ever in a demo's playback
+qboolean CG_DemoShowIcons(void)
+{
+    static cvar_t *c;
+    if (!c) {
+        c = cgi.Cvar_Get("demo_showIcons", "1", CVAR_ROM);
+    }
+    return (!cg.demoPlayback || c->integer) ? qtrue : qfalse;
+}
+
+qboolean CG_DemoShowNames(void)
+{
+    static cvar_t *c;
+    if (!c) {
+        c = cgi.Cvar_Get("demo_showNames", "1", CVAR_ROM);
+    }
+    return (!cg.demoPlayback || c->integer) ? qtrue : qfalse;
+}
+
 /*
 ==================
 CG_DemoCamView - the whole view for this frame; returns CG_CalcFov's "inwater"
@@ -186,6 +205,9 @@ static void CG_DemoEdDrawNames(void)
     vec3_t head, d;
     trace_t tr;
 
+    if (!CG_DemoShowNames()) {
+        return;
+    }
     if (scale < 0.75f) {
         scale = 0.75f;
     }
@@ -244,7 +266,7 @@ static void CG_DemoEdDrawStatus(void)
     static const char *hint =
         "F1 MENU (every tool)    KP0 free cam    KP4 / KP6  -5 s / +5 s (hold: scrub)    KP5 step    Del pause    KP1 2 3 7 9 speed    KP Enter waypoint    KP+ path    G director    Z / X zoom    , / . tilt";
     static const char *hint2 = // second line: the shot keys
-        "KP- HUD    H clean shot    L letterbox    KP* / KP/ filter    I / O corner view    1 2 3 4 kill feed / chat / compass / objectives    PgUp / PgDn highlights    KP8 reel    Mouse timeline (free cam: hold RMB)";
+        "KP- HUD    H clean shot    L letterbox    KP* / KP/ filter    I / O corner view    1 2 3 4 kill feed / chat / compass / objectives (Shift 1 head icons, Shift 2 names)    PgUp / PgDn highlights    KP8 reel    Mouse timeline (free cam: hold RMB)";
     static const char *hint3 = // third line: v1.10.57 clip, caption and render keys (the other demo branches)
         "[ ] in / out    \\ save clip    Y caption    Del removes selected    M render sound    J depth of field    K motion blur (Shift: strength)    B outlines    V path    N waypoint    U undo    F photo    R render preset    E preview    5 stats    6 weather    7 time of day    Q follow (Shift: stop)    C montage";
     static const char *hint4 = // [v1.10.62] fourth line: the v1.10.62 keys

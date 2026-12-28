@@ -929,6 +929,83 @@ static void DE_LoadNames(void)
 
 /*
 ==================
+HEAD ICONS / PLAYER NAMES [bug-14726]
+
+Two rows of the F1 menu (Overlays; Shift+1, Shift+2): the markers the cgame draws at a character and the player names, each
+shown or hidden. They hold in every camera and HUD mode and in whatever is made from the playback, only take away (a HUD mode
+that hides them already still does), and never act outside a demo (cg_demoedit.c). Saved in demos/cameras/<demo>.vis, read
+before the first frame, so a reopened film is clean from its start.
+==================
+*/
+static void        DE_Toast(const char *fmt, ...);
+static const char *s_visCvar[2]  = {"demo_showIcons", "demo_showNames"};
+static const char *s_visLabel[2] = {"HEAD ICONS", "PLAYER NAMES"};
+
+static void DE_SaveVis(const char *base)
+{
+    fileHandle_t f;
+    const char  *path = va("demos/cameras/%s.vis", base);
+    const char  *line = va("%d %d\n", Cvar_VariableIntegerValue(s_visCvar[0]), Cvar_VariableIntegerValue(s_visCvar[1]));
+
+    if (!base[0]) {
+        return;
+    }
+    f = FS_FOpenFileWrite(path);
+    if (!f) {
+        Com_Printf("Demo editor: could not write %s\n", path);
+        return;
+    }
+    FS_Write(line, strlen(line), f);
+    FS_FCloseFile(f);
+}
+
+static void DE_LoadVis(void)
+{
+    char *buf = NULL;
+    int   a = 1, b = 1;
+
+    if (de.baseName[0] && FS_ReadFile(va("demos/cameras/%s.vis", de.baseName), (void **)&buf) > 0 && buf) {
+        sscanf(buf, "%d %d", &a, &b);
+        FS_FreeFile(buf);
+    }
+    Cvar_Set(s_visCvar[0], a ? "1" : "0");
+    Cvar_Set(s_visCvar[1], b ? "1" : "0");
+}
+
+// a clip saved from this demo starts with the same choice
+void CL_DemoEd_ClipSaved(const char *name)
+{
+    if (!Cvar_VariableIntegerValue(s_visCvar[0]) || !Cvar_VariableIntegerValue(s_visCvar[1])) {
+        DE_SaveVis(name);
+    } else {
+        FS_HomeRemove(va("demos/cameras/%s.vis", name)); // an older clip of this name
+    }
+}
+
+static void DE_SetVis(int n, int on)
+{
+    Cvar_Set(s_visCvar[n], on ? "1" : "0");
+    DE_SaveVis(de.baseName);
+    DE_Toast("%s   %s", s_visLabel[n], on ? "show" : "hide");
+}
+
+// demo_show <icons | names> [0 | 1]
+static void DE_Show_f(void)
+{
+    int n = !Q_stricmp(Cmd_Argv(1), "icons") ? 0 : !Q_stricmp(Cmd_Argv(1), "names") ? 1 : -1;
+
+    if (n < 0) {
+        Com_Printf("demo_show <icons|names> [0|1]   (Shift+1, Shift+2 during a demo)\n");
+        return;
+    }
+    if (!DE_Ready()) {
+        return;
+    }
+    DE_SetVis(n, Cmd_Argc() > 2 ? atoi(Cmd_Argv(2)) : !Cvar_VariableIntegerValue(s_visCvar[n]));
+}
+
+/*
+==================
 lifecycle
 ==================
 */
@@ -993,6 +1070,7 @@ void CL_DemoEd_GamestateParsed(void)
         de.haveRewind = qtrue;
         if (de.gamestates == 1) {
             DE_LoadNames();
+            DE_LoadVis();
         }
     }
     DE_ApplyAllAliasesRaw(qfalse); // the cgame is not up yet: it reads them in CG_Init
@@ -2281,6 +2359,8 @@ qboolean CL_DemoEd_KeyEvent(int key, qboolean down)
                 DE_SetRoll(de.camAng[ROLL] - st);
             } else if (key == '.') {
                 DE_SetRoll(de.camAng[ROLL] + st);
+            } else if (keys[K_SHIFT].down && key <= '2') { // [bug-14726]
+                DE_SetVis(key - '1', !Cvar_VariableIntegerValue(s_visCvar[key - '1']));
             } else {
                 DE_ToggleOverlay(key - '1');
             }
@@ -5641,6 +5721,8 @@ static void DE_RegisterMenu(void)
         {"Overlays", "Chat", "2", DMK_TOGGLE, "demo_ovChat", "", 0, 0, 0, NULL},
         {"Overlays", "Compass", "3", DMK_TOGGLE, "demo_ovCompass", "", 0, 0, 0, NULL},
         {"Overlays", "Objectives", "4", DMK_TOGGLE, "demo_ovObjectives", "", 0, 0, 0, NULL},
+        {"Overlays", "Head icons", "Shift 1", DMK_TOGGLE, "demo_showIcons", "demo_show icons", 0, 0, 0, "SHOW|HIDE"},
+        {"Overlays", "Player names", "Shift 2", DMK_TOGGLE, "demo_showNames", "demo_show names", 0, 0, 0, "SHOW|HIDE"},
     };
     int i;
     for (i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
@@ -5668,6 +5750,9 @@ static void DE_Init57(void)
     Cmd_AddCommand("demo_tilt", DE_Tilt_f);
     Cmd_AddCommand("demo_director", DE_Director_f);
     Cmd_AddCommand("demo_overlay", DE_Overlay_f);
+    Cvar_Get(s_visCvar[0], "1", CVAR_ROM);
+    Cvar_Get(s_visCvar[1], "1", CVAR_ROM);
+    Cmd_AddCommand("demo_show", DE_Show_f);
     Cmd_AddCommand("demo_menu", DE_MenuCmd_f);
     Cmd_AddCommand("demo_menutest", CL_DemoMenu_Test_f);
     DE_RegisterMenu();

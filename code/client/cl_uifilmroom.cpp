@@ -676,12 +676,12 @@ void UIHZMDemoList::NoDeleteDemo(Event *ev)
 
 static void FR_ForEachFile(const char *base, const char *newBase)
 {
-    const char *exts[] = {"dm_%d", "dmi", "jpg"};
+    const char *exts[] = {"dm_%d", "dmi", "jpg", "animtab"};
     int         i;
     char        ext[16];
 
     FilmPics_Forget(base); // the loader may be reading or making one of them
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < (int)ARRAY_LEN(exts); i++) {
         Com_sprintf(ext, sizeof(ext), exts[i], com_protocol->integer);
         if (newBase) {
             if (FR_Exists(va("demos/%s.%s", base, ext))) {
@@ -698,20 +698,17 @@ static void FR_ForEachFile(const char *base, const char *newBase)
     } else {
         FS_HomeRemove(va("demos/thumbs/%s.jpg", base));
     }
-    // the demo editor's camera path and player names for it
-    if (newBase) {
-        if (FR_Exists(va("demos/cameras/%s.cam", base))) {
-            FS_Rename(va("demos/cameras/%s.cam", base), va("demos/cameras/%s.cam", newBase));
+    // what the demo editor keeps beside it: the camera path, names, reel, clip points, captions, weather, speeds, drawings, and
+    // which icons and names show. A rename took only the first two along
+    {
+        static const char *kept[] = {"cam", "names", "reel", "clip", "cap", "wx", "spd", "tel", "vis"};
+        for (i = 0; i < (int)ARRAY_LEN(kept); i++) {
+            if (!newBase) {
+                FS_HomeRemove(va("demos/cameras/%s.%s", base, kept[i]));
+            } else if (FR_Exists(va("demos/cameras/%s.%s", base, kept[i]))) {
+                FS_Rename(va("demos/cameras/%s.%s", base, kept[i]), va("demos/cameras/%s.%s", newBase, kept[i]));
+            }
         }
-        if (FR_Exists(va("demos/cameras/%s.names", base))) {
-            FS_Rename(va("demos/cameras/%s.names", base), va("demos/cameras/%s.names", newBase));
-        }
-    } else {
-        FS_HomeRemove(va("demos/cameras/%s.cam", base));
-        FS_HomeRemove(va("demos/cameras/%s.names", base));
-        FS_HomeRemove(va("demos/cameras/%s.reel", base)); // the highlight reel (cl_demoedit.cpp)
-        FS_HomeRemove(va("demos/cameras/%s.clip", base)); // [v1.10.57] clip points and captions
-        FS_HomeRemove(va("demos/cameras/%s.cap", base));
     }
 }
 

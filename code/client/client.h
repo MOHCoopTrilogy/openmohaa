@@ -230,6 +230,7 @@ void        CL_DemoEd_DrawCaptions(void);         // HZM coop [v1.10.57] caption
 qboolean    CL_DemoEd_CaptionChar(int ch);        // the caption text box takes typed characters
 void        UI_DemoEdClearDMBox(void); // HZM coop [v1.10.57] cl_ui.cpp
 qboolean    CL_DemoEd_KeepVideo(void); // HZM coop bug-10354: a render survives the editor's own demo reload
+void        CL_DemoEd_ClipSaved(const char *name); // HZM coop [bug-14726] the clip keeps the icon / name choice
 qboolean    CL_DemoEd_OverlayOn(int n); // HZM coop [v1.10.57] 0 kill feed, 1 chat, 2 compass, 3 objectives
 #include "cl_demomenu.h"
 

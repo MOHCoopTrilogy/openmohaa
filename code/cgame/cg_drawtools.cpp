@@ -1381,7 +1381,7 @@ void CG_DrawPlayerEntInfo()
         return;
     }
 
-    if (!cg.snap || cg.snap->ps.stats[STAT_INFOCLIENT] == -1) {
+    if (!cg.snap || cg.snap->ps.stats[STAT_INFOCLIENT] == -1 || !CG_DemoShowNames()) {
         return;
     }
 
@@ -1718,7 +1718,7 @@ void CG_DrawSpectatorView_ver_15()
     }
 
     if ((cg.predicted_player_state.pm_flags & PMF_CAMERA_VIEW) != 0 && cg.snap
-        && cg.snap->ps.stats[STAT_INFOCLIENT] != -1) {
+        && cg.snap->ps.stats[STAT_INFOCLIENT] != -1 && CG_DemoShowNames()) {
         int       iClientNum;
         qhandle_t hShader;
         vec4_t    color;

@@ -442,7 +442,7 @@ void CG_PlayerTeamIcon(refEntity_t *pModel, entityState_t *pPlayerState)
         }
     }
 
-    if (pPlayerState->number == cg.snap->ps.clientNum || CG_DemoHudMode() == 3) {
+    if (pPlayerState->number == cg.snap->ps.clientNum || CG_DemoHudMode() == 3 || !CG_DemoShowIcons()) {
         return; // HZM coop - demo clean shot: no team icons over heads
     }
 
@@ -603,7 +603,7 @@ static void CG_ActorOverheadIcon(refEntity_t *pModel, int iconType)
     refEntity_t iconEnt;
     const char *sprName;
 
-    if (CG_DemoHudMode() == 3) {
+    if (CG_DemoHudMode() == 3 || !CG_DemoShowIcons()) {
         return; // HZM coop - demo clean shot: no overhead markers
     }
     if (iconType == 3) {

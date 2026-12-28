@@ -2572,6 +2572,13 @@ void CG_DrawCoopAct(void)
     if (!name[0]) {
         return;
     }
+    // [bug-14726] the prompts that belong to a man (treat, revive, take him in) go with the head icons; a prop's stay
+    if (!CG_DemoShowIcons() && (!Q_stricmp(name, "heal") || !Q_stricmp(name, "revive") || !Q_stricmp(name, "recruit"))) {
+#ifdef COOP_HDRING
+        CG_ActHoldIcon(NULL);
+#endif
+        return;
+    }
     sh = CG_ActShader(name);
     if (!sh) {
         return;
