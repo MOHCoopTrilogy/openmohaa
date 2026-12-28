@@ -419,7 +419,7 @@ static void NoteLeft(int kind, int stack, int curve, int cap)
 
 static float HeatScaleTop(qboolean belt, qboolean picture)
 {
-    return !picture ? -18.0f : belt ? -64.0f : -102.0f;
+    return !picture ? -18.0f : belt ? -64.0f : -110.0f;
 }
 
 static int AmmoMode(void)
