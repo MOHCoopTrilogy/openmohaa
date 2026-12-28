@@ -590,6 +590,7 @@ typedef struct {
 	vec3_t   amb, dirc, dyn, dir;
 	int      lastTime;
 	qboolean valid;
+	vec3_t   dynDir;    // [bug-14785] where the flash is, apart from the map light's direction
 } coopCharLightSmooth_t;
 
 static coopCharLightSmooth_t s_coopCharLight[COOP_ENTLIGHT_MAX];
@@ -677,10 +678,13 @@ each for itself and the split is taken from the eased parts, so it always adds u
 amb / dirc: grid and map lights, at the r_entLightSmooth pace. dyn: this frame's dlights - quick up, so a muzzle flash
 of a frame or two still shows on him, and down at the normal pace. A sudden strong one (a shot, a blast) takes at least
 60 % at once: its light may live for a single frame, and that frame can be 1 ms after the last. All parts are 0..255 (the caller clamps).
+dir / dynDir [bug-14785]: the direction of the map light and of the dlights, each eased with its own colour (zero = none
+this frame). One eased direction for both lagged behind the flash, which is up in a frame and gone in the next: its
+brightness then fell on him from where the map light is, from above, and lit his back and pack. The caller adds them up.
 Same key, once-per-frame rule and snap as R_CoopSmoothEntityLight.
 ===============
 */
-void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dyn, vec3_t dir )
+void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dyn, vec3_t dir, vec3_t dynDir )
 {
 	coopCharLightSmooth_t *st;
 	int                    dtms, i;
@@ -704,14 +708,29 @@ void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dy
 			if ( up < 0.6f && ( dyn[0] - st->dyn[0] > 48.0f || dyn[1] - st->dyn[1] > 48.0f || dyn[2] - st->dyn[2] > 48.0f ) ) {
 				up = 0.6f;
 			}
+			// a new flash: where it is, at once; while it fades: where it was
+			if ( VectorLengthSquared( dynDir ) > 0.0f ) {
+				if ( Q_max( st->dyn[0], Q_max( st->dyn[1], st->dyn[2] ) ) < 16.0f ) {
+					VectorCopy( dynDir, st->dynDir );
+				} else {
+					for ( i = 0; i < 3; i++ ) {
+						st->dynDir[i] += ( dynDir[i] - st->dynDir[i] ) * up;
+					}
+					VectorNormalize( st->dynDir );
+				}
+			}
 			for ( i = 0; i < 3; i++ ) {
 				st->amb[i]  += ( amb[i] - st->amb[i] ) * a;
 				st->dirc[i] += ( dirc[i] - st->dirc[i] ) * a;
 				st->dyn[i]  += ( dyn[i] - st->dyn[i] ) * ( dyn[i] > st->dyn[i] ? up : a );
-				dir[i] = st->dir[i] + ( dir[i] - st->dir[i] ) * a;
 			}
-			if ( VectorNormalize( dir ) > 0.0001f ) {
-				VectorCopy( dir, st->dir );
+			if ( VectorLengthSquared( dir ) > 0.0f ) {
+				for ( i = 0; i < 3; i++ ) {
+					dir[i] = st->dir[i] + ( dir[i] - st->dir[i] ) * a;
+				}
+				if ( VectorNormalize( dir ) > 0.0001f ) {
+					VectorCopy( dir, st->dir );
+				}
 			}
 			st->lastTime = backEnd.refdef.time;
 		}
@@ -719,6 +738,7 @@ void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dy
 		VectorCopy( st->dirc, dirc );
 		VectorCopy( st->dyn, dyn );
 		VectorCopy( st->dir, dir );
+		VectorCopy( st->dynDir, dynDir );
 		return;
 	}
 
@@ -726,6 +746,7 @@ void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dy
 	VectorCopy( dirc, st->dirc );
 	VectorCopy( dyn, st->dyn );
 	VectorCopy( dir, st->dir );
+	VectorCopy( dynDir, st->dynDir );
 	st->lastTime = backEnd.refdef.time;
 	st->valid    = qtrue;
 }

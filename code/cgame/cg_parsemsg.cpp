@@ -703,7 +703,35 @@ static void CG_MakeBulletTracerInternal(
         cvar_t *pML = cgi.Cvar_Get("coop_muzzleLight", "160", CVAR_ARCHIVE);
         float   ml  = pML ? pML->value : 160.0f;
         if (ml > 1.0f) {
-            CG_AddCoopDynamicLight(i_vBarrel, 1.0f, 0.82f, 0.45f, ml, 55);
+            // [bug-14785] a man's shot starts at his EYE, not at the barrel. For a man one sees from outside that put the flash
+            // inside his helmet, straight above his chest: helmet, shoulders and pack lit up from behind. Out to the muzzle then.
+            vec3_t vLight;
+            int    c;
+
+            VectorCopy(i_vBarrel, vLight);
+            for (c = 0; c < MAX_CLIENTS && cg.snap; c++) {
+                const centity_t *ce = &cg_entities[c];
+                float            dx = i_vBarrel[0] - ce->lerpOrigin[0], dy = i_vBarrel[1] - ce->lerpOrigin[1];
+                float            dz = i_vBarrel[2] - ce->lerpOrigin[2];
+
+                if (ce->currentState.eType != ET_PLAYER || (c == cg.snap->ps.clientNum && !cg.renderingThirdPerson)
+                    || dx * dx + dy * dy > 16.0f * 16.0f || dz < 0.0f || dz > 110.0f) {
+                    continue;
+                }
+                {
+                    vec3_t  vDir, vOut;
+                    trace_t tr;
+
+                    VectorSubtract(i_vEnd[0], i_vStart, vDir);
+                    VectorNormalize(vDir);
+                    VectorMA(i_vBarrel, 42.0f, vDir, vOut);
+                    vOut[2] -= 6.0f;
+                    CG_Trace(&tr, i_vBarrel, vec3_origin, vec3_origin, vOut, c, MASK_SOLID, qfalse, qfalse, "muzzle light");
+                    VectorCopy(tr.endpos, vLight);
+                }
+                break;
+            }
+            CG_AddCoopDynamicLight(vLight, 1.0f, 0.82f, 0.45f, ml, 55);
         }
     }
 
