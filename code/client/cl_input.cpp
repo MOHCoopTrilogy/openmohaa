@@ -91,8 +91,43 @@ void IN_MouseOn( void ) {
 	in_guimouse = qtrue;
 }
 
+/*
+HZM coop [bug-14774] the menus look at the mouse buttons once per frame. A press and its release inside one long frame (a page
+of gun models loading, a music change) cancelled out before the menu looked, and the click was lost. Every change of a button is
+kept here with the place where it was made; UI_Update takes one per frame until none is left, then reads the live state again.
+*/
+#define UI_BUTTON_QUEUE 32
+static struct {
+	int				x, y;
+	unsigned int	buttons;
+} s_uiButtons[UI_BUTTON_QUEUE];
+static int s_uiButtonsNum;
+
+void CL_UIQueueMouseButtons( void ) {
+	if ( !in_guimouse || s_uiButtonsNum >= UI_BUTTON_QUEUE ) {
+		return;
+	}
+	s_uiButtons[s_uiButtonsNum].x = cl.mousex;
+	s_uiButtons[s_uiButtonsNum].y = cl.mousey;
+	s_uiButtons[s_uiButtonsNum].buttons = cl.mouseButtons;
+	s_uiButtonsNum++;
+}
+
+qboolean CL_UINextMouseButtons( int *x, int *y, unsigned int *buttons ) {
+	if ( !in_guimouse || !s_uiButtonsNum ) {
+		return qfalse;
+	}
+	*x = s_uiButtons[0].x;
+	*y = s_uiButtons[0].y;
+	*buttons = s_uiButtons[0].buttons;
+	s_uiButtonsNum--;
+	memmove( s_uiButtons, s_uiButtons + 1, s_uiButtonsNum * sizeof( s_uiButtons[0] ) );
+	return qtrue;
+}
+
 void IN_MouseOff( void ) {
 	in_guimouse = qfalse;
+	s_uiButtonsNum = 0;	// a click left over from the closed menu must not reach the next one
 }
 
 void IN_MLookDown( void ) {
@@ -571,6 +606,23 @@ void CL_UpdateMouse() {
     }
 
     IN_GetMousePosition(&cl.mousex, &cl.mousey);
+}
+
+/*
+=================
+CL_MousePosEvent
+
+HZM coop [bug-14774]: where the mouse was when the button event after this one was made. The pointer can be somewhere else by
+the time a long frame ends; the click belongs to this place. Same rules as CL_UpdateMouse, which reads the live place, but also for the click that gives the window its focus.
+=================
+*/
+void CL_MousePosEvent( int x, int y ) {
+    if (!in_guimouse || !(Key_GetCatcher() & KEYCATCH_UI) || IN_IsCursorActive()) {
+        return;
+    }
+
+    cl.mousex = x;
+    cl.mousey = y;
 }
 
 /*

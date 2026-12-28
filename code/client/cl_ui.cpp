@@ -2075,6 +2075,7 @@ void UI_Update(void)
 
     re.SetRenderTime(cls.realtime);
     CL_FillUIDef();
+    CL_UINextMouseButtons(&uid.mouseX, &uid.mouseY, &uid.mouseFlags); // HZM coop [bug-14774] clicks made inside a long frame
     uWinMan.ServiceEvents();
     UI_HzmUpdateNotice(); // HZM coop - "update available" line (local file, see above)
     {   // HZM [v1.10.40] user: "when you enter a lobby you have to hit esc first because the main menu cursor is always on the

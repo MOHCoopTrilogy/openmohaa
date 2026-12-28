@@ -41,6 +41,9 @@ void CL_Init( void ) {
 void CL_InitClientSavedData( void ) {
 }
 
+void CL_MousePosEvent( int x, int y ) {
+}
+
 void CL_MouseEvent( int dx, int dy, int time ) {
 }
 

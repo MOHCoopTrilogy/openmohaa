@@ -1274,6 +1274,7 @@ void CL_CharEvent( int key );
 // char events are for field typing, not game control
 
 void CL_GetMouseState( int *x, int *y, unsigned int *buttons );
+void CL_MousePosEvent( int x, int y );
 
 void CL_SetMousePos( int x, int y );
 
@@ -1396,7 +1397,8 @@ typedef enum {
 	SE_MOUSE,	// evValue and evValue2 are reletive signed x / y moves
 	SE_JOYSTICK_AXIS,	// evValue is an axis number and evValue2 is the current state (-127 to 127)
 	SE_CONSOLE,	// evPtr is a char*
-	SE_PACKET	// evPtr is a netadr_t followed by data bytes to evPtrLength
+	SE_PACKET,	// evPtr is a netadr_t followed by data bytes to evPtrLength
+	SE_MOUSEPOS	// HZM coop: evValue and evValue2 are where in the window the mouse button event after it was made
 } sysEventType_t;
 
 typedef struct {

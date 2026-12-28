@@ -1577,6 +1577,7 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
         } else {
             cl.mouseButtons &= ~(1 << (key - K_MOUSE1));
         }
+        CL_UIQueueMouseButtons();
 
         if (in_guimouse) {
             return;
