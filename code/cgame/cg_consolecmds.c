@@ -1806,6 +1806,16 @@ void CG_PushMenuTeamSelect_f(void)
     if (CG_HzmSkipAutoPicker("team")) {
         return;
     }
+    // HZM coop [bug-14937] owner: "Coop should never ask to join side. It should default to allies". The server no longer sends
+    // this in coop; what is left is the key for the team menu (U) and an older server. Whoever has no side joins the Allies,
+    // except a player who is out of lives.
+    if (cgi.Cvar_Get("coop_isCoopSession", "0", 0)->integer) {
+        cgi.Printf("^~^~^ UIPICKER no team picker in coop\n");
+        if (Q_stricmp(cgi.Argv(1), "auto") && !cgi.Cvar_Get("coop_lmsOut", "0", 0)->integer) {
+            cgi.SendClientCommand("join_team allies"); // the game ignores it for a player who already is on the Allies
+        }
+        return;
+    }
     // HZM [user 2026-11-11] "joining liberation is a bit buggy, you see the select team screen for a second". A live
     // operation chooses the side itself (cl_hzm_ops.cpp joins it 1.5 s after the map is up), so the server's stuffed
     // team picker has nothing to offer the operation host and only flashes. ui_opsLive is the host's own cvar: a

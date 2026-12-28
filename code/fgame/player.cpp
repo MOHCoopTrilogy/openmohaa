@@ -59,6 +59,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "portableturret.h"
 #include "fixedturret.h"
 
+static bool HZM_CoopJoinSession(void); // HZM coop - below, at Join_DM_Team
+
 const Vector power_color(0.0, 1.0, 0.0);
 const Vector acolor(1.0, 1.0, 1.0);
 const Vector bcolor(1.0, 0.0, 0.0);
@@ -6957,7 +6959,8 @@ void Player::Think(void)
                     ScriptVariable *pOut = Vars()->GetVariable("coop_lmsOut");
 
                     m_fWeapSelectTime = level.time + 1.0;
-                    if (!pOut || pOut->GetType() != VARIABLE_INTEGER || !pOut->intValue()) {
+                    // HZM coop [bug-14937] owner: "Coop should never ask to join side": player.scr puts them on the Allies
+                    if (!HZM_CoopJoinSession() && (!pOut || pOut->GetType() != VARIABLE_INTEGER || !pOut->intValue())) {
                         gi.SendServerCommand(edict - g_entities, "stufftext \"pushmenu_teamselect\"");
                     }
                 }
@@ -13118,7 +13121,7 @@ void Player::EventPrimaryDMWeapon(Event *ev)
 
                 gi.centerprintf(edict, "");
             }
-        } else {
+        } else if (!HZM_CoopJoinSession()) { // HZM coop [bug-14937] no choice of a side in coop
             gi.SendServerCommand(edict - g_entities, "stufftext \"wait 250;pushmenu_teamselect\"");
         }
     } else {
