@@ -4208,6 +4208,59 @@ update immediately too, instead of waiting for a future reconnect to reconcile.
 
 /*
 ====================
+CL_PinRow
+
+HZM coop: the catalogue row of pin slot k (0..4), or -1. A slot holds a challenge id, which the map from
+ui/coop_sr_cids.cfg (coop_srCid<row>) resolves; a slot from before the ids holds the bare row number.
+====================
+*/
+static int CL_PinRow( int k )
+{
+	const char *v = Cvar_VariableString( va( "coop_pin%d", k + 1 ) );
+	int         m;
+
+	if ( !v[0] ) {
+		return -1;
+	}
+	if ( !strchr( v, '_' ) ) {
+		return atoi( v );
+	}
+	for ( m = 0; m < 1024; m++ ) {
+		const char *mc = Cvar_VariableString( va( "coop_srCid%d", m ) );
+		if ( !mc[0] ) {
+			break;	// the map is dense - first gap is the end
+		}
+		if ( !strcmp( mc, v ) ) {
+			return m;
+		}
+	}
+	return -1;
+}
+
+/*
+====================
+CL_PinRowCfg_f ("coop_srpin <1..5>")
+
+HZM coop: runs ui/coop_sr/p<row>.cfg for the challenge pinned in that slot, nothing for an empty one. The Service
+Record's first page fills its five pinned rows this way. The menu's own means would be one alias per challenge, and
+aliases are archived: 489 lines in every player's config. The argument is only ever used as a slot number.
+====================
+*/
+static void CL_PinRowCfg_f( void )
+{
+	int row, k = atoi( Cmd_Argv( 1 ) );
+
+	if ( k < 1 || k > 5 ) {
+		return;
+	}
+	row = CL_PinRow( k - 1 );
+	if ( row >= 0 && row < 1024 ) {
+		Cbuf_ExecuteText( EXEC_INSERT, va( "exec ui/coop_sr/p%d.cfg\n", row ) );
+	}
+}
+
+/*
+====================
 CL_ChallengeIsDone / CL_SyncSR_f
 
 HZM coop [user 08-07] - "is challenge <gi> already complete?", answered CLIENT-SIDE with no server
@@ -4276,7 +4329,6 @@ void CL_SyncSR_f( void )
 	// CL_PinToggle_f writes: clear every marker, re-mark exactly the slots that are filled, and
 	// set the count to the same tally. They cannot disagree because they come from one pass.
 	{
-		char slotName[16];
 		char markName[16];
 		int  pinIdx[COOP_PIN_MAX];
 		int  pinCount = 0;
@@ -4308,25 +4360,9 @@ void CL_SyncSR_f( void )
 			}
 		}
 		for ( k = 0; k < COOP_PIN_MAX; k++ ) {
-			const char *v;
-			Com_sprintf( slotName, sizeof( slotName ), "coop_pin%d", k + 1 );
-			v = Cvar_VariableString( slotName );
-			if ( v[0] ) {
-				if ( strchr( v, '_' ) ) {
-					int m;
-					for ( m = 0; m < 1024; m++ ) {
-						const char *mc = Cvar_VariableString( va( "coop_srCid%d", m ) );
-						if ( !mc[0] ) {
-							break;	// the map is dense - first gap is the end
-						}
-						if ( !strcmp( mc, v ) ) {
-							pinIdx[pinCount++] = m;
-							break;
-						}
-					}
-				} else {
-					pinIdx[pinCount++] = atoi( v );
-				}
+			int row = CL_PinRow( k );
+			if ( row >= 0 ) {
+				pinIdx[pinCount++] = row;
 			}
 		}
 		for ( i = 0; i < 1024; i++ ) {
@@ -4687,6 +4723,7 @@ void CL_Init( void ) {
 
 	Cmd_AddCommand("coop_pintoggle", CL_PinToggle_f);
 	Cmd_AddCommand("coop_srsync", CL_SyncSR_f);
+	Cmd_AddCommand("coop_srpin", CL_PinRowCfg_f);
 
 	// [user 08-07] seed the per-row box shader paths. The Service Record box is drawn with
 	// linkcvartoshader, so an UNSET cvar means no shader at all - the row rendered with no box
