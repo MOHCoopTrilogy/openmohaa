@@ -2522,6 +2522,29 @@ it cools (fgame/weapturret.cpp); a carried one counted here. Drawn as the barrel
 */
 void CG_AmmoHudHeat(float heat, qboolean hot, qboolean locked, qboolean mounted, int belt); // cg_ammohud.cpp
 
+extern "C" int CG_CoopDebriefActive(void); // cg_coopdebrief.c
+
+// [ammohud 2026-12-28] may the bottom-right corner (ammo, heat, mount prompt) draw this frame? One test for all three: not
+// in a cutscene or under letterbox bars, not over the join card or the debrief, not in the lobby or a briefing (nothing to
+// shoot there), not for the dead, not under the Film Room's free camera, not under the scoreboard
+// (it covers most of the corner and left the spare count sticking out), not with the HUD switched off.
+static qboolean CG_AmmoHudGate(void)
+{
+    const playerState_t *ps;
+
+    if (CG_CoopCineHudActive() || CG_DemoCamActive() || !cg.snap || !cg_hud->integer || cg.showScores) {
+        return qfalse;
+    }
+    ps = &cg.snap->ps;
+    if ((ps->pm_flags & (PMF_NO_HUD | PMF_INTERMISSION)) || ps->stats[STAT_HEALTH] <= 0 || ps->stats[STAT_LETTERBOX] > 0) {
+        return qfalse;
+    }
+    if (CG_CoopJoinCardCover() > 0.001f || CG_CoopDebriefActive()) {
+        return qfalse;
+    }
+    return (strstr(cgs.mapname, "briefing/") || strstr(cgs.mapname, "co_lobby")) ? qfalse : qtrue;
+}
+
 static void CG_DrawMGHeat(void)
 {
     int      heat, raw;
@@ -2531,7 +2554,7 @@ static void CG_DrawMGHeat(void)
         return;
     }
     // hidden with the rest of the HUD (photo mode, cutscenes, the dead); the heat itself is counted on
-    show = (cg_hud->integer && cg.snap->ps.stats[STAT_HEALTH] > 0 && !(cg.snap->ps.pm_flags & (PMF_NO_HUD | PMF_INTERMISSION))) ? qtrue : qfalse;
+    show = CG_AmmoHudGate();
     if (!(cg.snap->ps.pm_flags & PMF_TURRET)) {
         // [v1.10.54] user 2026-11-01: "you need the red meter for mg42/30 cal overheating". The CARRIED MG42 / .30 cal
         // cook off in game.dll (Weapon::CoopHandHeatGun, v1.10.51) but STAT_MGHEAT is the sprint pool off a turret, so
@@ -2841,13 +2864,7 @@ static void CG_DrawMagazines(void)
 {
     float alpha;
 
-    if (!cg.snap || !cg_hud->integer) {
-        return;
-    }
-    if (cg.snap->ps.stats[STAT_HEALTH] <= 0) {
-        return;
-    }
-    if (cg.snap->ps.pm_flags & (PMF_NO_HUD | PMF_INTERMISSION)) {
+    if (!CG_AmmoHudGate()) {
         return;
     }
     if (cg.snap->ps.activeItems[1] < 0) {
@@ -4806,6 +4823,8 @@ static void CG_DrawHitMarker(void)
 }
 
 
+extern "C" qboolean CG_BleedSelfActive(void); // cg_coopbleed.c
+
 static void CG_DrawBracePip(void)
 {
     // [user 2026-09-21] off the crosshair, low on the right beside the ammo. [user 2026-12-27] "I like the key and picture":
@@ -4813,7 +4832,8 @@ static void CG_DrawBracePip(void)
     float    env   = CG_CoopBrace();
     qboolean avail = CG_CoopBraceAvail();
 
-    if (env > 0.004f || avail) {
+    // the server's last offer can outlive the body it was made to: no prompt for a spectator or while down and bleeding out
+    if ((env > 0.004f || avail) && CG_AmmoHudGate() && !(cg.snap->ps.pm_flags & PMF_SPECTATING) && !CG_BleedSelfActive()) {
         CG_AmmoHudMount(env, avail);
     }
 }
