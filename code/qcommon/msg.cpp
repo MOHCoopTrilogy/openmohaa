@@ -170,8 +170,22 @@ int MSG_GetWideCoords(void)
 
 // HZM coop [bug-14707] the wire revision of the stream being read: HZM_WIRE, or 1 while a recording made before v1.10.94
 // (30 Nov 2026) plays - 11-bit sound numbers and a sound block of 2048 config strings (bg_compat.cpp moves those after
-// it). CL_ParseGamestate sets it, CL_Disconnect puts it back. Nothing is ever sent on an old revision.
-static int msg_hzmWire = HZM_WIRE;
+// it). CL_ParseGamestate sets it, CL_Disconnect puts it back. Nothing is ever sent on an old revision. 0 = v1.5.0 and
+// v1.5.1 (4 to 6 Sep 2026): as 1, but a sound's entity number had 11 bits, a stopped one's 10 (bug-2449); those builds
+// stamped nothing, so CL_FR_ProbeDemo tells them apart by reading.
+static int      msg_hzmWire = HZM_WIRE;
+static qboolean msg_probe, msg_probeBad; // CL_FR_ProbeDemo: a malformed entity is noted, not an error
+
+void MSG_Probe(qboolean on)
+{
+	msg_probe    = on;
+	msg_probeBad = qfalse;
+}
+
+qboolean MSG_ProbeBad(void)
+{
+	return msg_probeBad;
+}
 
 void MSG_SetHzmWire(int wire)
 {
@@ -3054,6 +3068,10 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 	// su44: trying to find the cause of "unrecognized entity field type" error.
 	// Number of changed fields (lc) should never be larger than total field count....
 	if(numFields < lc) {
+		if ( msg_probe ) {
+			msg_probeBad = qtrue;
+			return;
+		}
 		Com_Error( ERR_DROP, "MSG_ReadDeltaEntity: number of changed fields (%i) is higher than total field count (%zu)\n",
 			lc, numFields);
 	}
@@ -3243,7 +3261,7 @@ void MSG_ReadSounds(msg_t* msg, server_sound_t* sounds, int* snapshot_number_of_
 					// HZM coop [bug-2449] 10 -> GENTITYNUM_BITS. A stop record carries a bare entnum;
 					// 10 bits truncated every entity above 1023, so a stop aimed at 1694 stopped the
 					// channel of entity 670 and left 1694 playing. Must match MSG_WriteSounds.
-					sounds[i].entity_number = MSG_ReadBits(msg, GENTITYNUM_BITS);
+					sounds[i].entity_number = MSG_ReadBits(msg, msg_hzmWire < 1 ? 10 : GENTITYNUM_BITS);
 					sounds[i].channel = MSG_ReadBits(msg, 7);
 					sounds[i].stop_flag = qtrue; // su44 was here
 				}
@@ -3261,7 +3279,11 @@ void MSG_ReadSounds(msg_t* msg, server_sound_t* sounds, int* snapshot_number_of_
 						sounds[i].origin[2] = 0;
 					}
 					// HZM coop [bug-2449] 11 -> SOUND_ENTNUM_BITS; must match MSG_WriteSounds.
-					sounds[i].entity_number = MSG_ReadBits(msg, SOUND_ENTNUM_BITS);
+					sounds[i].entity_number = MSG_ReadBits(msg, msg_hzmWire < 1 ? 11 : SOUND_ENTNUM_BITS);
+					if (msg_hzmWire < 1 && (sounds[i].entity_number & 0x400)) {
+						// the callback flag sat in bit 10 of the number then
+						sounds[i].entity_number = (sounds[i].entity_number & 0x3ff) | S_FLAG_DO_CALLBACK;
+					}
 					sounds[i].channel = MSG_ReadBits(msg, 7);
 					// HZM COOP: 9->10->11 bits (MAX_SOUNDS 512->1024->1280->1600); must match
 					// MSG_WriteSounds. Now driven by SOUND_INDEX_BITS in q_shared.h, which carries
@@ -3755,6 +3777,10 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
     playerStateFields = MSG_GetPlayerStateFields(numFields);
 
 	lc = MSG_ReadByte(msg);
+	if (msg_probe && lc > numFields) {
+		msg_probeBad = qtrue;
+		return;
+	}
 	assert(lc <= numFields);
 	for ( i = 0, field = playerStateFields ; i < lc ; i++, field++ ) {
 		fromF = (int *)( (byte *)from + field->offset );

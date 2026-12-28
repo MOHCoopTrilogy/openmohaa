@@ -158,6 +158,8 @@ void MSG_SetWideCoords(int wide); // HZM [flpolish] converted maps: entity coord
 int MSG_GetWideCoords(void);
 void MSG_SetHzmWire(int wire); // HZM coop [bug-14707] recordings from before v1.10.94 (msg.cpp)
 int MSG_GetHzmWire(void);
+void MSG_Probe(qboolean on);
+qboolean MSG_ProbeBad(void);
 int MSG_PackCoordExtra(float coord);
 qboolean MSG_DeltaNeeded(const void* fromField, const void* toField, int fieldType, int bits, int size);
 

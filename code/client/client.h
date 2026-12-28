@@ -901,6 +901,9 @@ void CL_FR_RecordStarted( const char *name, qboolean whole );
 void CL_FR_RecordStopped( void );
 void CL_FR_DemoStarted( const char *path );
 void CL_FR_OldGamestate( qboolean reading );  // [bug-14707] a gamestate from before v1.10.94 is being read
+typedef enum { FRP_UNKNOWN, FRP_PLAYS, FRP_V15, FRP_OLD, FRP_NEWER } frProbe_t;
+frProbe_t CL_FR_ProbeDemo( const char *path, qboolean sounds ); // [bug-14707] can this build read the recording?
+qboolean CL_FR_DemoV15( void );               // [bug-14707] the recording playing is from v1.5.0 / v1.5.1
 void CL_FR_DemoRefused( void );               // [bug-14707] the recording cannot play: com_errorMessage in a box
 void CL_FR_DemoErrorDrop( void );             // [bug-14707] from CL_AbnormalDisconnect
 void CL_FR_DemoStopped( void );

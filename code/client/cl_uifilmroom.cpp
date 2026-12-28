@@ -224,9 +224,13 @@ static const char *FR_KindLabel(const char *kind, int *group)
         *group = 4;
         return "SERVER";
     }
-    if (!Q_stricmp(kind, "old")) { // [bug-14707] CL_FR_DemoErrorDrop
+    if (!Q_stricmp(kind, "old")) { // [bug-14707] FR_ScanFiles
         *group = 1;
         return "TOO OLD";
+    }
+    if (!Q_stricmp(kind, "newer")) {
+        *group = 1;
+        return "TOO NEW";
     }
     *group = 1;
     return "DEMO";
@@ -241,7 +245,7 @@ typedef struct {
     std::string name;
     std::string info; // the .dmi
     long long   bytes;
-    long long   dmiSize, dmiTime; // -1 = it has none
+    long long   dmiSize, dmiTime; // size -1 = it has none: the time stands for the recording's own size then
 } frEntry_t;
 
 static std::vector<frEntry_t> s_entries;
@@ -286,7 +290,7 @@ static void FR_SaveIndex(void)
     std::string out;
 
     for (const frEntry_t& e : s_entries) {
-        if (e.dmiSize >= 0) {
+        {
             out += va("%lld %lld %d ", e.dmiSize, e.dmiTime, (int)e.info.size());
             out += e.name + "\n" + e.info + "\n";
         }
@@ -364,6 +368,8 @@ static void FR_ScanFiles(void)
         if (onDisk != files.end()) {
             e.dmiSize = onDisk->second.size;
             e.dmiTime = onDisk->second.time;
+        } else {
+            e.dmiTime = -1 - e.bytes;
         }
         auto was = old.find(e.name);
         if (was != old.end() && was->second.dmiSize == e.dmiSize && was->second.dmiTime == e.dmiTime) {
@@ -372,13 +378,19 @@ static void FR_ScanFiles(void)
             char *buf = NULL;
             char  info[1024];
 
-            changed = changed || e.dmiSize >= 0;
+            changed = true;
             if (FS_ReadFileEx(va("demos/%s.dmi", base), (void **)&buf, qtrue) > 0 && buf) {
                 Q_strncpyz(info, buf, sizeof(info));
                 e.info = info;
             }
             if (buf) {
                 FS_FreeFile(buf);
+            }
+            if (e.info.empty()) {
+                // [bug-14707] nothing says what it is: read its start, so a recording no build can play any more says so
+                // before anyone tries. Once per file, the index remembers.
+                frProbe_t can = CL_FR_ProbeDemo(va("demos/%s", list[i]), qfalse);
+                e.info        = can == FRP_OLD ? "\\kind\\old" : can == FRP_NEWER ? "\\kind\\newer" : "";
             }
         }
         s_entries.push_back(std::move(e));
@@ -596,11 +608,12 @@ void UIHZMDemoList::SelectDemo(Event *ev)
     Cvar_Set("ui_frSel", name.c_str());
     Cvar_Set("ui_frNewName", name.c_str());
     Cvar_Set("ui_frTitle", name.c_str());
-    if (!Q_stricmp(kind, "old")) {
-        Cvar_Set("ui_frLine1", "TOO OLD TO PLAY");
-        Cvar_Set("ui_frLine2", "Recorded before version 1.5 (early September 2026).");
-        Cvar_Set("ui_frLine3", "This game can no longer read it.");
-        Cvar_Set("ui_frLine4", va("%.1f MB", bytes / (1024.0 * 1024.0)));
+    if (!Q_stricmp(kind, "old") || !Q_stricmp(kind, "newer")) {
+        bool old = !Q_stricmp(kind, "old");
+        Cvar_Set("ui_frLine1", old ? "TOO OLD TO PLAY" : "TOO NEW TO PLAY");
+        Cvar_Set("ui_frLine2", old ? "Recorded before version 1.5 (early September 2026)." : "Recorded with a newer version of the mod.");
+        Cvar_Set("ui_frLine3", old ? "This game can no longer read it." : "Update your game to play it.");
+        Cvar_Set("ui_frLine4", va("%.1f MB", (e ? e->bytes : 0) / (1024.0 * 1024.0)));
     } else if (info[0]) {
         int g;
         Cvar_Set("ui_frLine1", va("%s   %d:%02d   %s", FR_KindLabel(kind, &g), len / 60, len % 60, date));

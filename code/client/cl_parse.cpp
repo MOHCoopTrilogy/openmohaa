@@ -633,7 +633,7 @@ void CL_ParseGamestate( msg_t *msg ) {
                     int         sw = (w && *w) ? atoi(w) : 1;
                     // [bug-14707] a recording from before the stamp still plays: the reader takes 11-bit sound numbers and
                     // CPT_NormalizeConfigstring moves the config strings that sat behind the smaller sound block
-                    MSG_SetHzmWire(clc.demoplaying && sw == 1 ? 1 : HZM_WIRE);
+                    MSG_SetHzmWire(clc.demoplaying && sw == 1 ? (CL_FR_DemoV15() ? 0 : 1) : HZM_WIRE);
                     CL_FR_OldGamestate(MSG_GetHzmWire() < 2 ? qtrue : qfalse);
                     if (sw != HZM_WIRE && clc.demoplaying && sw != 1) {
                         CL_FR_DemoRefused(); // the text below, in a box
