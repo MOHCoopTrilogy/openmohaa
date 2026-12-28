@@ -2686,6 +2686,7 @@ Player::Player()
     buttons            = 0;
     new_buttons        = 0;
     server_new_buttons = 0;
+    m_fCoopSpecFireTime = -1.0f;
     m_bFireLockUntilRelease = false;
     respawn_time       = -1.0;
 
@@ -6568,6 +6569,9 @@ void Player::ClientThink(void)
         server_new_buttons &= ~G_GetWeaponCommandMask();
     }
     server_new_buttons |= current_ucmd->buttons & ~buttons;
+    if ((new_buttons & BUTTON_ATTACKLEFT) && IsSpectator()) {
+        m_fCoopSpecFireTime = level.time;
+    }
     buttons = current_ucmd->buttons;
     {   // [scopes1025] trace: every change of the ADS / fire bits as the server sees them
         static cvar_t *pTr = gi.Cvar_Get("coop_zoomTrace", "0", 0);
@@ -14459,6 +14463,12 @@ void Player::EventGetFireHeld(Event *ev)
 
 void Player::EventGetPrimaryFireHeld(Event *ev)
 {
+    // [bug-14067] A joining player deploys with Fire, and the script looks once per server frame. A short press that came
+    // and went inside one long frame (the seconds after a join) was never seen: a spectator's press counts for 0.25 s.
+    if (IsSpectator() && m_fCoopSpecFireTime >= 0 && level.time - m_fCoopSpecFireTime < 0.25f) {
+        ev->AddInteger(1);
+        return;
+    }
     ev->AddInteger(buttons & BUTTON_ATTACKLEFT ? true : false);
 }
 
