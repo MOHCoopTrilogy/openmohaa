@@ -648,6 +648,7 @@ public:
     float  m_fCoopCoverVaultT;
     float  m_fCoopCoverExitUntil; // cover v3.2: the step-away pack (COOPCOVER_TYPE_EXIT) expires
     float  m_fCoopCoverLeanW;          // cover v3.2: eased -1..1 lean toward the open edge (body frame, +1 = left)         // cover v3.2: jump pressed in LOW cover at this time = vault over it
+    float m_fCoopLeanCheek; // [bug-14861] 0..1, aiming while leaning to the right
     Vector m_vCoopCoverVaultDir;       // ...toward the obstacle      // ...held until this time (bridges the fire clip's ping-pong through COVER_WALL)       // last pmove cover-move verdict (probe)     // body yaw is owned by cover (until it has caught up with the view)
     float  m_fCoopVehTurretTime; // level.time stamp while manning a VEHICLE turret (jeep .30cal pose) [219]
     // HZM coop [2026-10-12, low gun] on a ground turret whose gun is low he crouches behind it: the hull and
