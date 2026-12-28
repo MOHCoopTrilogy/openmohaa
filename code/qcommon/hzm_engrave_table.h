@@ -962,8 +962,17 @@ static int HZE_BuildView(const hzeTables_t *t, const char *tiki, const char *cus
             // [bug-14037] a side face the player sees in first person when it holds the emblem at a readable size, else the
             // big flat place on the gun's right (the side the Armory shows), else on its left (hzm_finish_spots.txt), else the same again smaller; a gun
             // without room beside the player's own pieces shows none
+            if (world) {
+                static const float  wscale[8] = {1.0f, 0.8f, 0.65f, 0.6f, 0.5f, 0.45f, 0.42f, 0.36f};
+                const hzeSpot_t    *s         = hze_spot((hzeTables_t *)t, key, "fin_w");
+                for (k = 0; k < 8 && s && !done; k++) {
+                    HZE_ItemDefaults(&it, d);
+                    it.du = f->du, it.dv = f->dv, it.rot = f->rot, it.mirror = f->mirror;
+                    done = HZE_PlaceFinish(t, s, d, f->size, wscale[k], &it, out, nq, &out[nq]);
+                }
+            }
             for (k = 0; k < 13 && !done; k++) {
-                const char *const where[3][2] = {{world && hze_spot((hzeTables_t *)t, key, "fin_w") ? "fin_w" : "fin_v", NULL}, {"fin_r", NULL}, {"fin_l", NULL}};
+                static const char *const where[3][2] = {{"fin_v", NULL}, {"fin_r", NULL}, {"fin_l", NULL}};
                 static const struct { int where; float scale; } step[13] = {
                     {0, 1.0f}, {0, 0.8f}, {0, 0.65f}, {1, 1.0f}, {1, 0.8f}, {2, 1.0f}, {2, 0.8f}, {1, 0.6f}, {2, 0.6f}, {1, 0.45f}, {2, 0.45f},
                     // the Nagant revolver (Afrika Korps, Trench Art) and the Welrod (Parade) hold no more than 43 percent
