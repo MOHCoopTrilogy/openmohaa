@@ -158,6 +158,7 @@ public:
     void        UpdateCaps(float maxYawOffset, float maxPitchOffset);
     void        IdleToRestPosition();
     void        UpdateFireControl();
+    Player     *CoopHeatGunner();
     void        UpdateCollisionEntity();
     EntityPtr   GetVehicle() const;
     SentientPtr GetRawRemoteOwner() const;

@@ -2070,6 +2070,29 @@ static float CG_LootKeycap(fontheader_t *font, const char *key, float x, float y
     return w;
 }
 
+// [ammohud] the bound Use key as the caps print it ("F", "M4", "SPACE", or a controller button's two bytes); false when
+// nothing is bound. For the mount prompt (cg_ammohud.cpp).
+qboolean CG_UseKeyLabel(char *out, int outSize)
+{
+    int         k1 = -1, k2 = -1;
+    const char *nm;
+
+    cgi.Key_GetKeysForCommand("+use", &k1, &k2);
+    nm = CG_CoopPickKeyName(k1, k2);
+    if (!nm || !nm[0] || nm[0] == '?') {
+        return qfalse;
+    }
+    CG_CoopItemKeyLabel(nm, out, outSize);
+    return qtrue;
+}
+
+void CG_DrawPadLabel(float x, float y, float size, const char *label, float alpha)
+{
+    if (CG_IsPadLabel(label)) {
+        CG_DrawPadGlyph(x, y, size, label[1] - 'a', alpha);
+    }
+}
+
 void CG_DrawCoopLoot(void)
 {
     static cvar_t *cvT = NULL, *cvH = NULL;

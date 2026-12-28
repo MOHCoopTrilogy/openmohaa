@@ -2516,22 +2516,22 @@ static void CG_DrawStaminaArc(void)
 =================
 CG_DrawMGHeat  (HZM coop)
 
-Small RED heat meter for the mounted MG42 turret. Driven by STAT_MGHEAT (0..100), which the turret
-fills as you fire and drains as it cools (see fgame/weapturret.cpp). Only shown while on a turret
-(PMF_TURRET). Deliberately small - smaller than the usual coop meters.
+How hot the machine gun in your hands is: a mounted one from STAT_MGHEAT, which the turret fills as you fire and drains as
+it cools (fgame/weapturret.cpp); a carried one counted here. Drawn as the barrel over the ammunition (cg_ammohud.cpp).
 =================
 */
+void CG_AmmoHudHeat(float heat, qboolean hot, qboolean locked, qboolean mounted, int belt); // cg_ammohud.cpp
+
 static void CG_DrawMGHeat(void)
 {
-    int    heat, raw, belt;
-    char   beltStr[32];
-    float  bw, bh, bx, by, fillw;
-    vec4_t cBg   = {0.0f, 0.0f, 0.0f, 0.55f};
-    vec4_t cFill = {0.85f, 0.10f, 0.08f, 0.90f};
+    int      heat, raw;
+    qboolean show;
 
     if (!cg.snap) {
         return;
     }
+    // hidden with the rest of the HUD (photo mode, cutscenes, the dead); the heat itself is counted on
+    show = (cg_hud->integer && cg.snap->ps.stats[STAT_HEALTH] > 0 && !(cg.snap->ps.pm_flags & (PMF_NO_HUD | PMF_INTERMISSION))) ? qtrue : qfalse;
     if (!(cg.snap->ps.pm_flags & PMF_TURRET)) {
         // [v1.10.54] user 2026-11-01: "you need the red meter for mg42/30 cal overheating". The CARRIED MG42 / .30 cal
         // cook off in game.dll (Weapon::CoopHandHeatGun, v1.10.51) but STAT_MGHEAT is the sprint pool off a turret, so
@@ -2540,7 +2540,7 @@ static void CG_DrawMGHeat(void)
         // turret's bar. A round = one step down of STAT_CLIPAMMO; a reload (the clip going UP) is not a shot.
         static int   s_iLastClip = -1, s_iLastWpn = -1, s_iLastT = 0;
         static float s_fHeat     = 0.0f;
-        static int   s_bHot      = 0;
+        static int   s_bHot      = 0, s_iLockEnd = 0; // [ammohud] a cook-off is a dead gun for 2 s (Weapon::Shoot)
         const char  *wn;
         float        fd = 0.0f, dt;   // fd: heat per round now (bg_misc.cpp BG_CoopHandHeatPerRound, v1.10.64)
         int          wi = cg.snap->ps.activeItems[1], clip = cg.snap->ps.stats[STAT_CLIPAMMO];
@@ -2559,7 +2559,11 @@ static void CG_DrawMGHeat(void)
         }
         if (clip < s_iLastClip && s_iLastClip - clip <= 6) {
             s_fHeat += (float)(s_iLastClip - clip) * (s_bHot ? 2.5f : 1.0f) * fd;
-            if (s_fHeat >= 100.0f) { s_fHeat = 100.0f; s_bHot = 1; }
+            if (s_fHeat >= 100.0f) {
+                s_fHeat = 100.0f;
+                if (!s_bHot) { s_iLockEnd = cg.time + 2000; }
+                s_bHot = 1;
+            }
         }
         s_iLastClip = clip;
         {
@@ -2569,23 +2573,10 @@ static void CG_DrawMGHeat(void)
                 cgi.Printf("^~^~^ HANDHEATHUD heat %.1f hot %d clip %d\n", s_fHeat, s_bHot, clip);
             }
         }
-        if (s_fHeat <= 0.5f) {
-            return;
+        if (show && s_fHeat > 0.5f) {
+            int left = s_iLockEnd - cg.time;
+            CG_AmmoHudHeat(s_fHeat * 0.01f, s_bHot ? qtrue : qfalse, (s_bHot && left > 0 && left <= 2000) ? qtrue : qfalse, qfalse, 0);
         }
-        heat = (int)s_fHeat;
-        bw = 70.0f * cgs.uiHiResScale[0];
-        bh = 5.0f * cgs.uiHiResScale[1];
-        bx = cg.refdef.width - bw - 18.0f * cgs.uiHiResScale[0];
-        by = cg.refdef.height - bh - 18.0f * cgs.uiHiResScale[1];
-        cgi.R_SetColor(cBg);
-        cgi.R_DrawBox(bx - 1.0f, by - 1.0f, bw + 2.0f, bh + 2.0f);
-        fillw = bw * ((float)heat / 100.0f);
-        if (fillw > 0.0f) {
-            if (s_bHot) { cFill[1] = 0.02f; cFill[2] = 0.02f; cFill[3] = 0.6f + 0.4f * (float)fabs(sin(cg.time * 0.012)); }
-            cgi.R_SetColor(cFill);
-            cgi.R_DrawBox(bx, by, fillw, bh);
-        }
-        cgi.R_SetColor(NULL);
         return;
     }
 
@@ -2593,69 +2584,39 @@ static void CG_DrawMGHeat(void)
     // slot for the belt count, so one short carries both: belt in bits 0-8, quantised heat in 9-14.
     // beltField 0 = no belt (unlimited) -> draw no number. Ship game.dll and cgame.dll TOGETHER.
     raw  = cg.snap->ps.stats[STAT_MGHEAT];
-    belt = (raw & 511) - 1;              // -1 == unlimited / not ammo-gated
-    heat = ((raw >> 9) & 63) * 100 / 63;
-    if (heat < 0) {
-        heat = 0;
-    } else if (heat > 100) {
-        heat = 100;
-    }
+    heat = (raw >> 9) & 63;
+    // [ammohud 2026-12-27] "hot" and "locked" are not sent; both follow from the heat. Full = overheated, and the gun is dead for
+    // 2 s (coopheatrates, vehicleturret.cpp); hot until it is cold again. Someone who gets on a gun that is already hot
+    // sees it by how fast it cools (25 a second against 8), without the padlock.
+    {
+        static int s_ent = -1, s_last = 0, s_hot = 0, s_lockEnd = 0, s_refT = 0, s_ref = 0;
+        int        ent = cg.snap->ps.clientNum * 1024 + (cg.snap->ps.activeItems[1] & 1023), left;
 
-    // small bar, BOTTOM-RIGHT corner (out of the way of the firing lane)
-    bw = 70.0f * cgs.uiHiResScale[0];
-    bh = 5.0f * cgs.uiHiResScale[1];
-    bx = cg.refdef.width - bw - 18.0f * cgs.uiHiResScale[0];
-    by = cg.refdef.height - bh - 18.0f * cgs.uiHiResScale[1];
-
-    // dark frame
-    cgi.R_SetColor(cBg);
-    cgi.R_DrawBox(bx - 1.0f, by - 1.0f, bw + 2.0f, bh + 2.0f);
-
-    // red fill scaled by heat
-    fillw = bw * ((float)heat / 100.0f);
-    if (fillw > 0.0f) {
-        cgi.R_SetColor(cFill);
-        cgi.R_DrawBox(bx, by, fillw, bh);
-    }
-
-    // [user 2026-08-17] "I can't tell if the mg42's have 500 rounds, it doesn't tell me down by the
-    // mag count." The belt WAS being sent - the server probe confirms 500 applied to all three
-    // church guns - but a bare unlabelled number floating over a small bar is not where anyone
-    // looks for ammo. LABEL it and make it the size of an ammo readout. Amber under 100, red under
-    // 25, so the number carries the same warning the bar does.
-    if (belt >= 0) {
-        vec4_t cTxt = {0.90f, 0.90f, 0.85f, 0.95f};
-        float  tw;
-        if (belt < 25) {
-            cTxt[1] = 0.20f; cTxt[2] = 0.15f;
-        } else if (belt < 100) {
-            cTxt[1] = 0.70f; cTxt[2] = 0.20f;
+        if (ent != s_ent || cg.time < s_last || cg.time - s_last > 300) {
+            s_ent  = ent;
+            s_hot  = 0;
+            s_refT = cg.time;
+            s_ref  = heat;
+        } else if (heat >= 62 && !s_hot) {
+            s_hot     = 1;
+            s_lockEnd = cg.time + 2000;
         }
-        // HZM coop [squadgun]: a gun an AI crew left behind has spare belts with it (coop_mod/leftgun.scr stuffs the number
-        // to the man on it, change-only, and 0 when he gets off)
-        {
-            static cvar_t *pSpare = NULL;
-
-            if (!pSpare) {
-                pSpare = cgi.Cvar_Get("coop_mgSpare", "0", 0);
+        s_last = cg.time;
+        if (cg.time - s_refT >= 250) {
+            if (s_ref - heat >= 3 && cg.time - s_refT < 400) {
+                s_hot = 1;
             }
-            if (pSpare->integer > 0 && pSpare->integer < 10) {
-                Com_sprintf(beltStr, sizeof(beltStr), "BELT %i +%i", belt, pSpare->integer);
-            } else {
-                Com_sprintf(beltStr, sizeof(beltStr), "BELT %i", belt);
-            }
+            s_refT = cg.time;
+            s_ref  = heat;
         }
-        tw = (float)strlen(beltStr) * 10.0f * cgs.uiHiResScale[0];
-        cgi.R_SetColor(cTxt);
-        cgi.R_DrawString(cgs.media.objectiveFont,
-                         beltStr,
-                         bx + bw - tw,
-                         by - 20.0f * cgs.uiHiResScale[1],
-                         -1,
-                         cgs.uiHiResScale);
+        if (heat <= 0) {
+            s_hot = 0;
+        }
+        left = s_lockEnd - cg.time;
+        if (show) {
+            CG_AmmoHudHeat(heat / 63.0f, s_hot ? qtrue : qfalse, (s_hot && left > 0 && left <= 2000) ? qtrue : qfalse, qtrue, (raw & 511) - 1);
+        }
     }
-
-    cgi.R_SetColor(NULL);
 }
 
 // HZM coop - ADS TUNE seeding: entering tune mode normally snaps the gun to the un-tuned cvar defaults
@@ -2865,17 +2826,16 @@ static void CG_DrawAdsVignette(void)
     }
 }
 
-// HZM coop - clean MAGAZINE counter (replaces the stock stacked-bullet-icons + round counters, which are
-// stripped out via empty ui/hud_ammo_*.urc overrides). Shows how many full magazines are left in reserve for
-// the held weapon = reserve ammo / clip size. Bottom-right, where the old ammo HUD lived.
+// HZM coop - the AMMUNITION CORNER, bottom right: when it shows. What it shows is cg_ammohud.cpp [ammohud, user 2026-12-27:
+// "simplified but, based on what kind of mag type each weapon would use ... and the total count"]: the loaded container
+// with its rounds, and the spare ones. It replaced the "MAGS n" / "BELT n +n" texts.
+void CG_AmmoHudTurret(int belt, qboolean draw);
+void CG_AmmoHudCarried(float alpha);
+void CG_AmmoHudMount(float env, qboolean offered);
+
 static void CG_DrawMagazines(void)
 {
-    int    reserve, clipsize, mags;
-    char   txt[32];
-    float  sx, sy;
-    vec4_t col;
-
-    const char *pCaption = "MAGS";
+    float alpha;
 
     if (!cg.snap || !cg_hud->integer) {
         return;
@@ -2888,6 +2848,11 @@ static void CG_DrawMagazines(void)
     }
     if (cg.snap->ps.activeItems[1] < 0) {
         return; // no weapon equipped
+    }
+    if (cg.snap->ps.pm_flags & PMF_TURRET) {
+        // on a gun the count is always up, as its heat is (Hardcore and the calm fade never hid them)
+        CG_AmmoHudTurret((cg.snap->ps.stats[STAT_MGHEAT] & 511) - 1, qtrue);
+        return;
     }
     // HZM MP / coop - Hardcore (user 2026-09-25): the magazine count only while reloading and ~2s after. The trigger is
     // the SERVER's reload state (ps.iViewModelAnim); the client idle flourish only ever injects RECHAMBER.
@@ -2905,48 +2870,9 @@ static void CG_DrawMagazines(void)
         }
     }
 
-    reserve  = cg.snap->ps.stats[STAT_AMMO];
-    clipsize = cg.snap->ps.stats[STAT_MAXCLIPAMMO];
-    if (reserve < 0) {
-        reserve = 0;
-    }
-    mags = (clipsize > 0) ? (reserve / clipsize) : reserve;
-
-    Com_sprintf(txt, sizeof(txt), "%i", mags);
-
-    // HZM coop [squadgun, user 2026-12-22]: a carried belt-fed gun shows what the gun on its mount shows (CG_DrawMGHeat):
-    // the rounds on the belt and the spare belts, a part belt counted as one
-    if (clipsize > 0) {
-        const char *wpnName = CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]);
-
-        if (wpnName && (!Q_stricmp(wpnName, "M1919 30cal") || !Q_stricmp(wpnName, "MG42"))) {
-            pCaption = "BELT";
-            Com_sprintf(
-                txt, sizeof(txt), "%i +%i", cg.snap->ps.stats[STAT_CLIPAMMO], (reserve + clipsize - 1) / clipsize
-            );
-        }
-    }
-
-    // R_DrawString multiplies the passed position by cgs.uiHiResScale, so to land at an actual pixel we pass
-    // (actualPixel / scale). Computing from the real vidWidth/vidHeight keeps it pinned to the bottom-right
-    // corner on ANY aspect - a fixed virtual-640 x would land at screen centre on ultrawide (3440x1440).
-    sx = ((float)cgs.glconfig.vidWidth  - 170.0f) / cgs.uiHiResScale[0];
-    sy = ((float)cgs.glconfig.vidHeight -  80.0f) / cgs.uiHiResScale[1];
-
-    col[0] = 0.80f;
-    col[1] = 0.72f;
-    col[2] = 0.35f;
-    col[3] = 1.0f * s_hudFadeShown; // muted gold, matching the old ammo text; follows the HUD fade
-    if (CG_HardcoreHudActive()) {
-        col[3] = 1.0f; // Hardcore shows it only around a reload (above) - the calm fade must not hide that too
-    }
-    if (col[3] <= 0.02f) {
-        return;
-    }
-    cgi.R_SetColor(col);
-    // small "MAGS" caption above the number (offsets are in virtual units, like sx/sy)
-    cgi.R_DrawString(cgs.media.objectiveFont, pCaption, sx, sy - 14.0f, -1, cgs.uiHiResScale);
-    cgi.R_DrawString(cgs.media.objectiveFont, txt, sx + 2.0f, sy, -1, cgs.uiHiResScale);
+    // Hardcore shows it only around a reload (above) - the calm fade must not hide that too
+    alpha = CG_HardcoreHudActive() ? 1.0f : s_hudFadeShown;
+    CG_AmmoHudCarried(alpha);
     cgi.R_SetColor(NULL);
 }
 
@@ -4878,69 +4804,14 @@ static void CG_DrawHitMarker(void)
 
 static void CG_DrawBracePip(void)
 {
-    // [user 2026-09-21] MOVED OFF THE CROSSHAIR. The centre bracket was obnoxious; the mount state now shows
-    // as a small icon low on the right, above the ammo, with the bound Use key beside it. OFFERED = warm amber
-    // pulse; MOUNTED = solid cool white-blue. Icon art: textures/mohmenu/coop_brace_mount.tga (MG on a bipod).
-    extern float    CG_CoopBrace(void);
-    static qhandle_t s_mountShader = 0;
-    static int       s_regTried    = 0;
+    // [user 2026-09-21] off the crosshair, low on the right beside the ammo. [user 2026-12-27] "I like the key and picture":
+    // no words any more - the bound key on its cap and a drawing of the gun over (offered) or on (mounted) the rest.
     float    env   = CG_CoopBrace();
     qboolean avail = CG_CoopBraceAvail();
-    float    sc, sz, px, py, a;
-    vec4_t   col;
-    int      iKey1 = 0, iKey2 = 0;
-    const char *pszKey, *pszLabel;
-    float    tw, tx, ty;
 
-    if (env <= 0.004f && !avail) {
-        return;
+    if (env > 0.004f || avail) {
+        CG_AmmoHudMount(env, avail);
     }
-
-    if (!s_regTried) {
-        s_regTried    = 1;
-        s_mountShader = cgi.R_RegisterShader("textures/mohmenu/coop_brace_mount.tga");
-    }
-    if (!s_mountShader) {
-        return;
-    }
-
-    sc = cgs.glconfig.vidHeight / 480.0f;          // virtual(480h) -> pixel scale
-    sz = 23.0f * sc;                               // [user 2026-09-21] slightly smaller (30 -> 23)
-    // [user 2026-09-21] sit the icon just LEFT of the MAGS ammo readout so the two read as one HUD group.
-    // CG_DrawMagazines draws its number at actual pixel (vidWidth-170, vidHeight-80) on ANY aspect; anchor
-    // to the same point and centre the 23-unit icon vertically on that caption+number block.
-    {
-        float magsX = cgs.glconfig.vidWidth  - 170.0f;
-        float magsY = cgs.glconfig.vidHeight -  80.0f;
-        px = magsX - sz - 12.0f * sc;              // gap to the left of the MAGS text
-        py = magsY - 9.0f * sc;                    // centre the icon on the MAGS caption+number
-    }
-
-    if (env > 0.004f) {
-        // MOUNTED - solid, bright, cool
-        a = 0.65f + 0.35f * env;
-        col[0] = 0.72f; col[1] = 0.94f; col[2] = 1.0f; col[3] = (a > 1.0f) ? 1.0f : a;
-    } else {
-        // OFFERED - warm amber, gentle pulse
-        col[0] = 1.0f; col[1] = 0.86f; col[2] = 0.45f;
-        col[3] = 0.55f + 0.30f * (float)sin((double)cg.time * 0.006);
-    }
-    cgi.R_SetColor(col);
-    cgi.R_DrawStretchPic(px, py, sz, sz, 0.0f, 0.0f, 1.0f, 1.0f, s_mountShader);
-    cgi.R_SetColor(NULL);
-
-    // the bound Use key under the icon: "MOUNT (F)"
-    cgi.Key_GetKeysForCommand("+use", &iKey1, &iKey2);
-    pszKey   = CG_KeyText(iKey1);
-    pszLabel = (pszKey && pszKey[0] && pszKey[0] != '?') ? va("MOUNT %s", pszKey) : "MOUNT";
-    tw = cgi.UI_FontStringWidth(cgs.media.hudDrawFont, pszLabel, -1) * cgs.uiHiResScale[0];
-    tx = px + sz * 0.5f - tw * 0.5f;
-    ty = py - 14.0f * sc;   // [user 2026-09-21] label ABOVE the icon now it sits at the bottom, so it can't clip off-screen
-    cgi.R_SetColor(col);
-    cgi.R_DrawString(
-        cgs.media.hudDrawFont, pszLabel, tx / cgs.uiHiResScale[0], ty / cgs.uiHiResScale[1], -1, cgs.uiHiResScale
-    );
-    cgi.R_SetColor(NULL);
 }
 
 void CG_Draw2D(void)

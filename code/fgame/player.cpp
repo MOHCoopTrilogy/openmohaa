@@ -5789,6 +5789,12 @@ void Player::VehicleMove(usercmd_t *ucmd)
 
     client->ps.pm_type = GetMovePlayerMoveType();
 
+    // HZM coop [ammohud] STAT_MGHEAT carries the sprint pool on foot and belt + heat on a gun. A driver has no gun that
+    // writes it, so the last sprint value stayed and was read as a belt ("BELT 100"). Cleared once, on getting in.
+    if (!(client->ps.pm_flags & PMF_TURRET)) {
+        client->ps.stats[STAT_MGHEAT] = 0;
+    }
+
     // set move flags
     client->ps.pm_flags &=
         ~(PMF_FROZEN | PMF_NO_PREDICTION | PMF_NO_MOVE | PMF_DUCKED | PMF_TURRET | PMF_VIEW_PRONE | PMF_VIEW_DUCK_RUN
