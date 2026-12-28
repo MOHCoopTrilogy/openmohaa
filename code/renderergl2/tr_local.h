@@ -2300,7 +2300,7 @@ typedef struct model_s {
 } model_t;
 
 
-#define	MAX_MOD_KNOWN	2048
+#define	MAX_MOD_KNOWN	4096
 
 void		R_ModelInit (void);
 model_t		*R_GetModelByHandle( qhandle_t hModel );
@@ -2316,7 +2316,7 @@ void		R_Modellist_f (void);
 // images and the shipped r_hzmGenNormals 1 adds generated normal maps on top, so the map ERR_DROPped to the menu
 // ("R_CreateImage: MAX_DRAWIMAGES hit"). Only pointer arrays are sized by it (tr.images, hzm_genNormalImages in
 // tr_image.c); no image index is packed into a sort key or any other bit field. R_CreateImage warns at 90%.
-#define	MAX_DRAWIMAGES			4096
+#define	MAX_DRAWIMAGES			8192
 #define	MAX_SKINS				1024
 
 
