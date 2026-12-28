@@ -1698,6 +1698,14 @@ void VehicleTurretGun::UpdateFireControl()
             pHeatMan->client->ps.stats[STAT_MGHEAT] =
                 beltField | (heat6 << 9);
         }
+    } else if (!owner && m_fHeat > 0.0f) {
+        // HZM coop [bug-14931]: nobody on it - the barrel goes on cooling at the rate of the nests (TurretGun::Think), down to 0,
+        // so the next gunner takes it with what is left. It used to keep its heat until somebody was on it again.
+        m_fHeat -= 15.0f * level.frametime;
+        if (m_fHeat <= 0.0f) {
+            m_fHeat       = 0.0f;
+            m_bOverheated = false;
+        }
     }
 
     switch (m_iFiring) {
