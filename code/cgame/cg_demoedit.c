@@ -576,6 +576,14 @@ qboolean CG_DemoEdHudSlotHidden(int i)
     if (CG_DemoEdOverlayOn(3)) {
         return qfalse;
     }
+    // [bug-14726] the revive channel's text and bar borrow the card's slots (coop_mod/dbno.scr: 135-137 the medic, 138-140 the
+    // downed man) and are no objective. Its bar track says whose they are now: the card writes text there, which clears the shader
+    if (i >= 135 && i <= 140) {
+        const hdelement_t *track = &cgi.HudDrawElements[i <= 137 ? 136 : 139];
+        if (track->vColor[3] > 0 && strstr(track->shaderName, "coop_hold_")) {
+            return qfalse;
+        }
+    }
     return ((i >= 135 && i <= 142) || (i >= 156 && i <= 215)) ? qtrue : qfalse;
 }
 

@@ -703,6 +703,7 @@ static frProbe_t FR_Probe( fileHandle_t f, byte *data, qboolean sounds )
 		asNew += FR_ProbeTail( m, 1 ) ? 1 : 0;
 		asV15 += FR_ProbeTail( m, 0 ) ? 1 : 0;
 	}
+	Com_DPrintf( "^~^~^ FRPROBE unstamped: %d messages read, sounds fit %d as v1.5.2+, %d as v1.5.0/1\n", tries, asNew, asV15 );
 	return asV15 > asNew ? FRP_V15 : FRP_PLAYS;
 }
 

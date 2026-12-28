@@ -963,6 +963,10 @@ void UIHZMDemoList::DrawGrid(void)
             if (m_font->getWidth(line2, -1) * vs[0] > cw - 10.0f * vs[0]) {
                 line2 = va("%s  %s", it->strings[FRC_MAP].c_str(), it->getListItemString(FRC_LENGTH).c_str());
             }
+            if (!Q_stricmpn(it->strings[FRC_KIND].c_str(), "TOO ", 4)) {
+                line2 = va("%s", it->strings[FRC_KIND].c_str()); // [bug-14707] a recording this game cannot read says so on its card
+                m_font->setColor(UColor(0.91f, 0.72f, 0.38f, m_local_alpha));
+            }
             FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph + 15.0f * vs[1], cw - 10.0f * vs[0], line2, vs);
         }
     }
