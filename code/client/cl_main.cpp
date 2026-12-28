@@ -1654,6 +1654,9 @@ void CL_Connect( const char *server, netadrtype_t family ) {
 	Q_strncpyz( name, server, sizeof( name ) );
 	server = name;
 
+	// HZM coop [bug-14897] asked before the own server is stopped, that disconnects its host too
+	const qboolean wasIn = ( clc.state >= CA_CONNECTED || clc.demoplaying ) ? qtrue : qfalse;
+
 	Cvar_Set( "ui_singlePlayerActive", "0" );
 
 	// fire a message off to the motd server
@@ -1671,16 +1674,12 @@ void CL_Connect( const char *server, netadrtype_t family ) {
 	Cvar_Set( "sv_killserver", "1" );
 	SV_Frame( 0 );
 
-	{
-		// HZM coop [bug-14897] connecting out of a running game ("reconnect", a console "connect"): free the loaded map as a demo does,
-		// else the renderer refuses the new world ("attempted to redundantly load world map") and drops to the menu
-		const qboolean wasIn = ( clc.state >= CA_CONNECTED || clc.demoplaying ) ? qtrue : qfalse;
-
-		CL_Disconnect();
-		if ( wasIn && com_cl_running && com_cl_running->integer ) {
-			CL_FlushMemory();
-			CL_StartHunkUsers( qfalse );
-		}
+	CL_Disconnect();
+	// HZM coop [bug-14897] connecting out of a running game ("reconnect", a console "connect", a host who joins somebody else): free the
+	// loaded map as a demo does, else the renderer refuses the new world ("attempted to redundantly load world map") and drops to the menu
+	if ( wasIn && com_cl_running && com_cl_running->integer ) {
+		CL_FlushMemory();
+		CL_StartHunkUsers( qfalse );
 	}
 	UI_CloseConsole();
 
