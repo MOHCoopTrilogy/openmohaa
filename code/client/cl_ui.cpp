@@ -2060,7 +2060,7 @@ static void UI_HzmUpdateNotice(void)
         Cvar_Set(
             "coop_updateNotice",
             va(autoUpd->integer ? "Update v%s available - restart from the desktop shortcut"
-                                : "Update v%s available - Automatic Updates is off in Coop Options",
+                                : "Update v%s available - Automatic updates are off (Options, then Gameplay and its SETUP key)",
                latest)
         );
     } else {
