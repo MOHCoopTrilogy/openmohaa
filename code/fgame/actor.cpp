@@ -13405,7 +13405,8 @@ Vector Actor::GunTarget(bool bNoCollision, const vec3_t position, const vec3_t f
             if (pSupCover->integer && !m_bHzmNoForcedCover) { // HZM [eawire S53] noforcedcover actors keep their think
                 eThinkNum cur = m_ThinkMap[THINKSTATE_ATTACK];
                 if (cur != THINK_COVER && cur != THINK_MACHINEGUNNER && cur != THINK_WEAPONLESS
-                    && cur != THINK_DOG_ATTACK && cur != THINK_ALARM) {
+                    && cur != THINK_DOG_ATTACK && cur != THINK_ALARM
+                    && cur != THINK_BALCONY_ATTACK) { // [bug-14245] he cannot leave his balcony
                     SetThink(THINKSTATE_ATTACK, THINK_COVER);
                 }
             }

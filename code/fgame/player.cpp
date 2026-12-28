@@ -2617,6 +2617,7 @@ Player::Player()
     m_fCoopCoverVaultT    = -99.0f;
     m_fCoopCoverExitUntil = -99.0f;
     m_fCoopCoverLeanW     = 0.0f;
+    m_fCoopLeanCheek      = 0.0f;
     m_vCoopCoverVaultDir  = vec_zero;
     m_fCoopVehTurretTime = -10.0f; // HZM coop - vehicle-turret manning stamp [219]
     m_bCoopTurretLow        = false; // HZM coop [low gun]
@@ -18035,6 +18036,27 @@ void Player::ApplyCoopBoneOffsets()
             vHead[0]  = Q_clamp_float(vHead[0] * 0.5f, -20.0f, 20.0f);
         } else {
             m_fCoopDbnoPitch = 1.0f;
+        }
+
+        // [bug-14861] AIMING IN A LEAN TO THE RIGHT. pmove keeps the head more upright than the chest (0.6 of the lean), and the
+        // chest carries the rifle. To the left that brings the cheek to the stock; to the right it lifted the head off it and the
+        // rifle hung below the chin, its barrel at the ground. While he aims, the head goes to the stock on that side (cheek) and the arms turn
+        // the barrel level (raise) and back to where he looks (square); degrees at the full lean of 40, found on stills of three guns
+        {
+            static cvar_t *pCheek = NULL, *pSquare = NULL, *pRaise = NULL;
+            Weapon        *pGun = GetActiveWeapon(WEAPON_MAIN);
+            float          fWant;
+
+            if (!pCheek) { pCheek = gi.Cvar_Get("coop_leanCheek", "0.8", 0); }
+            if (!pSquare) { pSquare = gi.Cvar_Get("coop_leanSquare", "7", 0); }
+            if (!pRaise) { pRaise = gi.Cvar_Get("coop_leanRaise", "9", 0); }
+            fWant = (!m_bCoopDbno && !m_bCoopProne && client->ps.fLeanAngle > 0.0f && pGun && !(pGun->GetWeaponClass() & WEAPON_CLASS_PISTOL) && ((last_ucmd.buttons & BUTTON_COOPADS) || client->ps.stats[STAT_INZOOM])) ? 1.0f : 0.0f;
+            m_fCoopLeanCheek += (fWant - m_fCoopLeanCheek) * Q_clamp_float(level.frametime * 8.0f, 0.0f, 1.0f);
+            if (client->ps.fLeanAngle > 0.0f) {
+                vHead[2] += client->ps.fLeanAngle * pCheek->value * m_fCoopLeanCheek;
+                vArms[1] += client->ps.fLeanAngle / 40.0f * pSquare->value * m_fCoopLeanCheek;
+                vArms[0] -= client->ps.fLeanAngle / 40.0f * pRaise->value * m_fCoopLeanCheek;
+            }
         }
 
         if (bProne && (pProneSpine->value != 0.0f || pAct->value != 0.0f)) {
