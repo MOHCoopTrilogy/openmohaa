@@ -1648,6 +1648,11 @@ CL_Connect
 */
 void CL_Connect( const char *server, netadrtype_t family ) {
 	const char *serverString;
+	char       name[MAX_OSPATH];
+
+	// it is often a command's argument, and what follows runs other commands
+	Q_strncpyz( name, server, sizeof( name ) );
+	server = name;
 
 	Cvar_Set( "ui_singlePlayerActive", "0" );
 
@@ -1666,7 +1671,17 @@ void CL_Connect( const char *server, netadrtype_t family ) {
 	Cvar_Set( "sv_killserver", "1" );
 	SV_Frame( 0 );
 
-	CL_Disconnect();
+	{
+		// HZM coop [bug-14897] connecting out of a running game ("reconnect", a console "connect"): free the loaded map as a demo does,
+		// else the renderer refuses the new world ("attempted to redundantly load world map") and drops to the menu
+		const qboolean wasIn = ( clc.state >= CA_CONNECTED || clc.demoplaying ) ? qtrue : qfalse;
+
+		CL_Disconnect();
+		if ( wasIn && com_cl_running && com_cl_running->integer ) {
+			CL_FlushMemory();
+			CL_StartHunkUsers( qfalse );
+		}
+	}
 	UI_CloseConsole();
 
 	/* MrE: 2000-09-13: now called in CL_DownloadsComplete
