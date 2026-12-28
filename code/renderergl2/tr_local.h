@@ -3461,6 +3461,7 @@ extern  cvar_t  *r_coopSunPublish;
 // off, backEnd.charLight.active is never set, every guarded path is skipped, and the
 // renderer behaves exactly as it does today. The rest are inert until it is 1.
 extern  cvar_t  *r_charLighting;
+extern  cvar_t  *r_charLightFlashWrap; // [bug-14785]
 extern  cvar_t  *r_charLightWrap;
 extern  cvar_t  *r_charLightShadow;
 extern  cvar_t  *r_charLightDebug;
@@ -3485,7 +3486,7 @@ extern  cvar_t  *r_mapOverBrightScale;
 // Ease one entity's light toward a new value. rgb is required; dir may be NULL. Keyed on the GAME
 // entity number, advances at most once per entity per frame, and SNAPS across a discontinuity.
 void R_CoopSmoothEntityLight( int entityNumber, vec3_t rgb, vec3_t dir );
-void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dyn, vec3_t dir );
+float R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dyn, vec3_t dir, vec3_t dynDir );
 void R_CoopResetEntityLightSmoothing( void );
 
 // HZM gl2 DYNAMIC-LIGHT CAST SHADOWS. r_hzmDlightShadows is the MASTER and defaults to

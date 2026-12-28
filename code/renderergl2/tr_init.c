@@ -232,6 +232,7 @@ cvar_t  *r_coopSunPublish;
 // HZM gl2 character lighting (see tr_local.h). r_charLighting is the master, default 0.
 cvar_t  *r_charLighting;
 cvar_t  *r_charLightWrap;
+cvar_t  *r_charLightFlashWrap;
 cvar_t  *r_charLightShadow;
 cvar_t  *r_charLightDebug;
 
@@ -1980,6 +1981,9 @@ void R_Register( void )
 	// blow out. 0 = textbook Lambert (hard, sometimes silhouette-black faces on a bright
 	// map); 1 = no directionality at all, i.e. today's flat look.
 	r_charLightWrap = ri.Cvar_Get( "r_charLightWrap", "0.35", CVAR_ARCHIVE );
+	// [bug-14785] the same for light that comes and goes (muzzle flash, blast): it has one place, none of it comes round
+	// to the side facing away. A light that stands still (fire) keeps r_charLightWrap. 0.35 = as before
+	r_charLightFlashWrap = ri.Cvar_Get( "r_charLightFlashWrap", "0", 0 );
 
 	// HZM gl2 [user 2026-09-09, bug-2554] Time constant, in SECONDS, for easing a moving entity's
 	// light toward its newly sampled value. Nothing in either renderer damped this before, so

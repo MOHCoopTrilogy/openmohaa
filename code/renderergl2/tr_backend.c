@@ -649,8 +649,8 @@ static qboolean RB_CharLightingWanted(const shader_t *shader)
 static void RB_SetupCharLighting(void)
 {
 	sphereor_t *sph = backEnd.currentSphere;
-	vec3_t      sumDir, dirColor, dynDir, dynColor, dirLocal, total, amb;
-	float       wrap, len;
+	vec3_t      sumDir, dirColor, dynDir, dynColor, dirLocal, total, amb, mapDirWorld, dynDirWorld;
+	float       wrap, flashWrap, len, steady;
 	int         i;
 
 	backEnd.charLight.active = qfalse;
@@ -751,25 +751,27 @@ static void RB_SetupCharLighting(void)
 
 		if (peak > room) {
 			VectorScale(dynColor, room / peak, dynColor);
-			VectorScale(dynDir, room / peak, dynDir);
 		}
-		VectorAdd(sumDir, dynDir, sumDir);
 	}
 
-	len = VectorLength(sumDir);
-	if (len < 0.0001f) {
+	if (VectorNormalize(sumDir) < 0.0001f) {
+		VectorClear(sumDir);
+	}
+	if (VectorNormalize(dynDir) < 0.0001f) {
+		VectorClear(dynDir);
+	}
+	if (VectorCompare(sumDir, vec3_origin) && VectorCompare(dynDir, vec3_origin)) {
 		// Ambient only (indoors with no reachable light). There is no direction to give,
 		// and forcing one would invent shading the map does not have.
 		return;
 	}
-	VectorScale(sumDir, 1.0f / len, dirLocal);
-
 	// The sphere works in ENTITY-LOCAL space (RB_Sphere_AddLight runs every light origin
 	// through MatrixTransformVectorRight with the entity axis). lightall_vp puts the vertex
 	// and its normal in WORLD space via u_ModelMatrix, so undo that rotation here.
 	// MatrixTransformVector is the transpose of MatrixTransformVectorRight; a scaled entity
 	// axis denormalises the result, which is harmless because lightall_fp normalises L.
-	MatrixTransformVector(dirLocal, backEnd.currentEntity->e.axis, backEnd.charLight.lightDirWorld);
+	MatrixTransformVector(sumDir, backEnd.currentEntity->e.axis, mapDirWorld);
+	MatrixTransformVector(dynDir, backEnd.currentEntity->e.axis, dynDirWorld);
 
 	// flat = ambient + directed = the "fully lit" colour, which is what tess.color now
 	// carries. The fractions below re-derive the two halves from it on the GPU.
@@ -781,7 +783,15 @@ static void RB_SetupCharLighting(void)
 	// barely moves. R_CoopSmoothCharLight itself advances at most once per entity per frame, which
 	// is what makes this safe to call from a per-DRAW-BATCH function.
 	// [bug-13963] each part for itself, never the total alone: a split of one eased and one raw number blew out / went dark
-	R_CoopSmoothCharLight(backEnd.currentEntity->e.entityNumber, amb, dirColor, dynColor, backEnd.charLight.lightDirWorld);
+	steady = R_CoopSmoothCharLight(backEnd.currentEntity->e.entityNumber, amb, dirColor, dynColor, mapDirWorld, dynDirWorld);
+	// one direction from the two, each with the weight of the light it stands for in this frame
+	VectorScale(mapDirWorld, dirColor[0] * 0.299f + dirColor[1] * 0.587f + dirColor[2] * 0.114f, backEnd.charLight.lightDirWorld);
+	VectorMA(backEnd.charLight.lightDirWorld, dynColor[0] * 0.299f + dynColor[1] * 0.587f + dynColor[2] * 0.114f, dynDirWorld,
+	         backEnd.charLight.lightDirWorld);
+	len = VectorNormalize(backEnd.charLight.lightDirWorld);
+	if (len < 0.0001f) {
+		VectorCopy(VectorCompare(mapDirWorld, vec3_origin) ? dynDirWorld : mapDirWorld, backEnd.charLight.lightDirWorld);
+	}
 	VectorAdd(dirColor, dynColor, dirColor);
 	VectorAdd(amb, dirColor, total);
 
@@ -791,6 +801,8 @@ static void RB_SetupCharLighting(void)
 	} else if (wrap > 1.0f) {
 		wrap = 1.0f;
 	}
+	flashWrap = r_charLightFlashWrap ? Com_Clamp(0.0f, 1.0f, r_charLightFlashWrap->value) : wrap;
+	flashWrap += (wrap - flashWrap) * steady; // a fire beside him stands still: its far side as before
 
 	for (i = 0; i < 3; i++) {
 		float a, d;
@@ -808,8 +820,13 @@ static void RB_SetupCharLighting(void)
 		// Wrap: hand `wrap` of the directed share to the unconditional half. Sum at
 		// N.L == 1 is still a + d, so the lit side is untouched and only the dark side
 		// lifts - it can never brighten a character past what MOHAA already gave him.
-		a += d * wrap;
-		d -= d * wrap;
+		// [bug-14785] the flash of his own gun lifted a man's whole back in the dark: the light of a flash has its own wrap
+		{
+			float w = ((dirColor[i] - dynColor[i]) * wrap + dynColor[i] * flashWrap) / total[i];
+
+			a += w;
+			d -= w;
+		}
 
 		backEnd.charLight.ambientFrac[i]  = a;
 		backEnd.charLight.directedFrac[i] = d;
@@ -819,6 +836,26 @@ static void RB_SetupCharLighting(void)
 
 	backEnd.charLight.active = qtrue;
 
+	// 3: ten times a second, every light with its place as seen from him (the first maplights are the map's own)
+	if (r_charLightDebug && r_charLightDebug->integer == 3) {
+		static int lastFlash;
+		if (backEnd.refdef.time - lastFlash > 100 || backEnd.refdef.time < lastFlash) {
+			char line[900];
+			int  at;
+
+			lastFlash = backEnd.refdef.time;
+			at = Com_sprintf(line, sizeof(line), "^~^~^ CHARFLASH ent=%d wrap=%.2f lights=%d map=%d dir=%.2f %.2f %.2f mapdir=%.2f %.2f %.2f dyndir=%.2f %.2f %.2f mapc=%d dync=%d",
+				backEnd.currentEntity->e.entityNumber, flashWrap, sph->numRealLights, sph->numMapLights,
+				backEnd.charLight.lightDirWorld[0], backEnd.charLight.lightDirWorld[1], backEnd.charLight.lightDirWorld[2],
+				mapDirWorld[0], mapDirWorld[1], mapDirWorld[2], dynDirWorld[0], dynDirWorld[1], dynDirWorld[2],
+				(int)(dirColor[1] - dynColor[1]), (int)dynColor[1]);
+			for (i = 0; i < sph->numRealLights && i < MAX_REAL_LIGHTS && at < 800; i++) {
+				at += Com_sprintf(line + at, sizeof(line) - at, " [t%d %d %d %d d%d c%d]", sph->light[i].eType, (int)(sph->light[i].vOrigin[0] - sph->origin[0]), (int)(sph->light[i].vOrigin[1] - sph->origin[1]),
+					(int)(sph->light[i].vOrigin[2] - sph->origin[2]), (int)sph->light[i].fDist, (int)sph->light[i].color[1]);
+			}
+			ri.Printf(PRINT_ALL, "%s\n", line);
+		}
+	}
 	if (r_charLightDebug && r_charLightDebug->integer) {
 		static int lastPrint;
 		if (backEnd.refdef.time - lastPrint > 1000 || backEnd.refdef.time < lastPrint) {
