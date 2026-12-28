@@ -650,7 +650,7 @@ static void RB_SetupCharLighting(void)
 {
 	sphereor_t *sph = backEnd.currentSphere;
 	vec3_t      sumDir, dirColor, dynDir, dynColor, dirLocal, total, amb;
-	float       wrap, len;
+	float       wrap, flashWrap, len;
 	int         i;
 
 	backEnd.charLight.active = qfalse;
@@ -791,6 +791,7 @@ static void RB_SetupCharLighting(void)
 	} else if (wrap > 1.0f) {
 		wrap = 1.0f;
 	}
+	flashWrap = r_charLightFlashWrap ? Com_Clamp(0.0f, 1.0f, r_charLightFlashWrap->value) : wrap;
 
 	for (i = 0; i < 3; i++) {
 		float a, d;
@@ -808,8 +809,13 @@ static void RB_SetupCharLighting(void)
 		// Wrap: hand `wrap` of the directed share to the unconditional half. Sum at
 		// N.L == 1 is still a + d, so the lit side is untouched and only the dark side
 		// lifts - it can never brighten a character past what MOHAA already gave him.
-		a += d * wrap;
-		d -= d * wrap;
+		// [bug-14785] the flash of his own gun lifted a man's whole back in the dark: the dynamic share has its own wrap
+		{
+			float w = ((dirColor[i] - dynColor[i]) * wrap + dynColor[i] * flashWrap) / total[i];
+
+			a += w;
+			d -= w;
+		}
 
 		backEnd.charLight.ambientFrac[i]  = a;
 		backEnd.charLight.directedFrac[i] = d;
