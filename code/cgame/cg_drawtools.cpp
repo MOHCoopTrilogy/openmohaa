@@ -2604,6 +2604,10 @@ static void CG_DrawMGHeat(void)
         s_last = cg.time;
         if (cg.time - s_refT >= 250) {
             if (s_ref - heat >= 3 && cg.time - s_refT < 400) {
+                if (!s_hot && s_ref >= 55) {
+                    // it falls this fast from this high: full came and went between two frames (it lasts about 60 ms)
+                    s_lockEnd = s_refT + 2000;
+                }
                 s_hot = 1;
             }
             s_refT = cg.time;
@@ -3055,7 +3059,7 @@ static void CG_UpdateHudFade(void)
     if (target > s_hudFadeAlpha) {
         s_hudFadeAlpha += step;
         if (s_hudFadeAlpha > 1.0f) { s_hudFadeAlpha = 1.0f; }
-    } else {
+    } else if (target < s_hudFadeAlpha) { // [ammohud 2026-12-27] not at rest: full on, it dropped a step and came back every other frame
         s_hudFadeAlpha -= step;
         if (s_hudFadeAlpha < 0.0f) { s_hudFadeAlpha = 0.0f; }
     }
