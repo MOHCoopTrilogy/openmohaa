@@ -4799,7 +4799,9 @@ void Weapon::PickupWeapon(Event *ev)
         // Retail refuses the pickup outright when both firemodes are already full, so a rifle you
         // already carry cannot be taken off a corpse at all. Under coop_pickupOneMag it is always
         // takeable - GiveAmmo still caps at the max, so a full player simply gains nothing.
-        if (bSameAmmo[FIRE_PRIMARY] && bSameAmmo[FIRE_SECONDARY] && !bOneMag) {
+        // [bug-13943] Not a gun that comes back (a supply launcher): it is there again at once, so a full player standing
+        // on it took nothing on every touch and read "Got 1 Heavy Rounds" for as long as he stood there.
+        if (bSameAmmo[FIRE_PRIMARY] && bSameAmmo[FIRE_SECONDARY] && (!bOneMag || Respawnable())) {
             return;
         }
 

@@ -500,7 +500,7 @@ void CG_Engrave_AddToWorldGun(const refEntity_t *gun, int owner)
             return;
         }
     }
-    nq = HZE_Build(&s_t, cgi.TIKI_Name(gun->tiki), "", 0, quads, HZE_MAX_QUADS);
+    nq = HZE_BuildView(&s_t, cgi.TIKI_Name(gun->tiki), "", 0, quads, HZE_MAX_QUADS, 1);
     CG_Engrave_DrawQuads(gun, w->key, quads, nq, 0, gun->scale > 0 ? gun->scale : 1.0f);
 }
 

@@ -184,6 +184,7 @@ private:
     int buttons;
     int new_buttons;
     int server_new_buttons;
+    float m_fCoopSpecFireTime; // [bug-14067] when a spectator last pressed Fire (Player::EventGetPrimaryFireHeld)
 
     float respawn_time;
     // HZM coop - Hardcore respawn waves (user 2026-09-25): a dead player respawns on the next shared 20s wave, never

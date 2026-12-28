@@ -1632,6 +1632,7 @@ CLASS_DECLARATION(Animate, ThrobbingBox_Explosive, "ThrobbingBox_Explosive") {
     {&EV_DoExplosion,        &ThrobbingBox_Explosive::DoExplosion         },
     {&EV_SetTriggered,       &ThrobbingBox_Explosive::SetTriggered        },
     {&EV_SetExplosionEffect, &ThrobbingBox_Explosive::SetExplosionEffect  },
+    {&EV_SetExplosionOffset, &ThrobbingBox_Explosive::SetExplosionOffset  }, // HZM coop: was never connected (t1l2, two script errors)
     {NULL,                   NULL                                         }
 };
 
@@ -1698,7 +1699,16 @@ void ThrobbingBox_Explosive::DoExplosion(Event *ev)
         spawned->setSolidType(SOLID_NOT);
     }
 
-    RadiusDamage(origin + Vector(0, 0, 128), this, this, m_fExplosionDamage, this, MOD_EXPLOSION, m_fRadius);
+    // HZM coop: the offset the map sets (t1l2: 128 and 300); 128 where it sets none, as before
+    RadiusDamage(
+        origin + (m_vOffset != vec_zero ? m_vOffset : Vector(0, 0, 128)),
+        this,
+        this,
+        m_fExplosionDamage,
+        this,
+        MOD_EXPLOSION,
+        m_fRadius
+    );
 
     Sound(m_sSound, CHAN_BODY);
 

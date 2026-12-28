@@ -2977,7 +2977,25 @@ void UI_SceneLoadCoverCheck(void)
     const bool drawn = s_loadCoverDrawn;
 
     s_loadCoverDrawn = false;
-    if (!s_loadCoverUp || drawn || !UI_LeftMainMenu()) {
+    if (!s_loadCoverUp || drawn) {
+        return;
+    }
+    if (!UI_LeftMainMenu()) {
+        // [bug-14724] a full-screen menu lies over the room that is loading (the What's New card after an update, with the
+        // opening emblem off): the room is not drawn, so nothing moved its load on and the veil hid that menu for good. Go
+        // on with the load here and lift the veil when it is done.
+        if (s_numScenes) {
+            s_loadFrames++;
+            if (!SceneLoadStep(s_allScenes[0], 30)) {
+                s_sceneBootAll   = false;
+                s_sceneBgPending = false;
+                s_loadProgress   = -1.0f;
+                s_loadCoverUp    = false;
+                UIWidget::VeilSnap(1.0f);
+                UIWidget::VeilTo(0.0f, 0.3f);
+                Com_Printf("^~^~^ MENULOAD cover lifted: the rooms were loaded under another menu\n");
+            }
+        }
         return;
     }
     s_loadCoverUp = false;

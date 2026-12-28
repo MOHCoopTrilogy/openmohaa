@@ -64,6 +64,13 @@ str HZMDemoItem::getListItemString(int which) const
     }
 }
 
+// The letters keep their own proportions on a wide screen, as every label round this list does (uifont.cpp): drawn with
+// the screen's sideways stretch they were a third too wide - the line over the cards was cut off, WHOLE MAP ran into the map
+static float FR_TextScaleX(const float *vs)
+{
+    return vs[0] > vs[1] ? vs[1] : vs[0];
+}
+
 Event EV_HZMDemoList_Play("playdemo", EV_DEFAULT, NULL, NULL, "Play the selected demo");
 Event EV_HZMDemoList_Render("renderdemo", EV_DEFAULT, NULL, NULL, "Render the selected demo to a video");
 Event EV_HZMDemoList_Remove("removedemo", EV_DEFAULT, NULL, NULL, "Delete the selected demo (asks first)");
@@ -123,13 +130,20 @@ void UIHZMDemoList::UpdateUIElement(void)
 
     setFont("verdana-12"); // the urc's font line is not applied to list rows
     RemoveAllColumns();
-    width = getClientFrame().size.width;
-    width -= 16.0f; // the scrollbar
-    AddColumn("FILM", FRC_TITLE, width * 0.29f, false, false);
-    AddColumn("TYPE", FRC_KIND, width * 0.18f, false, false);
-    AddColumn("MAP", FRC_MAP, width * 0.16f, false, false);
-    AddColumn("TIME", FRC_LENGTH, width * 0.10f, true, true);
-    AddColumn("DATE", FRC_DATE, width * 0.27f, true, true);
+    // a column is as wide as its longest text; the names and the maps share what is left (nothing to spare on 4:3)
+    {
+        const float *vs = getVirtualScale();
+        const float  k  = FR_TextScaleX(vs) / vs[0];
+        const float  dateW = k > 0.9f ? 0.18f : 0.34f * k; // 4:3 has room for the day only (DrawList)
+        const float  mapW = k > 0.9f ? 0.15f : 0.12f;
+
+        width = getClientFrame().size.width - 16.0f * vs[0]; // the scrollbar
+        AddColumn("FILM", FRC_TITLE, width * (1.0f - 0.445f * k - dateW - mapW), false, false);
+        AddColumn("TYPE", FRC_KIND, width * 0.28f * k, false, false);
+        AddColumn("MAP", FRC_MAP, width * mapW, false, false);
+        AddColumn("TIME", FRC_LENGTH, width * 0.165f * k, true, true);
+        AddColumn("DATE", FRC_DATE, width * dateW, true, true);
+    }
     uWinMan.ActivateControl(this);
     FR_ReplayText();
     SetupFiles();
@@ -249,7 +263,7 @@ void UIHZMDemoList::ShowNothing(void)
     Cvar_Set("ui_frSel", "");
     Cvar_Set("ui_frTitle", "NO FILMS HERE YET");
     Cvar_Set("ui_frLine1", "F9 records while you play - hosting, it records the whole map.");
-    Cvar_Set("ui_frLine2", "F8 saves what just happened (instant replay).");
+    Cvar_Set("ui_frLine2", "HOME saves what just happened (instant replay).");
     Cvar_Set("ui_frLine3", "Dedicated servers record every map on their own.");
     Cvar_Set("ui_frLine4", "");
     if (wid) {
@@ -545,10 +559,11 @@ static qboolean FR_CardTitle(const char *name, char *out, int size)
     return qfalse;
 }
 
-static void FR_PrintFit(UIFont *f, float x, float y, float w, const char *s, const float *vs)
+static void FR_PrintFit(UIFont *f, float x, float y, float w, const char *s, const float *screen)
 {
-    char buf[128];
-    int  n;
+    char        buf[128];
+    int         n;
+    const float vs[2] = {FR_TextScaleX(screen), screen[1]};
 
     Q_strncpyz(buf, s, sizeof(buf));
     n = (int)strlen(buf);
@@ -648,7 +663,7 @@ void UIHZMDemoList::DrawGrid(void)
         s_gridTop = 0;
     }
     m_font->setColor(UColor(0.91f, 0.72f, 0.38f, 0.85f * m_local_alpha));
-    m_font->Print(4.0f, 3.0f, va("%d FILMS   -   click: pick   double-click / Enter: play   G: list", n), -1, vs);
+    FR_PrintFit(m_font, 4.0f * vs[0], 3.0f * vs[1], m_frame.size.width - 8.0f * vs[0], va("%d %s   -   double-click / Enter: play   G: list", n, n == 1 ? "FILM" : "FILMS"), vs);
     DrawBox(UIRect2D(0, top - 4.0f * vs[1], m_frame.size.width - 16.0f * vs[0], 1.0f * vs[1]), UColor(0.91f, 0.72f, 0.38f, 0.45f), m_local_alpha);
     for (i = s_gridTop * cols; i < n && i < (s_gridTop + vis) * cols; i++) {
         HZMDemoItem *it  = (HZMDemoItem *)m_itemlist.ObjectAt(i + 1);
@@ -696,7 +711,7 @@ void UIHZMDemoList::DrawGrid(void)
             // [bug-10540] map and length, then the day if the card has room for it (the old line ended in the full
             // date + time + players and was always cut to "."; the details beside the grid carry all of it)
             line2 = va("%s  %s  %s", it->strings[FRC_MAP].c_str(), it->getListItemString(FRC_LENGTH).c_str(), day);
-            if (m_font->getWidth(line2, -1) * vs[0] > cw - 10.0f * vs[0]) {
+            if (m_font->getWidth(line2, -1) * FR_TextScaleX(vs) > cw - 10.0f * vs[0]) {
                 line2 = va("%s  %s", it->strings[FRC_MAP].c_str(), it->getListItemString(FRC_LENGTH).c_str());
             }
             FR_PrintFit(m_font, x + 5.0f * vs[0], y + ph + 15.0f * vs[1], cw - 10.0f * vs[0], line2, vs);
@@ -826,10 +841,13 @@ void UIHZMDemoList::DrawList(void)
             }
             col.a *= m_local_alpha;
             m_font->setColor(col);
-            if (c.name == FRC_TITLE) {
-                FR_PrintFit(m_font, atleft + 4.0f * vs[0], top, c.width - 5.0f * vs[0], it->getListItemString(c.name).c_str(), vs);
-            } else {
-                m_font->Print((atleft + 4.0f * vs[0]) / vs[0], top / vs[1], it->getListItemString(c.name).c_str(), -1, vs);
+            {
+                str cell = it->getListItemString(c.name);
+
+                if (c.name == FRC_DATE && cell.length() > 6 && m_font->getWidth(cell.c_str(), -1) * FR_TextScaleX(vs) > c.width - 5.0f * vs[0]) {
+                    cell = str(cell, 0, 6); // the day without the clock, not a cut clock
+                }
+                FR_PrintFit(m_font, atleft + 4.0f * vs[0], top, c.width - 5.0f * vs[0], cell.c_str(), vs);
             }
             atleft += c.width;
         }
