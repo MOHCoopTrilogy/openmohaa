@@ -591,6 +591,8 @@ typedef struct {
 	int      lastTime;
 	qboolean valid;
 	vec3_t   dynDir;    // [bug-14785] where the flash is, apart from the map light's direction
+	float    lowNow, lowLast, steady; // [bug-14785] least dynamic light of this and the last 150 ms; its eased brightness
+	int      lowTime;
 } coopCharLightSmooth_t;
 
 static coopCharLightSmooth_t s_coopCharLight[COOP_ENTLIGHT_MAX];
@@ -681,20 +683,22 @@ of a frame or two still shows on him, and down at the normal pace. A sudden stro
 dir / dynDir [bug-14785]: the direction of the map light and of the dlights, each eased with its own colour (zero = none
 this frame). One eased direction for both lagged behind the flash, which is up in a frame and gone in the next: its
 brightness then fell on him from where the map light is, from above, and lit his back and pack. The caller adds them up.
+Returns the share 0..1 of the dynamic light that stands still: the least of the last 150 to 300 ms. A fire flickers but
+never goes out, the flashes of a burst do between two shots. The caller lifts the far side of a man by a fire only.
 Same key, once-per-frame rule and snap as R_CoopSmoothEntityLight.
 ===============
 */
-void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dyn, vec3_t dir, vec3_t dynDir )
+float R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dyn, vec3_t dir, vec3_t dynDir )
 {
 	coopCharLightSmooth_t *st;
 	int                    dtms, i;
-	float                  tau, a, up;
+	float                  tau, a, up, lum;
 
 	if ( !r_entLightSmooth || r_entLightSmooth->value <= 0.0f ) {
-		return;
+		return 1.0f;
 	}
 	if ( entityNumber < 0 || entityNumber >= COOP_ENTLIGHT_MAX ) {
-		return;
+		return 1.0f;
 	}
 
 	st   = &s_coopCharLight[entityNumber];
@@ -708,6 +712,15 @@ void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dy
 			if ( up < 0.6f && ( dyn[0] - st->dyn[0] > 48.0f || dyn[1] - st->dyn[1] > 48.0f || dyn[2] - st->dyn[2] > 48.0f ) ) {
 				up = 0.6f;
 			}
+			lum = dyn[0] * 0.299f + dyn[1] * 0.587f + dyn[2] * 0.114f;
+			if ( backEnd.refdef.time - st->lowTime >= 150 ) {
+				st->lowLast = st->lowNow;
+				st->lowNow  = lum;
+				st->lowTime = backEnd.refdef.time;
+			} else if ( lum < st->lowNow ) {
+				st->lowNow = lum;
+			}
+			st->steady += ( Q_min( st->lowNow, st->lowLast ) - st->steady ) * a;
 			// a new flash: where it is, at once; while it fades: where it was
 			if ( VectorLengthSquared( dynDir ) > 0.0f ) {
 				if ( Q_max( st->dyn[0], Q_max( st->dyn[1], st->dyn[2] ) ) < 16.0f ) {
@@ -739,7 +752,8 @@ void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dy
 		VectorCopy( st->dyn, dyn );
 		VectorCopy( st->dir, dir );
 		VectorCopy( st->dynDir, dynDir );
-		return;
+		lum = dyn[0] * 0.299f + dyn[1] * 0.587f + dyn[2] * 0.114f;
+		return lum > 0.01f ? Com_Clamp( 0.0f, 1.0f, st->steady / lum ) : 1.0f;
 	}
 
 	VectorCopy( amb, st->amb );
@@ -747,8 +761,12 @@ void R_CoopSmoothCharLight( int entityNumber, vec3_t amb, vec3_t dirc, vec3_t dy
 	VectorCopy( dyn, st->dyn );
 	VectorCopy( dir, st->dir );
 	VectorCopy( dynDir, st->dynDir );
+	// first seen: take what lights him as standing still until the next 150 ms tell
+	st->steady = st->lowNow = st->lowLast = dyn[0] * 0.299f + dyn[1] * 0.587f + dyn[2] * 0.114f;
+	st->lowTime  = backEnd.refdef.time;
 	st->lastTime = backEnd.refdef.time;
 	st->valid    = qtrue;
+	return 1.0f;
 }
 
 /*

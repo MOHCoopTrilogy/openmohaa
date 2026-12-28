@@ -650,7 +650,7 @@ static void RB_SetupCharLighting(void)
 {
 	sphereor_t *sph = backEnd.currentSphere;
 	vec3_t      sumDir, dirColor, dynDir, dynColor, dirLocal, total, amb, mapDirWorld, dynDirWorld;
-	float       wrap, flashWrap, len;
+	float       wrap, flashWrap, len, steady;
 	int         i;
 
 	backEnd.charLight.active = qfalse;
@@ -783,7 +783,7 @@ static void RB_SetupCharLighting(void)
 	// barely moves. R_CoopSmoothCharLight itself advances at most once per entity per frame, which
 	// is what makes this safe to call from a per-DRAW-BATCH function.
 	// [bug-13963] each part for itself, never the total alone: a split of one eased and one raw number blew out / went dark
-	R_CoopSmoothCharLight(backEnd.currentEntity->e.entityNumber, amb, dirColor, dynColor, mapDirWorld, dynDirWorld);
+	steady = R_CoopSmoothCharLight(backEnd.currentEntity->e.entityNumber, amb, dirColor, dynColor, mapDirWorld, dynDirWorld);
 	// one direction from the two, each with the weight of the light it stands for in this frame
 	VectorScale(mapDirWorld, dirColor[0] * 0.299f + dirColor[1] * 0.587f + dirColor[2] * 0.114f, backEnd.charLight.lightDirWorld);
 	VectorMA(backEnd.charLight.lightDirWorld, dynColor[0] * 0.299f + dynColor[1] * 0.587f + dynColor[2] * 0.114f, dynDirWorld,
@@ -802,6 +802,7 @@ static void RB_SetupCharLighting(void)
 		wrap = 1.0f;
 	}
 	flashWrap = r_charLightFlashWrap ? Com_Clamp(0.0f, 1.0f, r_charLightFlashWrap->value) : wrap;
+	flashWrap += (wrap - flashWrap) * steady; // a fire beside him stands still: its far side as before
 
 	for (i = 0; i < 3; i++) {
 		float a, d;
@@ -819,7 +820,7 @@ static void RB_SetupCharLighting(void)
 		// Wrap: hand `wrap` of the directed share to the unconditional half. Sum at
 		// N.L == 1 is still a + d, so the lit side is untouched and only the dark side
 		// lifts - it can never brighten a character past what MOHAA already gave him.
-		// [bug-14785] the flash of his own gun lifted a man's whole back in the dark: the dynamic share has its own wrap
+		// [bug-14785] the flash of his own gun lifted a man's whole back in the dark: the light of a flash has its own wrap
 		{
 			float w = ((dirColor[i] - dynColor[i]) * wrap + dynColor[i] * flashWrap) / total[i];
 

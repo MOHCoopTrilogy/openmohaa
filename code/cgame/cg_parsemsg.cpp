@@ -709,7 +709,8 @@ static void CG_MakeBulletTracerInternal(
             int    c;
 
             VectorCopy(i_vBarrel, vLight);
-            for (c = 0; c < MAX_CLIENTS && cg.snap; c++) {
+            // coop_muzzleLightOut 0 = at the eye as before
+            for (c = cgi.Cvar_Get("coop_muzzleLightOut", "1", 0)->integer ? 0 : MAX_CLIENTS; c < MAX_CLIENTS && cg.snap; c++) {
                 const centity_t *ce = &cg_entities[c];
                 float            dx = i_vBarrel[0] - ce->lerpOrigin[0], dy = i_vBarrel[1] - ce->lerpOrigin[1];
                 float            dz = i_vBarrel[2] - ce->lerpOrigin[2];
