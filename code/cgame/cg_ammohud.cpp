@@ -624,7 +624,7 @@ void CG_AmmoHudMount(float env, qboolean offered)
             key[0] = 0;
         }
     }
-    a     = env > 0.004f ? Q_min(0.65f + 0.35f * env, 1.0f) : 0.70f + 0.30f * (float)sin((double)cg.time * 0.006);
+    a     = env > 0.004f ? Q_min(0.65f + 0.35f * env, 1.0f) : 0.88f + 0.12f * (float)sin((double)cg.time * 0.006);
     spr   = (BG_CoopHandHeatPerRound(name) > 0.0f ? AS_MG0 : AS_REST0) + (env > 0.004f ? 1 : 0);
     right = cgs.glconfig.vidWidth - (CORNER_RIGHT + CORNER_TEXTW + CORNER_GAP + 14.0f) * s
           + (spr >= AS_MG0 ? Q_min(s_fPicLeft, -129.0f) : s_fPicLeft) * s; // clear of the barrel and its padlock
