@@ -904,7 +904,9 @@ static void HZE_PlaceFree(const hzeItem_t *it, float aspect, hzeQuad_t *q)
 // textLen: the letters of the words (0 = none); words of up to HZE_SHORT_LEN letters use the gun's engrave_short spot (two
 // lines on a 2:1 quad: bigger letters) when it has one and the player kept the default place
 #define HZE_SHORT_LEN 10
-static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr, int textLen, hzeQuad_t *out, int maxq)
+// world = the gun as others see it (a comrade's, one's own in third person, on the ground): fin_w, a place clear of the left
+// hand of the third person poses, goes before the places chosen for the owner's own view
+static int HZE_BuildView(const hzeTables_t *t, const char *tiki, const char *custStr, int textLen, hzeQuad_t *out, int maxq, int world)
 {
     const char *key = HZE_KeyForTiki(t, tiki), *fin;
     hzeCust_t   c;
@@ -960,10 +962,12 @@ static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr
             // [bug-14037] a side face the player sees in first person when it holds the emblem at a readable size, else the
             // big flat place on the gun's right (the side the Armory shows), else on its left (hzm_finish_spots.txt), else the same again smaller; a gun
             // without room beside the player's own pieces shows none
-            for (k = 0; k < 11 && !done; k++) {
-                static const char *const where[3][2] = {{"fin_v", NULL}, {"fin_r", NULL}, {"fin_l", NULL}};
-                static const struct { int where; float scale; } step[11] = {
-                    {0, 1.0f}, {0, 0.8f}, {0, 0.65f}, {1, 1.0f}, {1, 0.8f}, {2, 1.0f}, {2, 0.8f}, {1, 0.6f}, {2, 0.6f}, {1, 0.45f}, {2, 0.45f}};
+            for (k = 0; k < 13 && !done; k++) {
+                const char *const where[3][2] = {{world && hze_spot((hzeTables_t *)t, key, "fin_w") ? "fin_w" : "fin_v", NULL}, {"fin_r", NULL}, {"fin_l", NULL}};
+                static const struct { int where; float scale; } step[13] = {
+                    {0, 1.0f}, {0, 0.8f}, {0, 0.65f}, {1, 1.0f}, {1, 0.8f}, {2, 1.0f}, {2, 0.8f}, {1, 0.6f}, {2, 0.6f}, {1, 0.45f}, {2, 0.45f},
+                    // the Nagant revolver (Afrika Korps, Trench Art) and the Welrod (Parade) hold no more than 43 percent
+                    {1, 0.42f}, {2, 0.42f}};
                 for (j = 0; where[step[k].where][j] && !done; j++) {
                     const hzeSpot_t *s = hze_spot((hzeTables_t *)t, key, where[step[k].where][j]);
                     if (!s) continue;
@@ -977,6 +981,11 @@ static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr
         }
     }
     return nq;
+}
+
+static int HZE_Build(const hzeTables_t *t, const char *tiki, const char *custStr, int textLen, hzeQuad_t *out, int maxq)
+{
+    return HZE_BuildView(t, tiki, custStr, textLen, out, maxq, 0);
 }
 
 #endif

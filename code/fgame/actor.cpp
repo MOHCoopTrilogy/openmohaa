@@ -3691,6 +3691,11 @@ void Actor::ResolveVoiceType(void)
 {
     char validVoice[128];
 
+    if (mVoiceType == 'm') {
+        // the level file of m1l2a gives the OSS man this letter, no voice has it: same random voice as before, no error line
+        mVoiceType = -1;
+    }
+
     if (mVoiceType != -1) {
         if (m_Team == TEAM_AMERICAN) {
             for (int i = 0; i < 3; i++) {

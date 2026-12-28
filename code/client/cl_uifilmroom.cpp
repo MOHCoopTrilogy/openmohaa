@@ -249,7 +249,7 @@ void UIHZMDemoList::ShowNothing(void)
     Cvar_Set("ui_frSel", "");
     Cvar_Set("ui_frTitle", "NO FILMS HERE YET");
     Cvar_Set("ui_frLine1", "F9 records while you play - hosting, it records the whole map.");
-    Cvar_Set("ui_frLine2", "F8 saves what just happened (instant replay).");
+    Cvar_Set("ui_frLine2", "HOME saves what just happened (instant replay).");
     Cvar_Set("ui_frLine3", "Dedicated servers record every map on their own.");
     Cvar_Set("ui_frLine4", "");
     if (wid) {

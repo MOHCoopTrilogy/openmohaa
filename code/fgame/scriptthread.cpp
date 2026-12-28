@@ -4661,6 +4661,40 @@ bool ScriptThread::CanScriptTracePrint(void)
     return m_ScriptVM->CanScriptTracePrint();
 }
 
+// [bug-14258] a dedicated server has no keyboard and no bindings: "Press  to jump" had a hole where the key belongs. The
+// name of the action goes there instead, as the mod's own prompts say it ("Press USE to skip").
+static const char *ActionNameForCommand(const char *cmd)
+{
+    static const char *const names[][2] = {
+        {"+use",                     "USE"           },
+        {"+attackprimary",           "FIRE"          },
+        {"+attacksecondary",         "SECONDARY FIRE"},
+        {"+forward",                 "FORWARD"       },
+        {"+back",                    "BACK"          },
+        {"+moveleft",                "LEFT"          },
+        {"+moveright",               "RIGHT"         },
+        {"+moveup",                  "JUMP"          },
+        {"+movedown",                "CROUCH"        },
+        {"+speed",                   "RUN/WALK"      },
+        {"+scores",                  "SCORES"        },
+        {"holster",                  "HOLSTER"       },
+        {"reload",                   "RELOAD"        },
+        {"toggleitem",               "BINOCULARS"    },
+        {"useweaponclass pistol",    "PISTOL"        },
+        {"useweaponclass rifle",     "RIFLE"         },
+        {"useweaponclass smg",       "SMG"           },
+        {"useweaponclass mg",        "MG"            },
+        {"useweaponclass grenade",   "GRENADES"      },
+        {"useweaponclass heavy",     "HEAVY WEAPON"  }
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (!Q_stricmp(cmd, names[i][0])) {
+            return names[i][1];
+        }
+    }
+    return "";
+}
+
 void ScriptThread::EventGetBoundKey1(Event *ev)
 {
     int         iKey1;
@@ -4673,6 +4707,9 @@ void ScriptThread::EventGetBoundKey1(Event *ev)
         pszKeyName = gi.Key_KeynumToBindString(iKey1);
     } else {
         pszKeyName = "";
+    }
+    if (!pszKeyName || !pszKeyName[0]) {
+        pszKeyName = ActionNameForCommand(sCommand.c_str());
     }
 
     ev->AddString(pszKeyName);
