@@ -1322,7 +1322,7 @@ static const struct {
 } s_padActions[] = {
     {"Fire", "+attackprimary"}, {"Aim down sights", "+button13"}, {"Use / interact", "+use"}, {"Jump", "+moveup"},
     {"Crouch / prone", "+movedown"}, {"Reload", "vstr coop_padX"}, {"Swap weapon", "vstr coop_padY"}, {"Quick grenade", "+coopnade"},
-    {"Sprint / hold breath", "+speed"}, {"Melee", "+attacksecondary"}, {"Medkit", "append name ,8mk"}, {"Take cover", "append name ,9cv"},
+    {"Sprint / hold breath", "+speed"}, {"Melee", "+attacksecondary"}, {"Medkit", "append name ,8mk"}, {"Place sandbags", "append name ,9cv"},
     {"Sidearm", "+coopsidearm"}, {"Ammo box", "append name ,abx"}, {"Lean left", "+leanleft"}, {"Lean right", "+leanright"},
     {"Objectives", "vstr coop_obj"}, {"Scoreboard", "+scores"}, {"Pause menu", "pushmenu main"}, {"Walk", "+button12"}, {"Wheel (tap: swap)", "+coopwheelpad"},
     {"Airstrike", "use models/items/binoculars.tik"}, {"Paradrop", "use models/weapons/coop_smoke_grenade.tik"},
