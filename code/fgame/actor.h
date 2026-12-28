@@ -764,6 +764,8 @@ public:
     const_str m_csWeapon;
     /* const string of REAL weapon model (check Actor::EventGiveWeapon) */
     const_str m_csLoadOut;
+    /* HZM coop [bug-14899] the weapon name his clothes were last built with (not archived: setModel finds it again) */
+    const_str m_csCoopClothes;
     /* favorite enemy */
     SentientPtr m_FavoriteEnemy;
     /* last time enemy was checked */

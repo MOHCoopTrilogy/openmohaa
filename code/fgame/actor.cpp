@@ -3573,6 +3573,7 @@ Actor::Actor()
     m_bNoIdleAfterAnim = false;
     m_csWeapon         = STRING_EMPTY;
     m_csLoadOut        = STRING_EMPTY;
+    m_csCoopClothes    = STRING_EMPTY;
 
     m_fMaxShareDistSquared = 0;
     m_iRunHomeTime         = 0;
@@ -13534,6 +13535,188 @@ Vector Actor::GunTarget(bool bNoCollision, const vec3_t position, const vec3_t f
 
 /*
 ===============
+HZM coop [bug-14899, same class as bug-3306] A NAME IS NO REASON FOR A MAN WITHOUT A BODY
+
+The model of a man is built from 'weapon|<name>|..|<tik>'. In a good part of the soldier tiks the uniform stands only inside
+`case weapon "<name>"` blocks and there is no default: a name no block knows gave a head and two hands. The names a weapon is
+GIVEN by ("StG44") are those of the blocks, the ones it is READ by ("stg 44", "kar98 - sniper") and the tik paths are not, and any
+script that hands a read name back built such a man (global/spawner.scr, coop_mod/mg42_hack.scr).
+
+CoopClothesName gives the name for the MODEL only, the weapon itself is not touched:
+  1. the tik knows it: as it is, so nothing changes for a man who was right before
+  2. the tik knows the same weapon under another name: that name
+  3. the tik does not know the weapon: the clothes he has on, else "none", else the first block
+Server side only: clients build what the model name says. coop_clothesFallback 0 = as before (not saved), coop_clothesLog 1 = a line for every man built.
+===============
+*/
+#define COOP_CLOTHES_TIKS  128
+#define COOP_CLOTHES_NAMES 16
+
+typedef struct {
+    char model[MAX_QPATH];
+    int  num;
+    char names[COOP_CLOTHES_NAMES][40];
+} coopClothes_t;
+
+static const coopClothes_t *CoopClothesOf(const char *model)
+{
+    static coopClothes_t tiks[COOP_CLOTHES_TIKS];
+    static int           numTiks = 0;
+    static int           nextTik = 0;
+    coopClothes_t       *c;
+    char                *buffer = NULL;
+    char                *p;
+    const char          *token;
+    int                  i;
+
+    for (i = 0; i < numTiks; i++) {
+        if (!Q_stricmp(tiks[i].model, model)) {
+            return &tiks[i];
+        }
+    }
+
+    c = &tiks[nextTik];
+    if (numTiks < COOP_CLOTHES_TIKS) {
+        numTiks++;
+    }
+    nextTik = (nextTik + 1) % COOP_CLOTHES_TIKS;
+    memset(c, 0, sizeof(*c));
+    Q_strncpyz(c->model, model, sizeof(c->model));
+
+    if (gi.FS_ReadFile(model, (void **)&buffer, qtrue) <= 0 || !buffer) {
+        return c;
+    }
+
+    p = buffer;
+    while (p) {
+        token = COM_ParseExt(&p, qtrue);
+        if (!token[0]) {
+            break;
+        }
+        if (Q_stricmp(token, "case")) {
+            continue;
+        }
+        token = COM_ParseExt(&p, qtrue);
+        if (Q_stricmp(token, "weapon")) {
+            continue;
+        }
+        // the values, up to the block: case weapon "a" "b" {
+        while (p) {
+            token = COM_ParseExt(&p, qtrue);
+            if (!token[0] || !Q_stricmp(token, "{")) {
+                break;
+            }
+            if (!Q_stricmp(token, "case")) {
+                token = COM_ParseExt(&p, qtrue);
+                if (Q_stricmp(token, "weapon")) {
+                    break;
+                }
+                continue;
+            }
+            if (c->num < COOP_CLOTHES_NAMES) {
+                Q_strncpyz(c->names[c->num++], token, sizeof(c->names[0]));
+            }
+        }
+    }
+
+    gi.FS_FreeFile(buffer);
+    return c;
+}
+
+// small letters and digits of a weapon name, or of the file name of a weapon tik
+static void CoopWeaponKey(const char *name, char *out, int size)
+{
+    const char *s = strrchr(name, '/');
+    int         n = 0;
+
+    s = s ? s + 1 : name;
+    for (; *s && n < size - 1; s++) {
+        if (!Q_stricmp(s, ".tik")) {
+            break;
+        }
+        if (isalnum((unsigned char)*s)) {
+            out[n++] = tolower((unsigned char)*s);
+        }
+    }
+    out[n] = 0;
+}
+
+// Two names of one weapon: equal but for case, spaces and punctuation, or both in one line of this table. Whole names only, never
+// a part of one: the scoped Kar98 is not a Kar98, and a gun that is in no line is another weapon
+static qboolean CoopSameWeapon(const char *a, const char *b)
+{
+    static const char *same[][5] = {
+        {"stg44",              "mp44",         NULL         }, // read "stg 44", file mp44.tik
+        {"mauserkar98k",       "kar98",        NULL         }, // read as given, file kar98.tik
+        {"mauserkar98dsniper", "kar98sniper",  NULL         }, // read "kar98 - sniper", file kar98sniper.tik
+        {"walterp38",          "waltherp38",   "p38",   NULL}, // read "walther p38", file p38.tik
+        {"panzerschrek",       "panzerschreck", NULL        }, // read "panzerschreck", file panzerschreck.tik
+        {"thompson",           "thompsonsmg",  NULL         }, // read as given, file thompsonsmg.tik
+        {"springfield03sniper", "springfield", NULL         }, // read as given, file springfield.tik
+    };
+    char ka[64], kb[64];
+    int  i, k;
+
+    CoopWeaponKey(a, ka, sizeof(ka));
+    CoopWeaponKey(b, kb, sizeof(kb));
+    if (!ka[0] || !kb[0]) {
+        return qfalse;
+    }
+    if (!strcmp(ka, kb)) {
+        return qtrue;
+    }
+    for (i = 0; i < (int)ARRAY_LEN(same); i++) {
+        qboolean ha = qfalse, hb = qfalse;
+
+        for (k = 0; same[i][k]; k++) {
+            ha |= !strcmp(ka, same[i][k]);
+            hb |= !strcmp(kb, same[i][k]);
+        }
+        if (ha && hb) {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
+// step: 0 his clothes do not hang on a weapon, 1 to 3 as above
+static const char *CoopClothesName(const char *model, const char *name, const char *worn, int *step)
+{
+    const coopClothes_t *c = CoopClothesOf(model);
+    int                  i;
+
+    *step = 0;
+    if (!c->num) {
+        return name; // his clothes do not hang on a weapon
+    }
+    for (i = 0; i < c->num; i++) {
+        if (!Q_stricmp(c->names[i], name)) {
+            *step = 1;
+            return name;
+        }
+    }
+    *step = 2;
+    for (i = 0; i < c->num; i++) {
+        if (CoopSameWeapon(c->names[i], name)) {
+            return c->names[i];
+        }
+    }
+    *step = 3;
+    for (i = 0; worn && worn[0] && i < c->num; i++) {
+        if (!Q_stricmp(c->names[i], worn)) {
+            return c->names[i];
+        }
+    }
+    for (i = 0; i < c->num; i++) {
+        if (!Q_stricmp(c->names[i], "none")) {
+            return c->names[i];
+        }
+    }
+    return c->names[0];
+}
+
+/*
+===============
 Actor::setModel
 ===============
 */
@@ -13637,12 +13820,32 @@ qboolean Actor::setModel(void)
 
     memset(edict->s.surfaces, 0, sizeof(edict->s.surfaces));
 
-    str      name;
-    qboolean success;
+    static cvar_t *pClothes = NULL;
+    static cvar_t *pClothesLog = NULL;
+    str            asked, clothes;
+    int            clothesStep = -1;
+    str            name;
+    qboolean       success;
 
     if (model != "") {
         if (m_csLoadOut != STRING_EMPTY) {
-            name = "weapon|" + Director.GetString(m_csLoadOut) + "|";
+            // HZM coop [bug-14899] never a name his tik does not know: that built a head and two hands
+            if (!pClothes) {
+                pClothes = gi.Cvar_Get("coop_clothesFallback", "1", 0);
+            }
+            asked   = Director.GetString(m_csLoadOut);
+            clothes = CoopClothesName(
+                model.c_str(),
+                asked.c_str(),
+                m_csCoopClothes != STRING_EMPTY ? Director.GetString(m_csCoopClothes).c_str() : "",
+                &clothesStep
+            );
+            if (!pClothes->integer) {
+                clothes = asked;
+            }
+
+            m_csCoopClothes = Director.AddString(clothes);
+            name            = "weapon|" + clothes + "|";
         }
 
         if (m_csHeadModel == STRING_EMPTY) {
@@ -13671,6 +13874,32 @@ qboolean Actor::setModel(void)
 
         success = gi.setmodel(edict, name);
         G_HzmHitchNote("actor", name.c_str(), gi.Milliseconds() - iStart);
+    }
+
+    // coop_clothesLog 1: what every man was built from and a sum over the names of all his surfaces, to compare two runs
+    if (!pClothesLog) {
+        pClothesLog = gi.Cvar_Get("coop_clothesLog", "0", 0);
+    }
+    if (pClothesLog->integer && edict->tiki) {
+        unsigned int sum = 0;
+        int          num = gi.TIKI_NumSurfaces(edict->tiki);
+        int          body = 0;
+
+        for (int i = 0; i < num; i++) {
+            const char *pName = gi.Surface_NumToName(edict->tiki, i);
+
+            for (const char *q = pName ? pName : ""; *q; q++) {
+                sum = sum * 31 + (unsigned char)*q;
+            }
+            sum = sum * 31 + 7;
+            if (pName && (Q_stristr(pName, "tunic") || Q_stristr(pName, "pants") || Q_stristr(pName, "coat") || Q_stristr(pName, "top"))) {
+                body++;
+            }
+        }
+        gi.Printf(
+            "^~^~^ CLOTHES e %d step %d asked '%s' built '%s' surfaces %d body %d sum %08x model %s\n",
+            entnum, clothesStep, asked.c_str(), clothes.c_str(), num, body, sum, name.c_str()
+        );
     }
 
     // Re-apply against the NEW index space. Deliberately keyed on the new tiki's surface list rather
