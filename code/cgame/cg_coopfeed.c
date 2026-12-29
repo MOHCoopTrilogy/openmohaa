@@ -2072,12 +2072,20 @@ static float CG_LootKeycap(fontheader_t *font, const char *key, float x, float y
 
 // [ammohud] the bound Use key as the caps print it ("F", "M4", "SPACE", or a controller button's two bytes); false when
 // nothing is bound. For the mount prompt (cg_ammohud.cpp).
+qboolean CG_BoundKeyLabel(const char *cmd, char *out, int outSize);
+
 qboolean CG_UseKeyLabel(char *out, int outSize)
+{
+    return CG_BoundKeyLabel("+use", out, outSize);
+}
+
+// the same for any command (the debrief's key bar, cg_coopdebrief.c)
+qboolean CG_BoundKeyLabel(const char *cmd, char *out, int outSize)
 {
     int         k1 = -1, k2 = -1;
     const char *nm;
 
-    cgi.Key_GetKeysForCommand("+use", &k1, &k2);
+    cgi.Key_GetKeysForCommand(cmd, &k1, &k2);
     nm = CG_CoopPickKeyName(k1, k2);
     if (!nm || !nm[0] || nm[0] == '?') {
         return qfalse;

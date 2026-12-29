@@ -778,6 +778,7 @@ const adsGunTune_t *CG_FindAdsTune(const char *wpn);
     float CG_AdsShoulderFrac(void); // HZM coop - shoulder-stage camera envelope 0..1 (2D ADS effects follow the camera ease)
     // [v1.10.46] weapon / ability wheel (cg_consolecmds.c)
     qboolean CG_WheelCaptureKey(int key, qboolean down);
+    qboolean CG_CoopDebriefKey(int key, qboolean down); // HZM coop [bug-15106] cg_coopdebrief.c: page turns
     void     CG_DrawWheel(void);
     qboolean CG_WheelShown(void); // [emotes] the wheel is up: no crosshair over its centre label
     void     CG_PadAimAssist(void); // [v1.10.47] controller aim friction

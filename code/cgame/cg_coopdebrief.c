@@ -20,7 +20,15 @@ HEIGHT only (u = vidHeight / 1080) and centred, so it is the same shape at 4:3, 
      as its own card with its picture, kind, name and what it is, holds, and leaves; at most 6, then "+N more";
   5. the sheet stays with a strip of everything earned until the server changes the map.
 USE or JUMP (keyboard Space / pad A) skips: the bar to its end, the tally to complete, the current card to the next.
-It is purely a view: the server's clock (coop_xpSummaryTime) decides when the next map loads, never this file.
+
+[bug-15106, user 2026-12-28 "is it possible to scroll through challenge pages at the end of a mission"] TURNING PAGES.
+From the challenge sheet on, left / right (strafe keys, arrow keys, d-pad or left stick, mouse wheel) turn its pages both
+ways; the first turn stops the timer for this player. Back from the first page and forward from the last lead to the
+finished sheet (through the unlock cards not seen yet), and left / right there open the pages again. As many pages as it takes.
+On the finished sheet USE is "Continue" when the server waits for it (op W: debrief2.scr). The server hears two things
+from here, as the client command `coopdebrief <n>`: 1 = this player is turning pages, 2 = Continue. It answers with op S;
+until that shows the state it is sent again every 1.25 s (a dedicated server drops a command less than 1 s after another).
+A server without op W gets no command and moves on by its own clock, as before.
 
 WIRE (coop_mod/debrief2.scr): per-player script prints, ~d<op>~<fields joined by "|">, guarded like the feed's ~f
 tags (only the two colour bytes a server script print uses). B begin, K rank row, T tally row, U unlock card, M more,
@@ -33,6 +41,10 @@ Console: db2_test [ranks] [cards] stages a local debrief (QA only; draws, sends 
 
 #include "cg_local.h"
 #include "../qcommon/alias.h" // AliasListNode_t (alias volume / streamed)
+#include "../client/keycodes.h"
+
+qboolean CG_BoundKeyLabel(const char *cmd, char *out, int outSize);                  // cg_coopfeed.c
+void     CG_DrawPadLabel(float x, float y, float size, const char *label, float alpha); // cg_coopfeed.c
 
 #define DB_MAXRANK 24
 #define DB_MAXTALLY 8 // kills, valor, objectives, support, revives, mission, challenges (+1 spare)
@@ -61,12 +73,14 @@ typedef struct {
 
 enum { DB_OFF, DB_LOADING, DB_IN, DB_FILL, DB_RANKUP, DB_TALLY, DB_CHAL, DB_CARDS, DB_SUMMARY };
 
-#define DB_MAXCHAL   12 // challenge lines sent (two pages); the rest are counted
-#define DB_CHAL_PAGE 6
+#define DB_MAXCHAL   120 // challenge lines kept; more than any mission completes (the rest would be counted)
+#define DB_CHAL_PAGE 6   // lines a page at most; fewer when descriptions take two or three lines
+#define DB_CHAL_ROOM 372 // height for the lines of a page, in units of 1/1080 of the screen height
+#define DB_WRAP      3   // lines a description may take
 
 typedef struct {
-    char title[64];
-    char desc[128];
+    char title[96];
+    char desc[256];
 } dbChal_t;
 
 static struct {
@@ -82,6 +96,17 @@ static struct {
     dbChal_t  chal[DB_MAXCHAL];
     int       nChal, chalTotal; // lines received, challenges completed this mission (may be more than the lines)
     int       chalPage, chalShown, chalT, chalOut;
+    int       chalDir;                  // the side a page comes in from: 1 right, -1 left (turned back)
+    int       pageFirst[DB_MAXCHAL + 1]; // first line of every page, then nChal
+    int       nPages, layW, layH;       // the screen the pages were laid out for
+    int       lineMs;                   // typing time of a line
+    // turning pages and the wait (bug-15106)
+    int       manual;                   // this player turned a page: nothing moves on by itself any more
+    int       cardsDone;                // the unlock cards were shown
+    int       waitOn, holdS;            // op W: the server takes "Continue"; the seconds it holds the map for everybody
+    int       ready, sentAt;
+    int       srvOwn, srvReady, srvTotal, srvLeft, srvLeftT; // op S
+    int       flipArmed, flipHeld;
     // running state
     int   t0, phaseT;
     int   curRank;     // insignia / bar bracket shown
@@ -102,6 +127,10 @@ static cvar_t       *s_dbDebug;
 static fontheader_t *s_fType, *s_fHead, *s_fBody;
 static qhandle_t     s_hPaper, s_hFill, s_hTrack, s_hGlow, s_hVig, s_hShadow, s_hStamp, s_hPip;
 static int           s_dbInit;
+static qhandle_t     s_hKey;
+static int           s_dbFlip;    // a page turn from a key event, taken by DB_Tick
+static int           s_dbKeyHeld; // the key it came from, until it is released
+static int           s_dbKeyT;
 
 // HZM coop [objpanel v1.10.110] is the debrief on screen (the objectives panel never draws over it)
 int CG_CoopDebriefActive(void)
@@ -118,6 +147,7 @@ void CG_CoopDebriefInit(void)
     s_fType = s_fHead = s_fBody = NULL;
     s_hPaper = 0;
     s_dbInit = 1;
+    s_dbFlip = s_dbKeyHeld = 0;
 }
 
 static void DB_Media(void)
@@ -136,6 +166,7 @@ static void DB_Media(void)
     s_hShadow = cgi.R_RegisterShaderNoMip(DB_TEX "db2_shadow");
     s_hStamp  = cgi.R_RegisterShaderNoMip(DB_TEX "db2_stamp_promoted");
     s_hPip    = cgi.R_RegisterShaderNoMip(DB_TEX "db2_pip");
+    s_hKey    = cgi.R_RegisterShader("textures/hud/loot/coop_loot_key"); // the key cap of the use / mount prompts
 }
 
 static qhandle_t DB_Insignia(int rank)
@@ -183,6 +214,7 @@ static int DB_IntField(const char **pp)
 }
 
 static void DB_Start(void);
+static void DB_Layout(void);
 
 qboolean CG_CoopDebriefIntercept(const char *msg)
 {
@@ -277,6 +309,17 @@ qboolean CG_CoopDebriefIntercept(const char *msg)
         break;
     case 'M':
         db.more = DB_IntField(&p);
+        break;
+    case 'W': // the server takes "Continue" (sent before G): seconds it holds the map for everybody, seconds a reader can add
+        db.waitOn = 1;
+        db.holdS  = DB_IntField(&p);
+        break;
+    case 'S': // own state as the server has it, players ready, players, seconds left (0 = the usual time still runs)
+        db.srvOwn   = DB_IntField(&p);
+        db.srvReady = DB_IntField(&p);
+        db.srvTotal = DB_IntField(&p);
+        db.srvLeft  = DB_IntField(&p);
+        db.srvLeftT = cg.time;
         break;
     case 'G':
         if (db.phase == DB_LOADING) {
@@ -412,11 +455,19 @@ static float DB_ChalHold(int n)
     return 2.0f + 1.5f * (float)(n > DB_CHAL_PAGE ? DB_CHAL_PAGE : n);
 }
 
+// lines on page p
+static int DB_OnPage(int p)
+{
+    return (p >= 0 && p < db.nPages) ? db.pageFirst[p + 1] - db.pageFirst[p] : 0;
+}
+
 static void DB_Start(void)
 {
     int i;
 
     DB_Media();
+    DB_Layout();
+    s_dbFlip = 0;
     db.t0         = cg.time;
     db.curRank    = db.rank0;
     db.shownXP    = (float)db.xpFrom;
@@ -429,22 +480,29 @@ static void DB_Start(void)
     {
         // the server holds the map at most 50 s (xp.scr::xp_summary): when the whole sequence would run longer, the
         // card and challenge-page holds shrink (to no less than half) so the finished sheet is still seen before the load
-        int   ups    = db.rank1 - db.rank0, pages = (db.nChal + 5) / 6, cards = db.nCards + (db.more > 0 ? 1 : 0);
-        float fixed  = 0.65f + (ups == 0 ? 2.5f : (ups == 1 ? 4.5f : 6.5f)) + db.nTally * 0.3f + 1.0f + db.nChal * 0.35f
-                    + pages * 0.75f + cards * 0.75f + 3.0f;
-        float budget = 41.0f - fixed; // at a 40 s hold the next map's intermission screen came up ~36 s in (measured): finish ~9 s early
-        float want   = cards * 2.3f;
-        float k;
+        int   ups    = db.rank1 - db.rank0, pages = db.nPages, cards = db.nCards + (db.more > 0 ? 1 : 0);
+        float fixed, budget, want, k;
 
+        // two pages (12 lines) are typed and held as ever; more of them share the time the server gives (it does not grow
+        // with them), a player who wants to read turns the pages himself
+        db.lineMs = db.nChal > 12 ? 4200 / db.nChal : 350;
+        fixed     = 0.65f + (ups == 0 ? 2.5f : (ups == 1 ? 4.5f : 6.5f)) + db.nTally * 0.3f + 1.0f + db.nChal * db.lineMs * 0.001f
+                    + pages * 0.75f + cards * 0.75f + 3.0f;
+        budget    = 41.0f;
+        if (db.nChal > 12 && db.holdS > 0 && db.holdS - 4 < budget) {
+            budget = (float)(db.holdS - 4);
+        }
+        budget -= fixed; // at a 40 s hold the next map's intermission screen came up ~36 s in (measured): finish ~9 s early
+        want = cards * 2.3f;
         for (i = 0; i < pages; i++) {
-            want += DB_ChalHold(db.nChal - i * DB_CHAL_PAGE);
+            want += DB_ChalHold(DB_OnPage(i));
         }
         k = (want > 0.0f && budget < want) ? budget / want : 1.0f;
-        if (k < 0.5f) {
-            k = 0.5f;
+        if (k < 0.2f) {
+            k = 0.2f;
         }
-        db.cardHold = (int)(2300 * k);
-        db.chalHold = (int)(1000 * k);
+        db.chalHold = (int)(1000 * (k < 0.5f && db.nChal <= 12 ? 0.5f : k));
+        db.cardHold = (int)(2300 * (k < 0.5f ? 0.5f : k));
     }
     for (i = 0; i < db.nCards; i++) {
         dbCard_t *c = &db.cards[i];
@@ -487,27 +545,77 @@ static void DB_FinishBar(void)
     DB_Phase(DB_TALLY);
 }
 
-static qboolean DB_SkipPressed(void)
+// this frame's new presses: 1 = USE, 2 = JUMP. *flip = a page turn from the strafe keys / the left stick (-1, 1, 0)
+static int DB_Pressed(int *flip)
 {
     usercmd_t cmd;
-    int       down = 0;
+    int       down = 0, side = 0;
 
+    *flip = 0;
     if (cgi.GetUserCmd(cgi.GetCurrentCmdNumber(), &cmd)) {
-        down = (cmd.buttons & BUTTON_USE) || cmd.upmove > 0;
+        down = ((cmd.buttons & BUTTON_USE) ? 1 : 0) | (cmd.upmove > 0 ? 2 : 0);
+        side = cmd.rightmove > 20 ? 1 : (cmd.rightmove < -20 ? -1 : 0);
     }
-    // edge only, and armed only after everything was released once (a key held through the mission end is not a skip)
+    // edge only, and armed only after everything was released once (a key held through the mission end is neither a skip
+    // nor a page turn)
+    if (!side) {
+        db.flipArmed = 1;
+        db.flipHeld  = 0;
+    } else if (db.flipArmed && db.flipHeld != side) {
+        db.flipHeld = side;
+        *flip       = side;
+    }
     if (!down) {
         db.skipArmed = 1;
         db.skipHeld  = 0;
-        return qfalse;
+        return 0;
     }
     if (!db.skipArmed || db.skipHeld) {
-        return qfalse;
+        return 0;
     }
     db.skipHeld = 1;
     if (s_dbDebug && s_dbDebug->integer) {
-        cgi.Printf("^~^~^ DB2 skip t=%d phase=%d card=%d use=%d jump=%d\n", cg.time, db.phase, db.card, (cmd.buttons & BUTTON_USE) ? 1 : 0, cmd.upmove > 0);
+        cgi.Printf("^~^~^ DB2 skip t=%d phase=%d card=%d use=%d jump=%d\n", cg.time, db.phase, db.card, down & 1, (down & 2) ? 1 : 0);
     }
+    return down;
+}
+
+// pages can be turned: from the challenge sheet on
+static qboolean DB_CanFlip(void)
+{
+    return (db.nPages > 0 && (db.phase == DB_CHAL || db.phase == DB_CARDS || db.phase == DB_SUMMARY)) ? qtrue : qfalse;
+}
+
+// Raw key events (CG_CheckCaptureKey): arrow keys, d-pad and mouse wheel turn pages whatever they are bound to, and their
+// binds stay quiet meanwhile. A release is taken only when its press was.
+qboolean CG_CoopDebriefKey(int key, qboolean down)
+{
+    int dir = 0;
+
+    if (key == K_LEFTARROW || key == K_PAD0_DPAD_LEFT || key == K_MWHEELUP) {
+        dir = -1;
+    } else if (key == K_RIGHTARROW || key == K_PAD0_DPAD_RIGHT || key == K_MWHEELDOWN) {
+        dir = 1;
+    }
+    if (!dir) {
+        return qfalse;
+    }
+    if (!down) {
+        if (s_dbKeyHeld != key) {
+            return qfalse;
+        }
+        s_dbKeyHeld = 0;
+        return qtrue;
+    }
+    if (!DB_CanFlip()) {
+        return qfalse;
+    }
+    if (s_dbKeyHeld == key && cg.time - s_dbKeyT < 400 && cg.time >= s_dbKeyT) {
+        return qtrue; // the keyboard's own repeat: a held arrow turns a page every 0.4 s, not thirty a second
+    }
+    s_dbKeyHeld = key;
+    s_dbKeyT    = cg.time;
+    s_dbFlip    = dir;
     return qtrue;
 }
 
@@ -515,10 +623,98 @@ static qboolean DB_SkipPressed(void)
 #define DB_CARD_HOLD db.cardHold
 #define DB_CARD_OUT  320
 
+// bring up page p of the challenge sheet; dir = the side it comes from. A page the player turned to is complete at once
+static void DB_ShowPage(int p, int dir)
+{
+    db.chalPage  = p;
+    db.chalDir   = dir;
+    db.chalT     = cg.time;
+    db.chalOut   = 0;
+    db.chalShown = db.manual ? DB_OnPage(p) : 0;
+    if (db.phase != DB_CHAL) {
+        DB_Phase(DB_CHAL);
+    }
+    if (s_dbDebug && s_dbDebug->integer) {
+        cgi.Printf("^~^~^ DB2 page %d/%d t=%d manual=%d\n", p + 1, db.nPages, cg.time, db.manual);
+    }
+    DB_Sound((p & 1) ? "sound/items/Item_PaperPU_03.wav" : "sound/items/Item_PaperPU_02.wav", 0.6f, CHAN_LOCAL);
+}
+
+// past the challenge sheet: the unlock cards that were not shown yet, then the finished sheet
+static void DB_LeaveChal(void)
+{
+    if (!db.cardsDone && (db.nCards > 0 || db.more > 0)) {
+        db.cardT   = cg.time;
+        db.cardOut = 0;
+        DB_Phase(DB_CARDS);
+        DB_Sound("sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL);
+    } else {
+        DB_Phase(DB_SUMMARY);
+    }
+}
+
+static void DB_Flip(int dir)
+{
+    if (!DB_CanFlip()) {
+        return;
+    }
+    if (db.phase == DB_CARDS && dir > 0) {
+        if (!db.cardOut) {
+            db.cardOut = cg.time; // forward among the cards = the next card
+        }
+        return;
+    }
+    db.manual = 1;
+    if (db.phase == DB_CHAL) {
+        if (dir > 0) {
+            if (db.chalPage + 1 < db.nPages) {
+                DB_ShowPage(db.chalPage + 1, 1);
+            } else {
+                DB_LeaveChal();
+            }
+        } else if (db.chalPage > 0) {
+            DB_ShowPage(db.chalPage - 1, -1);
+        } else {
+            DB_Phase(DB_SUMMARY);
+        }
+    } else {
+        DB_ShowPage(dir > 0 ? 0 : db.nPages - 1, dir);
+    }
+}
+
+// tell the server "turning pages" (1) / "Continue" (2) until its op S shows it
+static void DB_Report(void)
+{
+    int want = db.ready ? 2 : (db.manual ? 1 : 0);
+
+    if (!db.waitOn || want <= db.srvOwn || cg.demoPlayback) {
+        return;
+    }
+    if (db.sentAt && cg.time - db.sentAt < 1250) {
+        return;
+    }
+    db.sentAt = cg.time;
+    cgi.SendClientCommand(va("coopdebrief %d", want));
+    if (s_dbDebug && s_dbDebug->integer) {
+        cgi.Printf("^~^~^ DB2 report %d t=%d\n", want, cg.time);
+    }
+}
+
 static void DB_Tick(void)
 {
-    int      t    = cg.time - db.phaseT;
-    qboolean skip = DB_SkipPressed();
+    int      t = cg.time - db.phaseT, flip;
+    int      press = DB_Pressed(&flip);
+    qboolean skip  = press ? qtrue : qfalse;
+
+    if (s_dbFlip) {
+        flip     = s_dbFlip;
+        s_dbFlip = 0;
+    }
+    if (flip) {
+        DB_Flip(flip);
+        t = cg.time - db.phaseT;
+    }
+    DB_Report();
 
     if (db.stampSndAt && cg.time >= db.stampSndAt) {
         // stock foley (Pak3): the short wooden knock of a door shutting - the rubber stamp meeting the desk (fs_wood_land_01
@@ -582,62 +778,45 @@ static void DB_Tick(void)
             DB_TypeKey();
         }
         if (db.tallyShown >= db.nTally && t >= 250 + db.nTally * 300 + 700) {
-            if (db.nChal > 0) {
-                db.chalPage  = 0;
-                db.chalShown = 0;
-                db.chalT     = cg.time;
-                db.chalOut   = 0;
-                DB_Phase(DB_CHAL);
-                DB_Sound("sound/items/Item_PaperPU_02.wav", 0.6f, CHAN_LOCAL);
-            } else if (db.nCards > 0 || db.more > 0) {
-                db.card    = 0;
-                db.cardT   = cg.time;
-                db.cardOut = 0;
-                DB_Phase(DB_CARDS);
-                DB_Sound("sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL);
+            if (db.nPages > 0) {
+                DB_ShowPage(0, 1);
             } else {
-                DB_Phase(DB_SUMMARY);
+                DB_LeaveChal();
             }
         }
         break;
     case DB_CHAL: {
-        // the CHALLENGES COMPLETED sheet: one line typed in every 0.35 s, a complete page holds DB_ChalHold, a
-        // second page slides in for lines 7-12. Skip: an unfinished page completes at once, a complete page leaves.
-        int first = db.chalPage * DB_CHAL_PAGE, onPage = db.nChal - first, ct = cg.time - db.chalT;
-        if (onPage > DB_CHAL_PAGE) {
-            onPage = DB_CHAL_PAGE;
+        // the CHALLENGES COMPLETED sheet: one line typed in every 0.35 s, a complete page holds DB_ChalHold, then the
+        // next one slides in. Skip: an unfinished page completes at once, a complete page leaves. Once the player has
+        // turned a page himself nothing leaves by itself, and skip closes the sheet.
+        int onPage = DB_OnPage(db.chalPage), ct = cg.time - db.chalT;
+        if (db.manual) {
+            if (skip) {
+                DB_LeaveChal();
+            }
+            break;
         }
         if (skip && !db.chalOut) {
             if (db.chalShown < onPage) {
                 db.chalShown = onPage;
-                db.chalT     = cg.time - (420 + onPage * 350);
+                db.chalT     = cg.time - (420 + onPage * db.lineMs);
                 ct           = cg.time - db.chalT;
             } else {
                 db.chalOut = cg.time;
             }
         }
-        if (!db.chalOut && db.chalShown < onPage && ct >= 420 + db.chalShown * 350) {
+        if (!db.chalOut && db.chalShown < onPage && ct >= 420 + db.chalShown * db.lineMs) {
             db.chalShown++;
             DB_TypeKey();
         }
-        if (!db.chalOut && db.chalShown >= onPage && ct >= 420 + onPage * 350 + (int)(db.chalHold * DB_ChalHold(onPage))) {
+        if (!db.chalOut && db.chalShown >= onPage && ct >= 420 + onPage * db.lineMs + (int)(db.chalHold * DB_ChalHold(onPage))) {
             db.chalOut = cg.time;
         }
         if (db.chalOut && cg.time - db.chalOut >= 320) {
-            if (first + DB_CHAL_PAGE < db.nChal) {
-                db.chalPage++;
-                db.chalShown = 0;
-                db.chalT     = cg.time;
-                db.chalOut   = 0;
-                DB_Sound("sound/items/Item_PaperPU_03.wav", 0.6f, CHAN_LOCAL);
-            } else if (db.nCards > 0 || db.more > 0) {
-                db.card    = 0;
-                db.cardT   = cg.time;
-                db.cardOut = 0;
-                DB_Phase(DB_CARDS);
-                DB_Sound("sound/items/Item_PaperPU_01.wav", 0.6f, CHAN_LOCAL);
+            if (db.chalPage + 1 < db.nPages) {
+                DB_ShowPage(db.chalPage + 1, 1);
             } else {
-                DB_Phase(DB_SUMMARY);
+                DB_LeaveChal();
             }
         }
         break;
@@ -657,6 +836,7 @@ static void DB_Tick(void)
                 cgi.Printf("^~^~^ DB2 card %d/%d t=%d\n", db.card + 1, n, cg.time);
             }
             if (db.card >= n) {
+                db.cardsDone = 1;
                 DB_Phase(DB_SUMMARY);
             } else {
                 db.cardT   = cg.time;
@@ -666,6 +846,15 @@ static void DB_Tick(void)
         }
         break;
     }
+    case DB_SUMMARY:
+        // USE on the finished sheet = Continue: the squad moves on when everybody has said so (t: not the press that
+        // closed the sheet before)
+        if ((press & 1) && db.waitOn && !db.ready && t > 200) {
+            db.ready  = 1;
+            db.sentAt = 0;
+            DB_TypeKey();
+        }
+        break;
     default:
         break;
     }
@@ -1016,10 +1205,6 @@ static void DB_DrawSheet(float px, float py, float pw, float ph, float a)
             DB_Text(s_fType, line, tx + 6 * u, y + 22 * u + th * 0.5f - 10 * u, 20 * u, 0, c, 0);
         }
     }
-    if (db.phase != DB_SUMMARY) {
-        DB_A(c, INK2, a * 0.75f);
-        DB_Text(s_fType, "USE / JUMP  -  SKIP", px + pw - 44 * u, py + ph - 52 * u, 14 * u, 2, c, 0);
-    }
 }
 
 static void DB_DrawCard(float a)
@@ -1087,44 +1272,110 @@ static void DB_DrawCard(float a)
     }
 }
 
-// a string cut to a pixel width with "..." (descriptions are the Service Record's own wording, some are long)
-static void DB_Fit(fontheader_t *f, const char *in, float px, float maxw, char *out, int size)
+// a text broken at spaces into at most DB_WRAP lines of maxw pixels (descriptions are the Service Record's own wording,
+// some are long); returns the number of lines
+static int DB_Wrap(fontheader_t *f, const char *in, float px, float maxw, char out[DB_WRAP][256])
 {
-    int n;
+    int n = 0;
 
-    Q_strncpyz(out, in, size);
-    if (DB_TextW(f, out, px) <= maxw) {
-        return;
+    while (*in == ' ') {
+        in++;
     }
-    n = (int)strlen(out);
-    while (n > 3) {
-        n--;
-        out[n] = 0;
-        Q_strncpyz(out + n, "...", size - n);
-        if (DB_TextW(f, out, px) <= maxw) {
-            return;
+    while (*in && n < DB_WRAP) {
+        int len = 0, brk = 0;
+
+        while (in[len] && len < 255) {
+            out[n][len]     = in[len];
+            out[n][len + 1] = 0;
+            if (len > 0 && DB_TextW(f, out[n], px) > maxw) {
+                break;
+            }
+            len++;
+            if (!in[len] || in[len] == ' ') {
+                brk = len;
+            }
         }
-        out[n] = 0;
+        if (!brk) {
+            brk = len; // one word wider than the line
+        }
+        out[n][brk] = 0;
+        in += brk;
+        while (*in == ' ') {
+            in++;
+        }
+        n++;
+    }
+    return n;
+}
+
+static void DB_Metrics(void)
+{
+    s_W = (float)cgs.glconfig.vidWidth;
+    s_H = (float)cgs.glconfig.vidHeight;
+    s_u = s_H / 1080.0f;
+}
+
+static float DB_CardW(void)
+{
+    float cw = 940 * s_u;
+    return cw > s_W * 0.92f ? s_W * 0.92f : cw;
+}
+
+// height of a challenge line in units: the title and its 1-3 lines of description
+static float DB_RowH(int descLines)
+{
+    return 38.0f + 20.0f * (descLines < 1 ? 1 : descLines);
+}
+
+// share the challenge lines out over pages: up to six on one, as many as fit with their descriptions in full
+static void DB_Layout(void)
+{
+    char  w[DB_WRAP][256];
+    int   i, cnt = 0, keep = db.nPages > 0 ? db.pageFirst[db.chalPage] : 0;
+    float h = 0;
+
+    DB_Metrics();
+    db.layW   = cgs.glconfig.vidWidth;
+    db.layH   = cgs.glconfig.vidHeight;
+    db.nPages = 0;
+    for (i = 0; i < db.nChal; i++) {
+        float row = DB_RowH(DB_Wrap(s_fType, db.chal[i].desc, 15 * s_u, DB_CardW() - 118 * s_u, w));
+        if (cnt == 0 || cnt >= DB_CHAL_PAGE || h + row > DB_CHAL_ROOM) {
+            db.pageFirst[db.nPages++] = i;
+            cnt                       = 0;
+            h                         = 0;
+        }
+        h += row;
+        cnt++;
+    }
+    db.pageFirst[db.nPages] = db.nChal;
+    // a new screen size in the middle: stay on the page that holds the same line
+    db.chalPage = 0;
+    for (i = 0; i < db.nPages; i++) {
+        if (db.pageFirst[i] <= keep) {
+            db.chalPage = i;
+        }
+    }
+    if (db.chalShown > DB_OnPage(db.chalPage) || db.manual) {
+        db.chalShown = DB_OnPage(db.chalPage);
     }
 }
 
 static void DB_DrawChal(float a)
 {
-    float u = s_u, cw = 940 * u, ch = 540 * u, cx, cy, k, off, al, c[4], x, y, lw;
-    int   ct = cg.time - db.chalT, first = db.chalPage * DB_CHAL_PAGE, i, pages;
-    char  line[160];
+    float u = s_u, cw = DB_CardW(), ch = 540 * u, cx, cy, k, off, al, c[4], x, y, lw, ly;
+    int   ct = cg.time - db.chalT, first = db.pageFirst[db.chalPage], i;
+    char  line[160], w[DB_WRAP][256];
 
-    if (cw > s_W * 0.92f) {
-        cw = s_W * 0.92f;
-    }
-    k = DB_Ease(ct / 420.0f);
+    // a page the player turned to is there quicker than one the show brings
+    k = DB_Ease(ct / (db.manual ? 200.0f : 420.0f));
     if (db.chalOut) {
         float ko = (cg.time - db.chalOut) / 320.0f;
         if (ko > 1) ko = 1;
         off = -ko * ko * s_W * 0.35f;
         al  = 1.0f - ko;
     } else {
-        off = (1.0f - k) * s_W * 0.55f;
+        off = (1.0f - k) * s_W * (db.manual ? 0.12f : 0.55f) * (db.chalDir < 0 ? -1.0f : 1.0f);
         al  = k;
     }
     al *= a;
@@ -1137,32 +1388,165 @@ static void DB_DrawChal(float a)
     lw = cw - 88 * u;
     DB_A(c, RED, al);
     DB_Text(s_fType, "COMMENDATIONS", x, y, 15 * u, 0, c, 0);
-    pages = (db.nChal + DB_CHAL_PAGE - 1) / DB_CHAL_PAGE;
-    if (pages > 1) {
-        Com_sprintf(line, sizeof(line), "PAGE %d / %d", db.chalPage + 1, pages);
+    if (db.nPages > 1) {
+        Com_sprintf(line, sizeof(line), "PAGE %d / %d", db.chalPage + 1, db.nPages);
         DB_A(c, INK2, al);
         DB_Text(s_fType, line, cx + cw - 44 * u, y, 15 * u, 2, c, 0);
     }
     DB_A(c, INK, al);
     DB_Text(s_fHead, "CHALLENGES COMPLETED", x, y + 26 * u, 34 * u, 0, c, 0);
     DB_Box(x, y + 74 * u, lw, (float)(int)(1.5f * u + 0.5f) > 1 ? (float)(int)(1.5f * u + 0.5f) : 1.0f, INK[0], INK[1], INK[2], 0.6f * al);
+    ly = y + 92 * u;
     for (i = 0; i < db.chalShown && first + i < db.nChal; i++) {
         dbChal_t *e  = &db.chal[first + i];
-        float     ly = y + 92 * u + i * 58 * u;
-        char      fit[160];
+        float     px = 22 * u;
+        int       j, n = DB_Wrap(s_fType, e->desc, 15 * u, lw - 30 * u, w);
         DB_Pic(x, ly + 4 * u, 18 * u, 18 * u, s_hPip, al);
         DB_A(c, INK, al);
-        DB_Fit(s_fHead, e->title, 22 * u, lw - 30 * u, fit, sizeof(fit));
-        DB_Text(s_fHead, fit, x + 30 * u, ly, 22 * u, 0, c, 0);
+        while (px > 12 * u && DB_TextW(s_fHead, e->title, px) > lw - 30 * u) {
+            px -= u; // a long name steps down until it fits
+        }
+        DB_Text(s_fHead, e->title, x + 30 * u, ly, px, 0, c, 0);
         DB_A(c, INK2, al);
-        DB_Fit(s_fType, e->desc, 15 * u, lw - 30 * u, fit, sizeof(fit));
-        DB_Text(s_fType, fit, x + 30 * u, ly + 28 * u, 15 * u, 0, c, 0);
+        for (j = 0; j < n; j++) {
+            DB_Text(s_fType, w[j], x + 30 * u, ly + (28 + 20 * j) * u, 15 * u, 0, c, 0);
+        }
+        ly += DB_RowH(n) * u;
     }
-    // the last page names what did not fit (the server sends at most two pages of lines)
-    if (first + DB_CHAL_PAGE >= db.nChal && db.chalTotal > db.nChal && db.chalShown >= db.nChal - first) {
+    // the last page names what an older server did not send (it stops at two pages of lines)
+    if (db.chalPage == db.nPages - 1 && db.chalTotal > db.nChal && db.chalShown >= DB_OnPage(db.chalPage)) {
         Com_sprintf(line, sizeof(line), "+%d MORE - ALL OF THEM ARE IN YOUR SERVICE RECORD", db.chalTotal - db.nChal);
         DB_A(c, INK, al);
-        DB_Text(s_fType, line, x, cy + ch - 62 * u, 15 * u, 0, c, 0);
+        DB_Text(s_fType, line, x, cy + ch - 46 * u, 15 * u, 0, c, 0);
+    }
+}
+
+// ---- the key bar under the sheet: key caps (controller buttons while a pad is in use) and what they do
+typedef struct {
+    char s[64];
+    int  cap;
+} dbBar_t;
+
+static float DB_CapW(const char *s, float h)
+{
+    float w;
+
+    if (s[0] == 1) {
+        return h; // a controller button's two bytes (cg_coopfeed.c PADLBL)
+    }
+    w = DB_TextW(s_fBody, s, h * 0.56f) + h * 0.62f;
+    return w < h ? h : w;
+}
+
+static void DB_Cap(const char *s, float x, float y, float h, float a)
+{
+    float w = DB_CapW(s, h), t = (float)(int)(h / 3.0f);
+
+    if (s[0] == 1) {
+        CG_DrawPadLabel(x, y, h, s, a);
+        return;
+    }
+    DB_Col(1, 1, 1, a);
+    cgi.R_DrawStretchPic(x, y, t, h, 0, 0, 1 / 3.0f, 1, s_hKey);
+    cgi.R_DrawStretchPic(x + t, y, w - 2 * t, h, 1 / 3.0f, 0, 2 / 3.0f, 1, s_hKey);
+    cgi.R_DrawStretchPic(x + w - t, y, t, h, 2 / 3.0f, 0, 1, 1, s_hKey);
+    {
+        float c[4];
+        DB_A(c, CREAM, a);
+        DB_Text(s_fBody, s, x + w * 0.5f, y + h * 0.21f, h * 0.56f, 1, c, 0);
+    }
+}
+
+static void DB_BarAdd(dbBar_t *b, int *n, const char *s, int cap)
+{
+    Q_strncpyz(b[*n].s, s, sizeof(b[*n].s));
+    b[(*n)++].cap = cap;
+}
+
+static void DB_DrawBar(float a)
+{
+    static cvar_t *pad;
+    dbBar_t        b[8];
+    char           use[24], left[24], right[24], line[96];
+    int            n = 0, i, secs;
+    float          u = s_u, h = 34 * u, x, y = s_H * 0.5f + 384 * u, w = 0, c[4];
+
+    if (!pad) {
+        pad = cgi.Cvar_Get("in_padActive", "0", 0);
+    }
+    if (!CG_BoundKeyLabel("+use", use, sizeof(use))) {
+        Q_strncpyz(use, "USE", sizeof(use));
+    }
+    if (pad->integer) {
+        // the d-pad's two buttons: glyphs 10 and 11 of the sheet (cg_coopfeed.c s_padGlyphs)
+        left[0] = right[0] = 1;
+        left[1] = 'a' + 10;
+        right[1] = 'a' + 11;
+        left[2] = right[2] = 0;
+    } else {
+        if (!CG_BoundKeyLabel("+moveleft", left, sizeof(left))) {
+            Q_strncpyz(left, "LEFT", sizeof(left)); // the arrow keys always work
+        }
+        if (!CG_BoundKeyLabel("+moveright", right, sizeof(right))) {
+            Q_strncpyz(right, "RIGHT", sizeof(right));
+        }
+    }
+    switch (db.phase) {
+    case DB_CHAL:
+        DB_BarAdd(b, &n, left, 1);
+        DB_BarAdd(b, &n, right, 1);
+        DB_BarAdd(b, &n, "TURN PAGE", 0);
+        DB_BarAdd(b, &n, use, 1);
+        DB_BarAdd(b, &n, db.manual ? "CLOSE" : "NEXT", 0);
+        break;
+    case DB_CARDS:
+    case DB_SUMMARY:
+        if (db.nPages > 0) {
+            DB_BarAdd(b, &n, left, 1);
+            DB_BarAdd(b, &n, "CHALLENGES", 0);
+        }
+        if (db.phase == DB_CARDS) {
+            DB_BarAdd(b, &n, use, 1);
+            DB_BarAdd(b, &n, "NEXT", 0);
+        } else if (db.waitOn && !db.ready) {
+            DB_BarAdd(b, &n, use, 1);
+            DB_BarAdd(b, &n, "CONTINUE", 0);
+        } else if (db.waitOn) {
+            DB_BarAdd(b, &n, "READY", 0);
+        }
+        break;
+    default:
+        DB_BarAdd(b, &n, use, 1);
+        DB_BarAdd(b, &n, "SKIP", 0);
+        break;
+    }
+    // widths: 8 between two caps and before a caption, 40 after a caption
+    for (i = 0; i < n; i++) {
+        w += (b[i].cap ? DB_CapW(b[i].s, h) : DB_TextW(s_fType, b[i].s, 17 * u)) + (i == n - 1 ? 0 : (b[i].cap ? 10 * u : 44 * u));
+    }
+    x = (float)(int)(s_W * 0.5f - w * 0.5f);
+    DB_A(c, CREAM, a);
+    for (i = 0; i < n; i++) {
+        if (b[i].cap) {
+            DB_Cap(b[i].s, x, y, h, a);
+            x += DB_CapW(b[i].s, h) + 10 * u;
+        } else {
+            DB_Text(s_fType, b[i].s, x, y + 5 * u, 17 * u, 0, c, 0.8f);
+            x += DB_TextW(s_fType, b[i].s, 17 * u) + 44 * u;
+        }
+    }
+    // the squad: who is ready, and the time left once the server waits only for readers
+    secs    = db.srvLeft > 0 ? db.srvLeft - (cg.time - db.srvLeftT) / 1000 : 0;
+    line[0] = 0;
+    if (db.srvTotal > 1 && db.srvReady > 0) {
+        Com_sprintf(line, sizeof(line), "%d OF %d READY", db.srvReady, db.srvTotal);
+    }
+    if (secs > 0) {
+        Q_strcat(line, sizeof(line), va("%sMOVING ON IN %d S", line[0] ? "  -  " : "", secs));
+    }
+    if (line[0]) {
+        DB_A(c, BRASS, a);
+        DB_Text(s_fType, line, s_W * 0.5f, y + 48 * u, 15 * u, 1, c, 0.8f);
     }
 }
 
@@ -1173,15 +1557,16 @@ void CG_DrawCoopDebrief(void)
     if (db.phase == DB_OFF || db.phase == DB_LOADING) {
         return;
     }
-    if (cg.time < db.t0 || cg.time - db.t0 > 120000) {
+    if (cg.time < db.t0 || cg.time - db.t0 > (db.waitOn ? 600000 : 120000)) {
         db.phase = DB_OFF; // a stale debrief (demo seek, a server that never changed the map) never sticks
         return;
     }
     DB_Media();
+    if (db.layW != cgs.glconfig.vidWidth || db.layH != cgs.glconfig.vidHeight) {
+        DB_Layout();
+    }
     DB_Tick();
-    s_W = (float)cgs.glconfig.vidWidth;
-    s_H = (float)cgs.glconfig.vidHeight;
-    s_u = s_H / 1080.0f;
+    DB_Metrics();
 
     k = DB_Ease((cg.time - db.t0) / 650.0f);
     a = k;
@@ -1203,6 +1588,7 @@ void CG_DrawCoopDebrief(void)
     if (db.phase == DB_CARDS) {
         DB_DrawCard(1.0f);
     }
+    DB_DrawBar(a);
     cgi.R_SetColor(NULL);
 }
 
@@ -1258,12 +1644,12 @@ void CG_CoopDebriefTest_f(void)
                                       "Tank Buster|Destroy 2 tanks with rockets",
                                       "Ghost|Finish a mission without raising an alarm",
                                       "Demolition Man|Plant 5 explosives",
-                                      "Iron Will|Survive a mission on Hardcore without a medkit"};
+                                      "Defused|Frontline (own disc): defuse all eight charges under Nijmegen Bridge without a lookout ever warning his squad"};
         int nch = cgi.Argc() > 4 ? atoi(cgi.Argv(4)) : 3;
         Com_sprintf(buf, sizeof(buf), "\x03~dN~%d\n", nch);
         CG_CoopDebriefIntercept(buf);
-        for (i = 0; i < nch && i < 7; i++) {
-            Com_sprintf(buf, sizeof(buf), "\x03~dC~%s\n", chals[i]);
+        for (i = 0; i < nch; i++) {
+            Com_sprintf(buf, sizeof(buf), "\x03~dC~%s\n", chals[i % 7]);
             CG_CoopDebriefIntercept(buf);
         }
     }
@@ -1275,5 +1661,6 @@ void CG_CoopDebriefTest_f(void)
         Com_sprintf(buf, sizeof(buf), "\x03~dM~%d\n", nc - 6);
         CG_CoopDebriefIntercept(buf);
     }
+    CG_CoopDebriefIntercept("\x03~dW~38|60\n");
     CG_CoopDebriefIntercept("\x03~dG~\n");
 }

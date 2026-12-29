@@ -201,6 +201,10 @@ qboolean CG_CheckCaptureKey(int key, qboolean down, unsigned int time)
     if (CG_WheelCaptureKey(key, down)) {
         return qtrue;
     }
+    // [bug-15106] arrow keys, d-pad and mouse wheel turn the challenge pages of the end-of-mission debrief
+    if (CG_CoopDebriefKey(key, down)) {
+        return qtrue;
+    }
 
     // HZM coop - STAGED 3P ADS wheel capture. While a third-person player HOLDS the ADS button, the
     // mouse wheel changes the ADS stage instead of running its weapnext/weapprev binds: wheel-UP =
