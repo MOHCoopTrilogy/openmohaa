@@ -633,6 +633,11 @@ void Set2DWindow(int x, int y, int w, int h, float left, float right, float bott
     R_IssuePendingRenderCommands();
     R_FG_Set2DWindow(right - left, bottom - top, w, h);   // HZM frame generation: the size 2D quads are measured against
 
+    // HZM gl2 (bug-15107): 2D is never mirrored. RB_DrawSurfs clears isMirror behind a cubemap side, but the RC_SPRITE_SURFS
+    // of the same view (r_hzmReflect's bake during a map load) sets the view again afterwards, so every one-sided 2D shader -
+    // boxes and text, i.e. the hint strip of the loading screen - was culled from the bake to the end of the load.
+    backEnd.viewParms.isMirror = qfalse;
+
     wasIn2D = backEnd.projection2D;
     backEnd.projection2D = qtrue;
     backEnd.last2DFBO = glState.currentFBO;
