@@ -236,7 +236,20 @@ static qboolean G_CoopScrThreadsCmd(gentity_t *ent)
     return qtrue;
 }
 
+// HZM coop [bug-15106] coopdebrief <1|2>, sent by cgame (cg_coopdebrief.c DB_Report): 1 = this player is turning the
+// challenge pages of the end-of-mission debrief, 2 = "Continue". The script reads self.coop_dbInput (debrief2.scr::db2_gate).
+static qboolean G_CoopDebriefCmd(gentity_t *ent)
+{
+    int n = gi.Argc() > 1 ? atoi(gi.Argv(1)) : 0;
+
+    if ((n == 1 || n == 2) && ent && ent->entity && ent->entity->isSubclassOf(Player)) {
+        ent->entity->Vars()->SetVariable("coop_dbInput", n);
+    }
+    return qtrue;
+}
+
 consolecmd_t G_ConsoleCmds[] = {
+    {"coopdebrief",     G_CoopDebriefCmd,     qtrue },
     {"coop_scrthreads", G_CoopScrThreadsCmd,  qtrue },
     {"coop_shotdump",   G_CoopShotDistCmd,    qtrue },
     {"+coopnade",      G_CoopNadeDownCmd,    qtrue },
