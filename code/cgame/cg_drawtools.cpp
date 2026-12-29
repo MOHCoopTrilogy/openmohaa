@@ -3191,6 +3191,7 @@ static cvar_t *s_cbMpSession = NULL; // the MP compass-session flag, set by MP s
 static cvar_t *s_cbExe     = NULL; // coop_compassBarExe      CVAR_ROM "1" from an exe that honours the band
 static cvar_t *s_cbProbe   = NULL; // coop_compassProbe       dev probe, flags 0
 static cvar_t *s_cbMarks   = NULL; // coop_objMarks           [bug-13541] extra objective points "x:y:z,..." / "-", set by coop script, flags 0
+static cvar_t *s_cbOfficers = NULL; // coop_offMarks         [bug-15099] officers a player has seen "ent:state:x:y:z,..." / "-", set by coop script, flags 0
 
 enum { CB_DIAMOND, CB_CHEVRON, CB_CHEVRON_HOLLOW, CB_CARET_LEFT, CB_CARET_RIGHT };
 
@@ -3257,6 +3258,7 @@ static void CG_CompassBarCvars(void)
     s_cbExe     = cgi.Cvar_Get("coop_compassBarExe", "", 0); // an old exe never registers it: "" reads 0
     s_cbProbe   = cgi.Cvar_Get("coop_compassProbe", "0", 0);
     s_cbMarks   = cgi.Cvar_Get("coop_objMarks", "-", 0); // [bug-13541] eager (bug-2318 first-frame trap)
+    s_cbOfficers = cgi.Cvar_Get("coop_offMarks", "-", 0); // [bug-15099] eager, as above
     cgi.Cvar_Get("coop_emoteU", "", 0); // [emotes] the Tab wheel's padlocks (coop_mod/emotes.scr) - eager, flags 0, never archived
 }
 
@@ -3269,6 +3271,7 @@ static void CG_CompassBarReset(void)
     // HZM-MP-END(mp_compass_reset)
     cgi.Cvar_Set("coop_compassBarLive", "0");
     cgi.Cvar_Set("coop_objMarks", "-"); // [bug-13541] a map that publishes none never shows the last map's points
+    cgi.Cvar_Set("coop_offMarks", "-"); // [bug-15099] the same for the officers
     cgi.Cvar_Set("coop_emoteU", ""); // [emotes] a new server re-publishes its own; until then only the free emote shows unlocked
 }
 
@@ -4038,6 +4041,232 @@ static void CG_CompassBarMarks(
     }
 }
 
+/*
+HZM coop [bug-15099, owner 2026-12-28] OFFICER MARKS: "add the officers eagle on the compass if he is spotted by a player".
+The server says which officers a player has seen (coop_mod/officermarks.scr, coop_offMarks "ent:state:x:y:z,...", "-" = none;
+state 100 = seen now, 99 = last seen spot, 98..1 = that spot fading). Seen now and in this client's own snapshot = his real
+place, so the mark is as smooth as the man; else the published spot, eased. Like squadmates he leaves the bar at its ends,
+never pinned. The eagle is twice as wide as the other marks: it steps aside for the objective's diamond (5 degrees at the
+most, eased) and for another eagle, and the diamond's metres change sides rather than run under it.
+*/
+#define CB_OFFICERS_MAX 8
+typedef struct {
+    int   ent, state;
+    float pos[2];             // published
+    float shown[2];           // drawn: eased towards pos
+    float alpha, shift, x;    // eased opacity, eased step aside (px), bar x this frame
+    int   live;               // on the bar this frame
+    int   fresh;              // first frame of this mark: nothing to ease from
+} cbOfficer_t;
+static cbOfficer_t s_cbOff[CB_OFFICERS_MAX];
+static int         s_cbOffN   = 0;
+static int         s_cbOffMod = -1;
+
+static void CG_CompassBarOfficersParse(void)
+{
+    cbOfficer_t old[CB_OFFICERS_MAX];
+    const char *s;
+    int         i, oldN = s_cbOffN;
+
+    if (s_cbOfficers->modificationCount == s_cbOffMod) {
+        return;
+    }
+    s_cbOffMod = s_cbOfficers->modificationCount;
+    memcpy(old, s_cbOff, sizeof(old));
+    s_cbOffN = 0;
+    for (s = s_cbOfficers->string; *s && s_cbOffN < CB_OFFICERS_MAX; s++) {
+        cbOfficer_t *o = &s_cbOff[s_cbOffN];
+        int          ent, state;
+        float        x, y, z;
+
+        if (sscanf(s, "%d:%d:%f:%f:%f", &ent, &state, &x, &y, &z) != 5 || ent < 0 || ent >= MAX_GENTITIES) {
+            break;
+        }
+        memset(o, 0, sizeof(*o));
+        o->fresh = 1;
+        for (i = 0; i < oldN; i++) {
+            if (old[i].ent == ent) {
+                *o = old[i];
+            }
+        }
+        o->ent    = ent;
+        o->state  = state;
+        o->pos[0] = x;
+        o->pos[1] = y;
+        s_cbOffN++;
+        s = strchr(s, ',');
+        if (!s) {
+            break;
+        }
+    }
+}
+
+// where each eagle goes this frame. Also moves the objective's metres to the diamond's other side when an eagle is in them
+static void CG_CompassBarOfficersPlace(
+    const cbGeo_t *g, float camYaw, float markerA, qboolean objOn, float objX, float gap, const char *distTxt, int *distAlign,
+    float *distX, float *objL, float *objR
+)
+{
+    const float *me;
+    float        half, ease, objHalf = (float)g->objPx * 0.5f, tw;
+    int          i, j, pass;
+
+    CG_CompassBarOfficersParse();
+    if (!s_cbOffN || !cg.snap) {
+        return;
+    }
+    half = CB_Round(g->band - 2.0f - g->tickTop); // the whole marker row high, twice that wide
+    me   = cg.snap->ps.origin;
+    ease = 1.0f - (float)exp(-(float)cg.frametime / 150.0f);
+    for (i = 0; i < s_cbOffN; i++) {
+        cbOfficer_t *o = &s_cbOff[i];
+        float        want[2], wantA, dx, dy, deg, x, push = 0.0f;
+
+        o->live = 0;
+        want[0] = o->pos[0];
+        want[1] = o->pos[1];
+        wantA   = (o->state >= 99) ? 1.0f : (float)o->state / 99.0f;
+        if (cg_entities[o->ent].currentValid) {
+            const entityState_t *es = &cg_entities[o->ent].currentState;
+            if ((es->renderfx & RF_COOP_BOSS) && (es->renderfx & RF_ADDITIVE_DLIGHT)) {
+                if (es->eFlags & EF_DEAD) {
+                    continue; // he fell this moment: gone at once, the server's word is still on its way
+                }
+                if (o->state == 100) {
+                    want[0] = o->shown[0] = cg_entities[o->ent].lerpOrigin[0];
+                    want[1] = o->shown[1] = cg_entities[o->ent].lerpOrigin[1];
+                }
+            }
+        }
+        dx = want[0] - o->shown[0];
+        dy = want[1] - o->shown[1];
+        if (o->fresh || dx * dx + dy * dy > 512.0f * 512.0f) {
+            o->shown[0] = want[0];
+            o->shown[1] = want[1];
+        } else {
+            o->shown[0] += dx * ease * 0.5f;
+            o->shown[1] += dy * ease * 0.5f;
+        }
+        if (o->fresh || o->state == 100) {
+            o->alpha = wantA; // seen again = back at once
+        } else {
+            o->alpha += (wantA - o->alpha) * ease;
+        }
+
+        dx = o->shown[0] - me[0];
+        dy = o->shown[1] - me[1];
+        if (CB_Abs(dx) < 1.0f && CB_Abs(dy) < 1.0f) {
+            continue; // standing on the spot: no bearing
+        }
+        deg = AngleSubtract((float)(atan2(dy, dx) * (180.0 / M_PI)), camYaw);
+        x   = g->cx - deg * g->ppd;
+        if (CB_Abs(x - g->cx) > g->half) {
+            o->shift = 0.0f;
+            continue;
+        }
+        // step aside: the diamond, then the eagles already placed; a second pass settles what the first one moved
+        for (pass = 0; pass < 2; pass++) {
+            float need, d;
+            if (objOn) {
+                need = half + objHalf + 2.0f;
+                d    = x + push - objX;
+                if (CB_Abs(d) < need) {
+                    push = objX + ((d < 0.0f) ? -need : need) - x;
+                }
+            }
+            for (j = 0; j < i; j++) {
+                if (!s_cbOff[j].live) {
+                    continue;
+                }
+                need = half * 2.0f + 2.0f;
+                d    = x + push - s_cbOff[j].x;
+                if (CB_Abs(d) < need) {
+                    push = s_cbOff[j].x + ((d < 0.0f) ? -need : need) - x;
+                }
+            }
+        }
+        o->shift = o->fresh ? push : o->shift + (push - o->shift) * ease;
+        o->fresh = 0;
+        o->x     = x + o->shift;
+        o->live  = 1;
+    }
+
+    if (objOn && distTxt[0]) {
+        float l = (*distAlign < 0) ? *distX : *objL, r = (*distAlign < 0) ? *objR : *distX;
+
+        tw = r - l;
+        for (i = 0; i < s_cbOffN; i++) {
+            const cbOfficer_t *o = &s_cbOff[i];
+            float              nl, nr;
+
+            if (!o->live || o->x + half < l || o->x - half > r) {
+                continue;
+            }
+            nl = (*distAlign < 0) ? objX - objHalf - gap - tw : objX + objHalf + gap;
+            nr = nl + tw;
+            for (j = 0; j < s_cbOffN; j++) {
+                if (s_cbOff[j].live && s_cbOff[j].x + half >= nl && s_cbOff[j].x - half <= nr) {
+                    break;
+                }
+            }
+            if (j == s_cbOffN && nl >= g->cx - g->half && nr <= g->cx + g->half) {
+                *distAlign = -*distAlign;
+                *distX     = (*distAlign < 0) ? nl : nr;
+                *objL      = (*distAlign < 0) ? objX - objHalf : nl;
+                *objR      = (*distAlign < 0) ? nr : objX + objHalf;
+            }
+            break;
+        }
+    }
+
+    if (s_cbProbe->integer) {
+        static int nextT = 0;
+        if (cg.time >= nextT || nextT - cg.time > 1000) {
+            nextT = cg.time + 250;
+            for (i = 0; i < s_cbOffN; i++) {
+                const cbOfficer_t *o = &s_cbOff[i];
+                cgi.Printf(
+                    "^~^~^ CBOFFICER ent %d state %d on %d x %.0f of %.0f..%.0f shift %.0f alpha %.2f at %.0f %.0f own %d camyaw %.1f\n",
+                    o->ent, o->state, o->live, o->x, g->cx - g->half, g->cx + g->half, o->shift, o->alpha * markerA,
+                    o->shown[0], o->shown[1], cg_entities[o->ent].currentValid ? 1 : 0, camYaw
+                );
+            }
+        }
+    }
+}
+
+static void CG_CompassBarOfficersDraw(const cbGeo_t *g, float markerA)
+{
+    static qhandle_t hEagle = 0;
+    float            h      = CB_Round(g->band - 2.0f - g->tickTop);
+    vec4_t           col;
+    int              i;
+
+    if (!s_cbOffN || h < 6.0f || markerA <= 0.02f) {
+        return;
+    }
+    if (!hEagle) {
+        hEagle = cgi.R_RegisterShaderNoMip("textures/hud/coop_officer_bar");
+        if (!hEagle) {
+            return;
+        }
+    }
+    for (i = 0; i < s_cbOffN; i++) {
+        const cbOfficer_t *o = &s_cbOff[i];
+
+        if (!o->live) {
+            continue;
+        }
+        col[0] = col[1] = col[2] = 1.0f;
+        col[3]                   = markerA * o->alpha * CG_CompassBarEdge(g, o->x);
+        if (col[3] <= 0.01f) {
+            continue;
+        }
+        cgi.R_SetColor(col);
+        cgi.R_DrawStretchPic(CB_Round(o->x - h), g->band - 1.0f - h, h * 2.0f, h, 0.0f, 0.0f, 1.0f, 1.0f, hEagle);
+    }
+}
+
 // HZM coop [objpanel v1.10.110] the current objective for the objectives panel (cg_coopobjpanel.c): the same inputs as
 // the bar's diamond. 0 = no location, 1 = located (*outUnits, *outExact, *outOctant = 0 N, 1 NE ... 7 NW, compass
 // bearing: STAT_COMPASSNORTH - world yaw, as the bar's heading), 2 = "here" (inside the stat's near clamp).
@@ -4296,6 +4525,9 @@ static void CG_DrawCompassBar(void)
         }
     }
 
+    // HZM coop [bug-15099] before anything that reads objL / objR / distX
+    CG_CompassBarOfficersPlace(&g, camYaw, markerA, objOn, objX, gap, distTxt, &distAlign, &distX, &objL, &objR);
+
     //
     // teammates, same team only: exact from the snapshot, else from the raw radar capture (cg_radar.cpp)
     //
@@ -4367,6 +4599,7 @@ static void CG_DrawCompassBar(void)
 
     CG_CompassBarSquad(&g, camYaw, markerA); // HZM coop [squad commands 2026-11-15]
     CG_CompassBarMarks(&g, hWhite, camYaw, markerA, objOn, objL, objR, gap); // HZM coop [bug-13541] every live target
+    CG_CompassBarOfficersDraw(&g, markerA); // HZM coop [bug-15099] the eagle of every officer a player has seen
 
     // the current objective is drawn over every teammate
     if (objOn) {
