@@ -1028,26 +1028,27 @@ void CG_Mapinfo_f(void)
 HZM [v1.10.41] user: "when you enter a lobby you have to hit esc first because the main menu cursor is always on the screen".
 On spawn the game sends "wait 250;pushmenu_teamselect" (fgame player.cpp); coop joins the player to a team and pops the
 menu with staggered popmenus that all run BEFORE that 250-frame wait ends, so the picker opened last and stayed - hidden by
-coop's UI, leaving only the GUI cursor until ESC. In the first 20 s of a map, a player who is already on a team is not
-sent to a picker. Later (a player opening the team menu on purpose) and spectators are untouched.
+coop's UI, leaving only the GUI cursor until ESC.
+[bug-14937] The game sends that text only while the player has no team, so whoever is on a team when it runs has been joined in
+the meantime: no picker, however long the loading took (it was a 20 s limit from CG_Init, that is from the START of the loading,
+and slow loads outlasted it). CG_ServerCommand marks the text with "auto"; a player who opens the team menu, the fire press of
+somebody without a team, and spectators are untouched.
 */
-int g_hzmCgInitMs = 0;
-
 static qboolean CG_HzmSkipAutoPicker(const char *what)
 {
     int team;
 
-    if (!cg.snap || !cgi.Milliseconds) {
+    if (Q_stricmp(cgi.Argv(1), "auto") || !cg.snap) {
         return qfalse;
     }
-    if (cgi.Milliseconds() - g_hzmCgInitMs > 20000) {
-        return qfalse;
+    if (cg.snap->ps.pm_flags & PMF_SPECTATE_FOLLOW) {
+        return qfalse; // the numbers are those of the player he watches
     }
     team = cg.snap->ps.stats[STAT_TEAM];
     if (team != TEAM_ALLIES && team != TEAM_AXIS) {
         return qfalse;
     }
-    cgi.Printf("^~^~^ UIPICKER skipped the auto %s picker: already on a team at map entry\n", what);
+    cgi.Printf("^~^~^ UIPICKER skipped the auto %s picker: already on a team\n", what);
     return qtrue;
 }
 
@@ -1803,6 +1804,16 @@ void CG_PushMenuTeamSelect_f(void)
         return;
     }
     if (CG_HzmSkipAutoPicker("team")) {
+        return;
+    }
+    // HZM coop [bug-14937] owner: "Coop should never ask to join side. It should default to allies". The server no longer sends
+    // this in coop; what is left is the key for the team menu (U) and an older server. Whoever has no side joins the Allies,
+    // except a player who is out of lives.
+    if (cgi.Cvar_Get("coop_isCoopSession", "0", 0)->integer) {
+        cgi.Printf("^~^~^ UIPICKER no team picker in coop\n");
+        if (Q_stricmp(cgi.Argv(1), "auto") && !cgi.Cvar_Get("coop_lmsOut", "0", 0)->integer) {
+            cgi.SendClientCommand("join_team allies"); // the game ignores it for a player who already is on the Allies
+        }
         return;
     }
     // HZM [user 2026-11-11] "joining liberation is a bit buggy, you see the select team screen for a second". A live
